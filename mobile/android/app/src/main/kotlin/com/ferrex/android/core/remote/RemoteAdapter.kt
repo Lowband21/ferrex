@@ -127,13 +127,15 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val rate=if(rendering==Rendering.Playing) (native.rate*1_000_000).toInt() else 0
             val position=native.positionUs ?: template.timeline.position_us.toLong()
             val outputs=roster?.devices.orEmpty().mapNotNull { d -> d.state.session?.takeIf { it.id==template.id }?.let { Output(d.key,it.role) } }.take(2)
-            val actual=template.copy(rendering=rendering,timeline=Timeline(boot(),server.toULong(),position.toULong(),rate),outputs=outputs)
+            val timeline=if(rendering==Rendering.Loading && lastPublished.session?.let { it.id==template.id && it.item==template.item && it.rendering==Rendering.Loading }==true)
+                lastPublished.session!!.timeline else Timeline(boot(),server.toULong(),position.toULong(),rate)
+            val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs)
             this.template=actual
-            shared=actual.role==Role.Follower || outputs.size>1
+            shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
             state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
             val changed=discontinuityAt?.let { native.requestedUs>=it }==true
             if(changed) discontinuityAt=null
-            if(changed || publicationChanged(lastPublished,state,server,shared)) publish()
+            if(changed || (rendering==Rendering.Loading && pending!=null) || publicationChanged(lastPublished,state,server,shared)) publish()
             val p=pending
             if(p!=null && native.requestedUs>p.applied) {
                 val done=when(val body=p.command.body) {

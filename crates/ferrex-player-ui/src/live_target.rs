@@ -69,6 +69,33 @@ pub enum AuthorityRead {
     Legacy(ReceiverPlaybackAuthority),
 }
 
+/// The new client path keeps legacy source available without constructing its root.
+#[derive(Debug)]
+pub struct Dormant {
+    api: ApiClient,
+    owner: std::cell::OnceCell<Owner>,
+}
+impl Dormant {
+    pub fn new(api: ApiClient) -> Self {
+        Self {
+            api,
+            owner: std::cell::OnceCell::new(),
+        }
+    }
+}
+impl std::ops::Deref for Dormant {
+    type Target = Owner;
+    fn deref(&self) -> &Owner {
+        self.owner.get_or_init(|| Owner::new(self.api.clone()))
+    }
+}
+impl std::ops::DerefMut for Dormant {
+    fn deref_mut(&mut self) -> &mut Owner {
+        self.owner.get_or_init(|| Owner::new(self.api.clone()));
+        self.owner.get_mut().expect("initialized legacy owner")
+    }
+}
+
 #[derive(Debug)]
 pub struct Owner {
     pub process_lease: Option<Arc<ProcessLease>>,
@@ -925,7 +952,7 @@ pub fn revoke(state: &mut State) {
     state.playback_runtime.next_capability = Instant::now();
     state.playback_runtime.deferred.clear();
     state.playback_runtime.seen.clear();
-    state.live_target = Owner::new(api);
+    state.live_target = Dormant::new(api);
 }
 pub fn accept_native_stop_authority(
     state: &mut State,

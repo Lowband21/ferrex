@@ -593,8 +593,9 @@ pub(crate) fn revoke(state: &mut State) {
 
 /// Close admission before the endpoint owner polls any asynchronous work.
 pub fn begin_endpoint_drain(state: &mut State) -> Task<DomainMessage> {
+    let cleanup = crate::remote::revoke(state);
     revoke(state);
-    Task::none()
+    cleanup
 }
 pub fn endpoint_drain_status(state: &State) -> crate::endpoint::DrainStatus {
     state

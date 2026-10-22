@@ -92,7 +92,7 @@ pub struct State {
     pub endpoint: crate::endpoint::Lifetime,
     pub(crate) companion_api: ApiClient,
     pub(crate) remote: crate::remote::Owner,
-    pub(crate) live_target: crate::live_target::Owner,
+    pub(crate) live_target: crate::live_target::Dormant,
     pub playback_runtime: crate::playback_runtime::Runtime,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
@@ -411,7 +411,7 @@ impl State {
             endpoint: Default::default(),
             companion_api: api_client.clone(),
             remote: Default::default(),
-            live_target: crate::live_target::Owner::new(api_client.clone()),
+            live_target: crate::live_target::Dormant::new(api_client.clone()),
             playback_runtime: crate::playback_runtime::Runtime::new(
                 api_client.clone(),
             ),

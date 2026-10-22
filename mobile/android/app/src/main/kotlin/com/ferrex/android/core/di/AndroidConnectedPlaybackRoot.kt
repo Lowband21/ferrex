@@ -285,6 +285,24 @@ internal class AndroidConnectedPlaybackRoot(
         if (result.data.route.mediaId != media.id.value || result.data.route.mediaType.routeValue != media.kind.name.lowercase()) return false
         return retainAuthorizedDetail(result.data) && preparedOrdinaryRoute(media) != null
     }
+    /** Ordinary metadata access has account/content scope, not an old companion credential publication. */
+    private suspend fun remoteOrdinaryRoute(item: com.ferrex.android.core.remote.Item): PlaybackRouteContract? {
+        val content=channelBinding() ?: return null
+        val authority=CollectionAuthority(content.origin,content.route.identity.accountId,
+            content.route.sessionKey,content.route.grantKey,content.route.epoch)
+        for(kind in listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,
+            com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)) {
+            val media=com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))
+            preparedOrdinaryRoute(media)?.let { return it }
+            val found=occurrences.resolve(authority,CollectionMediaId(kind.name.lowercase(),item.id.value))
+            if(!current(content)) return null
+            if(found is ApiResult.Success && found.data.route.mediaId==item.id.value &&
+                found.data.route.mediaType.routeValue==kind.name.lowercase() && retainAuthorizedDetail(found.data))
+                preparedOrdinaryRoute(media)?.let { return it }
+        }
+        return null
+    }
+
     private fun preparedOrdinaryRoute(media: com.ferrex.android.core.companion.wire.MediaId): PlaybackRouteContract? {
         val content = channelBinding() ?: return null
         verifiedRoutes["${media.kind.name.lowercase()}:${media.id.value}"]?.takeIf { it.content == content }
@@ -568,14 +586,7 @@ internal class AndroidConnectedPlaybackRoot(
                 }
                 kind != null && prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(requested.logicalMediaId))) && authorizedOrdinaryRoute(requested)
             })
-        remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope) { item ->
-            var resolved: PlaybackRouteContract? = null
-            for(kind in listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)) {
-                val media=com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))
-                if(prepareOrdinaryTarget(media)) { resolved=preparedOrdinaryRoute(media); break }
-            }
-            resolved
-        }
+        remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope,::remoteOrdinaryRoute)
         scope.launch { changes.collect {
             channels.bind(channelBinding())
             ordinaryPlayback.publicationChanged()

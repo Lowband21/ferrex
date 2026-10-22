@@ -28,12 +28,13 @@ internal object FerrexShellCopy {
 }
 
 class MainActivity : ComponentActivity() {
+    private var playbackRoot: com.ferrex.android.core.di.AndroidConnectedPlaybackRoot? = null
     private val dependencies by lazy {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
     }
 
-    override fun onStart() { super.onStart(); dependencies.connectedPlayback().remote.visible=true }
-    override fun onStop() { dependencies.connectedPlayback().remote.visible=false; super.onStop() }
+    override fun onStart() { super.onStart(); playbackRoot?.remote?.visible=true }
+    override fun onStop() { playbackRoot?.remote?.visible=false; super.onStop() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,7 +43,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         val dependencies = this.dependencies
-        val connectedPlayback = dependencies.connectedPlayback()
+        val connectedPlayback = dependencies.connectedPlayback().also { playbackRoot=it }
         dependencies.tvAuthorization.acceptLink(intent?.dataString)
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {

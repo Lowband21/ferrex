@@ -15,8 +15,8 @@ internal class RemoteLink(private val http: OkHttpClient) {
     data class Envelope(val socket: WebSocket,val event: Event)
     val events=Channel<Envelope>(64)
     fun current(envelope: Envelope)=socket===envelope.socket
-    private var socket: WebSocket?=null
-    var connected=false
+    @Volatile private var socket: WebSocket?=null
+    @Volatile var connected=false
         private set
     fun connect(origin: String,bearer: String) {
         close()
@@ -33,16 +33,16 @@ internal class RemoteLink(private val http: OkHttpClient) {
                 if(frame==null) { webSocket.close(1002,"invalid remote data"); return }
                 deliver(webSocket,Event.Frame(frame,android.os.SystemClock.elapsedRealtimeNanos()/1000))
             }
-            override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { deliver(webSocket,Event.Lost) }
-            override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { deliver(webSocket,Event.Lost) }
+            override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { if(socket===webSocket) connected=false; deliver(webSocket,Event.Lost) }
+            override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { if(socket===webSocket) connected=false; deliver(webSocket,Event.Lost) }
         })
     }
     fun opened() { connected=true }
     fun send(frame: ClientFrame): Boolean {
         val current=socket ?: return false
         val text=RemoteWire.json.encodeToString(frame)
-        if(text.toByteArray().size>64*1024 || current.queueSize()>64*64*1024) { current.cancel(); return false }
-        return current.send(text)
+        if(text.toByteArray().size>64*1024 || current.queueSize()>64*64*1024) { connected=false; current.cancel(); return false }
+        return current.send(text).also { if(!it) connected=false }
     }
     fun close() { connected=false; socket?.cancel(); socket=null; while(events.tryReceive().isSuccess) {} }
 }

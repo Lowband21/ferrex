@@ -96,6 +96,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     link.close(); welcomed=false; connecting=false; adapter.identityChanged(); roster.replace(null); _you.value=null; controller=null; _selected.value=null; _followed.value=null; intents.clear(); identity=next; retryAt=0L
                 }
                 val now=now()
+                if(welcomed && !link.connected) lost()
                 val foreground=PlaybackServiceConnection.isForeground
                 val active=device!=null && (visible || foreground || _followed.value!=null)
                 if(active) lastActive=now

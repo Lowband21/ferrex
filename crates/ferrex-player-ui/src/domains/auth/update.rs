@@ -225,8 +225,7 @@ pub fn update_auth(
                 }
                 _ => return DomainUpdateResult::task(Task::none()),
             };
-            crate::live_target::revoke(state);
-            crate::companion_receiver_root::revoke(state);
+            let remote_cleanup = crate::remote::revoke(state);
             let messages: Vec<String> = notice
                 .into_iter()
                 .chain(retirement.cleanup_error().map(str::to_owned))
@@ -238,6 +237,7 @@ pub fn update_auth(
             DomainUpdateResult::with_events(
                 Task::batch(vec![
                     task.map(DomainMessage::Auth),
+                    remote_cleanup,
                     focus_task_for_current_auth_flow(state),
                 ]),
                 vec![

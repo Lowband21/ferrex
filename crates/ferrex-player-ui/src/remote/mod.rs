@@ -669,6 +669,9 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
 fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     let mut tasks = Vec::new();
+    if !state.remote.linked {
+        tasks.push(cancel_unpromoted(state));
+    }
     if state.remote.linked
         && state.remote.you.is_some()
         && state
@@ -695,16 +698,39 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     > 1
             })
     });
-    let interval = Duration::from_millis(if shared { 10 } else { 250 });
-    if state
+    let loading = state.domains.player.state.is_loading_video
+        || state.domains.player.state.is_resolving_stream_url
+        || state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_some_and(|s| {
+                s.state
+                    == ferrex_player_playback::contract::PlaybackState::Loading
+            });
+    let interval =
+        Duration::from_millis(if shared && !loading { 10 } else { 250 });
+    let sample_due = state
         .remote
         .last_sample_request
-        .is_none_or(|t| now.duration_since(t) >= interval)
-    {
+        .is_none_or(|t| now.duration_since(t) >= interval);
+    if sample_due {
         state.remote.last_sample_request = Some(now);
         if let Some(video) = state.domains.player.state.video_opt.as_mut() {
             video.request_position_sample();
             video.synchronize_snapshot();
+        }
+        if loading && state.remote.pending.is_some() {
+            if let Some(mut session) = state.remote.template.clone() {
+                session.rendering = Rendering::Loading;
+                state.remote.state.session = Some(session);
+                // Factual ordinary Loading progress renews the core's existing bound;
+                // identical reports do not change the roster or attest steady playback.
+                if state.remote.you.is_some() {
+                    state.remote.publish();
+                }
+            }
         }
     }
     let snapshot = state.domains.player.state.playback_snapshot().cloned();
