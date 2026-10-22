@@ -109,7 +109,7 @@ pub fn update(
         | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdFromStart(_)
         | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithOptions { .. }
         | crate::domains::ui::playback_ui::PlaybackMessage::PlaySeriesNextEpisode(_)
-    ))) { crate::remote::local_start(state) } else { Task::none() };
+    ))) || matches!(&message, DomainMessage::Player(crate::domains::player::messages::PlayerMessage::Stop | crate::domains::player::messages::PlayerMessage::StopForNavigation | crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)) { crate::remote::local_start(state) } else { Task::none() };
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -172,14 +172,15 @@ pub fn update(
             crate::domains::auth::messages::AuthMessage::Logout
         )
     ) {
-        crate::live_target::revoke(state);
-        crate::companion_receiver_root::revoke(state);
+        let _ = crate::remote::revoke(state);
     }
 
     // Process the message and collect any events
     let was_authenticated = state.is_authenticated;
     let update_result = match message {
-        DomainMessage::Remote(message) => DomainUpdateResult::task(crate::remote::update(state, message)),
+        DomainMessage::Remote(message) => {
+            DomainUpdateResult::task(crate::remote::update(state, message))
+        }
         DomainMessage::LiveTarget(message) => {
             DomainUpdateResult::task(crate::live_target::update(state, message))
         }
@@ -211,6 +212,7 @@ pub fn update(
 
         // Route player messages to the player domain handler
         DomainMessage::Player(player_msg) => {
+            crate::remote::observe_input(state, &player_msg);
             if crate::playback_runtime::dispatch_live_control(
                 state,
                 &player_msg,
@@ -478,7 +480,7 @@ pub fn update(
     crate::domains::ui::views::browse_controls::synchronize(state);
     if was_authenticated && !state.is_authenticated {
         // Session expiry/revocation has the same callback boundary as logout.
-        crate::live_target::revoke(state);
+        tasks.push(crate::remote::revoke(state));
     }
     tasks.push(local_start);
     tasks.push(

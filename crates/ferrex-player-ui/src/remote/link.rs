@@ -54,6 +54,6 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             })
-        }).map(DomainMessage::Remote),
+        }).with(*run).map(|(run,message)| DomainMessage::Remote(Message::Transport { run, message: Box::new(message) })),
     ])
 }

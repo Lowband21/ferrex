@@ -150,8 +150,13 @@ impl PlaybackSource {
         }
     }
 
-    pub fn with_start_paused(mut self, paused: bool) -> Self { self.start_paused = paused; self }
-    pub fn start_paused(&self) -> bool { self.start_paused }
+    pub fn with_start_paused(mut self, paused: bool) -> Self {
+        self.start_paused = paused;
+        self
+    }
+    pub fn start_paused(&self) -> bool {
+        self.start_paused
+    }
 
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
@@ -923,6 +928,7 @@ pub struct PlaybackPositionObservation {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativePositionSample {
+    pub requested_at: std::time::Instant,
     pub position: Duration,
     pub sampled_at: std::time::Instant,
     pub uncertainty: Duration,

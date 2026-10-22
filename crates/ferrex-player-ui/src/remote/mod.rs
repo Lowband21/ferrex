@@ -25,6 +25,10 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub enum Message {
+    Transport {
+        run: Uuid,
+        message: Box<Message>,
+    },
     Connected,
     Disconnected,
     Wire {
@@ -33,6 +37,7 @@ pub enum Message {
     },
     Hydrated {
         command: Uuid,
+        attempt: u64,
         response: Result<
             ferrex_player_api::media_references::ReferenceHydrationResponse,
             String,
@@ -65,6 +70,7 @@ pub struct Owner {
     last_sample_request: Option<Instant>,
     last_sample: Option<Instant>,
     linked: bool,
+    discontinuity_at: Option<Instant>,
 }
 impl std::fmt::Debug for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -101,6 +107,7 @@ impl Default for Owner {
             last_sample_request: None,
             last_sample: None,
             linked: false,
+            discontinuity_at: None,
         }
     }
 }
@@ -131,7 +138,36 @@ impl Owner {
         self.completed.push_back((command, result));
     }
 }
+pub fn revoke(state: &mut State) -> Task<DomainMessage> {
+    let task = cancel_unpromoted(state);
+    state.remote.run = Uuid::new_v4();
+    state.remote.linked = false;
+    state.remote.you = None;
+    state.remote.roster = None;
+    state.remote.state.session = None;
+    state.remote.state.last_intents = Limited::default();
+    state.remote.template = None;
+    state.remote.completed.clear();
+    task
+}
+
+pub fn observe_input(state: &mut State, input: &PlayerMessage) {
+    if matches!(
+        input,
+        PlayerMessage::SeekTo(_)
+            | PlayerMessage::SeekRelative(_)
+            | PlayerMessage::SeekRelease
+            | PlayerMessage::Play
+            | PlayerMessage::Pause
+            | PlayerMessage::PlayPause
+            | PlayerMessage::SetPlaybackSpeed(_)
+    ) {
+        state.remote.discontinuity_at = Some(Instant::now());
+    }
+}
+
 fn player(state: &mut State, message: PlayerMessage) -> Task<DomainMessage> {
+    observe_input(state, &message);
     let update = crate::domains::player::update::update_player(state, message);
     let mut tasks = vec![update.task];
     for event in update.events {
@@ -175,6 +211,13 @@ pub fn local_start(state: &mut State) -> Task<DomainMessage> {
 }
 pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     match message {
+        Message::Transport { run, message } => {
+            if run == state.remote.run && state.is_authenticated {
+                update(state, *message)
+            } else {
+                Task::none()
+            }
+        }
         Message::Connected => {
             let task = cancel_unpromoted(state);
             state.remote.linked = true;
@@ -227,11 +270,14 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 Task::none()
             }
             ServerFrame::Command(command) => {
-                if let Some((_, result)) = state
-                    .remote
-                    .completed
-                    .iter()
-                    .find(|(old, _)| *old == command)
+                if let Some((_, result)) =
+                    state.remote.completed.iter().find(|(old, _)| {
+                        old.id == command.id
+                            && (!matches!(
+                                command.body,
+                                CommandBody::Follow { .. }
+                            ) || *old == command)
+                    })
                 {
                     let result = result.clone();
                     state.remote.publish();
@@ -241,12 +287,11 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     });
                     return Task::none();
                 }
-                if state
-                    .remote
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.command == command)
-                    || state.remote.queue.iter().any(|c| *c == command)
+                if state.remote.pending.as_ref().is_some_and(|p| {
+                    p.command.id == command.id
+                        && (!matches!(command.body, CommandBody::Follow { .. })
+                            || p.command == command)
+                }) || state.remote.queue.iter().any(|c| *c == command)
                 {
                     return Task::none();
                 }
@@ -275,7 +320,14 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             ServerFrame::IntentStatus { .. } => Task::none(),
         },
-        Message::Hydrated { command, response } => {
+        Message::Hydrated {
+            command,
+            attempt,
+            response,
+        } => {
+            if state.domains.player.state.playback_attempt != attempt {
+                return Task::none();
+            }
             if !state
                 .remote
                 .pending
@@ -424,6 +476,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             let read =
                 state.api_service.hydrate_media_references(request.clone());
             let command = state.remote.pending.as_ref().unwrap().command.id;
+            let attempt = state.domains.player.state.playback_attempt;
             Task::batch([
                 stopped,
                 Task::perform(
@@ -437,6 +490,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                     move |response| {
                         DomainMessage::Remote(Message::Hydrated {
                             command,
+                            attempt,
                             response,
                         })
                     },
@@ -511,6 +565,49 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 prepared: false,
             });
             Task::none()
+        }
+        CommandBody::Control {
+            session,
+            action: Action::Next { from_item },
+        } => {
+            let Some(current) = state
+                .remote
+                .template
+                .clone()
+                .filter(|s| s.id == *session && s.item.id == *from_item)
+            else {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("Playback changed").unwrap(),
+                    },
+                );
+                return Task::none();
+            };
+            let Some(item) = current.queue.first().cloned() else {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("There is no next item.").unwrap(),
+                    },
+                );
+                return Task::none();
+            };
+            let body = CommandBody::Load {
+                session: current.id,
+                owner_rev: current.owner_rev,
+                item,
+                from: From::Start,
+                start: Start::Playing,
+                queue: Limited::new(
+                    current.queue.iter().skip(1).cloned().collect(),
+                )
+                .unwrap(),
+                role: current.role,
+                leader: None,
+                timeline: None,
+            };
+            execute(state, Command { body, ..command })
         }
         CommandBody::Control { session, action } => {
             if !state
@@ -696,24 +793,32 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     (snapshot.volume.clamp(0.0, 1.0) * 1_000_000.0) as u32;
                 state.remote.state.session = Some(native.clone());
                 state.remote.template = Some(native.clone());
-                let publish = if shared {
-                    previous.session.as_ref().is_none_or(|p| {
-                        timeline::shared_needs_state(
-                            p, &native, server_us, false,
+                let discontinuity = state
+                    .remote
+                    .discontinuity_at
+                    .is_some_and(|at| sample.requested_at >= at);
+                if discontinuity {
+                    state.remote.discontinuity_at = None;
+                }
+                let publish = discontinuity
+                    || if shared {
+                        previous.session.as_ref().is_none_or(|p| {
+                            timeline::shared_needs_state(
+                                p, &native, server_us, false,
+                            )
+                        })
+                    } else {
+                        timeline::state_changed(
+                            &previous,
+                            &state.remote.state,
+                            server_us,
                         )
-                    })
-                } else {
-                    timeline::state_changed(
-                        &previous,
-                        &state.remote.state,
-                        server_us,
-                    )
-                };
+                    };
                 if publish && state.remote.you.is_some() {
                     state.remote.publish();
                 }
                 if let Some(mut p) = state.remote.pending.take() {
-                    let fresh = sample.sampled_at > p.applied;
+                    let fresh = sample.requested_at > p.applied;
                     let mut complete = false;
                     match &p.command.body {
                         CommandBody::Follow {

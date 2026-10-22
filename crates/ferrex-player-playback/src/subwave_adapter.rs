@@ -285,7 +285,11 @@ impl SubwavePlaybackAdapter {
         }
 
         if source.start_paused() {
-            return Err(source_backend_error(source, "This backend cannot start paused", "start-paused unsupported"));
+            return Err(source_backend_error(
+                source,
+                "This backend cannot start paused",
+                "start-paused unsupported",
+            ));
         }
         let mut options = OpenOptions::new().start_seconds(start.as_secs_f64());
         if !headers.is_empty() {
@@ -319,7 +323,13 @@ impl SubwavePlaybackAdapter {
         let sent = std::time::Instant::now();
         self.synchronize_core_properties();
         let elapsed = sent.elapsed();
-        self.snapshot.native_sample = Some(crate::contract::NativePositionSample { position: self.snapshot.position, sampled_at: sent + elapsed / 2, uncertainty: elapsed / 2 });
+        self.snapshot.native_sample =
+            Some(crate::contract::NativePositionSample {
+                requested_at: sent,
+                position: self.snapshot.position,
+                sampled_at: sent + elapsed / 2,
+                uncertainty: elapsed / 2,
+            });
     }
 
     pub fn snapshot(&self) -> &PlaybackSnapshot {
