@@ -111,7 +111,7 @@ internal class AndroidOrdinaryPlaybackRoot(
         return prepare(authority, issued, position)
     }
 
-    /** The old source keeps its original reporter; the drained successor receives the current load owner. */
+    /** Keep installed owner identity across reporter IO; readiness belongs to hasInstalledContext. */
     fun receiverOwner(endpoint: ReceiverEndpointIdentity, successor: Boolean): OrdinaryPlaybackOwner? {
         val authority = capture()?.takeIf { it.endpoint == endpoint } ?: return null
         val source = (host.context as? com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext)?.issued
@@ -123,7 +123,6 @@ internal class AndroidOrdinaryPlaybackRoot(
                 val record = candidate.owner.state.value
                 installed.context == host.context && installed.route == route &&
                 record?.binding == source.binding && record.phase in setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed) &&
-                    record.pending == null && record.terminalIntent == null &&
                     nativeCurrent(candidate.authority, endpoint, route)
             }?.entry?.owner
         }

@@ -150,10 +150,8 @@ internal class AndroidReceiverRuntimeRoot(
                 authorityCurrent = authorityCurrent,
                 nativeObservationEnabled = ::nativeObservationEnabled, nowMillis = now, ordinary = owner, resolvePreparedRoute = resolvePreparedRoute,
                 idleOrdinaryStartAvailable = {
-                    ordinarySupported() && (host.context == null || owner?.state?.value?.let { record ->
-                        record.phase == com.ferrex.android.core.playback.ordinary.OrdinaryJournalPhase.Installed &&
-                            (host.context as? ServiceIssuedPlaybackContext)?.issued == record.binding?.let(PlaybackContext::Ordinary)
-                    } == true || channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true)
+                    ordinarySupported() && (host.context == null || installedOrdinary(host.context?.toReceiverWireContext(), owner) ||
+                        channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true)
                 },
                 predecessor = supervisor.ordinarySourcePredecessor(execution)
                     ?: execution.predecessorClosureWitness?.let(predecessors::get),

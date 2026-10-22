@@ -1,0 +1,181 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package com.ferrex.android.core.di
+
+import android.app.Application
+import androidx.media3.common.Player
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.auth.AuthenticatedDeviceIdentity
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.playback.ordinary.*
+import com.ferrex.android.core.playback.receiver.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.encodeToString
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class AndroidOrdinaryPlaybackRootTest {
+    @Test fun receiverEnrollmentRetainsOriginalOwnerAcrossPendingHeartbeatWithoutAdmittingUnsettledMutations() = exercise(false)
+    @Test fun lostHeartbeatReplyRetainsTheOriginalOwnerAndReadinessWaitsForOriginalRetry() = exercise(true)
+
+    private fun exercise(lost: Boolean) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, lost)
+        var snapshots: ReceiverNativeSnapshotOwner? = null
+        try {
+            val owner = requireNotNull(f.root.receiverOwner(f.endpoint, false))
+            val issued = (owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+            assertTrue(owner.launch(issued))
+            runCurrent()
+            assertEquals(OrdinaryJournalPhase.Installed, owner.state.value!!.phase)
+            assertSame(owner, f.root.receiverOwner(f.endpoint, false))
+            assertTrue(owner.hasInstalledContext(issued.context.issued))
+
+            // A native Pause reports progress while the receiver is reenrolled in its new local epoch.
+            f.events.paused(); runCurrent()
+            withContext(Dispatchers.IO) { assertTrue(f.entered.await(5, TimeUnit.SECONDS)) }
+            assertNotNull(owner.state.value!!.pending)
+            val reenrolledOwner = f.root.receiverOwner(f.endpoint, false)
+            assertSame("A transient reporter write must not detach the installed load's owner", owner, reenrolledOwner)
+            assertFalse(requireNotNull(reenrolledOwner).hasInstalledContext(issued.context.issued))
+            val projection = f.projection(reenrolledOwner, backgroundScope).also { snapshots = it }
+            assertCapabilities(projection, false)
+            val original = owner.state.value!!.pending
+            f.release.countDown()
+            repeat(100) {
+                if (owner.state.value!!.pending?.let { !lost || !it.uncertain } == true) {
+                    withContext(Dispatchers.IO) { Thread.sleep(10) }; runCurrent()
+                }
+            }
+            if (lost) {
+                assertTrue(owner.state.value!!.pending!!.uncertain)
+                assertSame(owner, f.root.receiverOwner(f.endpoint, false))
+                assertFalse(reenrolledOwner.hasInstalledContext(issued.context.issued))
+                assertCapabilities(projection, false)
+                assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
+            }
+            assertNull(owner.state.value!!.pending)
+            assertTrue(reenrolledOwner.hasInstalledContext(issued.context.issued))
+            assertCapabilities(projection, true)
+            assertEquals(if (lost) 2 else 1, f.observations.size)
+            f.observations.forEach { assertEquals(original!!.body, it) }
+            assertEquals(issued.context.issued, (f.host.context as ServiceIssuedPlaybackContext).issued)
+            f.nativeCurrent = false
+            assertNull(f.root.receiverOwner(f.endpoint, false))
+            assertFalse(reenrolledOwner.hasInstalledContext(issued.context.issued))
+            assertNull("A retired native authority cannot publish any receiver snapshot", projection.captureAllocation())
+            assertNull(f.root.receiverOwner(f.endpoint.copy(deviceSessionId = rxId(91)), false))
+        } finally {
+            f.release.countDown(); snapshots?.close(); f.host.close(); f.server.shutdown(); Dispatchers.resetMain()
+        }
+    }
+
+    private fun assertCapabilities(projection: ReceiverNativeSnapshotOwner, available: Boolean) {
+        val snapshot = requireNotNull(projection.captureAllocation())
+        assertEquals(RuntimeState.Paused, snapshot.state)
+        assertEquals(available, ActionKind.PlaySelected in snapshot.capabilities.actions)
+        assertEquals(available, ActionKind.Transfer in snapshot.capabilities.actions)
+    }
+
+    private class Fixture(scope: CoroutineScope, private val lost: Boolean) {
+        val server = MockWebServer().apply { start() }
+        val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
+        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
+        val route = PlaybackRouteContract("file", binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "source")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val observations = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var nativeCurrent = true
+        lateinit var events: SessionPlayer.Events
+        val changes = MutableStateFlow(0)
+        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
+            when (method.name) {
+                "getAvailableCommands" -> commands
+                "isCommandAvailable" -> commands.contains(args!![0] as Int)
+                "getPlaybackState" -> Player.STATE_READY
+                "getCurrentPosition" -> 12000L
+                "getDuration" -> 100000L
+                "getVolume" -> 1f
+                "getPlayWhenReady", "isPlaying" -> false
+                "getPlayerError" -> null
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.get(0)
+                else -> null
+            }
+        } as Player
+        val host = PlaybackSessionHost({ error("No legacy reporter") }, changes, {
+            object : SessionPlayer {
+                override val media3 = player
+                override val positionMs = 12000L
+                override val durationMs = 100000L
+                override val playing = false
+                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) {}
+                override fun listen(value: SessionPlayer.Events) { events = value }
+                override fun release() {}
+            }
+        }, ownerScope = scope)
+        val root: AndroidOrdinaryPlaybackRoot
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path == "/api/v1/watch/viewings") return reply(binding)
+                    val body = request.body.readUtf8()
+                    val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
+                    observations += body; entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                    if (lost && observations.size == 1) return MockResponse().setResponseCode(503).setBody("""{"error":{"code":"fixture_lost_reply"}}""")
+                    return reply(OrdinaryViewingReceipt(observation.commandId, binding.viewingId, observation.eventSequence,
+                        observation.expectedViewingRevision + 1, 40, 41, false, false))
+                }
+            }
+            val channel = channelBinding(endpoint.serverOrigin)
+            val httpBinding = CompanionHttpBinding(CompanionAuthority(endpoint.serverOrigin, endpoint.accountId.value, "login", "publication",
+                endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), endpoint.serverOrigin, "fixture", { true })
+            val authority = OrdinaryRootAuthority(AuthenticatedDeviceIdentity(endpoint.serverOrigin, endpoint.accountId.value, "login", "session",
+                endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), channel,
+                CompanionRootPublication(httpBinding, channel), endpoint)
+            val channels = ChannelController(unused(), unused(), scope, { false }, unused())
+            val records = mutableMapOf<WireUuid, OrdinaryViewingRecord>()
+            val store = object : OrdinaryViewingStore {
+                override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = records[id]
+                override suspend fun write(record: OrdinaryViewingRecord) { record.validate(); records[record.operationId] = record }
+            }
+            root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
+                { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
+                    issued.route, "https://example.test/unused", position ?: 12000, 60)) }, { true }, { 60000 }, {}, { true },
+                installEof = { owner, _ -> retain(owner) })
+        }
+        fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {
+            val execution = rxScope().copy(endpoint = endpoint, controlEpoch = 1)
+            val presence = ReceiverPresence(execution.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture",
+                ReceiverPlatform.AndroidPhone, 1, "2026-10-14T12:00:30Z", PresenceState.Fresh)
+            val facts = ReceiverEnrollmentFacts(endpoint, presence, execution.controlEpoch, 1, null, "2026-10-14T12:00:00Z")
+            host.receiverActualPositions.sampled(host.nativeGeneration, 12000, 100000)
+            return ReceiverNativeSnapshotOwner(host, execution, facts, scope,
+                idleOrdinaryStartAvailable = { owner.hasInstalledContext(host.context?.toReceiverWireContext()) },
+                transferAvailable = owner::hasInstalledContext)
+        }
+        private fun retain(owner: OrdinaryPlaybackOwner) { root.retainReceiverInstallation(owner) }
+        private inline fun <reified T> unused(): T = Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->
+            error("Unexpected channel dependency ${method.name}")
+        } as T
+        private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
+    }
+}
