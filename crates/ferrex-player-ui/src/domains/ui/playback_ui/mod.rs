@@ -33,7 +33,11 @@ pub enum PlaybackMessage {
         attempt: u64,
         home: bool,
     },
-    PlayMediaWithOptions { id: MediaID, position: f32, start_paused: bool },
+    PlayMediaWithOptions {
+        id: MediaID,
+        position: f32,
+        start_paused: bool,
+    },
     PlayMediaWithId(MediaID),
     PlayMediaWithIdFromStart(MediaID),
     /// Resume the exact episode at the offset presented by the action.
@@ -93,7 +97,16 @@ impl std::fmt::Debug for PlaybackMessage {
             Self::NavigateAfterPlayback { attempt, .. } => {
                 write!(f, "UI::NavigateAfterPlayback({attempt})")
             }
-            Self::PlayMediaWithOptions { id, position, start_paused } => f.debug_tuple("UI::PlayMediaWithOptions").field(id).field(position).field(start_paused).finish(),
+            Self::PlayMediaWithOptions {
+                id,
+                position,
+                start_paused,
+            } => f
+                .debug_tuple("UI::PlayMediaWithOptions")
+                .field(id)
+                .field(position)
+                .field(start_paused)
+                .finish(),
             Self::PlayMediaWithId(id) => {
                 write!(f, "UI::PlayMediaWithId({:?})", id)
             }

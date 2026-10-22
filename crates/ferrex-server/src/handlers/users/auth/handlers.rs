@@ -127,8 +127,15 @@ pub async fn logout(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn logout_everywhere(State(state): State<AppState>, Extension(user): Extension<User>) -> Result<StatusCode, AppError> {
-    state.auth_facade().revoke_all_user_sessions(user.id).await.map_err(map_auth_facade_error)?;
+pub async fn logout_everywhere(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<StatusCode, AppError> {
+    state
+        .auth_facade()
+        .revoke_all_user_sessions(user.id)
+        .await
+        .map_err(map_auth_facade_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

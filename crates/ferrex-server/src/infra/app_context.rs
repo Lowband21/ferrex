@@ -90,7 +90,9 @@ impl AppContext {
         }
     }
 
-    pub fn remote(&self) -> crate::infra::remote::RemoteHub { self.remote.clone() }
+    pub fn remote(&self) -> crate::infra::remote::RemoteHub {
+        self.remote.clone()
+    }
 
     pub fn config(&self) -> &Config {
         self.config.as_ref()

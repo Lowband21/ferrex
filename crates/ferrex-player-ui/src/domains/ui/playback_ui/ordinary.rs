@@ -674,7 +674,8 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                         state.ordinary_playback.connected_issued =
                             Some(binding.clone());
                         let start = begin.start;
-                        state.domains.player.state.start_paused = start.start_paused;
+                        state.domains.player.state.start_paused =
+                            start.start_paused;
                         state.domains.player.state.backend_request =
                             start.backend;
                         state.domains.player.state.last_valid_position =

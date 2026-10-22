@@ -1030,7 +1030,10 @@ where
         context.postgres().pool().clone(), shutdown.child_token());
     let remote = context.remote();
     let remote_shutdown = shutdown.clone();
-    tokio::spawn(async move { remote_shutdown.cancelled().await; remote.shutdown(); });
+    tokio::spawn(async move {
+        remote_shutdown.cancelled().await;
+        remote.shutdown();
+    });
     let signal_token = shutdown.clone();
     let signal_task = tokio::spawn(async move {
         shutdown_signal().await;

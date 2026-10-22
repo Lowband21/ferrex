@@ -150,7 +150,14 @@ pub fn update_playback_ui(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     let (message, start_paused) = match message {
-        PlaybackMessage::PlayMediaWithOptions { id, position, start_paused } => (PlaybackMessage::PlayMediaWithIdAt(id, position), start_paused),
+        PlaybackMessage::PlayMediaWithOptions {
+            id,
+            position,
+            start_paused,
+        } => (
+            PlaybackMessage::PlayMediaWithIdAt(id, position),
+            start_paused,
+        ),
         message => (message, false),
     };
     if let PlaybackMessage::Ordinary(message) = message {
@@ -256,7 +263,9 @@ pub fn update_playback_ui(
     }
     let replay =
         matches!(message, PlaybackMessage::PlayMediaWithIdFromStart(_));
-    if ordinary { state.domains.player.state.start_paused = start_paused; }
+    if ordinary {
+        state.domains.player.state.start_paused = start_paused;
+    }
     let attempt = state.domains.player.state.playback_attempt;
     let mut result = update_playback_ui_inner(state, message);
     if ordinary {
@@ -338,7 +347,9 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
-        PlaybackMessage::PlayMediaWithOptions { .. } => unreachable!("options normalized before ordinary start"),
+        PlaybackMessage::PlayMediaWithOptions { .. } => {
+            unreachable!("options normalized before ordinary start")
+        }
         PlaybackMessage::Ordinary(_) => {
             unreachable!("handled at the root transport adapter")
         }
