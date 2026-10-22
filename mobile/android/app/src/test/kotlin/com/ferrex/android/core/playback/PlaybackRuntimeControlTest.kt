@@ -254,26 +254,27 @@ class PlaybackRuntimeControlTest {
         assertEquals(0, nativeSeeks); assertEquals(0, setters); assertEquals(1, ends)
     }
 
-    @Test fun ordinaryInputsShareOwnershipUntilAnActualSourceChange() = runtimeTest {
+    @Test fun localPauseResumePauseCannotHideInTheSameNativeGeneration() = runtimeTest {
         launch(); runCurrent()
         val generation = host.nativeGeneration
-        var fenced = false
-        host.onLocalMutation = { generation, sequence ->
-            assertEquals(host.nativeGeneration, generation)
-            assertEquals(1L, sequence)
-            assertEquals(2, setters)
-            fenced = true
-        }
+        val sequences = mutableListOf<Long>()
+        host.onLocalMutation = { _, sequence -> sequences += sequence }
+        host.screenPlayer!!.pause(); host.screenPlayer!!.play(); host.screenPlayer!!.pause()
+        assertFalse(play); assertEquals(generation, host.nativeGeneration)
+        assertEquals(listOf(1L, 2L, 3L), sequences); assertEquals(3, setters)
+    }
+
+    @Test fun localInputsFenceBeforeEachSetterWhileReceiverControlsPreserveTheirAuthority() = runtimeTest {
+        launch(); runCurrent()
+        val generation = host.nativeGeneration
+        val fences = mutableListOf<Pair<Long, Int>>()
+        host.onLocalMutation = { actual, sequence -> assertEquals(generation, actual); fences += sequence to setters }
         host.screenPlayer!!.volume = 0.9f
         host.screenPlayer!!.pause()
-        assertFalse(fenced)
-        assertEquals(2, setters)
-        assertEquals(0L, host.localMutationSequence)
-        assertEquals(generation, host.nativeGeneration)
-        host.finish()
-        assertTrue(fenced)
-        assertEquals(1L, host.localMutationSequence)
-        assertTrue(host.nativeGeneration > generation)
+        assertEquals(listOf(1L to 0, 2L to 1), fences)
+        assertEquals(2L, host.localMutationSequence); assertEquals(generation, host.nativeGeneration)
+        host.dispatchControl(PlaybackControl.SetPlaying(true), origin = PlaybackInputOrigin.Receiver)
+        assertEquals(2L, host.localMutationSequence); assertEquals(3, setters)
     }
 
     @Test fun nativeObservationBlocksPublicSettersUntilItsExactQueueWitnessIsCaptured() = runtimeTest {

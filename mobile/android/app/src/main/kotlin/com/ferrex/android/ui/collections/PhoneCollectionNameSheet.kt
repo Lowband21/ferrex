@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.components.FerrexDialogSystemBars
 
 /** Approved naming sheet A: one controlled name, no second results preview. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -37,6 +38,7 @@ internal fun PhoneCollectionNameSheet(
         modifier = Modifier.windowInsetsPadding(callerIme),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canCancel }),
         containerColor = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
+        FerrexDialogSystemBars()
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {

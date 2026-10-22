@@ -54,7 +54,7 @@ internal class AndroidReceiverRuntimeRoot(
     private fun PendingStop.current() = endpointCurrent() == endpoint && incarnation == liveIncarnation &&
         host.context == null && host.player == null && host.nativeGeneration == stoppedGeneration &&
         host.localMutationSequence == localMutationSequence
-    fun nativePublicationWithheld() = stopping || latestIntent > settledIntent || pendingLocal != null || localWork?.isActive == true ||
+    fun nativePublicationWithheld() = stopping || host.transferOutputQuiescing || latestIntent > settledIntent || pendingLocal != null || localWork?.isActive == true ||
         pendingStops.values.any { it.current() } || native?.session?.nativePublicationWithheld() == true
     fun nativeObservationEnabled() = client?.nativeObservationAvailable() == true
 
@@ -488,7 +488,8 @@ internal class AndroidReceiverRuntimeRoot(
         val receiver = ReceiverKey(endpoint.deviceSessionId.value, facts.receiver.incarnation.value)
         val registration = executorRegistrations.getOrPut(facts.receiver.incarnation) {
             val issue = CompanionRequestIdentity.issue(serviceClock, now())
-            RegisterReceiverExecutor(WireUuid(issue.id), issue.issuedAt, lease.registrationExecutorId(facts.receiver.incarnation))
+            RegisterReceiverExecutor(WireUuid(issue.id), issue.issuedAt, lease.registrationExecutorId(facts.receiver.incarnation),
+                passiveQuiescenceVersion = 1.takeIf { captured.passiveQuiescenceAvailable() })
         }
         // Store this process identity before its registration can have an unknown response.
         lease.record(endpoint, ReceiverFence(facts.receiver.incarnation, facts.controlEpoch, host.nativeGeneration))
@@ -617,13 +618,20 @@ internal class AndroidReceiverRuntimeRoot(
                 }
                 val confirmed = readEnrollment(captured, facts.endpoint, original.facts.receiver.incarnation) ?: return@launch
                 if (confirmed.first.controlEpoch != original.acceptedEpoch || confirmed.first.localSequence != original.request.localSequence) return@launch
+                val authority = if (captured.reliableControllerAvailable()) {
+                    (readPlaybackAuthority(captured, ReceiverKey(facts.endpoint.deviceSessionId.value, facts.receiver.incarnation.value)) as? CompanionHttpResult.Success)?.value
+                        ?.takeIf { it.controlEpoch == confirmed.first.controlEpoch } ?: return@launch
+                } else null
+                if (!current(captured, facts.endpoint) || pendingLocal !== original) return@launch
                 facts = confirmed.first.copy(settledLocalIntentSequence = original.target)
+                if (authority != null) ownAuthority = authority
                 settledIntent = original.target; pendingLocal = null
                 acceptEnrollment(facts, confirmed.second, confirmed.third)
                 if (latestIntent != settledIntent) continue
                 val ready = supervisor.state.first { it !is ReceiverAuthorityState.Draining }
                 if (ready !is ReceiverAuthorityState.EnrollmentRequired || !current(captured, facts.endpoint)) return@launch
                 supervisor.enroll(facts)
+                authorityChanged()
             }
         }
     }
@@ -650,7 +658,7 @@ internal class AndroidReceiverRuntimeRoot(
                         installOrdinaryEof(owner, record.operationId, actual)
                 }
                 active.session.refreshPosition()
-                val snapshot = active.session.publicationSnapshot()
+                val snapshot = if (nativePublicationWithheld()) null else active.session.publicationSnapshot()
                 if (snapshot != null && (lastPublished?.first != active.execution || snapshot.sequence > (lastPublished?.second ?: 0))) {
                     if (captured.reliableControllerAvailable()) processLease?.takeIf { it.held }?.publicationIntent(endpoint, snapshot.fence)
                     if (captured.publish(active.execution.incarnation, snapshot) is CompanionHttpResult.Success) {

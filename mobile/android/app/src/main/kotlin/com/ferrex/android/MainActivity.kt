@@ -9,6 +9,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.navigation.PhoneShellViewModel
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
 import com.ferrex.android.core.diagnostics.AndroidDisplayDiagnostics
@@ -32,6 +34,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         val dependencies = this.dependencies
         val connectedPlayback = dependencies.connectedPlayback()
         dependencies.tvAuthorization.acceptLink(intent?.dataString)

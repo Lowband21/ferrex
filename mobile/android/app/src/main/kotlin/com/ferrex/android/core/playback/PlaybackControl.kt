@@ -58,5 +58,8 @@ internal sealed interface PlaybackControl {
     }
 }
 
+/** Only platform/screen input creates a human intent. Server delivery keeps its captured authority. */
+internal enum class PlaybackInputOrigin { Local, Receiver }
+
 /** Admission and setter delivery are distinct from actual playback observation. */
 internal enum class PlaybackControlResult { Applied, Rejected, EffectUnknown }

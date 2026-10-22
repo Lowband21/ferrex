@@ -116,9 +116,15 @@ class Media3PlaybackDiagnostics : AnalyticsListener {
         )
     }
 
+    override fun onSurfaceSizeChanged(eventTime: AnalyticsListener.EventTime, width: Int, height: Int) {
+        PlaybackDiagnosticLog.info(MEDIA3_PLAYBACK_TAG, "Video output size=${width}x$height phase=${videoPhase()}")
+        android.util.Log.i("FerrexVideoOutput", "renderer_size=${width}x$height phase=${videoPhase()}")
+    }
+
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
         // A renderer callback is not physical-display or sustained-playback evidence.
         videoFirstFrameRendered = true
+        android.util.Log.i("FerrexVideoOutput", "renderer_first_frame phase=${videoPhase()}")
         PlaybackDiagnosticLog.info(MEDIA3_PLAYBACK_TAG, "Video first frame decoder=${videoDecoder ?: "?"} phase=${videoPhase()}")
     }
 

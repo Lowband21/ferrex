@@ -94,6 +94,7 @@ class ConnectedCompanionClient(
     val reliablePlaybackRequested: Boolean = false,
     val playbackSessionRequested: Boolean = false,
     val nativeObservationRequested: Boolean = false,
+    val passiveQuiescenceRequested: Boolean = false,
     private val monotonicMicros: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() / 1_000 },
 ) {
     val authority: CompanionAuthority get() = binding.authority
@@ -112,6 +113,7 @@ class ConnectedCompanionClient(
     @Volatile private var sessionDowngraded = false
     @Volatile private var nativeObservationDowngraded = false
     @Volatile private var nativeObservationSupported = false
+    @Volatile private var passiveQuiescenceDowngraded = false
     fun liveProtocol(version: Int) { liveVersion = version }
     /** Controller HTTP negotiation is independent of this phone's native executor and live connection. */
     fun reliableControllerAvailable() = reliablePlaybackRequested && !httpDowngraded && capabilities?.reliableTransferVersion == 2
@@ -120,6 +122,8 @@ class ConnectedCompanionClient(
     fun sessionProjectionAvailable() = playbackSessionRequested && !sessionDowngraded && capabilities?.playbackSessionVersion == 1
 
     fun nativeObservationAvailable() = nativeObservationRequested && nativeObservationSupported
+    fun passiveQuiescenceAvailable() = passiveQuiescenceRequested && !passiveQuiescenceDowngraded &&
+        nativeObservationAvailable() && capabilities?.passiveQuiescenceVersion == 1
 
     /** HTTP support belongs to this authenticated binding, not to one socket connection. */
     suspend fun receiverSocketProtocol(): Int? {
@@ -138,10 +142,16 @@ class ConnectedCompanionClient(
                 if (reliablePlaybackRequested && !httpDowngraded) add("reliable_transfer_version=2")
                 if (session) add("playback_session_version=1")
                 if (native) add("native_observation_version=1")
+                if (native && passiveQuiescenceRequested && !passiveQuiescenceDowngraded) add("passive_quiescence_version=1")
             }
             return "$CONNECTED/capabilities" + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
         }
         var result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded, nativeObservationRequested && !nativeObservationDowngraded))
+        if (passiveQuiescenceRequested && !passiveQuiescenceDowngraded && result is CompanionHttpResult.Failure &&
+            (result.status in setOf(400, 404) || result.code == "unsupported_protocol")) {
+            passiveQuiescenceDowngraded = true
+            result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded, nativeObservationRequested && !nativeObservationDowngraded))
+        }
         if (nativeObservationRequested && !nativeObservationSupported && !nativeObservationDowngraded && result is CompanionHttpResult.Failure && (result.status in setOf(400, 404) || result.code == "unsupported_protocol")) {
             nativeObservationDowngraded = true
             result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded, false))
@@ -857,7 +867,9 @@ class ConnectedCompanionClient(
     }
     suspend fun registerReceiverExecutor(receiver: ReceiverKey, request: RegisterReceiverExecutor): CompanionHttpResult<RegisterReceiverExecutor> {
         if (!ownBoundary(receiver) || capabilities?.reliableTransferVersion != 2 || request.reliableTransferVersion != 2 ||
-            !boundaryIdentityValid(request.requestId, request.issuedAt)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+            !boundaryIdentityValid(request.requestId, request.issuedAt) ||
+            request.passiveQuiescenceVersion?.let { it != 1 || !passiveQuiescenceAvailable() } == true)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         return post("$CONNECTED/receivers/${receiver.incarnation}/executor", connectedJson.encodeToString(request)) {
             it == request
         }

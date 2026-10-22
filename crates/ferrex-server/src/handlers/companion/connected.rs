@@ -173,6 +173,7 @@ fn response<T: serde::Serialize>(
 }
 #[derive(Debug, Default, serde::Deserialize)]
 struct ReliableNegotiation {
+    passive_quiescence_version: Option<u16>,
     reliable_transfer_version: Option<u16>,
     playback_session_version: Option<u16>,
 }
@@ -188,8 +189,11 @@ async fn capabilities(
     Extension(native): Extension<NativeObservationNegotiation>,
 ) -> Result<ConnectedServiceCapabilities> {
     if negotiation
-        .reliable_transfer_version
-        .is_some_and(|v| v != RELIABLE_TRANSFER_VERSION)
+        .passive_quiescence_version
+        .is_some_and(|version| version != PASSIVE_QUIESCENCE_VERSION)
+        || negotiation
+            .reliable_transfer_version
+            .is_some_and(|v| v != RELIABLE_TRANSFER_VERSION)
         || negotiation
             .playback_session_version
             .is_some_and(|v| v != PLAYBACK_SESSION_VERSION)
@@ -207,6 +211,9 @@ async fn capabilities(
                 .filter(|_| capabilities.transfer);
             capabilities.playback_session_version =
                 negotiation.playback_session_version;
+            capabilities.passive_quiescence_version = negotiation
+                .passive_quiescence_version
+                .filter(|_| capabilities.transfer);
             capabilities.native_observation_version =
                 native.native_observation_version;
             capabilities

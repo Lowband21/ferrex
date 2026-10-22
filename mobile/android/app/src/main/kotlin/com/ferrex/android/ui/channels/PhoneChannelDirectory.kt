@@ -61,6 +61,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     }
     if (actionsOpen) ModalBottomSheet(onDismissRequest = { actionsOpen = false },
         containerColor = ChannelPhoneColors.Surface) {
+        com.ferrex.android.ui.components.FerrexDialogSystemBars()
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("New channel", style = MaterialTheme.typography.titleLarge)
             if (directory?.canCreatePersonal == true) ChannelButton("New channel", primary = true, modifier = Modifier.fillMaxWidth()) {

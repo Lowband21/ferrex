@@ -685,7 +685,7 @@ internal class AndroidConnectedPlaybackRoot(
                 companionActions.closeChoices()
                 clearCompanionFacts()
                 val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal,
-                    reliablePlaybackRequested = true, playbackSessionRequested = true, nativeObservationRequested = true) }
+                    reliablePlaybackRequested = true, playbackSessionRequested = true, nativeObservationRequested = true, passiveQuiescenceRequested = true) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
                 liveConnection.bind(captured?.http)

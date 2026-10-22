@@ -1048,7 +1048,42 @@ impl PostgresCompanionRepository {
         let latest =
             Self::snapshot_on(&mut tx, actor.owner_id, source.incarnation)
                 .await?;
-        packet.snapshot.admit_after(&latest).map_err(admission)?;
+        let overtaken = packet
+            .snapshot
+            .superseded_native_observation_by(&latest)
+            .map_err(admission)?;
+        if overtaken {
+            let opted_in: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2 AND registration->>'passive_quiescence_version'='1')")
+                .bind(actor.owner_id).bind(source.incarnation).fetch_one(&mut *tx).await?;
+            let same_position = packet
+                .snapshot
+                .position
+                .as_ref()
+                .zip(latest.position.as_ref())
+                .is_some_and(|(reported, current)| {
+                    reported.position_ms == current.position_ms
+                        && reported.duration_ms == current.duration_ms
+                });
+            let session = stored
+                .operation
+                .logical_session
+                .as_ref()
+                .ok_or(CompanionError::Conflict("session_owner_changed"))?;
+            let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id WHERE a.owner_id=$1 AND a.incarnation=$2 AND s.id=$3 AND s.owner_incarnation=$2 AND s.owner_client_device_id=$4 AND s.ownership_revision=$5)")
+                .bind(actor.owner_id).bind(source.incarnation).bind(session.id).bind(source.client_device_id).bind(session.ownership_revision as i64).fetch_one(&mut *tx).await?;
+            if !opted_in
+                || !owned
+                || packet.snapshot.fence != latest.fence
+                || packet.snapshot.context != latest.context
+                || packet.snapshot.state != RuntimeState::Paused
+                || latest.state != RuntimeState::Paused
+                || !same_position
+            {
+                return Err(CompanionError::Conflict("context_changed"));
+            }
+        } else {
+            packet.snapshot.admit_after(&latest).map_err(admission)?;
+        }
         let repository = self
             .transfer_preflight(&mut tx, corpus, &stored.accepted)
             .await?;
@@ -1076,13 +1111,17 @@ impl PostgresCompanionRepository {
             .observe_source(packet.clone(), Self::now(&mut tx).await?)
             .map_err(admission)?
         {
-            Self::write_connected_snapshot_on(
-                &mut tx,
-                actor.owner_id,
-                source.incarnation,
-                &packet.snapshot,
-            )
-            .await?;
+            // Settle the exact original execution/drain/checkpoint fact without
+            // republishing a historical native snapshot over current telemetry.
+            if !overtaken {
+                Self::write_connected_snapshot_on(
+                    &mut tx,
+                    actor.owner_id,
+                    source.incarnation,
+                    &packet.snapshot,
+                )
+                .await?;
+            }
             Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         }
         let receipt = stored.operation.receipt;

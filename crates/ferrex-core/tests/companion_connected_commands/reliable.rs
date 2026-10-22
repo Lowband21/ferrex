@@ -18,6 +18,7 @@ async fn executor(
                 issued_at: Utc::now(),
                 executor_instance_id: id,
                 reliable_transfer_version: 2,
+                passive_quiescence_version: None,
             },
         )
         .await?;
@@ -3219,5 +3220,277 @@ async fn reliable_native_stop_uncommitted_old_report_cannot_retire_newer_generat
     .await?;
     assert_eq!(count, 0);
     assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
+    Ok(())
+}
+
+async fn passive_quiescence_case(pool: &PgPool, variant: &str) -> Result<()> {
+    let mut f = fixture(pool).await?;
+    // This table-driven test creates several disposable accounts in one DB.
+    // Keep the existing fixture's globally unique library display name scoped.
+    sqlx::query("UPDATE libraries SET name='Passive quiescence fixture '||$2 WHERE id=(SELECT library_id FROM movie_references WHERE id=$1)")
+        .bind(f.snapshot.context.as_ref().unwrap().media_id().as_uuid()).bind(f.owner.to_string()).execute(pool).await?;
+    f.snapshot.native_observation_revision = Some(10);
+    let pair = transfer::pair(&mut f).await?;
+    // Register exactly this executor's declared local-input fence semantics.
+    f.repo
+        .register_connected_executor(
+            f.receiver,
+            f.incarnation,
+            RegisterReceiverExecutor {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                executor_instance_id: Uuid::now_v7(),
+                reliable_transfer_version: 2,
+                passive_quiescence_version: if variant == "legacy" {
+                    None
+                } else {
+                    Some(PASSIVE_QUIESCENCE_VERSION)
+                },
+            },
+        )
+        .await?;
+    executor(&f, pair.actor, pair.incarnation).await?;
+    let session = f
+        .repo
+        .connected_playback_session(f.controller, &f.corpus, f.grant.grant_id)
+        .await?
+        .unwrap();
+    let mut transfer = transfer::transfer_request(&f, &pair).await?;
+    transfer.version = RELIABLE_TRANSFER_VERSION;
+    let intent = SubmitReliableTransfer {
+        transfer,
+        source_session: PlaybackSessionFence {
+            id: session.id,
+            ownership_revision: session.ownership_revision,
+        },
+        desired_state: f.snapshot.state,
+        track_preferences: SemanticTrackPreferences::from_snapshot(&f.snapshot),
+        automatic_source_resume: true,
+        replacement: None,
+    };
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &intent.transfer).await?;
+    let descriptor = f
+        .repo
+        .connected_transfer_preflight(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+        )
+        .await?;
+    f.repo
+        .ready_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReadyTransferDestination {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                preparation_id: descriptor.preparation_id,
+                runtime: pair.snapshot.clone(),
+                replaced: None,
+            },
+        )
+        .await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source permit")
+    };
+    let mut paused = f.snapshot.clone();
+    paused.sequence += 1;
+    paused.native_observation_revision = Some(11);
+    paused.state = RuntimeState::Paused;
+    paused.position.as_mut().unwrap().event_sequence += 1;
+    let progress = transfer::heartbeat(pool, &f, &paused).await?;
+    let mut packet = QuiescedTransferSource {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        execution_id: permit.execution_id,
+        source_queue_revision: intent.transfer.source.expected_queue_revision,
+        snapshot: paused.clone(),
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 1,
+            drained_through: 1,
+        },
+        heartbeat: IdentifiedObservation::Ordinary { request: progress },
+    };
+    let mut newer = paused;
+    newer.native_observation_revision =
+        Some(if variant == "equal_conflict" { 11 } else { 12 });
+    newer.position.as_mut().unwrap().event_sequence += 1;
+    match variant {
+        "playing" => newer.state = RuntimeState::Playing,
+        "seeking" => newer.state = RuntimeState::Seeking,
+        "position" => newer.position.as_mut().unwrap().position_ms += 1,
+        "duration" => {
+            newer.position.as_mut().unwrap().duration_ms = Some(200_000)
+        }
+        "undrained" => packet.closed_executor.drained_through = 0,
+        "execution" => packet.execution_id = Uuid::now_v7(),
+        "checkpoint" => {
+            if let IdentifiedObservation::Ordinary { request } =
+                &mut packet.heartbeat
+            {
+                request.position_ms += 1;
+            }
+        }
+        "generation" => newer.fence.local_generation += 1,
+        _ => {}
+    }
+    // Simulates the actual passive HTTP/WS position callback overtaking the
+    // original immutable quiescence report, not another command or report ID.
+    f.repo
+        .project_live_playback_state(
+            f.receiver,
+            f.incarnation,
+            consolidation::live_state(&newer, 1),
+        )
+        .await?;
+    if variant == "epoch" {
+        f.repo
+            .local_supersession(
+                f.receiver,
+                f.incarnation,
+                LocalSupersession {
+                    expected_control_epoch: 0,
+                    local_sequence: 1,
+                },
+            )
+            .await?;
+        newer.fence.control_epoch += 1;
+        newer.sequence += 1;
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, newer)
+            .await?;
+    }
+    if variant == "owner" {
+        sqlx::query("UPDATE companion_playback_sessions SET ownership_revision=ownership_revision+1 WHERE owner_id=$1 AND id=$2")
+            .bind(f.owner).bind(intent.source_session.id).execute(pool).await?;
+    }
+    let before = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    let watch_before = watch_snapshot(pool, f.owner).await?;
+    let result = f
+        .repo
+        .observe_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            packet.clone(),
+        )
+        .await;
+    if variant == "accepted" {
+        let receipt = result?;
+        assert_eq!(receipt.state, TransferState::SourcePausedObserved);
+        assert_eq!(receipt.source_execution_id, Some(permit.execution_id));
+        assert!(!receipt.ownership_committed);
+        assert_eq!(
+            f.repo
+                .observe_connected_transfer_source(
+                    f.receiver,
+                    &f.corpus,
+                    intent.transfer.operation_id,
+                    packet.clone()
+                )
+                .await?,
+            receipt,
+            "lost acknowledgement reconciles original report"
+        );
+        packet.closed_executor.dispatch_barrier += 1;
+        packet.closed_executor.drained_through += 1;
+        assert!(
+            f.repo
+                .observe_connected_transfer_source(
+                    f.receiver,
+                    &f.corpus,
+                    intent.transfer.operation_id,
+                    packet
+                )
+                .await
+                .is_err(),
+            "changed original proof never becomes another acknowledgement"
+        );
+    } else {
+        assert!(result.is_err(), "{variant} must remain rejected");
+        let receipt = f
+            .repo
+            .connected_transfer_receipt(
+                f.controller,
+                &f.corpus,
+                intent.transfer.operation_id,
+            )
+            .await?;
+        assert!(
+            matches!(
+                receipt.state,
+                TransferState::SourcePauseAuthorized
+                    | TransferState::Superseded
+            ),
+            "{variant} cannot settle quiescence: {:?}",
+            receipt.state
+        );
+    }
+    let after = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(
+        after.observation, before.observation,
+        "{variant} must not rewind current observation"
+    );
+    assert_eq!(
+        after.timeline, before.timeline,
+        "{variant} must not rewind timeline"
+    );
+    assert_eq!(after.session, before.session);
+    assert_eq!(watch_snapshot(pool, f.owner).await?, watch_before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_opted_in_passive_quiescence_ack_retains_current_status_and_exact_receipt(
+    pool: PgPool,
+) -> Result<()> {
+    passive_quiescence_case(&pool, "accepted").await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_passive_quiescence_old_clients_and_changed_native_or_authority_facts_fail_closed(
+    pool: PgPool,
+) -> Result<()> {
+    for variant in [
+        "legacy",
+        "playing",
+        "seeking",
+        "position",
+        "duration",
+        "equal_conflict",
+        "undrained",
+        "execution",
+        "checkpoint",
+        "generation",
+        "epoch",
+        "owner",
+    ] {
+        passive_quiescence_case(&pool, variant).await?;
+    }
     Ok(())
 }

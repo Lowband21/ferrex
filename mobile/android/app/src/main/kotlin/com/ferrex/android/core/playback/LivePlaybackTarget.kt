@@ -37,11 +37,12 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
     fun refreshAuthority() { if (active) emit(force = true) }
     fun disconnected() { active = false; connectionGeneration++; requests.values.toList().forEach(Job::cancel); requests.clear() }
     private suspend fun sample() {
+        if (publicationWithheld()) return
         val player = host.player as? ExoPlayer ?: return
         val generation = host.nativeGeneration
         val barrier = runCatching { Media3NativeQueue.after(player) }.getOrNull() ?: return
         runCatching { barrier.join() }.onSuccess {
-            if (host.player === player && host.nativeGeneration == generation && active &&
+            if (host.player === player && host.nativeGeneration == generation && active && !publicationWithheld() &&
                 player.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED)) {
                 host.receiverActualPositions.sampled(generation, player.currentPosition.coerceAtLeast(0), player.duration.takeIf { it >= 0 })
                 emit(force = true)
@@ -125,7 +126,7 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
                             .setTrackTypeDisabled(type, track == null).apply { if (track != null) addOverride(track) }.build())
                     }
                 }
-                host.dispatchControl(control, expectedGeneration ?: generation,
+                host.dispatchControl(control, expectedGeneration ?: generation, origin = PlaybackInputOrigin.Receiver,
                     stillCurrent = { isActive && active && connection == connectionGeneration && now() < deadline && authorityCurrent() },
                     completed = { admitted.complete(it) })
                 val dispatch = withTimeoutOrNull((deadline - now()).coerceAtLeast(1)) { admitted.await() }

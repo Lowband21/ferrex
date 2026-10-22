@@ -25,12 +25,34 @@ class SessionPlaybackClientTest {
         PlaybackTimeline(3, wireId(82), 100, 12_000_000, 1_000_000, null), null,
         PlaybackClockSample(wireId(82), 200, 300))
     private fun grant() = ConnectedGrant(wireId(71), 1, wireId(70), wireId(22), request().expiresAt, listOf(ActionKind.PlaySelected))
-    private fun client(server: MockWebServer, now: AtomicLong, reliable: Boolean = false, native: Boolean = false) = ConnectedCompanionClient(
+    private fun client(server: MockWebServer, now: AtomicLong, reliable: Boolean = false, native: Boolean = false, passive: Boolean = false) = ConnectedCompanionClient(
         CompanionHttpBinding(CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login",
             serverAuthSessionId = wireId(90).value, controllerDeviceSessionId = wireId(91).value,
             controllerClientDeviceId = wireId(92).value), server.url("/").toString(), "fixture", { true }),
         OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = reliable,
-        playbackSessionRequested = true, nativeObservationRequested = native, monotonicMicros = { now.getAndAdd(600) })
+        playbackSessionRequested = true, nativeObservationRequested = native, passiveQuiescenceRequested = passive, monotonicMicros = { now.getAndAdd(600) })
+
+    @Test fun passiveQuiescenceOptInIsCapabilityOnlyAndOlderServersKeepNativeSupport() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val modern = client(server, AtomicLong(1_000), reliable = true, native = true, passive = true)
+            server.enqueue(response(capabilities().copy(reliableTransferVersion = 2, nativeObservationVersion = 1, passiveQuiescenceVersion = 1)))
+            assertTrue(modern.capabilities() is CompanionHttpResult.Success)
+            assertTrue(modern.passiveQuiescenceAvailable())
+            assertTrue(server.takeRequest().path!!.endsWith("&passive_quiescence_version=1"))
+            val frame = projection().observation.copy(nativeObservationRevision = 44)
+            server.enqueue(response(frame)); assertTrue(modern.publish(frame.fence.incarnation, frame) is CompanionHttpResult.Success)
+            assertFalse(server.takeRequest().path!!.contains("passive_quiescence_version"))
+            val older = client(server, AtomicLong(1_000), reliable = true, native = true, passive = true)
+            server.enqueue(MockResponse().setResponseCode(400))
+            server.enqueue(response(capabilities().copy(reliableTransferVersion = 2, nativeObservationVersion = 1)))
+            assertTrue(older.capabilities() is CompanionHttpResult.Success)
+            assertTrue(server.takeRequest().path!!.contains("passive_quiescence_version=1"))
+            val fallback = server.takeRequest().path!!
+            assertFalse(fallback.contains("passive_quiescence_version")); assertTrue(fallback.contains("native_observation_version=1"))
+            assertTrue(older.nativeObservationAvailable()); assertFalse(older.passiveQuiescenceAvailable())
+        } finally { server.shutdown() }
+    }
 
     @Test fun nativeHttpSupportSurvivesSocketReconnectAndTransientErrorsWithoutDispatchingOnLegacyBindings() = runBlocking {
         val server = MockWebServer(); server.start()

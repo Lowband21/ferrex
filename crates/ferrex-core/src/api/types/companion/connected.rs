@@ -332,6 +332,8 @@ pub struct ConnectedServiceCapabilities {
     pub playback_session_version: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_observation_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passive_quiescence_version: Option<u16>,
     pub max_queue_entries: u16,
     pub max_event_page: u16,
     pub command_seconds: i64,

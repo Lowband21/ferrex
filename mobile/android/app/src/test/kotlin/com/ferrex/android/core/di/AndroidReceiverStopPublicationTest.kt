@@ -45,6 +45,30 @@ class AndroidReceiverStopPublicationTest {
 
     @Test fun newerLocalInputDuringStopRetainsItsOwnUnsettledAuthority() = exercise(false, false, localPending = true, newerInput = true)
 
+    @Test fun localPauseResumePauseSettlesEpochBeforePublicationAndReceiverPauseDoesNotSelfFence() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, false, false, false)
+        try {
+            runCurrent(); f.runtime.bind(f.client, null, f.receiver.incarnation)
+            await(f::diagnostics) { f.canonical.get()?.context != null && f.runtime.liveAuthority() != null }
+            f.live.connected(); runCurrent()
+            assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(false), origin = PlaybackInputOrigin.Receiver))
+            assertEquals(0L, f.host.localMutationSequence); assertTrue(f.localRequests.isEmpty())
+            f.acceptLocal = true
+            val published = f.published.size
+            f.host.dispatchControl(PlaybackControl.SetPlaying(false))
+            f.host.dispatchControl(PlaybackControl.SetPlaying(true))
+            f.host.dispatchControl(PlaybackControl.SetPlaying(false))
+            assertEquals(3L, f.host.localMutationSequence)
+            assertTrue(f.runtime.nativePublicationWithheld()); f.live.refreshAuthority(); assertEquals(published, f.published.size)
+            await(f::diagnostics) { f.enrollmentEpoch() == 1L && !f.runtime.nativePublicationWithheld() }
+            assertEquals(1L, f.runtime.liveAuthority()!!.controlEpoch)
+            f.live.refreshAuthority(); assertEquals(1L, f.published.last().controlEpoch)
+            assertEquals(0L, f.localRequests.single().expectedControlEpoch)
+            assertEquals(1L, f.localRequests.single().localSequence)
+        } finally { f.close(); runCurrent(); Dispatchers.resetMain() }
+    }
+
     private fun exercise(lost: Boolean, newer: Boolean, modern: Boolean = false, staleHttp: Boolean = false, localPending: Boolean = false, newerInput: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f = Fixture(backgroundScope, lost, newer, modern, delayedLocal = localPending)
@@ -52,6 +76,7 @@ class AndroidReceiverStopPublicationTest {
             runCurrent(); f.runtime.bind(f.client, null, f.receiver.incarnation)
             await(f::diagnostics) { f.canonical.get()?.context != null }
             await(f::diagnostics) { f.runtime.liveAuthority() != null }
+            assertEquals(1, f.registrations.single().passiveQuiescenceVersion)
             f.live.connected(); runCurrent()
             if (localPending) {
                 f.host.beforeLocalMutation()
@@ -134,6 +159,7 @@ class AndroidReceiverStopPublicationTest {
         val paths = CopyOnWriteArrayList<String>()
         val requests = CopyOnWriteArrayList<StoppedReceiverPlayback>()
         val localRequests = CopyOnWriteArrayList<LocalSupersession>()
+        val registrations = CopyOnWriteArrayList<RegisterReceiverExecutor>()
         val published = CopyOnWriteArrayList<LivePlaybackState>()
         val outcomes = CopyOnWriteArrayList<LiveOutcome>()
         val entered = CountDownLatch(1)
@@ -175,7 +201,7 @@ class AndroidReceiverStopPublicationTest {
             1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
         val client = ConnectedCompanionClient(CompanionHttpBinding(CompanionAuthority(origin, endpoint.accountId.value, "login", "pub",
             endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), origin, "fixture", { true }),
-            OkHttpClient(), CompanionCommandJournal(directory.resolve("commands").toFile()), reliablePlaybackRequested = true, nativeObservationRequested = true, playbackSessionRequested = modern)
+            OkHttpClient(), CompanionCommandJournal(directory.resolve("commands").toFile()), reliablePlaybackRequested = true, nativeObservationRequested = true, playbackSessionRequested = modern, passiveQuiescenceRequested = true)
         private val route = PlaybackRouteContract("file", rxId(10).value, BrowseMediaType.Movie, 0.0, false, "source")
         private val ordinary = OrdinaryPlaybackOwner(host, endpoint, object : OrdinaryViewingTransport {
             override val scope = endpoint
@@ -206,16 +232,19 @@ class AndroidReceiverStopPublicationTest {
                 state = state.state, position = state.position, sequence = old.sequence + 1)) }
         }
         private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
-        private fun authority() = ReceiverPlaybackAuthority(receiver.incarnation, epoch.get(), logical.takeIf { epoch.get() == 0L }, rxContext().takeIf { epoch.get() == 0L })
+        private fun authority() = ReceiverPlaybackAuthority(receiver.incarnation, epoch.get(), logical.takeIf { canonical.get()?.context != null }, rxContext().takeIf { canonical.get()?.context != null })
         private fun respond(request: RecordedRequest): MockResponse {
             paths += "${request.method} ${request.path}"
             return when (request.requestUrl!!.encodedPath) {
             "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false, 60, 180, 60, 64, 64, 30, 256, time))
             "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected, ActionKind.Transfer),
-                true, true, true, true, 64, 64, 15, 15, 2, nativeObservationVersion = 1, playbackSessionVersion = if (modern) 1 else null))
+                true, true, true, true, 64, 64, 15, 15, 2, nativeObservationVersion = 1, playbackSessionVersion = if (modern) 1 else null, passiveQuiescenceVersion = 1))
             "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(receiver)
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/enrollment" -> reply(ReceiverEnrollment(1, receiver, epoch.get(), localSequence.get(), canonical.get()?.sequence, time))
-            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/executor" -> reply(connectedJson.decodeFromString<RegisterReceiverExecutor>(request.body.readUtf8()))
+            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/executor" -> {
+                val registration = connectedJson.decodeFromString<RegisterReceiverExecutor>(request.body.readUtf8())
+                registrations += registration; reply(registration)
+            }
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/authority" -> reply(authority())
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/playback" -> {
                 val observation = canonical.get() ?: return MockResponse().setResponseCode(503)

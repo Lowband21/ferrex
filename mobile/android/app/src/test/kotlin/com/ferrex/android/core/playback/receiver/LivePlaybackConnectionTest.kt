@@ -215,7 +215,10 @@ class LivePlaybackConnectionTest {
                 releaseQueue.countDown()
                 result(pauseDuringSample)
                 awaitCondition { sampling.isCompleted }
-                assertNotNull(sampling.await())
+                assertNull(sampling.await()) // The actual human volume input fences this earlier receiver observation.
+                val fresh = ReceiverNativeSnapshotOwner(host, receiverScope.copy(controlEpoch = receiverScope.controlEpoch + 1),
+                    facts.copy(controlEpoch = facts.controlEpoch + 1, settledLocalIntentSequence = host.localMutationSequence), backgroundScope)
+                assertNotNull(fresh.snapshot()); fresh.close()
             } finally { releaseQueue.countDown(); snapshots.close() }
             host.screenPlayer!!.play(); runCurrent()
             // An old position within the seek tolerance is not a new native

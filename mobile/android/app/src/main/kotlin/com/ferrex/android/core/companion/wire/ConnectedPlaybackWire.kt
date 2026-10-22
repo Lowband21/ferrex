@@ -201,7 +201,9 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @SerialName("playback_session_version") val playbackSessionVersion: Int? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    @SerialName("native_observation_version") val nativeObservationVersion: Int? = null)
+    @SerialName("native_observation_version") val nativeObservationVersion: Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("passive_quiescence_version") val passiveQuiescenceVersion: Int? = null)
 @Serializable data class ConnectSelection(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
     @SerialName("selection_grant_id") val selectionGrantId: WireUuid, @SerialName("expected_revision") val expectedRevision: Long)
 @Serializable data class ConnectedGrant(@SerialName("grant_id") val grantId: WireUuid, val revision: Long,

@@ -34,12 +34,14 @@ class ReceiverTransferSourceTest {
     @Test fun confirmedOwnershipMovesCloseTheOriginalHeldSourceWithoutStopOrReleasingAReplacement() = exercise(true)
     @Test fun sameEpochSourceSuccessorCarriesTheActualQuiescedProofBeforeOwnershipRelease() = exercise(true, true)
     @Test fun nativeSourcePauseRetainsOriginalProofWithIndependentCanonicalCursor() = exercise(false, modern = true)
-    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false, modern: Boolean = false) = runTest {
+    @Test fun playingSourceConfirmsPauseAndItsOriginalReporterBeforeClosure() = exercise(false, modern = true, playingSource = true)
+    @Test fun newerLocalPauseRetainsHistoryButFencesThePreviousQuiescenceProof() = exercise(false, localBeforeProof = true)
+    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false, modern: Boolean = false, playingSource: Boolean = false, localBeforeProof: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "eof-capture-")
         val queues = mutableListOf<ExoPlayer>()
         val changes = MutableStateFlow(0)
-        var nativeState = Player.STATE_IDLE; var loads = 0; var pauses = 0
+        var nativeState = Player.STATE_IDLE; var loads = 0; var pauses = 0; var playing = playingSource
         lateinit var events: SessionPlayer.Events
         val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
         val host = PlaybackSessionHost({ error("No legacy fallback") }, changes, {
@@ -55,9 +57,9 @@ class ReceiverTransferSourceTest {
                 "getCurrentPosition" -> 48000L
                 "getDuration" -> 100000L
                 "getVolume" -> 1f
-                "getPlayWhenReady", "isPlaying" -> false
+                "getPlayWhenReady", "isPlaying" -> playing
                 "getPlayerError" -> null
-                "pause" -> { pauses++; events.changed(); null }
+                "pause", "setPlayWhenReady" -> { pauses++; playing = (args?.firstOrNull() as? Boolean) ?: false; events.changed(); null }
                 "hashCode" -> System.identityHashCode(self)
                 "equals" -> self === args?.get(0)
                 else -> null
@@ -143,7 +145,7 @@ class ReceiverTransferSourceTest {
             val record = withContext(Dispatchers.Default) { withTimeout(5000) { running.await() } }!!
             assertEquals(ReceiverAuthorizationKind.TransferSource, record.authorizationKind)
             assertEquals(ReceiverExecutionStage.Observed, record.stage)
-            assertEquals(0, pauses); assertEquals(1, queues.size); assertEquals(1, loads); assertEquals(0, sdk)
+            assertEquals(1, pauses); assertEquals(1, queues.size); assertEquals(1, loads); assertEquals(0, sdk)
             assertEquals(body, record.authorizationJson); assertEquals(delivery.payloadDigest, record.payloadDigest)
             val closure = connectedJson.decodeFromString<ReceiverTransferSourceClosure>(record.sourceClosureJson!!)
             assertEquals(RuntimeState.Paused, closure.snapshot.state)
@@ -169,6 +171,15 @@ class ReceiverTransferSourceTest {
             assertNull(bound.executor.captureTransferSourceProof(closed, permit.executionId, proofBody))
             failForce = false
             val saved = bound.executor.captureTransferSourceProof(closed, permit.executionId, proofBody)!!
+            val retainedSource = ReceiverTransferClosedSource(closed, record, closure)
+            assertTrue(bound.executor.transferSourceProofCurrent(retainedSource))
+            if (localBeforeProof) {
+                host.dispatchControl(PlaybackControl.SetPlaying(false))
+                assertEquals(1L, host.localMutationSequence)
+                assertFalse(bound.executor.transferSourceProofCurrent(retainedSource))
+                assertEquals(proofBody, store.read(scope).transfers.single().sourceProofJson)
+                return@runTest
+            }
             assertEquals(proofBody, saved.sourceProofJson); assertEquals(1L, store.read(scope).lastDispatchSequence)
             if (reenroll) {
                 bound.closePublication()
@@ -184,7 +195,7 @@ class ReceiverTransferSourceTest {
                 assertEquals(OrdinaryJournalPhase.Closed, watch.phase); assertNull(watch.pending); assertNull(watch.lastReceipt)
                 assertEquals(committed, watch.transferOwnershipFact!!.receipt)
                 assertEquals(original, watch.transferOwnershipFact!!.original)
-                assertEquals(0, pauses); assertEquals(1, loads); assertEquals(0, sdk); assertNull(host.context)
+                assertEquals(1, pauses); assertEquals(1, loads); assertEquals(0, sdk); assertNull(host.context)
                 assertTrue(ordinary.retryObservation(issued.operationId) is ApiResult.HttpError)
                 assertEquals(ReceiverExecutionStage.Observed, bound.executor.factualRecord(permit.executionId)!!.stage)
                 assertEquals(committed, bound.executor.factualRecord(permit.executionId)!!.transferFacts)

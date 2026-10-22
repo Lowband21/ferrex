@@ -24,12 +24,20 @@ pub struct SemanticTrackPreferences {
 impl SemanticTrackPreferences {
     pub fn from_snapshot(snapshot: &ReceiverSnapshot) -> Self {
         let language = |tracks: &[Track], selected: &Option<String>| {
-            tracks.iter().find(|t| Some(&t.id) == selected.as_ref())
+            tracks
+                .iter()
+                .find(|t| Some(&t.id) == selected.as_ref())
                 .and_then(|t| t.language.clone())
         };
         Self {
-            audio_language: language(&snapshot.audio_tracks, &snapshot.selected_audio),
-            subtitle_language: language(&snapshot.subtitle_tracks, &snapshot.selected_subtitle),
+            audio_language: language(
+                &snapshot.audio_tracks,
+                &snapshot.selected_audio,
+            ),
+            subtitle_language: language(
+                &snapshot.subtitle_tracks,
+                &snapshot.selected_subtitle,
+            ),
             subtitles_disabled: snapshot.selected_subtitle.is_none(),
         }
     }
@@ -64,6 +72,10 @@ pub struct RegisterReceiverExecutor {
     pub issued_at: DateTime<Utc>,
     pub executor_instance_id: Uuid,
     pub reliable_transfer_version: u16,
+    /// Executor fences every human/platform mutation before effect and withholds
+    /// publication until server epoch reconciliation. No implication from stamps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passive_quiescence_version: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +154,11 @@ pub struct ClosedTransferDestination {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CompensationState { Authorized, Unknown, Observed }
+pub enum CompensationState {
+    Authorized,
+    Unknown,
+    Observed,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransferCompensationReceipt {
@@ -174,8 +190,13 @@ pub struct TransferSourceReturnPermit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransferSourceReturnReply {
-    Prepare { receipt: TransferReceipt, permit: TransferSourceReturnPermit },
-    Facts { receipt: TransferReceipt },
+    Prepare {
+        receipt: TransferReceipt,
+        permit: TransferSourceReturnPermit,
+    },
+    Facts {
+        receipt: TransferReceipt,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,7 +280,9 @@ pub struct ReconcileExecutorClosure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExecutorClosureReconciliation {
-    Facts { facts: ExecutorClosureFacts },
+    Facts {
+        facts: ExecutorClosureFacts,
+    },
     Fenced {
         original_request_id: Uuid,
         previous_incarnation: Uuid,
@@ -268,3 +291,7 @@ pub enum ExecutorClosureReconciliation {
         replacement_required: bool,
     },
 }
+
+/// Opted-in executor semantics for accepting factual quiescence behind passive
+/// native telemetry, never behind an authority-changing local input.
+pub const PASSIVE_QUIESCENCE_VERSION: u16 = 1;

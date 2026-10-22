@@ -50,6 +50,7 @@ internal class PlaybackSessionHost(
         private set
     var localMutationSequence = 0L
         private set
+    internal val transferOutputQuiescing get() = transferSuspended
     var onLocalMutation: (generation: Long, sequence: Long) -> Unit = { _, _ -> }
     private var observationSequence = 0L
     private var observation: NativeObservation? = null
@@ -375,6 +376,7 @@ internal class PlaybackSessionHost(
         }
         if (authorized && !cleared) beforeLocalMutation()
         replayPending = null; _controlProblem.value = null
+        transferSuspended = false // A positively released source no longer reserves the following idle output.
         live = null // Revoke every callback before cancelling or releasing.
         audioRecoveryOwner = null
         audioDecoderRecoveryPending = false
@@ -448,7 +450,7 @@ internal class PlaybackSessionHost(
 
     /** All ordinary input adapters enter the same generation-bound runtime admission. */
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
-        stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
         val captured = player
         if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
         var delivered = false
@@ -456,6 +458,7 @@ internal class PlaybackSessionHost(
             stillCurrent = { player === captured && stillCurrent() },
             completed = { admitted -> if (!admitted && !delivered) completed(PlaybackControlResult.Rejected) }) {
             delivered = true
+            if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
             val outcome = try {
                 control.applyTo(captured, ::setVolume, ::setMuted)
                 PlaybackControlResult.Applied
@@ -568,6 +571,7 @@ internal class PlaybackSessionHost(
         val witness = engine.value ?: return false
         if (!transferSuspended || !accepts(id) || context != expectedContext || actual.isPlaying || actual.playWhenReady ||
             witness.eventSequence <= transferAfterEvent || witness.playing || witness.playWhenReady) return false
+        transferSuspended = false // The original owner was positively retired; do not quarantine the following idle output.
         finish(id, authorized = false) // Completion/continuation remains with the authoritative handoff transaction.
         return true
     }

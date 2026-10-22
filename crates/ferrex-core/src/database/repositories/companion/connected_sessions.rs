@@ -225,6 +225,9 @@ impl PostgresCompanionRepository {
         )
         .map_err(admission)?;
         if request.reliable_transfer_version != RELIABLE_TRANSFER_VERSION
+            || request
+                .passive_quiescence_version
+                .is_some_and(|version| version != PASSIVE_QUIESCENCE_VERSION)
             || request.executor_instance_id.is_nil()
         {
             return Err(CompanionError::Conflict("unsupported_protocol"));

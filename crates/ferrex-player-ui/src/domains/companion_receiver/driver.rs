@@ -843,6 +843,7 @@ impl Driver {
             issued_at: registration.issued_at,
             executor_instance_id: registration.executor_instance_id,
             reliable_transfer_version: RELIABLE_TRANSFER_VERSION,
+            passive_quiescence_version: None,
         };
         self.session
             .connected_register_executor(self.identity.incarnation, &request)

@@ -55,7 +55,9 @@ import kotlinx.serialization.json.JsonElement
     }
 }
 @Serializable data class RegisterReceiverExecutor(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
-    @SerialName("executor_instance_id") val executorInstanceId: WireUuid, @SerialName("reliable_transfer_version") val reliableTransferVersion: Int = 2)
+    @SerialName("executor_instance_id") val executorInstanceId: WireUuid, @SerialName("reliable_transfer_version") val reliableTransferVersion: Int = 2,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("passive_quiescence_version") val passiveQuiescenceVersion: Int? = null)
 @Serializable data class ClosedTransferDestination(val snapshot: ReceiverSnapshot, @SerialName("closed_executor") val closedExecutor: RetiredExecutorQuiescence,
     val heartbeat: JsonElement)
 @Serializable data class ReadyTransferDestination(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,

@@ -11,6 +11,7 @@ async fn executor(f: &Fixture) -> Result<()> {
                 issued_at: Utc::now(),
                 executor_instance_id: Uuid::now_v7(),
                 reliable_transfer_version: 2,
+                passive_quiescence_version: None,
             },
         )
         .await?;

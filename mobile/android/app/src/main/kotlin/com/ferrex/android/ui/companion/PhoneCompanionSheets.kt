@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
+import com.ferrex.android.ui.components.FerrexDialogSystemBars
 
 @Composable fun PhoneDestinationChooser(state: CompanionState, now: Long, refreshing: Boolean,
     onChoose: (ReceiverKey) -> Unit, onRefresh: () -> Unit, onDismiss: () -> Unit,
@@ -166,8 +167,12 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
 @Composable private fun CompanionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     CompanionTheme {
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            modifier = Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp), containerColor = T.Drawer, contentColor = T.Text) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            containerColor = T.Drawer, contentColor = T.Text) {
+            FerrexDialogSystemBars()
+            // Constrain the content, not the sheet's anchor viewport: the latter makes
+            // Material's expanded anchor end above the bottom of the actual window.
+            Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), fontSize = 21.sp)

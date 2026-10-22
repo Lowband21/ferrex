@@ -693,6 +693,17 @@ internal class ReceiverNativeExecutor(
             throw failure
         }
     }
+    /** Factual history remains retained, but a newer human intent cannot submit the old source proof. */
+    fun transferSourceProofCurrent(source: ReceiverTransferClosedSource): Boolean {
+        val expected = source.source.snapshot
+        val request = source.record.transferRequest ?: return false
+        val actual = native.snapshot() ?: return false
+        return source.closed === drain && source.closed.scope == scope && source.record.scope == scope &&
+            request.localMutationSequence == native.localMutationSequence() && actual.fence == expected.fence &&
+            transferContextCompatible(expected.context, actual.context) && actual.state == RuntimeState.Paused &&
+            actual.position?.positionMs == expected.position?.positionMs && actual.position?.durationMs == expected.position?.durationMs
+    }
+
     /** Original source closure only. Its witness never certifies a destination task. Force before source-quiesced HTTP. */
     suspend fun captureTransferSourceProof(closed: ReceiverExecutorDrain, executionId: WireUuid, body: String): ReceiverTransferRequest? = serial.withLock {
         if (closed !== drain || closed.scope != scope) return@withLock null

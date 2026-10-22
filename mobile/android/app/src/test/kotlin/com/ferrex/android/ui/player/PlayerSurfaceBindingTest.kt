@@ -36,6 +36,7 @@ class PlayerSurfaceBindingTest {
         val effects = mutableListOf<String>()
         var playing = false
         var position = 73600L
+        var detached: (() -> Unit)? = null
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args -> when (method.name) {
             "getApplicationLooper" -> Looper.getMainLooper()
             "getAvailableCommands" -> Player.Commands.Builder().add(Player.COMMAND_SET_VIDEO_SURFACE).build()
@@ -49,7 +50,7 @@ class PlayerSurfaceBindingTest {
             "getCurrentMediaItemIndex" -> 0
             "getMediaMetadata" -> MediaMetadata.EMPTY
             "setVideoSurfaceView" -> { effects += "attach"; null }
-            "clearVideoSurfaceView" -> { effects += "detach"; null }
+            "clearVideoSurfaceView" -> { effects += "detach"; detached?.invoke(); null }
             "play", "pause", "seekTo", "setPlayWhenReady", "setVolume", "prepare" -> { effects += method.name; null }
             "hashCode" -> System.identityHashCode(self)
             "equals" -> self === args?.get(0)
@@ -64,10 +65,10 @@ class PlayerSurfaceBindingTest {
         assertTrue(view.isAttachedToWindow)
         try { block(view) } finally { view.player = null; activity.finish() }
     }
-    @Test fun pausedReadyBindingRefreshesOnlyItsSurfaceOnceWithoutPlaybackOrProgressInput() = exercise { view ->
+    @Test fun pausedReadyBindingNeverClearsOutputOrChangesPlaybackAfterSurfaceAttachment() = exercise { view ->
         val native = Native(); view.bindPlaybackPlayer(native.player) { true }; native.effects.clear()
         view.viewTreeObserver.dispatchOnPreDraw()
-        assertEquals(listOf("detach", "attach"), native.effects)
+        assertTrue(native.effects.isEmpty())
         assertEquals(73600L, native.position); assertFalse(native.playing)
         native.effects.clear(); view.viewTreeObserver.dispatchOnPreDraw(); assertTrue(native.effects.isEmpty())
     }
@@ -77,7 +78,14 @@ class PlayerSurfaceBindingTest {
         view.bindPlaybackPlayer(fresh.player) { true }
         old.effects.clear(); fresh.effects.clear()
         view.viewTreeObserver.dispatchOnPreDraw()
-        assertTrue(old.effects.isEmpty()); assertEquals(listOf("detach", "attach"), fresh.effects)
+        assertTrue(old.effects.isEmpty()); assertTrue(fresh.effects.isEmpty())
+    }
+    @Test fun synchronousDetachCallbackCannotStrandTheCurrentOutput() = exercise { view ->
+        val native = Native(); var current = true
+        native.detached = { current = false }
+        view.bindPlaybackPlayer(native.player) { current }; native.effects.clear()
+        view.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue(current); assertTrue(native.effects.isEmpty()); assertSame(native.player, view.player)
     }
     @Test fun playingOrSeekingBeforePredrawKeepsTheNewerInputUntouched() = exercise { view ->
         val native = Native(); var current = true

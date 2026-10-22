@@ -179,12 +179,17 @@ internal fun AuthenticatedPhoneShell(
                         // A present bottom bar replaces Scaffold's bottom inset, so retain IME
                         // clearance for Search without adding insets already included by the strip.
                         val visibleBottom = maxOf(bottom, safePadding.calculateBottomPadding())
-                        content(if (rootSearch && visibleBottom > bottom) PaddingValues(
+                        val contentPadding = if (rootSearch && visibleBottom > bottom) PaddingValues(
                             start = padding.calculateStartPadding(direction),
                             top = padding.calculateTopPadding(),
                             end = padding.calculateEndPadding(direction),
                             bottom = visibleBottom,
-                        ) else padding)
+                        ) else padding
+                        // Destinations apply this padding to their viewport. Mark it consumed so
+                        // nested safe-drawing controls do not reserve the same system bars again.
+                        Box(Modifier.consumeWindowInsets(contentPadding)) {
+                            content(contentPadding)
+                        }
                     },
                 )
             }

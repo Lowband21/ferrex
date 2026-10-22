@@ -225,6 +225,7 @@ internal class ServiceTransferDeliveryBinding(
         if (!current() || nowMillis() >= deadline(value)) return
         val source = value.sourceClosed ?: return
         val session = value.session ?: return
+        if (!session.executor.transferSourceProofCurrent(source)) { failure("transfer_source_local_input_changed", CompanionDelivery.NotDispatched); return }
         if (value.reportBody == null) {
             val queue = client.ownQueue(value.receiver)
             if (queue is CompanionHttpResult.Failure) { lastFailure = queue; return }
@@ -239,6 +240,7 @@ internal class ServiceTransferDeliveryBinding(
         if (session.executor.captureTransferSourceProof(source.closed, source.record.executionId, body) == null) {
             failure("transfer_source_proof_not_forced", CompanionDelivery.NotDispatched); return
         }
+        if (!session.executor.transferSourceProofCurrent(source)) { failure("transfer_source_local_input_changed", CompanionDelivery.NotDispatched); return }
         value.reportStarted = true
         when (val result = client.quiesceTransferSource(value.receiver, value.original, requireNotNull(value.sourcePermit), body)) {
             is CompanionHttpResult.Failure -> lastFailure = result

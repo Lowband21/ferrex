@@ -1008,6 +1008,19 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
         modern_caps.json::<Value>()["data"]["native_observation_version"],
         1
     );
+    let passive = s.get("/api/v1/companion/connected/capabilities?passive_quiescence_version=1").add_header("authorization", &phone).await;
+    passive.assert_status_ok();
+    assert_eq!(
+        passive.json::<Value>()["data"]["passive_quiescence_version"],
+        1
+    );
+    assert!(
+        old_caps.json::<Value>()["data"]
+            .get("passive_quiescence_version")
+            .is_none()
+    );
+    s.get("/api/v1/companion/connected/capabilities?passive_quiescence_version=999").add_header("authorization", &phone).await.assert_status(StatusCode::CONFLICT);
+
     assert!(
         old_caps.json::<Value>()["data"]
             .get("native_observation_version")
