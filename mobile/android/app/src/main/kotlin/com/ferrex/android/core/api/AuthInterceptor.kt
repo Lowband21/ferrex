@@ -71,6 +71,7 @@ class AuthInterceptor : Interceptor {
     @Synchronized
     fun clearAccessToken() {
         epoch.incrementAndGet()
+        ContentAccessAuthority.revoke()
         replaceCredential()
         accessToken = null
     }

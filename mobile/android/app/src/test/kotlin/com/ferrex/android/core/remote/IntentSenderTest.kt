@@ -12,8 +12,9 @@ class IntentSenderTest {
         val sent=mutableListOf<ClientFrame>(); val terminal=mutableListOf<IntentOutcome>()
         val sender=IntentSender({now},{if(online) { sent+=it; true } else false}) { _,value -> terminal+=value }
         val id=sender.submit(play())!!
-        sender.status(id,Status.Accepted)
+        sender.status(id,Status.Confirm(Confirm(id())))
         now=11_000; online=false; sender.reconnect(); sender.tick(null)
+        assertEquals(Status.Accepted,sender.view.value?.status)
         now=20_000; sender.tick(null)
         assertEquals(listOf(IntentOutcome.Failed(Failed(FailedReason.Timeout))),terminal)
         online=true; sender.reconnect(); sender.status(id,Status.Done); sender.tick(null)

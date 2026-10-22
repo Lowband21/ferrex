@@ -18,7 +18,15 @@ internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlayb
     val actual=player ?: return null
     val sent=SystemClock.elapsedRealtimeNanos()/1000
     // Positive delivery orders this query after the ordinary setter on the actual playback queue.
-    (actual as? ExoPlayer)?.let { Media3NativeQueue.after(it).join() }
+    try {
+        (actual as? ExoPlayer)?.let { Media3NativeQueue.after(it).join() }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // An ordinary Stop/replacement can retire the queried playback queue.
+        // It supplies no fresh fact and must not kill the retained sampler loop.
+        return null
+    }
     if (launchId!=launch || player!==actual || activeRoute!=route) return null
     val sampled=SystemClock.elapsedRealtimeNanos()/1000
     val ready=actual.playbackState==Player.STATE_READY

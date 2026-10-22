@@ -170,6 +170,8 @@ class ContentAccessSessionMonitorTest {
                 assertNotNull(accepted)
                 assertTrue(f.auth.setRefreshedAccessToken("fixture-rotated", epoch))
                 assertSame(accepted, ContentAccessAuthority.state.value.verification)
+                f.auth.clearAccessToken()
+                assertNull(ContentAccessAuthority.state.value.currentGrant())
             } finally { release.countDown() }
         }
     }

@@ -58,6 +58,10 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
             if(now-w.submitted<10_000 && (w.sent==Long.MIN_VALUE || now-w.sent>=1000) && send(ClientFrame.Intent(IntentPayload(w.id,w.intent)))) w.sent=now
         }
     }
-    fun reconnect() { waits.values.forEach { it.sent=Long.MIN_VALUE } }
+    fun reconnect() {
+        waits.values.forEach { it.sent=Long.MIN_VALUE }
+        // Welcome discards remote-derived Accepted/Confirm presentation, not the local wait/receipt.
+        _view.value?.let { view -> if(waits.containsKey(view.id)) _view.value=view.copy(status=Status.Accepted) }
+    }
     fun clear() { waits.clear(); _view.value=null; followed=null }
 }
