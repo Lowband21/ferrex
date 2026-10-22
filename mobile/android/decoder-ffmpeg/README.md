@@ -41,7 +41,7 @@ change shared build parallelism to compensate for a small JVM heap.
 
 ## Player integration
 
-`FerrexAudioRenderersFactory` adds `FfmpegAudioRenderer` after the standard audio
+`FerrexRenderersFactory` adds `FfmpegAudioRenderer` after the standard audio
 renderer, with standard video rendering. Unsupported audio is decoded locally
 to PCM using the same media item, extractor, transport, timeline and AudioTrack
 sink. Android's route mixer handles speaker/Bluetooth downmix; all channels,

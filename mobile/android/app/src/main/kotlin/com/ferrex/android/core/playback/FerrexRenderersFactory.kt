@@ -13,10 +13,13 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 
-/** Platform-first audio with an audio-only software fallback; video uses the standard renderer. */
-internal class FerrexAudioRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+/** Shared Media3 output readiness and platform-first audio with an audio-only software fallback. */
+internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
     @Volatile private var softwareMime: String? = null
 
     init {
@@ -31,6 +34,28 @@ internal class FerrexAudioRenderersFactory(context: Context) : DefaultRenderersF
 
     /** A genuinely new prepared item starts with the platform decoder again. */
     fun resetForMediaItem() { softwareMime = null }
+
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<Renderer>,
+    ) {
+        check(extensionRendererMode == EXTENSION_RENDERER_MODE_OFF)
+        out += object : MediaCodecVideoRenderer(context, getCodecAdapterFactory(), mediaCodecSelector,
+            allowedVideoJoiningTimeMs, enableDecoderFallback, eventHandler, eventListener,
+            MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY) {
+            // The service may prepare before a screen exists. Keep video samples in Media3's
+            // queue until its caller supplies an output, instead of decoding onto an implicit
+            // placeholder and migrating that codec later. Explicit preflight surfaces still qualify.
+            override fun shouldInitCodec(codecInfo: MediaCodecInfo): Boolean =
+                getSurface()?.isValid == true && super.shouldInitCodec(codecInfo)
+        }
+    }
 
     override fun buildAudioRenderers(
         context: Context,

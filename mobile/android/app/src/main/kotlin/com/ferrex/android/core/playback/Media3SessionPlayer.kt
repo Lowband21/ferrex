@@ -41,8 +41,8 @@ internal interface SessionPlayer {
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
-    private val audioRenderers = FerrexAudioRenderersFactory(context)
-    private val audioRecovery = AudioDecoderRecovery(audioRenderers::preferSoftware)
+    private val renderers = FerrexRenderersFactory(context)
+    private val audioRecovery = AudioDecoderRecovery(renderers::preferSoftware)
     private var recoveringAudio = false
     private var errorDelivered = false
     override val media3: ExoPlayer
@@ -63,7 +63,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
             .setTargetBufferBytes(48 * 1024 * 1024)
             .build()
-        media3 = ExoPlayer.Builder(context, audioRenderers)
+        media3 = ExoPlayer.Builder(context, renderers)
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -77,7 +77,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
     override val playing get() = media3.isPlaying
     override fun prepare(playback: PreparedPlayback) {
-        audioRenderers.resetForMediaItem()
+        renderers.resetForMediaItem()
         audioRecovery.resetForMediaItem()
         recoveringAudio = false
         errorDelivered = false

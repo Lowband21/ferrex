@@ -9,13 +9,16 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
 import android.view.View
 import android.widget.ImageButton
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updateLayoutParams
 import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.R as Media3R
@@ -29,12 +32,31 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
 
     init {
         val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
+        val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
+        val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
+        val footerHeight = footerLayout.height
+        val footerMargins = Rect(footerLayout.leftMargin, footerLayout.topMargin,
+            footerLayout.rightMargin, footerLayout.bottomMargin)
+        val footerPadding = Rect(footer.paddingLeft, footer.paddingTop, footer.paddingRight, footer.paddingBottom)
+        // Media3 lays its scrim across the full controller; insets position input safely,
+        // but must not clip that background to the padded content rectangle.
+        controls.clipToPadding = false
         ViewCompat.setOnApplyWindowInsetsListener(controls) { view, insets ->
             // Keep the video edge-to-edge; only the controls avoid cutouts and gesture areas.
             val safe = insets.getInsetsIgnoringVisibility(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            // Extend the existing footer backing into the safe area. Matching inner padding
+            // preserves action positions, while Media3 still owns the bar and its animation.
+            footer.updateLayoutParams<FrameLayout.LayoutParams> {
+                height = if (footerHeight >= 0) footerHeight + safe.bottom else footerHeight
+                leftMargin = footerMargins.left - safe.left
+                rightMargin = footerMargins.right - safe.right
+                bottomMargin = footerMargins.bottom - safe.bottom
+            }
+            footer.setPadding(footerPadding.left + safe.left, footerPadding.top,
+                footerPadding.right + safe.right, footerPadding.bottom + safe.bottom)
             insets
         }
     }
