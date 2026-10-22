@@ -351,6 +351,14 @@ async fn live_connect(
     token: &str,
     run: Uuid,
 ) -> Result<(LiveSocket, live::Target)> {
+    live_connect_version(s, token, run, live::VERSION).await
+}
+async fn live_connect_version(
+    s: &TestServer,
+    token: &str,
+    run: Uuid,
+    version: u16,
+) -> Result<(LiveSocket, live::Target)> {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
     let mut url = s.server_address().unwrap().join(live::PATH)?;
@@ -363,7 +371,7 @@ async fn live_connect(
     socket
         .send(Message::Text(
             serde_json::to_string(&live::ClientMessage::Hello {
-                version: live::VERSION,
+                version,
                 platform: ReceiverPlatform::Iced,
                 run_id: run,
             })?
@@ -1026,5 +1034,265 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
             .get("native_observation_version")
             .is_none()
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn canonical_http_observations_reach_live_subscribers_without_publish_and_survive_server_restart(
+    pool: PgPool,
+) -> Result<()> {
+    use connected::*;
+    use live::{
+        ClientMessage as C, Control, ControlOutcome, ServerMessage as S,
+    };
+    let (s, state, _temp) = server(pool.clone()).await?;
+    let account = owner(&pool).await?;
+    let (native_token, _, _) = login(&pool, &state, account).await?;
+    let (remote_token, _, _) = login(&pool, &state, account).await?;
+    let run = Uuid::now_v7();
+    let (mut native, target) =
+        live_connect_version(&s, &native_token, run, 3).await?;
+    let registration = s
+        .post(&format!(
+            "/api/v1/companion/connected/receivers/{}/executor",
+            target.receiver.incarnation
+        ))
+        .add_header("authorization", &native_token)
+        .json(&RegisterReceiverExecutor {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now(),
+            executor_instance_id: Uuid::now_v7(),
+            reliable_transfer_version: 2,
+            passive_quiescence_version: None,
+        })
+        .await;
+    registration.assert_status_ok();
+    let mut observed = ReceiverSnapshot {
+        version: 1,
+        native_observation_revision: Some(1),
+        sequence: 700,
+        fence: ReceiverFence {
+            incarnation: target.receiver.incarnation,
+            control_epoch: 0,
+            local_generation: 1,
+        },
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: Some(PlayerVolume {
+            level: 500,
+            muted: false,
+        }),
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities {
+            contexts: vec![ContextKind::Ordinary],
+            actions: vec![
+                ActionKind::SetVolume,
+                ActionKind::SetMuted,
+                ActionKind::Transfer,
+                ActionKind::PlaySelected,
+            ],
+        },
+    };
+    let path = format!(
+        "/api/v1/companion/connected/receivers/{}/state?native_observation_version=1",
+        target.receiver.incarnation
+    );
+    let first = s
+        .put(&path)
+        .add_header("authorization", &native_token)
+        .json(&observed)
+        .await;
+    first.assert_status_ok();
+    assert_eq!(
+        first.json::<Value>()["data"]["sequence"],
+        700,
+        "HTTP acknowledgement keeps original publication identity"
+    );
+    let original = observed.clone();
+    let (mut remote, _) =
+        live_connect_version(&s, &remote_token, Uuid::now_v7(), 3).await?;
+    live_send(
+        &mut remote,
+        C::Subscribe {
+            target: Some(target.key.clone()),
+        },
+    )
+    .await?;
+    let S::State {
+        state: first_live, ..
+    } = live_until(&mut remote, |frame| matches!(frame, S::State { .. }))
+        .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(first_live.native_observation_revision, Some(1));
+    observed.sequence += 1;
+    observed.native_observation_revision = Some(2);
+    observed.volume.as_mut().unwrap().level = 600;
+    s.put(&path)
+        .add_header("authorization", &native_token)
+        .json(&observed)
+        .await
+        .assert_status_ok();
+    let S::State { state: current, .. } =
+        live_until(&mut remote, |frame| matches!(frame, S::State { .. }))
+            .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(current.volume, observed.volume);
+    assert!(current.sequence > first_live.sequence);
+    // A lost old HTTP acknowledgement is factual history, not a fresh native
+    // publication and cannot rewind either current subscribers or new replay.
+    s.put(&path)
+        .add_header("authorization", &native_token)
+        .json(&original)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    s.put(&path)
+        .add_header("authorization", &native_token)
+        .json(&observed)
+        .await
+        .assert_status_ok();
+    live_send(
+        &mut remote,
+        C::Subscribe {
+            target: Some(target.key.clone()),
+        },
+    )
+    .await?;
+    let S::State { state: replay, .. } =
+        live_until(&mut remote, |frame| matches!(frame, S::State { .. }))
+            .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(replay, current);
+    let id = Uuid::now_v7();
+    live_send(
+        &mut remote,
+        C::Control {
+            id,
+            sequence: 1,
+            target: target.key.clone(),
+            incarnation: target.receiver.incarnation,
+            action: Control::SetVolume { level: 700 },
+            session: None,
+            control_epoch: 0,
+        },
+    )
+    .await?;
+    let S::Execute { id: dispatched, .. } =
+        live_until(&mut native, |frame| matches!(frame, S::Execute { .. }))
+            .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(dispatched, id);
+    let mut publication = current.clone();
+    publication.sequence = 10_000;
+    publication.native_observation_revision = Some(3);
+    publication.volume.as_mut().unwrap().level = 700;
+    live_send(
+        &mut native,
+        C::Publish {
+            state: publication.clone(),
+        },
+    )
+    .await?;
+    let S::State {
+        state: published, ..
+    } = live_until(&mut remote, |frame| matches!(frame, S::State { .. }))
+        .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(published.volume, publication.volume);
+    assert!(published.sequence > current.sequence);
+    assert_ne!(published.sequence, 10_000);
+    live_send(
+        &mut native,
+        C::Result {
+            id,
+            outcome: ControlOutcome::Observed,
+            state_sequence: Some(10_000),
+        },
+    )
+    .await?;
+    let S::Result {
+        outcome,
+        state_sequence,
+        ..
+    } = live_until(&mut remote, |frame| matches!(frame, S::Result { .. }))
+        .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(outcome, ControlOutcome::Observed);
+    assert_eq!(state_sequence, Some(published.sequence));
+    // Stale epoch and generation remain authoritative rejection checks.
+    for (sequence, epoch, action) in [
+        (2, 1, Control::SetVolume { level: 800 }),
+        (
+            3,
+            0,
+            Control::Seek {
+                generation: 999,
+                position_ms: 0,
+            },
+        ),
+    ] {
+        live_send(
+            &mut remote,
+            C::Control {
+                id: Uuid::now_v7(),
+                sequence,
+                target: target.key.clone(),
+                incarnation: target.receiver.incarnation,
+                action,
+                session: None,
+                control_epoch: epoch,
+            },
+        )
+        .await?;
+        assert!(matches!(
+            live_until(&mut remote, |frame| matches!(frame, S::Result { .. }))
+                .await?,
+            S::Result {
+                outcome: ControlOutcome::Rejected,
+                ..
+            }
+        ));
+    }
+    // Fresh app/hub has no Peer.state. Persisted executor live-run identity lets
+    // the receiver reconnect without losing its incarnation/native generation.
+    native.close(None).await?;
+    remote.close(None).await?;
+    drop(s);
+    let (s, _, _temp2) = server(pool.clone()).await?;
+    let (_native, restored) =
+        live_connect_version(&s, &native_token, run, 3).await?;
+    assert_eq!(restored.receiver.incarnation, target.receiver.incarnation);
+    let (mut remote, _) =
+        live_connect_version(&s, &remote_token, Uuid::now_v7(), 3).await?;
+    live_send(
+        &mut remote,
+        C::Subscribe {
+            target: Some(restored.key),
+        },
+    )
+    .await?;
+    let S::State { state, .. } =
+        live_until(&mut remote, |frame| matches!(frame, S::State { .. }))
+            .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(state.native_observation_revision, Some(3));
+    assert_eq!(state.volume, publication.volume);
     Ok(())
 }

@@ -473,6 +473,13 @@ impl PostgresCompanionRepository {
                 return Err(CompanionError::Conflict("handoff_in_progress"));
             }
         }
+        if let Some(generation) = action.generation() {
+            let snapshot =
+                Self::snapshot_on(&mut tx, actor.owner_id, incarnation).await?;
+            if snapshot.fence.local_generation != generation {
+                return Err(CompanionError::Conflict("context_changed"));
+            }
+        }
         Self::finish(tx, actor).await?;
         Ok(actual)
     }

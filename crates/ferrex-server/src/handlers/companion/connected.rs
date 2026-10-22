@@ -228,15 +228,13 @@ async fn publish(
     Path(incarnation): Path<Uuid>,
     Json(snapshot): Json<ReceiverSnapshot>,
 ) -> Result<ReceiverSnapshot> {
-    let account = u.id;
-    let result = repo(&s)
-        .publish_connected_state(actor(u, c), incarnation, snapshot)
-        .await;
-    if let Ok(snapshot) = &result {
-        s.companion_live()
-            .durable_snapshot(account, incarnation, snapshot);
-    }
-    response(result, true, "publish")
+    response(
+        repo(&s)
+            .publish_connected_state(actor(u, c), incarnation, snapshot)
+            .await,
+        true,
+        "publish",
+    )
 }
 async fn connect(
     State(s): State<AppState>,

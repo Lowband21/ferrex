@@ -60,6 +60,85 @@ impl PostgresCompanionRepository {
         Ok(projection)
     }
 
+    /// Authenticated account-scoped relay reads the same projection as HTTP.
+    /// Callers supply only their bounded currently connected receiver set; no
+    /// historical receipt payload is a source for live status.
+    pub async fn connected_live_playback_states(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        incarnations: &[Uuid],
+    ) -> Result<Vec<(Uuid, crate::api::types::companion::live::PlaybackState)>>
+    {
+        if incarnations.len() > crate::domain::companion::MAX_RECEIVERS as usize
+            || corpus.account_id() != actor.owner_id
+        {
+            return Err(CompanionError::Invalid("invalid_receiver_set"));
+        }
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut states = vec![];
+        for incarnation in incarnations {
+            let receiver =
+                match Self::receiver(&mut tx, actor.owner_id, *incarnation)
+                    .await
+                {
+                    Ok(receiver) => receiver,
+                    // A disconnected socket can briefly outlive a retired row.
+                    // Do not suppress the other receivers for that stale peer.
+                    Err(CompanionError::NotFound) => continue,
+                    Err(error) => return Err(error),
+                };
+            if Self::presence(&mut tx, actor.owner_id, &receiver)
+                .await?
+                .state
+                != PresenceState::Fresh
+            {
+                continue;
+            }
+            let projection = match self
+                .session_projection_on(&mut tx, actor, corpus, &receiver)
+                .await
+            {
+                Ok(projection) => projection,
+                // A local-epoch transition or revoked/unavailable context must
+                // not be restamped as fresh status. Existing authority reads
+                // and native publication resolve that boundary.
+                Err(CompanionError::Conflict(_) | CompanionError::NotFound) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let observation = projection.observation;
+            states.push((
+                *incarnation,
+                crate::api::types::companion::live::PlaybackState {
+                    native_observation_revision: observation
+                        .native_observation_revision,
+                    sequence: observation.sequence,
+                    generation: observation.fence.local_generation,
+                    control_epoch: observation.fence.control_epoch,
+                    context: observation.context,
+                    state: observation.state,
+                    position: observation.position,
+                    volume: observation.volume,
+                    audio_tracks: observation.audio_tracks,
+                    subtitle_tracks: observation.subtitle_tracks,
+                    selected_audio: observation.selected_audio,
+                    selected_subtitle: observation.selected_subtitle,
+                    capabilities: observation.capabilities,
+                    session: projection.session.map(|session| {
+                        PlaybackSessionFence {
+                            id: session.id,
+                            ownership_revision: session.ownership_revision,
+                        }
+                    }),
+                },
+            ));
+        }
+        Self::finish(tx, actor).await?;
+        Ok(states)
+    }
+
     async fn session_projection_on(
         &self,
         tx: &mut Tx<'_>,

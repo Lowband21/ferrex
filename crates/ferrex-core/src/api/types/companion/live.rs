@@ -26,6 +26,8 @@ pub struct Target {
 pub struct PlaybackState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_observation_revision: Option<u64>,
+    /// Publish: receiver connection cursor. State: committed subscriber delivery
+    /// cursor. Result correlation translates the former into the latter.
     pub sequence: u64,
     pub generation: u64,
     pub context: Option<PlaybackContext>,
@@ -164,6 +166,7 @@ pub enum ClientMessage {
     Result {
         id: Uuid,
         outcome: ControlOutcome,
+        /// Exact accepted Publish cursor; never a subscriber State cursor.
         state_sequence: Option<u64>,
     },
     Ping,

@@ -26,14 +26,34 @@ struct Peer {
     close: watch::Sender<Option<Disconnect>>,
     seen: std::collections::VecDeque<Uuid>,
     admitted: u64,
-    durable_signature: Option<String>,
+    /// Canonical DB ordering is distinct from native publisher delivery IDs.
+    canonical_sequence: Option<u64>,
+    publisher: Option<PlaybackState>,
+    publication_receipts: std::collections::VecDeque<PublicationReceipt>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disconnect {
     Unavailable,
     Replaced,
 }
+#[derive(Clone)]
+struct PublicationReceipt {
+    publisher_sequence: u64,
+    generation: u64,
+    control_epoch: u64,
+    session: Option<
+        ferrex_core::api::types::companion::connected::PlaybackSessionFence,
+    >,
+    native_revision: Option<u64>,
+    subscriber_sequence: Option<u64>,
+}
 struct Pending {
+    session: Option<
+        ferrex_core::api::types::companion::connected::PlaybackSessionFence,
+    >,
+    control_epoch: u64,
+    generation: Option<u64>,
+    enforce_scope: bool,
     controller: Uuid,
     receiver: Uuid,
     deadline: Instant,
@@ -157,7 +177,9 @@ impl LiveHub {
                 close,
                 seen: Default::default(),
                 admitted: 0,
-                durable_signature: None,
+                canonical_sequence: None,
+                publisher: None,
+                publication_receipts: Default::default(),
             },
         );
         hub.directory(owner);
@@ -213,41 +235,101 @@ impl LiveHub {
             peer.send(ServerMessage::DurableChanged);
         }
     }
-    /// Only structural durable facts wake readers. Position sampling never
-    /// becomes a notification-driven command polling loop.
-    pub fn durable_snapshot(
+    pub fn receiver_incarnations(&self, account: Uuid) -> Vec<Uuid> {
+        let mut incarnations: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .peers
+            .values()
+            .filter(|peer| {
+                peer.target.key.account_id == account
+                    && peer.close.borrow().is_none()
+            })
+            .map(|peer| peer.target.receiver.incarnation)
+            .collect();
+        incarnations.sort();
+        incarnations.dedup();
+        incarnations
+    }
+
+    /// The only production status fanout accepts a fresh read of committed
+    /// canonical state. Historical mutation receipts are never passed here.
+    pub fn committed_state(
         &self,
         account: Uuid,
         incarnation: Uuid,
-        snapshot: &ferrex_core::api::types::companion::connected::ReceiverSnapshot,
+        state: PlaybackState,
     ) {
-        let signature = serde_json::to_string(&(
-            &snapshot.fence,
-            &snapshot.context,
-            &snapshot.capabilities,
-        ))
-        .ok();
         let mut hub = self.0.lock().unwrap();
-        let Some(peer) = hub.peers.values_mut().find(|p| {
-            p.target.key.account_id == account
-                && p.target.receiver.incarnation == incarnation
-                && p.close.borrow().is_none()
-        }) else {
+        let Some(id) = hub
+            .peers
+            .iter()
+            .find(|(_, peer)| {
+                peer.target.key.account_id == account
+                    && peer.target.receiver.incarnation == incarnation
+                    && peer.close.borrow().is_none()
+            })
+            .map(|(id, _)| *id)
+        else {
             return;
         };
-        if peer.durable_signature == signature {
-            return;
-        }
-        peer.durable_signature = signature;
-        let target = peer.target.key.clone();
-        for subscriber in hub
-            .peers
-            .values()
-            .filter(|p| p.selected.as_ref() == Some(&target))
-        {
-            subscriber.send(ServerMessage::DurableChanged);
-        }
+        hub.install_committed(id, state);
     }
+
+    /// Native counters remain scoped to this receiver connection for Result
+    /// correlation. They never order HTTP/native facts or subscriber status.
+    pub fn accepted_publication(&self, id: Uuid, state: PlaybackState) -> bool {
+        let mut hub = self.0.lock().unwrap();
+        let Some(peer) = hub.peers.get_mut(&id) else {
+            return false;
+        };
+        if peer.close.borrow().is_some() || !state.valid() {
+            return false;
+        }
+        if let Some(old) = &peer.publisher {
+            if state.sequence < old.sequence
+                || state.generation < old.generation
+            {
+                return false;
+            }
+            if state.sequence == old.sequence {
+                return state == *old;
+            }
+        }
+        peer.publication_receipts.push_back(PublicationReceipt {
+            publisher_sequence: state.sequence,
+            generation: state.generation,
+            control_epoch: state.control_epoch,
+            session: state.session.clone(),
+            native_revision: state.native_observation_revision,
+            subscriber_sequence: None,
+        });
+        while peer.publication_receipts.len() > MAX_PENDING * 2 {
+            peer.publication_receipts.pop_front();
+        }
+        peer.publisher = Some(state.clone());
+        // Legacy snapshots lack cross-transport native ordering. Preserve their
+        // original live relay semantics; stamped clients only deliver committed
+        // native facts. Production admission validated this legacy publication.
+        if state.native_observation_revision.is_none() {
+            let mut delivered = state;
+            if let Some(previous) = &peer.state {
+                let Some(next) = previous.sequence.checked_add(1) else {
+                    return false;
+                };
+                delivered.sequence = delivered.sequence.max(next);
+            }
+            peer.publication_receipts
+                .back_mut()
+                .unwrap()
+                .subscriber_sequence = Some(delivered.sequence);
+            peer.state = Some(delivered);
+            hub.broadcast(id);
+        }
+        true
+    }
+
     pub fn stop_result_epoch(&self, connection: Uuid, id: Uuid) -> Option<u64> {
         self.0
             .lock()
@@ -322,31 +404,8 @@ impl LiveHub {
                 }
             }
             ClientMessage::Publish { state } => {
-                if !state.valid() {
-                    return false;
-                }
-                if let Some(old) = &peer.state {
-                    if state.sequence < old.sequence
-                        || state.generation < old.generation
-                    {
-                        return false;
-                    }
-                    if state.sequence == old.sequence {
-                        return state == *old;
-                    }
-                }
-                let target = peer.target.clone();
-                hub.peers.get_mut(&id).unwrap().state = Some(state.clone());
-                for subscriber in hub
-                    .peers
-                    .values()
-                    .filter(|p| p.selected.as_ref() == Some(&target.key))
-                {
-                    subscriber.send(ServerMessage::State {
-                        target: target.clone(),
-                        state: state.clone(),
-                    });
-                }
+                drop(hub);
+                return self.accepted_publication(id, state);
             }
             ClientMessage::Control {
                 id: command,
@@ -419,11 +478,10 @@ impl LiveHub {
                     });
                     return true;
                 }
-                // Prepare commits logical ownership before the next native
-                // publication. An authoritatively admitted v2 Stop must reach
-                // that exact receiver even while this relay cache is stale.
-                // All other controls retain the original cached-frame fences.
-                if !(repository_admitted && matches!(action, Control::Stop))
+                // Repository admission owns session/epoch/generation fences.
+                // Never veto authoritative admission against a parallel cache.
+                // Raw/test entry retains its conservative cached-frame checks.
+                if !repository_admitted
                     && hub.peers[&receiver].state.as_ref().is_none_or(|state| {
                         action
                             .generation()
@@ -456,9 +514,15 @@ impl LiveHub {
                     });
                     return true;
                 }
+                let enforce_scope = peer.protocol_version >= 2
+                    && hub.peers[&receiver].protocol_version >= 2;
                 hub.pending.insert(
                     command,
                     Pending {
+                        session: session.clone(),
+                        control_epoch,
+                        generation: action.generation(),
+                        enforce_scope,
                         controller: id,
                         receiver,
                         deadline: Instant::now()
@@ -489,15 +553,32 @@ impl LiveHub {
                 if pending.receiver != id {
                     return false;
                 }
-                if outcome == ControlOutcome::Observed
-                    && !state_sequence.is_some_and(|sequence| {
-                        sequence > 0
-                            && peer
-                                .state
-                                .as_ref()
-                                .is_some_and(|s| s.sequence >= sequence)
+                let mapped = state_sequence
+                    .and_then(|sequence| {
+                        peer.publication_receipts.iter().find(|receipt| {
+                            receipt.publisher_sequence == sequence
+                        })
                     })
-                {
+                    .filter(|receipt| {
+                        receipt.subscriber_sequence.is_some()
+                            && pending.generation.is_none_or(|generation| {
+                                receipt.generation == generation
+                            })
+                            && (!pending.enforce_scope
+                                || receipt.session == pending.session
+                                    && receipt.control_epoch
+                                        == pending.control_epoch
+                                || pending.stop_epoch.is_some_and(|epoch| {
+                                    receipt.control_epoch > epoch
+                                }))
+                            && peer.state.as_ref().is_some_and(|current| {
+                                current.generation == receipt.generation
+                                    && current.control_epoch
+                                        == receipt.control_epoch
+                                    && current.session == receipt.session
+                            })
+                    });
+                if outcome == ControlOutcome::Observed && mapped.is_none() {
                     return false;
                 }
                 if outcome == ControlOutcome::Observed && pending.stop_epoch.is_some_and(|epoch| {
@@ -509,7 +590,13 @@ impl LiveHub {
                 } else {
                     outcome
                 };
-                hub.finish(command, outcome, state_sequence);
+                let subscriber_sequence = if outcome == ControlOutcome::Observed
+                {
+                    mapped.and_then(|receipt| receipt.subscriber_sequence)
+                } else {
+                    None
+                };
+                hub.finish(command, outcome, subscriber_sequence);
             }
             ClientMessage::Ping => peer.send(ServerMessage::Pong {
                 server_time: chrono::Utc::now(),
@@ -532,6 +619,67 @@ impl LiveHub {
     }
 }
 impl Hub {
+    fn install_committed(&mut self, id: Uuid, mut state: PlaybackState) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        if peer
+            .canonical_sequence
+            .is_some_and(|sequence| state.sequence <= sequence)
+        {
+            return;
+        }
+        if peer.state.as_ref().is_some_and(|old| {
+            state.generation < old.generation
+                || state.control_epoch < old.control_epoch
+        }) {
+            return;
+        }
+        peer.canonical_sequence = Some(state.sequence);
+        // Delivery remains strictly monotonic even across legacy bootstrap.
+        if let Some(old) = &peer.state {
+            let Some(next) = old.sequence.checked_add(1) else {
+                let _ = peer.close.send(Some(Disconnect::Unavailable));
+                return;
+            };
+            state.sequence = state.sequence.max(next);
+        }
+        for receipt in &mut peer.publication_receipts {
+            if receipt.subscriber_sequence.is_none()
+                && receipt.generation == state.generation
+                && receipt.control_epoch == state.control_epoch
+                && receipt.session == state.session
+                && match (
+                    receipt.native_revision,
+                    state.native_observation_revision,
+                ) {
+                    (Some(published), Some(current)) => current >= published,
+                    (None, _) => true,
+                    _ => false,
+                }
+            {
+                receipt.subscriber_sequence = Some(state.sequence);
+            }
+        }
+        peer.state = Some(state);
+        self.broadcast(id);
+    }
+    fn broadcast(&self, id: Uuid) {
+        let Some(peer) = self.peers.get(&id) else {
+            return;
+        };
+        let Some(state) = &peer.state else {
+            return;
+        };
+        for subscriber in self.peers.values().filter(|subscriber| {
+            subscriber.selected.as_ref() == Some(&peer.target.key)
+        }) {
+            subscriber.send(ServerMessage::State {
+                target: peer.target.clone(),
+                state: state.clone(),
+            });
+        }
+    }
     fn directory(&self, owner: Uuid) {
         let mut targets: Vec<_> = self
             .peers
@@ -584,8 +732,7 @@ mod tests {
     use ferrex_core::api::types::companion::connected::PlaybackSessionFence;
 
     #[test]
-    fn admitted_stop_reaches_new_owner_before_empty_runtime_cache_publication()
-    {
+    fn admitted_controls_reach_new_owner_before_runtime_cache_publication() {
         let frames: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../mobile/android/app/src/test/resources/companion/live-server-states-v1.json")).unwrap();
         let ServerMessage::State {
             target,
@@ -633,9 +780,9 @@ mod tests {
                 session: Some(current.clone()),
                 control_epoch: 2,
             };
-            // Even after repository admission, ordinary controls retain cached
-            // fences, and raw Stop does not gain the trusted admission marker.
-            assert!(hub.receive_admitted_control(
+            // Raw admission remains cache-fenced; repository admission owns the
+            // current durable fence even before status has been delivered.
+            assert!(hub.receive(
                 controller,
                 command(Uuid::now_v7(), 1, Control::Pause)
             ));
@@ -658,10 +805,27 @@ mod tests {
                 }
             ));
             assert!(native.try_recv().is_err());
+            let pause = Uuid::now_v7();
+            assert!(hub.receive_admitted_control(
+                controller,
+                command(pause, 3, Control::Pause)
+            ));
+            assert!(matches!(native.try_recv().unwrap(),
+                ServerMessage::Execute { id, action: Control::Pause, .. } if id == pause));
+            assert!(hub.receive(
+                receiver,
+                ClientMessage::Result {
+                    id: pause,
+                    outcome: ControlOutcome::Rejected,
+                    state_sequence: None,
+                }
+            ));
+            assert!(matches!(results.try_recv().unwrap(),
+                ServerMessage::Result { id, outcome: ControlOutcome::Rejected, .. } if id == pause));
             let id = Uuid::now_v7();
             assert!(hub.receive_admitted_control(
                 controller,
-                command(id, 3, Control::Stop)
+                command(id, 4, Control::Stop)
             ));
             let ServerMessage::Execute {
                 id: sent,
@@ -690,7 +854,7 @@ mod tests {
             );
             assert!(hub.receive_admitted_control(
                 controller,
-                command(id, 3, Control::Stop)
+                command(id, 4, Control::Stop)
             ));
             assert!(
                 native.try_recv().is_err(),

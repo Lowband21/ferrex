@@ -277,6 +277,15 @@ impl PostgresCompanionRepository {
                 // This frame can already be canonical through an operation or
                 // live update. Still acknowledge/store this original HTTP body
                 // so its own exact lost-ack retry remains idempotent.
+                if snapshot.native_observation_revision.is_some() {
+                    Self::write_connected_snapshot_on(
+                        &mut tx,
+                        actor.owner_id,
+                        incarnation,
+                        snapshot,
+                    )
+                    .await?;
+                }
                 sqlx::query("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2")
                     .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
                 Self::finish(tx, actor).await?;

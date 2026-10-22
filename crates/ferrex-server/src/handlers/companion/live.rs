@@ -29,7 +29,7 @@ pub async fn upgrade(
     ws.max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
         .on_upgrade(move |socket| {
-            serve(socket, state, actor(user, session), corpus.server_id())
+            serve(socket, state, actor(user, session), corpus)
         })
 }
 
@@ -37,8 +37,9 @@ async fn serve(
     mut socket: WebSocket,
     state: AppState,
     actor: CompanionActor,
-    server_id: Uuid,
+    corpus: AuthorizedCorpus,
 ) {
+    let server_id = corpus.server_id();
     let first =
         tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first else {
@@ -146,6 +147,7 @@ async fn serve(
     }
     let (mut outgoing, mut closed) =
         hub.attach_versioned(connection, run_id, target, version);
+    refresh_committed(&state, actor, &corpus).await;
     let (mut sink, mut input) = socket.split();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     let mut last_input = Instant::now();
@@ -174,10 +176,19 @@ async fn serve(
                                     || (version == NATIVE_OBSERVATION_PROTOCOL_VERSION && playback.native_observation_revision.is_none()) { continue; }
                                 let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state_for_connection(actor, presence.incarnation, connection, playback.clone())).await;
                                 match projected {
-                                    Ok(Ok(projected)) => *playback = projected,
+                                    Ok(Ok(projected)) => {
+                                        if !hub.accepted_publication(connection, projected) { break; }
+                                        refresh_committed(&state, actor, &corpus).await;
+                                        continue;
+                                    },
                                     // Failed publication cannot pause working offline output.
                                     _ => continue,
                                 }
+                            }
+                            ClientMessage::Subscribe { .. } => {
+                                // Hydrate absent/restarted relay cache from the
+                                // same current authorized projection as HTTP.
+                                refresh_committed(&state, actor, &corpus).await;
                             }
                             ClientMessage::Control { id, sequence, target, incarnation, session, control_epoch, action } => {
                                 let allowed = tokio::time::timeout(Duration::from_millis(750), repository.admit_live_playback_control(actor,
@@ -226,19 +237,69 @@ async fn serve(
     let _ = tokio::time::timeout(Duration::from_secs(5), sink.close()).await;
 }
 
+/// Post-commit delivery reads current state, never an acknowledgement payload.
+/// Receiver/owner/corpus checks remain in the repository; the hub only orders and
+/// fans out observations to already account-scoped connections.
+async fn refresh_committed(
+    state: &AppState,
+    actor: CompanionActor,
+    corpus: &AuthorizedCorpus,
+) {
+    let incarnations =
+        state.companion_live().receiver_incarnations(actor.owner_id);
+    if incarnations.is_empty() {
+        return;
+    }
+    match tokio::time::timeout(
+        Duration::from_millis(750),
+        repo(state).connected_live_playback_states(
+            actor,
+            corpus,
+            &incarnations,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(states)) => {
+            for (incarnation, playback) in states {
+                state.companion_live().committed_state(
+                    actor.owner_id,
+                    incarnation,
+                    playback,
+                );
+            }
+        }
+        Ok(Err(error)) => {
+            tracing::debug!(error=?error, "committed companion fanout unavailable")
+        }
+        Err(_) => tracing::debug!("committed companion fanout timed out"),
+    }
+}
+
 pub async fn notify_changed(
     State(state): State<AppState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let owner = request.extensions().get::<User>().map(|u| u.id);
-    let changed = request.method() != axum::http::Method::GET
-        && request.uri().path().contains("/connected/")
-        && !request.uri().path().ends_with("/state");
+    let actor = request
+        .extensions()
+        .get::<User>()
+        .zip(request.extensions().get::<ValidatedAuthSessionContext>())
+        .map(|(user, context)| CompanionActor {
+            owner_id: user.id,
+            auth_session_id: context.session_id,
+        });
+    let corpus = request.extensions().get::<AuthorizedCorpus>().cloned();
+    let mutation = request.method() != axum::http::Method::GET;
+    let connected = request.uri().path().contains("/connected/");
+    let publication = request.uri().path().ends_with("/state");
     let response = next.run(request).await;
-    if changed && response.status().is_success() {
-        if let Some(owner) = owner {
-            state.companion_live().notify_durable(owner);
+    if mutation && connected && response.status().is_success() {
+        if let (Some(actor), Some(corpus)) = (actor, corpus) {
+            refresh_committed(&state, actor, &corpus).await;
+            if !publication {
+                state.companion_live().notify_durable(actor.owner_id);
+            }
         }
     }
     response

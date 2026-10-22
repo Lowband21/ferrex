@@ -344,14 +344,14 @@ impl PostgresCompanionRepository {
                 snapshot
                     .admit_native_order_after(&previous)
                     .map_err(admission)?;
-                canonical.sequence = previous.sequence;
-                if canonical != previous {
-                    canonical.sequence = previous
-                        .sequence
-                        .checked_add(1)
-                        .filter(|sequence| *sequence <= i64::MAX as u64)
-                        .ok_or(CompanionError::Capacity)?;
-                }
+                // Each accepted native publication is a fresh attestation,
+                // including unchanged Paused frames. HTTP exact retries return
+                // before this writer; they never refresh subscriber freshness.
+                canonical.sequence = previous
+                    .sequence
+                    .checked_add(1)
+                    .filter(|sequence| *sequence <= i64::MAX as u64)
+                    .ok_or(CompanionError::Capacity)?;
             }
         } else if snapshot.native_observation_revision.is_some() {
             canonical.sequence = 1;

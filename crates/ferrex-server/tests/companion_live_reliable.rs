@@ -28,8 +28,10 @@ fn negotiated_state_strips_owner_fields_for_strict_legacy_recipient_only() {
         hub.attach_versioned(receiver, Uuid::now_v7(), target.clone(), 2);
     let mut legacy_target = target.clone();
     legacy_target.key.client_device_id = Uuid::now_v7();
+    legacy_target.receiver.incarnation = Uuid::now_v7();
     let mut modern_target = target.clone();
     modern_target.key.client_device_id = Uuid::now_v7();
+    modern_target.receiver.incarnation = Uuid::now_v7();
     let (mut legacy_rx, _) = hub.attach(legacy, Uuid::now_v7(), legacy_target);
     let (mut modern_rx, _) =
         hub.attach_versioned(modern, Uuid::now_v7(), modern_target, 2);
@@ -88,6 +90,7 @@ fn rejected_live_input_cannot_execute_later_when_sequence_or_session_recovers()
         hub.attach_versioned(receiver, Uuid::now_v7(), target.clone(), 2);
     let mut remote = target.clone();
     remote.key.client_device_id = Uuid::now_v7();
+    remote.receiver.incarnation = Uuid::now_v7();
     let (mut controller_rx, _) =
         hub.attach_versioned(controller, Uuid::now_v7(), remote, 2);
     drain(&mut receiver_rx);
@@ -133,6 +136,7 @@ fn native_stamps_are_delivered_only_to_protocol_three_recipient() {
         let id = Uuid::now_v7();
         let mut remote = target.clone();
         remote.key.client_device_id = Uuid::now_v7();
+        remote.receiver.incarnation = Uuid::now_v7();
         let (mut rx, _) =
             hub.attach_versioned(id, Uuid::now_v7(), remote, version);
         drain(&mut rx);
@@ -144,7 +148,17 @@ fn native_stamps_are_delivered_only_to_protocol_three_recipient() {
         ));
         recipients.push((version, rx));
     }
-    assert!(hub.receive(receiver, ClientMessage::Publish { state }));
+    assert!(hub.receive(
+        receiver,
+        ClientMessage::Publish {
+            state: state.clone()
+        }
+    ));
+    hub.committed_state(
+        target.key.account_id,
+        target.receiver.incarnation,
+        state,
+    );
     for (version, mut rx) in recipients {
         let frame = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
         if version == 3 {
@@ -155,4 +169,146 @@ fn native_stamps_are_delivered_only_to_protocol_three_recipient() {
             );
         }
     }
+}
+
+#[test]
+fn committed_state_hydrates_subscription_orders_interleaved_transports_and_maps_result_watermark()
+ {
+    let hub = LiveHub::default();
+    let (target, mut canonical) = source();
+    canonical.sequence = 132;
+    canonical.native_observation_revision = Some(205);
+    canonical.generation = 7;
+    canonical.control_epoch = 4;
+    canonical.session = Some(PlaybackSessionFence {
+        id: Uuid::now_v7(),
+        ownership_revision: 5,
+    });
+    let receiver = Uuid::now_v7();
+    let controller = Uuid::now_v7();
+    let (mut native, _) =
+        hub.attach_versioned(receiver, Uuid::now_v7(), target.clone(), 3);
+    let mut remote = target.clone();
+    remote.key.client_device_id = Uuid::now_v7();
+    remote.receiver.incarnation = Uuid::now_v7();
+    let (mut controls, _) =
+        hub.attach_versioned(controller, Uuid::now_v7(), remote, 3);
+    drain(&mut native);
+    drain(&mut controls);
+    // No receiver WS Publish exists. HTTP/operation commit supplies current
+    // observed ownership and a new subscriber must receive it immediately.
+    hub.committed_state(
+        target.key.account_id,
+        target.receiver.incarnation,
+        canonical.clone(),
+    );
+    assert!(hub.receive(
+        controller,
+        ClientMessage::Subscribe {
+            target: Some(target.key.clone())
+        }
+    ));
+    let ServerMessage::State { state, .. } = controls.try_recv().unwrap()
+    else {
+        panic!("canonical hydration")
+    };
+    assert_eq!(state, canonical);
+    let command = Uuid::now_v7();
+    assert!(hub.receive(
+        controller,
+        ClientMessage::Control {
+            id: command,
+            sequence: 1,
+            target: target.key.clone(),
+            incarnation: target.receiver.incarnation,
+            action: Control::Pause,
+            session: canonical.session.clone(),
+            control_epoch: 4
+        }
+    ));
+    assert!(
+        matches!(native.try_recv().unwrap(), ServerMessage::Execute { id, .. } if id == command)
+    );
+    // Publisher's 10,000 is neither the DB revision nor subscriber counter.
+    let mut published = canonical.clone();
+    published.sequence = 10_000;
+    published.native_observation_revision = Some(206);
+    assert!(hub.accepted_publication(receiver, published.clone()));
+    assert!(
+        controls.try_recv().is_err(),
+        "unmapped publisher state is not subscriber authority"
+    );
+    assert!(
+        !hub.receive(
+            receiver,
+            ClientMessage::Result {
+                id: command,
+                outcome: ControlOutcome::Observed,
+                state_sequence: Some(10_000)
+            }
+        ),
+        "unmapped result fails closed"
+    );
+    let stale = canonical.clone();
+    canonical.sequence = 133;
+    canonical.native_observation_revision = Some(206);
+    hub.committed_state(
+        target.key.account_id,
+        target.receiver.incarnation,
+        canonical.clone(),
+    );
+    assert!(
+        matches!(controls.try_recv().unwrap(), ServerMessage::State { state, .. } if state.sequence == 133)
+    );
+    hub.committed_state(
+        target.key.account_id,
+        target.receiver.incarnation,
+        stale,
+    );
+    assert!(
+        controls.try_recv().is_err(),
+        "stale original acknowledgement cannot replace current status"
+    );
+    assert!(hub.receive(
+        receiver,
+        ClientMessage::Result {
+            id: command,
+            outcome: ControlOutcome::Observed,
+            state_sequence: Some(10_000)
+        }
+    ));
+    assert!(
+        matches!(controls.try_recv().unwrap(), ServerMessage::Result { id, state_sequence: Some(133), outcome: ControlOutcome::Observed } if id == command)
+    );
+    // A later current HTTP observation and an accepted WS publisher do not
+    // share numeric cursor scales, but delivery remains monotonic.
+    canonical.sequence = 134;
+    canonical.native_observation_revision = Some(207);
+    hub.committed_state(
+        target.key.account_id,
+        target.receiver.incarnation,
+        canonical.clone(),
+    );
+    assert!(
+        matches!(controls.try_recv().unwrap(), ServerMessage::State { state, .. } if state.native_observation_revision == Some(207))
+    );
+    published.sequence += 1;
+    assert!(hub.accepted_publication(receiver, published));
+    assert!(controls.try_recv().is_err());
+    let selected = Uuid::now_v7();
+    let mut remote = target.clone();
+    remote.key.client_device_id = Uuid::now_v7();
+    remote.receiver.incarnation = Uuid::now_v7();
+    let (mut reconnect, _) =
+        hub.attach_versioned(selected, Uuid::now_v7(), remote, 3);
+    drain(&mut reconnect);
+    assert!(hub.receive(
+        selected,
+        ClientMessage::Subscribe {
+            target: Some(target.key.clone())
+        }
+    ));
+    assert!(
+        matches!(reconnect.try_recv().unwrap(), ServerMessage::State { state, .. } if state == canonical)
+    );
 }

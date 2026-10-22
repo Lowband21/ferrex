@@ -273,6 +273,22 @@ async fn move_journey(pool: PgPool, stamped: bool) -> Result<()> {
         .unwrap();
     assert_eq!(selected.id, initial.id);
     assert_eq!(selected.ownership_revision, initial.ownership_revision + 1);
+    let live = f
+        .repo
+        .connected_live_playback_states(
+            f.controller,
+            &f.corpus,
+            &[Uuid::new_v4(), pair.incarnation],
+        )
+        .await?;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].1.session.as_ref().unwrap().id, selected.id);
+    assert_eq!(
+        live[0].1.session.as_ref().unwrap().ownership_revision,
+        selected.ownership_revision
+    );
+    assert_eq!(live[0].1.state, RuntimeState::Paused);
+    assert_eq!(live[0].1.context, Some(selected.context));
     Ok(())
 }
 
