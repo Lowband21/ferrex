@@ -16,7 +16,7 @@ internal data class ReceiverEnrollmentFacts(
     val localSequence: Long,
     val snapshotSequence: Long?,
     val serverTime: String,
-    /** Process-local correlation supplied only after the original C1 local events positively settle. */
+    /** Actual process-local input boundary settled by its original C1 event or a positively confirmed Stop. */
     val settledLocalIntentSequence: Long? = null,
 ) {
     companion object {
@@ -239,6 +239,14 @@ internal class ReceiverAuthoritySupervisor(
             mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, witness) } ?: ReceiverAuthorityState.Detached
             witness
         } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, original); null }
+    }
+
+    /** A confirmed factual Stop can settle its actual input boundary without acknowledging an older C1 event. */
+    fun confirmStoppedLocalIntent(witnessId: WireUuid, sequence: Long): Boolean {
+        val ready = state.value as? ReceiverAuthorityState.EnrollmentRequired ?: return false
+        if (executor != null || pendingEnrollment != null || ready.retirement?.witnessId != witnessId || sequence < latestLocalIntentSequence) return false
+        latestLocalIntentSequence = sequence
+        return true
     }
 
     /** Registration response alone is insufficient; install only the explicit own-enrollment facts. */

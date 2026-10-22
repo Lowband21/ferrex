@@ -300,3 +300,218 @@ fn restart_recovery_acknowledgement_clears_only_its_own_warning() {
     ProcessRecoveryNotice::Recovered.apply(&mut displayed, &mut error);
     assert!(error.is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires disposable FERREX_TRANSFER_SMOKE_MEDIA and linked libmpv"]
+async fn confirmed_stop_new_start_live_pause_resume_and_stale_input_remain_scoped()
+ {
+    use ferrex_core::{
+        api::types::channels::{
+            CanonicalMediaKey, CanonicalProvider, ChannelProgressPolicy,
+        },
+        player_prelude::{MediaID, MovieID},
+    };
+    use ferrex_player_playback::{
+        channel_mode::{IdentifiedPlaybackBinding, OrdinaryViewingBinding},
+        contract::{
+            BackendRequest, PlaybackSource, PlaybackState, PlaybackTarget,
+            SessionGeneration,
+        },
+        video::open_playback_session,
+    };
+    let source = PlaybackSource::new(
+        url::Url::from_file_path(
+            std::env::var("FERREX_TRANSFER_SMOKE_MEDIA").unwrap(),
+        )
+        .unwrap(),
+    );
+    for lost_epoch_ack in [false, true] {
+        let receiver = super::super::driver::tests::receiver(
+            "http://fixture.invalid".into(),
+        )
+        .await;
+        let temporary = tempfile::tempdir().unwrap();
+        let mut driver =
+            Driver::open(&receiver, temporary.path().join("receiver"))
+                .await
+                .unwrap();
+        let retained = super::super::driver::tests::historical_confirmed_stop(
+            &mut driver,
+            lost_epoch_ack,
+        )
+        .await;
+        let ack = AcknowledgedEpoch {
+            run: receiver.identity().run_id,
+            incarnation: receiver.identity().incarnation,
+            epoch: 7,
+            local_gate: receiver.effect_fence().local_gate(),
+            snapshot_sequence: Some(60),
+        };
+        let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+        projector.native_observation_protocol(true);
+        let mut runtime = Runtime::with_driver(receiver, driver);
+        runtime.projector = Some(projector);
+        runtime.reliable_connection = true;
+        runtime.process_ready = true;
+        let binding = OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            canonical_media_key: CanonicalMediaKey::Movie {
+                provider: CanonicalProvider::Tmdb,
+                movie_id: 550,
+            },
+            device_id: runtime.identity().client_device_id,
+            delivery_id: Uuid::new_v4(),
+            server_generation: 1,
+            revision: 1,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        };
+        let context = PlaybackContext::Ordinary {
+            binding: binding.clone(),
+        };
+        let mut player = PlayerDomainState::default();
+        player.playback_attempt = 1;
+        player.playback_generation = SessionGeneration::new(3);
+        player.current_media_id = Some(binding.media_id);
+        player.identified_playback =
+            Some(IdentifiedPlaybackBinding::Ordinary(binding));
+        player.video_opt = Some(
+            open_playback_session(
+                &source,
+                Duration::ZERO,
+                player.playback_generation,
+                BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+            )
+            .unwrap(),
+        );
+        player.observe_companion_worker_join();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !player.companion_readback().is_ok_and(|read| {
+            read.snapshot.state == PlaybackState::Playing
+                && read.snapshot.last_position_sequence.is_some()
+        }) {
+            assert!(
+                Instant::now() < until,
+                "actual synthetic playback must start: readback={:?} snapshot={:?}",
+                player.companion_readback(),
+                player.video_opt.as_ref().map(|s| s.snapshot())
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            runtime
+                .project_live_snapshot(&mut player, Some(context.clone()))
+                .is_some()
+        );
+        for paused in [true, false, true] {
+            let operation = Uuid::new_v4();
+            runtime.dispatch_live_control(&mut player,operation,ferrex_player_playback::companion_receiver::NativeAction::Paused(paused),Instant::now()+Duration::from_secs(5)).unwrap();
+            assert!(runtime.dispatch_live_control(&mut player,Uuid::new_v4(),ferrex_player_playback::companion_receiver::NativeAction::Paused(!paused),Instant::now()+Duration::from_secs(5)).is_err(),"overlap is rejected before dispatch");
+            assert_eq!(
+                runtime.live_pending.as_ref().map(|(id, _)| *id),
+                Some(operation),
+                "the original witness retains its result identity"
+            );
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let snapshot = runtime
+                    .project_live_snapshot(&mut player, Some(context.clone()));
+                assert!(
+                    !runtime.local_intent_pending,
+                    "accepted WS control is not an unrelated local epoch mutation"
+                );
+                if snapshot.is_some_and(|s| {
+                    s.state
+                        == if paused {
+                            RuntimeState::Paused
+                        } else {
+                            RuntimeState::Playing
+                        }
+                }) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "actual native state must project"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(
+                runtime.take_live_control_results(),
+                vec![(operation, true)],
+                "completion must come from the correlated native getter"
+            );
+            assert!(
+                runtime.live_control_epoch_current(7),
+                "next remote control remains admissible without another epoch"
+            );
+        }
+        assert_eq!(
+            runtime
+                .driver
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .epoch
+                .as_ref()
+                .filter(|e| e.acknowledged.is_none()),
+            retained.as_ref()
+        );
+        // Unrelated later input still invalidates the accepted remote stamp.
+        player.video_opt.as_mut().unwrap().set_volume(0.4);
+        assert!(runtime.dispatch_live_control(&mut player,Uuid::new_v4(),ferrex_player_playback::companion_receiver::NativeAction::Paused(false),Instant::now()+Duration::from_secs(5)).is_err(),"remote admission cannot adopt an unregistered local revision");
+        assert!(
+            runtime
+                .project_live_snapshot(&mut player, Some(context.clone()))
+                .is_none()
+        );
+        assert!(runtime.local_intent_pending);
+        // A factual Stop fences immediately and has one authority mutation path.
+        runtime.local_intent_pending = false;
+        runtime.request_transfer_stop(&mut player);
+        assert!(runtime.stop_expected.is_some());
+        assert!(
+            !runtime.local_intent_pending,
+            "factual Stop cannot queue another local-event CAS"
+        );
+        let stop_gate = runtime.receiver.effect_fence().local_gate();
+        runtime.local_intent(&mut player);
+        runtime.adopt_stop_authority(
+            ReceiverPlaybackAuthority {
+                incarnation: runtime.identity().incarnation,
+                control_epoch: 8,
+                session: None,
+                context: None,
+            },
+            AcknowledgedEpoch {
+                run: runtime.identity().run_id,
+                incarnation: runtime.identity().incarnation,
+                epoch: 8,
+                local_gate: stop_gate,
+                snapshot_sequence: None,
+            },
+        );
+        assert!(
+            runtime.local_intent_pending,
+            "late Stop acknowledgement cannot clear a newer input"
+        );
+        assert!(runtime.stop_expected.is_none());
+        assert_eq!(runtime.projector.as_ref().unwrap().control_epoch(), 7);
+        let owner = player.native_owner_identity().unwrap();
+        ferrex_player_playback::video::close_video(&mut player);
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(join) = player.take_companion_worker_join(owner) {
+                assert!(join.worker_joined());
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "actual decoder must positively join"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        runtime.driver.take().unwrap().close().await.unwrap();
+    }
+}

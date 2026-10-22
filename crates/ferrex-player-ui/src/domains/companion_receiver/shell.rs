@@ -218,6 +218,23 @@ impl Coordinator {
             player.invalidate_companion_execution();
         }
     }
+    pub fn dispatch_live_control(
+        &mut self,
+        player: &mut PlayerDomainState,
+        id: uuid::Uuid,
+        action: ferrex_player_playback::companion_receiver::NativeAction,
+        deadline: std::time::Instant,
+    ) -> Result<(), super::driver::DriverError> {
+        self.runtime
+            .as_mut()
+            .ok_or(super::driver::DriverError::Unavailable)?
+            .dispatch_live_control(player, id, action, deadline)
+    }
+    pub fn take_live_control_results(&mut self) -> Vec<(uuid::Uuid, bool)> {
+        self.runtime
+            .as_mut()
+            .map_or_else(Vec::new, Runtime::take_live_control_results)
+    }
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.local_intent(player);

@@ -181,6 +181,10 @@ pub struct ReenrollmentOrigin {
 pub struct NativeStopRecord {
     pub request: StoredRequest<StoppedReceiverPlayback>,
     pub authority: Option<ReceiverPlaybackAuthority>,
+    /// An older local-event request can remain unconfirmed after factual Stop
+    /// conclusively retired its authority. Preserve its exact original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_epoch: Option<EpochRecord>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -212,6 +216,35 @@ pub struct Snapshot {
     pub reenrollment: Option<ReenrollmentOrigin>,
 }
 impl Snapshot {
+    pub(super) fn confirmed_stop_epoch(&self, after: i64) -> Option<i64> {
+        self.native_stops
+            .iter()
+            .flat_map(|m| m.values())
+            .filter_map(|stop| {
+                let authority = stop.authority.as_ref()?;
+                (Some(authority.incarnation) == self.scope.incarnation
+                    && authority.session.is_none()
+                    && authority.context.is_none()
+                    && authority.control_epoch
+                        == stop.request.request.snapshot.fence.control_epoch)
+                    .then_some(authority.control_epoch)
+                    .and_then(|epoch| i64::try_from(epoch).ok())
+                    .filter(|epoch| *epoch > after)
+            })
+            .max()
+    }
+    pub(super) fn resolved_control_epoch(&self) -> Option<i64> {
+        let after = self
+            .epoch
+            .as_ref()
+            .map_or(-1, |epoch| epoch.request.expected_control_epoch);
+        self.epoch
+            .as_ref()
+            .and_then(|epoch| epoch.acknowledged)
+            .into_iter()
+            .chain(self.confirmed_stop_epoch(after))
+            .max()
+    }
     pub fn native_generation_retired(&self, generation: u64) -> bool {
         self.native_stops.iter().flat_map(|m| m.values()).any(|r| {
             r.authority.is_some()
@@ -1018,6 +1051,7 @@ fn apply(
                     NativeStopRecord {
                         request,
                         authority: None,
+                        retired_epoch: None,
                     },
                 );
             }
@@ -1039,6 +1073,23 @@ fn apply(
                     != record.request.request.snapshot.fence.control_epoch
             {
                 return Err(JournalError::Conflict);
+            }
+            if let Some(epoch) = snapshot.epoch.as_ref().filter(|epoch| {
+                epoch.acknowledged.is_none()
+                    && i64::try_from(authority.control_epoch).is_ok_and(
+                        |control| {
+                            control > epoch.request.expected_control_epoch
+                        },
+                    )
+            }) {
+                if record
+                    .retired_epoch
+                    .as_ref()
+                    .is_some_and(|saved| saved != epoch)
+                {
+                    return Err(JournalError::Conflict);
+                }
+                record.retired_epoch = Some(epoch.clone());
             }
             record.authority = Some(authority);
         }
@@ -1505,8 +1556,8 @@ fn apply(
                 || wire.expected_control_epoch < 0
                 || wire.local_sequence <= 0
                 || snapshot.epoch.as_ref().is_some_and(|old| {
-                    old.acknowledged.is_none()
-                        || (old.acknowledged
+                    snapshot.resolved_control_epoch().is_none()
+                        || (snapshot.resolved_control_epoch()
                             != Some(request.expected_control_epoch)
                             && snapshot.enrollment.as_ref().is_none_or(
                                 |seed| {
@@ -1522,6 +1573,35 @@ fn apply(
                 })
             {
                 return Err(JournalError::Conflict);
+            }
+            if let Some(old) = snapshot
+                .epoch
+                .as_ref()
+                .filter(|old| old.acknowledged.is_none())
+                .cloned()
+            {
+                let control = snapshot
+                    .resolved_control_epoch()
+                    .ok_or(JournalError::Conflict)?;
+                let stop = snapshot
+                    .native_stops
+                    .as_mut()
+                    .into_iter()
+                    .flat_map(|m| m.values_mut())
+                    .find(|stop| {
+                        stop.authority.as_ref().is_some_and(|a| {
+                            i64::try_from(a.control_epoch).ok() == Some(control)
+                        })
+                    })
+                    .ok_or(JournalError::Conflict)?;
+                if stop
+                    .retired_epoch
+                    .as_ref()
+                    .is_some_and(|saved| saved != &old)
+                {
+                    return Err(JournalError::Conflict);
+                }
+                stop.retired_epoch = Some(old);
             }
             snapshot.epoch = Some(EpochRecord {
                 request,

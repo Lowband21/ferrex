@@ -41,14 +41,23 @@ class AndroidReceiverStopPublicationTest {
 
     @Test fun stopUsesAdmittedLiveGenerationBeyondLastHttpAcknowledgement() = exercise(false, false, modern = true, staleHttp = true)
 
-    private fun exercise(lost: Boolean, newer: Boolean, modern: Boolean = false, staleHttp: Boolean = false) = runTest {
+    @Test fun factualStopRetiresPrecedingLocalSettlementBeforeAnotherInput() = exercise(false, false, localPending = true)
+
+    @Test fun newerLocalInputDuringStopRetainsItsOwnUnsettledAuthority() = exercise(false, false, localPending = true, newerInput = true)
+
+    private fun exercise(lost: Boolean, newer: Boolean, modern: Boolean = false, staleHttp: Boolean = false, localPending: Boolean = false, newerInput: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val f = Fixture(backgroundScope, lost, newer, modern)
+        val f = Fixture(backgroundScope, lost, newer, modern, delayedLocal = localPending)
         try {
             runCurrent(); f.runtime.bind(f.client, null, f.receiver.incarnation)
             await(f::diagnostics) { f.canonical.get()?.context != null }
             await(f::diagnostics) { f.runtime.liveAuthority() != null }
             f.live.connected(); runCurrent()
+            if (localPending) {
+                f.host.beforeLocalMutation()
+                await(f::diagnostics) { f.paths.any { it.contains("/local-events") } && f.enrollmentRequired() }
+                assertTrue(f.localWorkerActive())
+            }
             val originalHttpSequence = f.canonical.get()!!.sequence
             if (staleHttp) f.retainOlderHttpAcknowledgement()
             val before = requireNotNull(f.canonical.get())
@@ -58,8 +67,18 @@ class AndroidReceiverStopPublicationTest {
             assertTrue(f.runtime.nativePublicationWithheld())
             assertTrue(f.published.none { it.state == RuntimeState.Idle })
             assertEquals(before.fence, f.canonical.get()!!.fence)
+            if (newerInput) f.host.beforeLocalMutation()
             f.release.countDown()
             await(f::diagnostics) { f.outcomes.isNotEmpty() }
+            if (newerInput) {
+                assertEquals(LiveOutcome.Expired, f.outcomes.single())
+                await(f::diagnostics) { f.localRequests.size == 2 }
+                f.assertLocalHistoryAndNewInput()
+                await(f::diagnostics) { !f.localWorkerActive() }
+                f.acceptLocal = true; assertTrue(f.runtime.retryLocalSettlement())
+                await(f::diagnostics) { f.enrollmentEpoch() == 2L && !f.runtime.nativePublicationWithheld() }
+                return@runTest
+            }
             if (lost) {
                 assertEquals(LiveOutcome.Expired, f.outcomes.single())
                 assertTrue(f.runtime.nativePublicationWithheld())
@@ -77,6 +96,15 @@ class AndroidReceiverStopPublicationTest {
             assertEquals(if (lost) 2 else 1, f.requests.size)
             assertTrue(f.requests.all { it == f.requests.first() })
             if (staleHttp) assertEquals(originalHttpSequence + 1, f.requests.single().snapshot.sequence)
+            if (localPending) {
+                assertFalse(f.runtime.retryLocalSettlement())
+                f.host.beforeLocalMutation()
+                await(f::diagnostics) { f.localRequests.size == 2 }
+                f.assertLocalHistoryAndNewInput()
+                await(f::diagnostics) { !f.localWorkerActive() }
+                f.acceptLocal = true; assertTrue(f.runtime.retryLocalSettlement())
+                await(f::diagnostics) { f.enrollmentEpoch() == 2L && !f.runtime.nativePublicationWithheld() }
+            }
         } finally { f.close(); runCurrent(); Dispatchers.resetMain() }
     }
     private suspend fun TestScope.await(diagnostics: () -> String = { "" }, predicate: () -> Boolean) {
@@ -88,7 +116,7 @@ class AndroidReceiverStopPublicationTest {
         assertTrue("Native Stop did not settle: ${diagnostics()}", predicate())
     }
 
-    private class Fixture(scope: CoroutineScope, val lost: Boolean, val newer: Boolean, val modern: Boolean) {
+    private class Fixture(scope: CoroutineScope, val lost: Boolean, val newer: Boolean, val modern: Boolean, val delayedLocal: Boolean) {
         private val directory = Files.createTempDirectory("receiver-stop-publication-")
         private val server = MockWebServer().also { it.start() }
         private val origin = server.url("/").toString().trimEnd('/')
@@ -98,11 +126,14 @@ class AndroidReceiverStopPublicationTest {
         private val time = "2026-10-14T14:00:00Z"
         private val logical = PlaybackSessionFence(rxId(90), 1)
         private val epoch = AtomicLong()
+        private val localSequence = AtomicLong()
+        @Volatile var acceptLocal = false
         private val committed = AtomicReference<StoppedReceiverPlayback?>()
         val now = AtomicLong(1000)
         val canonical = AtomicReference<ReceiverSnapshot?>()
         val paths = CopyOnWriteArrayList<String>()
         val requests = CopyOnWriteArrayList<StoppedReceiverPlayback>()
+        val localRequests = CopyOnWriteArrayList<LocalSupersession>()
         val published = CopyOnWriteArrayList<LivePlaybackState>()
         val outcomes = CopyOnWriteArrayList<LiveOutcome>()
         val entered = CountDownLatch(1)
@@ -157,6 +188,7 @@ class AndroidReceiverStopPublicationTest {
         val live = LivePlaybackTarget(host, scope, now::get, ::publish, { _, result, _ -> outcomes += result }, runtime::liveAuthority,
             runtime::stopLivePlayback, runtime::nativeObservationEnabled, runtime::nativePublicationWithheld)
         init {
+            host.onLocalMutation = { _, sequence -> runtime.localMutation(sequence) }
             client.liveProtocol(3)
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = respond(request)
@@ -182,7 +214,7 @@ class AndroidReceiverStopPublicationTest {
             "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected, ActionKind.Transfer),
                 true, true, true, true, 64, 64, 15, 15, 2, nativeObservationVersion = 1, playbackSessionVersion = if (modern) 1 else null))
             "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(receiver)
-            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/enrollment" -> reply(ReceiverEnrollment(1, receiver, epoch.get(), 0, canonical.get()?.sequence, time))
+            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/enrollment" -> reply(ReceiverEnrollment(1, receiver, epoch.get(), localSequence.get(), canonical.get()?.sequence, time))
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/executor" -> reply(connectedJson.decodeFromString<RegisterReceiverExecutor>(request.body.readUtf8()))
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/authority" -> reply(authority())
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/playback" -> {
@@ -195,6 +227,15 @@ class AndroidReceiverStopPublicationTest {
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/state" -> {
                 val value = connectedJson.decodeFromString<ReceiverSnapshot>(request.body.readUtf8()); canonical.set(value); reply(value)
             }
+            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/local-events" -> {
+                val value = connectedJson.decodeFromString<LocalSupersession>(request.body.readUtf8())
+                localRequests += value
+                if (!acceptLocal) MockResponse().setResponseCode(503).setHeadersDelay(if (delayedLocal && localRequests.size == 1) 500 else 0, TimeUnit.MILLISECONDS) else {
+                    check(value.expectedControlEpoch == epoch.get()); epoch.incrementAndGet(); localSequence.set(value.localSequence)
+                    canonical.set(canonical.get()!!.copy(fence = canonical.get()!!.fence.copy(controlEpoch = epoch.get())))
+                    reply(epoch.get())
+                }
+            }
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/stopped" -> stopped(request)
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/commands" -> reply(CommandEventPage(emptyList(), 0))
             else -> MockResponse().setResponseCode(404)
@@ -206,6 +247,22 @@ class AndroidReceiverStopPublicationTest {
             check(acknowledged.fence.localGeneration == host.nativeGeneration)
             field.set(runtime, acknowledged.copy(fence = acknowledged.fence.copy(localGeneration = acknowledged.fence.localGeneration - 1)))
             canonical.set(canonical.get()!!.copy(sequence = acknowledged.sequence + 100))
+        }
+        private fun field(target: Any, name: String) = target.javaClass.getDeclaredField(name).also { it.isAccessible = true }.get(target)
+        fun localWorkerActive() = (field(runtime, "localWork") as? Job)?.isActive == true
+        fun enrollmentRequired() = (field(runtime, "supervisor") as ReceiverAuthoritySupervisor).state.value is ReceiverAuthorityState.EnrollmentRequired
+        fun enrollmentEpoch() = ((field(runtime, "supervisor") as ReceiverAuthoritySupervisor).state.value as? ReceiverAuthorityState.Enrolled)?.facts?.controlEpoch
+        fun assertLocalHistoryAndNewInput() {
+            val history = field(runtime, "retiredLocal") as List<*>
+            val original = requireNotNull(history.single())
+            assertEquals(localRequests.first(), field(original, "request")); assertNull(field(original, "acceptedEpoch"))
+            assertEquals(0L, localRequests.first().expectedControlEpoch)
+            assertEquals(1L, localRequests.last().expectedControlEpoch)
+            val pending = requireNotNull(field(runtime, "pendingLocal"))
+            assertEquals(localRequests.last(), field(pending, "request"))
+            assertEquals(host.localMutationSequence, field(pending, "target"))
+            assertTrue((field(runtime, "settledIntent") as Long) < host.localMutationSequence)
+            assertTrue(runtime.nativePublicationWithheld())
         }
         fun diagnostics() = "paths=$paths host=${host.state.value} context=${host.context} generation=${host.nativeGeneration} players=$players"
         private fun stopped(request: RecordedRequest): MockResponse {

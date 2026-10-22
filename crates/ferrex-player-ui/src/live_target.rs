@@ -113,7 +113,7 @@ impl Owner {
             overflow: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
-    fn send(&self, value: ClientMessage) {
+    pub(crate) fn send(&self, value: ClientMessage) {
         if self.tx.try_send(value).is_err() {
             self.overflow
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -692,6 +692,22 @@ pub fn publish(state: &mut State) {
     } else {
         None
     };
+    if let Some(receiver) = state.playback_runtime.operations.as_mut() {
+        for (id, observed) in receiver.take_live_control_results() {
+            state.playback_runtime.native_controls.remove(&id);
+            if !observed {
+                state
+                    .playback_runtime
+                    .pending
+                    .retain(|pending| pending.id != id);
+                state.live_target.send(ClientMessage::Result {
+                    id,
+                    outcome: ControlOutcome::Rejected,
+                    state_sequence: None,
+                });
+            }
+        }
+    }
     if state.live_target.native_observation_protocol()
         && authoritative.as_ref().is_none_or(|snapshot| {
             snapshot.native_observation_revision.is_none()
@@ -891,6 +907,7 @@ fn expire_pending_controls(state: &mut State) {
         }
     });
     for id in expired {
+        state.playback_runtime.native_controls.remove(&id);
         state.live_target.send(ClientMessage::Result {
             id,
             outcome: ControlOutcome::Expired,
@@ -920,7 +937,19 @@ pub fn accept_native_stop_authority(
         .as_ref()
         .is_some_and(|t| t.receiver.incarnation == authority.incarnation)
     {
-        state.playback_runtime.replace_authority(authority);
+        let newer =
+            state
+                .playback_runtime
+                .authority
+                .as_ref()
+                .is_some_and(|current| {
+                    current.control_epoch > authority.control_epoch
+                        || (current.control_epoch == authority.control_epoch
+                            && current.session.is_some())
+                });
+        if !newer {
+            state.playback_runtime.replace_authority(authority);
+        }
         state.playback_runtime.stop_pending = false;
         state.playback_runtime.next_authority = Instant::now();
         state.live_target.sent_at = Instant::now() - Duration::from_secs(1);

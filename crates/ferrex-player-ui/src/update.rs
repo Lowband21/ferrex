@@ -205,7 +205,16 @@ pub fn update(
         }
 
         // Route player messages to the player domain handler
-        DomainMessage::Player(player_msg) => update_player(state, player_msg),
+        DomainMessage::Player(player_msg) => {
+            if crate::playback_runtime::dispatch_live_control(
+                state,
+                &player_msg,
+            ) {
+                DomainUpdateResult::task(Task::none())
+            } else {
+                update_player(state, player_msg)
+            }
+        }
 
         // Route metadata messages to the metadata domain handler
         DomainMessage::Metadata(metadata_msg) => {

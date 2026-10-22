@@ -73,6 +73,11 @@ pub struct Runtime {
     transfer_stop_requested: bool,
     transfer_admission: bool,
     pending: Option<PendingExecution>,
+    live_pending: Option<(
+        Uuid,
+        ferrex_player_playback::companion_receiver::PendingNativeControl,
+    )>,
+    live_results: Vec<(Uuid, bool)>,
     status: RuntimeStatus,
     next_poll: Instant,
     delivery_wakeup: bool,
@@ -311,6 +316,8 @@ impl Runtime {
             transfer_stop_requested: false,
             transfer_admission: false,
             pending: None,
+            live_pending: None,
+            live_results: Vec::new(),
             status,
             next_poll: now,
             delivery_wakeup: true,
@@ -457,11 +464,88 @@ impl Runtime {
     }
     pub fn live_control_epoch_current(&self, epoch: u64) -> bool {
         !self.local_intent_pending
+            && self.live_pending.is_none()
             && self.stop_expected.is_none()
             && self
                 .projector
                 .as_ref()
                 .is_some_and(|p| p.control_epoch() == epoch)
+    }
+    pub fn dispatch_live_control(
+        &mut self,
+        player: &mut PlayerDomainState,
+        id: Uuid,
+        action: ferrex_player_playback::companion_receiver::NativeAction,
+        deadline: Instant,
+    ) -> Result<(), DriverError> {
+        self.receiver
+            .check_current()
+            .map_err(|_| DriverError::Fenced)?;
+        let projector =
+            self.projector.as_ref().ok_or(DriverError::Unavailable)?;
+        // This predicate also rejects an occupied live_pending slot before any
+        // setter: the original correlation and deadline cannot be overwritten.
+        if !self.live_control_epoch_current(projector.control_epoch())
+            || self.native_publication_deferred()
+            || self.pending.is_some()
+        {
+            return Err(DriverError::Fenced);
+        }
+        let before = player
+            .companion_readback()
+            .map_err(|_| DriverError::Unavailable)?;
+        if !projector.live_input_current(&before.binding) {
+            return Err(DriverError::Fenced);
+        }
+        let pending = player
+            .submit_companion_control(before.binding, id, action, deadline)
+            .map_err(|_| DriverError::Unavailable)?;
+        let run = self.identity().run_id;
+        if self
+            .projector
+            .as_mut()
+            .unwrap()
+            .expect_native_control(run, pending.binding())
+            .is_err()
+        {
+            player.abandon_companion_control(pending);
+            return Err(DriverError::Fenced);
+        }
+        self.live_pending = Some((id, pending));
+        Ok(())
+    }
+    pub fn take_live_control_results(&mut self) -> Vec<(Uuid, bool)> {
+        std::mem::take(&mut self.live_results)
+    }
+    fn poll_live_control(
+        &mut self,
+        player: &mut PlayerDomainState,
+        context: Option<PlaybackContext>,
+    ) -> Option<Option<ReceiverSnapshot>> {
+        use ferrex_player_playback::companion_receiver::NativeControlReadback;
+        let (id, pending) = self.live_pending.take()?;
+        match player.read_companion_control(pending) {
+            NativeControlReadback::Pending(pending) => {
+                self.live_pending = Some((id, pending));
+                Some(self.projector.as_ref().and_then(|p| p.latest().cloned()))
+            }
+            NativeControlReadback::Confirmed(witness) => {
+                let projected = context.and_then(|context| {
+                    self.projector
+                        .as_mut()?
+                        .project_observation(&witness, context)
+                        .ok()
+                        .map(|p| p.snapshot().clone())
+                });
+                self.live_results.push((id, projected.is_some()));
+                Some(projected)
+            }
+            NativeControlReadback::Unknown => {
+                self.live_results.push((id, false));
+                self.status = RuntimeStatus::NeedsRecovery;
+                None
+            }
+        }
     }
     pub fn project_live_snapshot(
         &mut self,
@@ -470,6 +554,10 @@ impl Runtime {
     ) -> Option<ReceiverSnapshot> {
         if self.native_publication_deferred() {
             return None;
+        }
+        if let Some(snapshot) = self.poll_live_control(player, context.clone())
+        {
+            return snapshot;
         }
         self.native_observation_protocol(self.native_observation_protocol);
         let projector = self.projector.as_mut()?;
@@ -561,6 +649,10 @@ impl Runtime {
             return;
         }
         self.receiver.revoke(player);
+        if let Some((id, pending)) = self.live_pending.take() {
+            player.abandon_companion_control(pending);
+            self.live_results.push((id, false));
+        }
         if let Some(pending) = self.pending.take() {
             player.abandon_companion_control(pending.native_handle());
         }
@@ -1275,8 +1367,40 @@ impl Runtime {
             (driver, IoOutcome::Retired(result))
         })
     }
+    fn adopt_stop_authority(
+        &mut self,
+        authority: ReceiverPlaybackAuthority,
+        ack: AcknowledgedEpoch,
+    ) {
+        let applied = self
+            .projector
+            .as_mut()
+            .is_some_and(|p| p.acknowledge_epoch(ack).is_ok());
+        // These are confirmed facts about the stopped
+        // executor, even if a newer input fenced its UI
+        // acknowledgement. Never replay Stop or clear
+        // that newer local intent to adopt old facts.
+        self.stop_expected = None;
+        self.transfer_stop_requested = false;
+        self.transfer_admission = false;
+        self.transfer_input_waiting = false;
+        self.stopped_authority = Some(authority);
+        if applied {
+            self.local_intent_pending = false;
+            self.status = RuntimeStatus::Ready;
+        } else {
+            self.status = RuntimeStatus::NeedsRecovery;
+        }
+    }
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         self.local_intent_pending = true;
+        self.fence_native_input(player);
+    }
+    fn fence_native_input(&mut self, player: &mut PlayerDomainState) {
+        if let Some((id, pending)) = self.live_pending.take() {
+            player.abandon_companion_control(pending);
+            self.live_results.push((id, false));
+        }
         if self.reliable_connection && !self.process_ready {
             self.bootstrap_published = false;
             self.bootstrap_idle_gate = None;
@@ -1365,6 +1489,14 @@ impl Runtime {
         progress: Option<IdentifiedObservation>,
     ) -> Task<Message> {
         player.observe_companion_worker_join();
+        // Progress/cancel the same getter even while WS is disconnected. Never
+        // keep the native executor reserved solely by a transport connection.
+        if self.live_pending.is_some() {
+            self.poll_live_control(player, context.clone());
+            if self.live_pending.is_some() {
+                return Task::none();
+            }
+        }
         if self.status == RuntimeStatus::Revoked {
             return self.tick_retirement(player);
         }
@@ -2084,19 +2216,7 @@ impl Runtime {
                     IoOutcome::NativeStopped { proof, result } => {
                         match result {
                             Ok((authority, ack)) => {
-                                if self.projector.as_mut().is_some_and(|p| {
-                                    p.acknowledge_epoch(ack).is_ok()
-                                }) {
-                                    self.stop_expected = None;
-                                    self.local_intent_pending = false;
-                                    self.transfer_stop_requested = false;
-                                    self.transfer_admission = false;
-                                    self.transfer_input_waiting = false;
-                                    self.stopped_authority = Some(authority);
-                                    self.status = RuntimeStatus::Ready;
-                                } else {
-                                    self.status = RuntimeStatus::NeedsRecovery;
-                                }
+                                self.adopt_stop_authority(authority, ack);
                             }
                             Err(DriverError::Transport(error)) => {
                                 self.last_failure = Some(error);

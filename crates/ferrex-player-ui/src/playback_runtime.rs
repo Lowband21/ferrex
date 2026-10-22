@@ -32,6 +32,7 @@ pub struct Runtime {
     pub(crate) seen: std::collections::VecDeque<(Uuid, Instant)>,
     pub(crate) deferred: std::collections::VecDeque<DeferredInput>,
     pub(crate) dispatching: Option<Uuid>,
+    pub(crate) native_controls: std::collections::HashSet<Uuid>,
     pub(crate) draining: bool,
 }
 
@@ -51,6 +52,7 @@ impl Runtime {
             seen: Default::default(),
             deferred: Default::default(),
             dispatching: None,
+            native_controls: Default::default(),
             draining: false,
         }
     }
@@ -93,6 +95,7 @@ impl Runtime {
         self.authority = None;
         self.projection = None;
         self.pending.clear();
+        self.native_controls.clear();
         self.deferred.retain(|input| input.origin.is_none());
     }
 
@@ -159,6 +162,7 @@ impl Runtime {
         let mut completed = Vec::new();
         self.pending.retain(|pending| {
             let observed = pending.dispatched
+                && !self.native_controls.contains(&pending.id)
                 && !pending.scope.superseded(snapshot)
                 && match &pending.action {
                     Control::Stop => {
@@ -223,6 +227,9 @@ impl Runtime {
                 true
             }
         });
+        for (id, _) in &completed {
+            self.native_controls.remove(id);
+        }
         completed
     }
 
@@ -526,6 +533,69 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
         crate::companion_receiver_root::local_intent(state);
     }
     false
+}
+/// Accepted WS controls share the correlated native executor used by durable
+/// operations. The ordinary UI setter would classify its later event as local.
+pub fn dispatch_live_control(state: &mut State, input: &PlayerMessage) -> bool {
+    use ferrex_player_playback::companion_receiver::NativeAction;
+    let Some(id) = state.playback_runtime.dispatching else {
+        return false;
+    };
+    if !state.live_target.reliable_protocol() {
+        return false;
+    }
+    let action = match input {
+        PlayerMessage::Play => NativeAction::Paused(false),
+        PlayerMessage::Pause => NativeAction::Paused(true),
+        PlayerMessage::SeekTo(position) => NativeAction::Seek(*position),
+        PlayerMessage::SetVolume(level) => NativeAction::Volume(*level),
+        PlayerMessage::SetMuted(muted) => NativeAction::Muted(*muted),
+        PlayerMessage::AudioTrackSelected(id) => {
+            NativeAction::Audio(id.clone())
+        }
+        PlayerMessage::SubtitleTrackSelected(id) => {
+            NativeAction::Subtitle(id.clone())
+        }
+        _ => return false,
+    };
+    let Some(deadline) = state
+        .playback_runtime
+        .pending
+        .iter()
+        .find(|p| p.id == id && p.dispatched)
+        .map(|p| p.deadline)
+    else {
+        return true;
+    };
+    let result = state
+        .playback_runtime
+        .operations
+        .as_mut()
+        .ok_or(())
+        .and_then(|receiver| {
+            receiver
+                .dispatch_live_control(
+                    &mut state.domains.player.state,
+                    id,
+                    action,
+                    deadline,
+                )
+                .map_err(|_| ())
+        });
+    if result.is_ok() {
+        state.playback_runtime.native_controls.insert(id);
+    } else {
+        state
+            .playback_runtime
+            .pending
+            .retain(|pending| pending.id != id);
+        state.live_target.send(live::ClientMessage::Result {
+            id,
+            outcome: ControlOutcome::Rejected,
+            state_sequence: None,
+        });
+    }
+    true
 }
 pub fn drain_inputs(state: &mut State) -> Task<DomainMessage> {
     if state.playback_runtime.draining

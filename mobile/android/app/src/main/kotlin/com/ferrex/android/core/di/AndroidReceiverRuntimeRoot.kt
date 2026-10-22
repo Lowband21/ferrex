@@ -54,7 +54,8 @@ internal class AndroidReceiverRuntimeRoot(
     private fun PendingStop.current() = endpointCurrent() == endpoint && incarnation == liveIncarnation &&
         host.context == null && host.player == null && host.nativeGeneration == stoppedGeneration &&
         host.localMutationSequence == localMutationSequence
-    fun nativePublicationWithheld() = stopping || pendingStops.values.any { it.current() } || native?.session?.nativePublicationWithheld() == true
+    fun nativePublicationWithheld() = stopping || latestIntent > settledIntent || pendingLocal != null || localWork?.isActive == true ||
+        pendingStops.values.any { it.current() } || native?.session?.nativePublicationWithheld() == true
     fun nativeObservationEnabled() = client?.nativeObservationAvailable() == true
 
     fun liveAuthority(): ReceiverPlaybackAuthority? = ownAuthority?.takeIf { authority ->
@@ -381,7 +382,27 @@ internal class AndroidReceiverRuntimeRoot(
     suspend fun stopLivePlayback(request: LiveServerMessage.Execute, deadline: Long): Boolean {
         if (stopping) return false
         stopping = true
-        return try { stopOwnedPlayback(request, deadline) } finally { stopping = false; authorityChanged() }
+        return try { stopOwnedPlayback(request, deadline) } finally { finishStopping() }
+    }
+    private fun finishStopping() {
+        stopping = false; authorityChanged()
+        // Inputs after the captured Stop boundary still need their original settlement, never a guessed acknowledgement.
+        if (latestIntent <= settledIntent || pendingStops.values.any { it.current() } || localWork?.isActive == true) return
+        val captured = client ?: return
+        val facts = pendingLocal?.takeIf { it.client === captured }?.facts ?: confirmedFacts ?: return
+        if (current(captured, facts.endpoint)) startLocalSettlement(captured, facts)
+    }
+    private suspend fun stopLocalSettlementWorker() {
+        val worker = localWork ?: return
+        worker.cancelAndJoin()
+        if (localWork === worker) localWork = null
+    }
+    private fun stopSupersededByInput(pending: PendingStop): Boolean {
+        if (pending.current()) return false
+        if (latestIntent > pending.localMutationSequence) supervisor.localMutation(latestIntent)
+        native?.session?.closePublication()
+        pendingStops.entries.removeAll { it.value === pending }
+        return true
     }
     private suspend fun stopOwnedPlayback(request: LiveServerMessage.Execute, deadline: Long): Boolean {
         val captured = client ?: return false
@@ -401,12 +422,15 @@ internal class AndroidReceiverRuntimeRoot(
                 RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough),
                 acknowledged, host.localMutationSequence).also { pendingStops[request.id] = it }
         }
+        // Keep the original event as pending/history, but prevent its late response from reenrolling old authority.
+        stopLocalSettlementWorker()
         return settleStoppedPlayback(captured, pending, deadline)
     }
 
     /** The actual executor already stopped. Retry/read back only this original factual closure. */
     private suspend fun settleStoppedPlayback(captured: ConnectedCompanionClient, pending: PendingStop, deadline: Long): Boolean {
-        if (!pending.current() || !current(captured, pending.endpoint) || now() >= deadline) return false
+        if (!current(captured, pending.endpoint) || pending.incarnation != liveIncarnation ||
+            (pending.request == null && !pending.current()) || now() >= deadline) return false
         val endpoint = pending.endpoint
         val incarnation = pending.incarnation
         val receiver = ReceiverKey(endpoint.deviceSessionId.value, incarnation.value)
@@ -435,18 +459,27 @@ internal class AndroidReceiverRuntimeRoot(
         var observed: ReceiverSnapshot? = null
         val authority = (readPlaybackAuthority(captured, receiver, deadline - now()) { observed = it } as? CompanionHttpResult.Success)?.value ?: return false
         if (authority.controlEpoch < committed.controlEpoch || authority.session != null || authority.context != null ||
-            !pending.current() || !current(captured, endpoint) || observed?.let { it.fence.localGeneration != host.nativeGeneration || it.context != null || it.state != RuntimeState.Idle } == true) return false
+            !current(captured, endpoint) || observed?.let { it.fence.localGeneration != pending.stoppedGeneration || it.context != null || it.state != RuntimeState.Idle } == true) return false
         if (now() >= deadline) { wake(); return false }
         val enrolled = readEnrollment(captured, endpoint, incarnation, deadline - now()) ?: return false
-        if (enrolled.first.controlEpoch != authority.controlEpoch || !pending.current()) return false
-        val facts = enrolled.first.copy(settledLocalIntentSequence = latestIntent)
+        if (enrolled.first.controlEpoch != authority.controlEpoch || !current(captured, endpoint)) return false
+        stopLocalSettlementWorker()
+        if (!current(captured, endpoint) || now() >= deadline ||
+            !supervisor.confirmStoppedLocalIntent(pending.closure.witnessId, pending.localMutationSequence)) return false
+        pendingLocal?.takeIf { it.client === captured && it.facts.endpoint == endpoint &&
+            it.facts.receiver.incarnation == incarnation && it.facts.controlEpoch < authority.controlEpoch &&
+            it.target <= pending.localMutationSequence }?.let { retiredLocal += it; pendingLocal = null }
+        val facts = enrolled.first.copy(settledLocalIntentSequence = pending.localMutationSequence)
         acceptEnrollment(facts, enrolled.second, enrolled.third)
+        settledIntent = maxOf(settledIntent, pending.localMutationSequence)
+        // A later human input owns the next settlement and live frame, including during executor initialization.
+        if (stopSupersededByInput(pending)) return false
         val existing = supervisor.state.value as? ReceiverAuthorityState.Enrolled
         if (!(existing?.facts?.controlEpoch == facts.controlEpoch && existing.facts.receiver.incarnation == incarnation) && !supervisor.enroll(facts)) return false
+        if (stopSupersededByInput(pending)) return false
         ownAuthority = authority
         // This retains the original HTTP cursor, never the server's independent canonical projection counter.
         lastServerSnapshot = original.snapshot.takeIf { it.fence.controlEpoch == facts.controlEpoch }
-        settledIntent = latestIntent
         processLease?.takeIf { it.held }?.record(endpoint, ReceiverFence(incarnation, facts.controlEpoch, host.nativeGeneration))
         pendingStops.entries.removeAll { it.value === pending }
         authorityChanged(); wake()
@@ -694,7 +727,7 @@ internal class AndroidReceiverRuntimeRoot(
                 pendingStops.values.firstOrNull { it.current() }?.let { pending ->
                     stopping = true
                     try { settleStoppedPlayback(captured, pending, now() + 5_000) }
-                    finally { stopping = false; authorityChanged() }
+                    finally { finishStopping() }
                 }
                 reconcilePreviousProcesses(captured, endpoint)
                 for (actor in actors.values.toList()) reconcileFacts(captured, actor)

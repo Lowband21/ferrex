@@ -159,8 +159,8 @@ impl Driver {
                 authorization.deadline,
             )
             .map_err(|_| DriverError::Unknown)?;
-        if let Err(error) = projector
-            .expect_native_transfer(authorization.run, native.binding())
+        if let Err(error) =
+            projector.expect_native_control(authorization.run, native.binding())
         {
             player.abandon_companion_control(native);
             return Err(error);

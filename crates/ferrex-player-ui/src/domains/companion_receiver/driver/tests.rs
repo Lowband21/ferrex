@@ -1157,3 +1157,217 @@ fn stamped_compatibility_preserves_exact_fence_and_context_with_divergent_cursor
         "legacy frames still require their publication cursor"
     );
 }
+
+/// Historical closed-executor facts only: no effect-ready native permission.
+pub(crate) async fn historical_confirmed_stop(
+    driver: &mut Driver,
+    lost_epoch_ack: bool,
+) -> Option<journal::EpochRecord> {
+    historical_confirmed_stop_with_epoch(driver, lost_epoch_ack, true).await
+}
+async fn historical_confirmed_stop_with_epoch(
+    driver: &mut Driver,
+    lost_epoch_ack: bool,
+    has_epoch: bool,
+) -> Option<journal::EpochRecord> {
+    use ferrex_core::api::types::companion::operations::LocalSupersession;
+    driver
+        .write(Transition::Enrolled(journal::EnrollmentSeed {
+            control_epoch: if has_epoch { 5 } else { 6 },
+            local_sequence: if has_epoch { 5 } else { 6 },
+            snapshot_sequence: Some(59),
+        }))
+        .await
+        .unwrap();
+    if has_epoch {
+        let wire = LocalSupersession {
+            expected_control_epoch: 5,
+            local_sequence: 6,
+        };
+        driver
+            .write(Transition::EpochPrepared(journal::EpochRequest {
+                expected_control_epoch: 5,
+                local_sequence: 6,
+                bytes: serde_json::to_vec(&wire).unwrap(),
+            }))
+            .await
+            .unwrap();
+        driver
+            .write(Transition::EpochAcknowledged(6))
+            .await
+            .unwrap();
+    }
+    attach_historical_executor(driver).await;
+    driver
+        .write(Transition::CloseExecutor {
+            instance_id: Uuid::from_u128(90),
+            dispatch_barrier: 0,
+        })
+        .await
+        .unwrap();
+    let old = if lost_epoch_ack {
+        let wire = LocalSupersession {
+            expected_control_epoch: 6,
+            local_sequence: 7,
+        };
+        driver
+            .write(Transition::EpochPrepared(journal::EpochRequest {
+                expected_control_epoch: 6,
+                local_sequence: 7,
+                bytes: serde_json::to_vec(&wire).unwrap(),
+            }))
+            .await
+            .unwrap();
+        driver.snapshot().epoch.clone()
+    } else {
+        None
+    };
+    let mut idle = snapshot();
+    idle.fence.control_epoch = 7;
+    idle.fence.local_generation = 2;
+    let request = StoppedReceiverPlayback {
+        version: 1,
+        request_id: Uuid::from_u128(92),
+        issued_at: chrono::Utc::now(),
+        expected: ReceiverFence {
+            incarnation: Uuid::from_u128(5),
+            control_epoch: 6,
+            local_generation: 1,
+        },
+        snapshot: idle,
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::from_u128(93),
+            executor_instance_id: Uuid::from_u128(90),
+            dispatch_barrier: 0,
+            drained_through: 0,
+        },
+    };
+    driver
+        .write(Transition::NativeStopPrepared(StoredRequest {
+            bytes: serde_json::to_vec(&request).unwrap(),
+            request,
+        }))
+        .await
+        .unwrap();
+    driver
+        .write(Transition::NativeStopped {
+            executor: Uuid::from_u128(90),
+            authority: ReceiverPlaybackAuthority {
+                incarnation: Uuid::from_u128(5),
+                control_epoch: 7,
+                session: None,
+                context: None,
+            },
+        })
+        .await
+        .unwrap();
+    old
+}
+
+#[tokio::test]
+async fn confirmed_stop_anchors_next_local_control_and_preserves_unacknowledged_history()
+ {
+    use super::super::enrollment::tests::{Reply, serve};
+    for (lost_epoch_ack, has_epoch) in
+        [(false, true), (true, true), (false, false)]
+    {
+        let (url, server) = serve(1, move |request| {
+            assert_eq!(request.method, "POST");
+            assert!(request.path.ends_with("/local-events"));
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&request.body)
+                    .unwrap(),
+                serde_json::json!({"expected_control_epoch":7,"local_sequence": if lost_epoch_ack {8} else {7}})
+            );
+            Reply {
+                data: serde_json::json!(8),
+                truncate: false,
+                status: 200,
+            }
+        });
+        let receiver = receiver(url.clone()).await;
+        let temporary = tempfile::tempdir().unwrap();
+        let mut driver =
+            Driver::open(&receiver, temporary.path().join("receiver"))
+                .await
+                .unwrap();
+        let old = historical_confirmed_stop_with_epoch(
+            &mut driver,
+            lost_epoch_ack,
+            has_epoch,
+        )
+        .await;
+        assert_eq!(driver.snapshot().resolved_control_epoch(), Some(7));
+        assert!(!driver.has_unresolved_recovery());
+        if let Some(old) = &old {
+            assert_eq!(driver.snapshot().epoch.as_ref(), Some(old));
+            assert_eq!(
+                old.acknowledged, None,
+                "Stop is not a fabricated local-event acknowledgement"
+            );
+        }
+        driver.close().await.unwrap();
+        if lost_epoch_ack {
+            // Reopen the actual legacy schema shape: the new optional history
+            // field is absent. Only this disposable fixture is rewritten.
+            use sha2::{Digest, Sha256};
+            let root = temporary.path().join("receiver");
+            let path = std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("state.json"))
+                .find(|p| p.is_file())
+                .unwrap();
+            let mut envelope: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for stop in envelope["payload"]["native_stops"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                stop.as_object_mut().unwrap().remove("retired_epoch");
+            }
+            let legacy: journal::Snapshot =
+                serde_json::from_value(envelope["payload"].clone()).unwrap();
+            let digest = Sha256::digest(serde_json::to_vec(&legacy).unwrap());
+            envelope["checksum"] = digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .into();
+            std::fs::write(path, serde_json::to_vec(&envelope).unwrap())
+                .unwrap();
+        }
+        let reopened = super::tests::receiver(url).await;
+        let mut driver =
+            Driver::open(&reopened, temporary.path().join("receiver"))
+                .await
+                .unwrap();
+        let ack = driver.rotate_local_control().await.unwrap();
+        assert_eq!(ack.epoch, 8);
+        let stop = &driver.snapshot().native_stops.as_ref().unwrap()
+            [&Uuid::from_u128(90)];
+        assert_eq!(stop.retired_epoch, old);
+        // An older Stop cannot erase a distinct newer uncertain local input.
+        let wire =
+            ferrex_core::api::types::companion::operations::LocalSupersession {
+                expected_control_epoch: 8,
+                local_sequence: 10,
+            };
+        driver
+            .write(Transition::EpochPrepared(journal::EpochRequest {
+                expected_control_epoch: 8,
+                local_sequence: 10,
+                bytes: serde_json::to_vec(&wire).unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert!(driver.has_unresolved_recovery());
+        assert!(matches!(
+            driver.rotate_local_control().await,
+            Err(DriverError::RecoveryRequired)
+        ));
+        driver.close().await.unwrap();
+        server.join().unwrap();
+    }
+}

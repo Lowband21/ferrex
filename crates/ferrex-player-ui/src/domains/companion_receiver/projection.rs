@@ -123,6 +123,16 @@ impl SnapshotProjector {
         self.remote_stamp = None;
         Ok(())
     }
+    pub(super) fn live_input_current(
+        &self,
+        binding: &ferrex_player_playback::companion_receiver::NativeBinding,
+    ) -> bool {
+        let stamp = binding.local_control_stamp();
+        self.last.as_ref().is_some_and(|last| {
+            last.fence.local_generation == binding.generation.get()
+        }) && (self.local_stamp == Some(stamp)
+            || self.remote_stamp == Some(stamp))
+    }
     pub fn expect_remote(
         &mut self,
         pending: &super::driver::PendingExecution,
@@ -138,9 +148,9 @@ impl SnapshotProjector {
         &mut self,
         pending: &super::driver::PendingTransferSource,
     ) -> Result<(), DriverError> {
-        self.expect_native_transfer(pending.run_id(), pending.native_binding())
+        self.expect_native_control(pending.run_id(), pending.native_binding())
     }
-    pub(super) fn expect_native_transfer(
+    pub(super) fn expect_native_control(
         &mut self,
         run: uuid::Uuid,
         binding: &ferrex_player_playback::companion_receiver::NativeBinding,

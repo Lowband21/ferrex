@@ -279,6 +279,7 @@ impl Driver {
     ) -> Result<(ReceiverPlaybackAuthority, AcknowledgedEpoch), DriverError>
     {
         self.current()?;
+        let stop_gate = self.fence.local_gate();
         if (!self.reliable_enabled && self.process_lease.is_none())
             || proof.scope() != &self.durable.scope
             || !proof.native_quiescence().worker_joined()
@@ -353,7 +354,7 @@ impl Driver {
             run: self.identity.run_id,
             incarnation: self.identity.incarnation,
             epoch: authority.control_epoch,
-            local_gate: self.fence.local_gate(),
+            local_gate: stop_gate,
             snapshot_sequence: Some(request.snapshot.sequence),
         };
         Ok((authority, ack))
@@ -1108,11 +1109,10 @@ impl Driver {
                 })
             || !self.recovery_boundaries().is_empty()
             || !self.recovered.is_empty()
-            || self
-                .durable
-                .epoch
-                .as_ref()
-                .is_some_and(|epoch| epoch.acknowledged.is_none())
+            || self.durable.epoch.as_ref().is_some_and(|epoch| {
+                epoch.acknowledged.is_none()
+                    && self.durable.resolved_control_epoch().is_none()
+            })
     }
     fn current(&self) -> Result<(), DriverError> {
         if Instant::now() >= self.lease_deadline {
@@ -1715,7 +1715,9 @@ impl Driver {
         let (mut expected_control_epoch, mut previous_sequence) =
             match self.durable.epoch.as_ref() {
                 Some(old) => (
-                    old.acknowledged.ok_or(DriverError::RecoveryRequired)?,
+                    self.durable
+                        .resolved_control_epoch()
+                        .ok_or(DriverError::RecoveryRequired)?,
                     old.request.local_sequence,
                 ),
                 None => {
@@ -1726,7 +1728,12 @@ impl Driver {
                         .ok_or(DriverError::EpochSynchronizationRequired)?;
                     (
                         i64::try_from(seed.control_epoch)
-                            .map_err(|_| DriverError::Invalid)?,
+                            .map_err(|_| DriverError::Invalid)?
+                            .max(
+                                self.durable
+                                    .confirmed_stop_epoch(-1)
+                                    .unwrap_or(0),
+                            ),
                         i64::try_from(seed.local_sequence)
                             .map_err(|_| DriverError::Invalid)?,
                     )

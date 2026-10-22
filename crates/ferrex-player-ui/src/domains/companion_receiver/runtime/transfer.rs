@@ -182,7 +182,13 @@ impl Runtime {
             return;
         }
         self.transfer_stop_requested = transferring;
-        self.local_intent(player);
+        if self.stop_expected.is_some() {
+            // Factual Stop is the sole authority mutation. Fence pending native
+            // work immediately without scheduling a competing local-event CAS.
+            self.fence_native_input(player);
+        } else {
+            self.local_intent(player);
+        }
         self.retire_stopped_transfer_work(player);
     }
     fn retire_stopped_transfer_work(&mut self, player: &mut PlayerDomainState) {
