@@ -113,7 +113,7 @@ class FerrexPlaybackService : MediaSessionService() {
             } else if (control.supportedBy(player)) {
                 control.applyTo(player) // The remote Player maps the same input into its selected session.
             }
-        }) {
+        }, replay = { host?.takeIf { it.player === player }?.requestReplay(expectedPlayer = player) == true }) {
             override fun getAvailableCommands() = allowedCommands(player)
             override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
         }

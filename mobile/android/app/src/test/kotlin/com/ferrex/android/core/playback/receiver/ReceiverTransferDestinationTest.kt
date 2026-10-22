@@ -32,25 +32,27 @@ class ReceiverTransferDestinationTest {
     @Test fun distinctDestinationPermitPreservesTransferredViewingAndLoadsOnlyItsAllocatedPlayerAfterOwnershipCommit() = exercise(false)
     @Test fun destinationRetirementForcesItsOwnOriginalDrainAndRetainsObservedTransferFacts() = exercise(true)
     @Test fun nativeDestinationAllocationAndStartKeepIndependentCanonicalCursors() = exercise(false, modern = true)
-    private fun exercise(retire: Boolean, modern: Boolean = false) = runTest {
+    @Test fun nativeReplayCreatesFreshViewingAndRestoresOwnedTransferAfterAnUnconfirmedEof() = exercise(false, replay = true)
+    private fun exercise(retire: Boolean, modern: Boolean = false, replay: Boolean = false) = runTest {
         val main = StandardTestDispatcher(testScheduler); Dispatchers.setMain(main)
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "idle-start-")
         val actualQueue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         val changes = MutableStateFlow(0)
-        var creations = 0; var loads = 0; var ready = false
+        var creations = 0; var loads = 0; var ready = false; var ended = false; var playing = false; var position = 48000L
+        val begins = mutableListOf<String>()
         lateinit var events: SessionPlayer.Events
-        val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME).build()
+        val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION).add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME).build()
         val native = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { self, method, args -> when (method.name) {
             "getApplicationLooper" -> actualQueue.applicationLooper
             "getPlaybackLooper" -> actualQueue.playbackLooper
             "createMessage" -> actualQueue.createMessage(args!![0] as androidx.media3.exoplayer.PlayerMessage.Target)
             "getAvailableCommands" -> commands
             "isCommandAvailable" -> commands.contains(args!![0] as Int)
-            "getPlaybackState" -> if (ready) Player.STATE_READY else Player.STATE_IDLE
-            "getCurrentPosition" -> 48000L // Controlled actual query distinct from resume hint60000.
+            "getPlaybackState" -> if (ended) Player.STATE_ENDED else if (ready) Player.STATE_READY else Player.STATE_IDLE
+            "getCurrentPosition" -> position // Controlled actual query distinct from resume hint60000.
             "getDuration" -> 100000L
             "getVolume" -> 0.6f
-            "getPlayWhenReady", "isPlaying" -> false
+            "getPlayWhenReady", "isPlaying" -> playing
             "getPlayerError" -> null
             "hashCode" -> System.identityHashCode(self)
             "equals" -> self === args?.get(0)
@@ -60,10 +62,10 @@ class ReceiverTransferDestinationTest {
             creations++
             object : SessionPlayer {
                 override val media3 = native
-                override val positionMs = 48000L
+                override val positionMs get() = position
                 override val durationMs = 100000L
-                override val playing = false
-                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { loads++; ready = true; events.changed() }
+                override val playing get() = playing
+                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { loads++; ready = true; ended = false; playing = playback.playWhenReady; if (playback.route.startOver) position = 0; events.changed() }
                 override fun listen(value: SessionPlayer.Events) { events = value }
                 override fun release() {}
             }
@@ -74,18 +76,31 @@ class ReceiverTransferDestinationTest {
             val transport = object : OrdinaryViewingTransport {
                 override val scope = endpoint
                 override fun current() = true
-                override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Prepared load must never Begin")
-                override suspend fun observe(id: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> = error("No periodic observation in this bounded check")
+                override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> {
+                    check(replay); begins += body
+                    return OrdinaryHttpResult.Success((rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(
+                        viewingId = rxId(90), deliveryId = rxId(91), deviceId = endpoint.clientDeviceId, serverGeneration = 3, revision = 1))
+                }
+                override suspend fun observe(id: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
+                    check(replay); return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain)
+                }
             }
             val route = PlaybackRouteContract("file", rxId(10).value, BrowseMediaType.Movie, 0.0, false, "source")
             val ordinary = OrdinaryPlaybackOwner(host, endpoint, transport, OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined),
                 backgroundScope, changes, { true }, { _, _ -> true }, { issued, position ->
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", position ?: 60000, 60))
                 }, { 60000 }, {}, {})
+            if (replay) ordinary.requestReplay = { target, current, complete ->
+                backgroundScope.launch {
+                    val result = ordinary.begin(target)
+                    if (current() && result is OrdinaryStartResult.Issued) { assertTrue(ordinary.launch(result.playback)); complete(null) }
+                }
+                true
+            }
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(scope.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId, "Fixture", ReceiverPlatform.AndroidPhone,
                 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 6, 3, null, "2026-10-14T12:00:00Z")
             val bound = ServiceReceiverSession(host, scope, facts, ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined),
-                backgroundScope, { true }, { 100 }, ordinary, { route }, idleOrdinaryStartAvailable = { true }, transferAvailable = { true }, nativeObservationEnabled = { modern })
+                backgroundScope, { true }, { 100 }, ordinary, { route }, idleOrdinaryStartAvailable = { true }, transferAvailable = { context -> !replay || context == null || ordinary.hasInstalledContext(context) }, nativeObservationEnabled = { modern })
             assertTrue(bound.executor.initialize()); runCurrent()
             val published = mutableListOf<LivePlaybackState>()
             val live = LivePlaybackTarget(host, backgroundScope, { 100 }, { published += it }, { _, _, _ -> },
@@ -150,6 +165,27 @@ class ReceiverTransferDestinationTest {
             assertNull(bound.enqueueFreshTransferDestination(first, captured, 1000).await())
             val closed = bound.executor.drain()
             assertEquals(1L, closed.dispatchBarrier); assertEquals(1L, closed.drainedThrough)
+            if (replay) {
+                position = 100000; ended = true; playing = false; events.ended(); events.changed(); runCurrent()
+                val originalWatch = ordinary.recoverFacts(paused.destinationOperationId)!!
+                assertNotNull(originalWatch.pending); assertEquals(OrdinaryTerminal.Eof, originalWatch.terminalIntent!!.terminal)
+                assertFalse(ordinary.hasInstalledContext(packet.snapshot.context))
+                androidx.media3.common.util.Util.handlePlayButtonAction(host.screenPlayer!!); runCurrent()
+                assertEquals(1, begins.size)
+                val begin = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(begins.single())
+                assertEquals(StartIntent.ReplayFromBeginning, begin.intent)
+                assertEquals(2, loads); assertEquals(2, creations); assertEquals(0L, position)
+                val context = host.context!!.toReceiverWireContext()
+                assertTrue(ordinary.hasInstalledContext(context)); assertNotEquals(packet.snapshot.context, context)
+                assertEquals(originalWatch, ordinary.recoverFacts(paused.destinationOperationId))
+                val freshScope = scope.copy(controlEpoch = scope.controlEpoch + 1)
+                val fresh = ServiceReceiverSession(host, freshScope, facts.copy(controlEpoch = freshScope.controlEpoch),
+                    ReceiverExecutionFileStore({ root.resolve("fresh-execution") }, Dispatchers.Unconfined), backgroundScope, { true }, { 100 }, ordinary,
+                    { route }, transferAvailable = ordinary::hasInstalledContext)
+                assertTrue(fresh.executor.initialize()); runCurrent()
+                assertTrue(ActionKind.Transfer in fresh.authorizationSnapshot()!!.snapshot.capabilities.actions)
+                fresh.executor.drain(); fresh.closePublication()
+            }
             if (retire) {
                 val proof = RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough)
                 val retirement = RetireTransferEndpoint(1, receiverUuidV7(Instant.parse("2026-10-14T12:00:02Z").toEpochMilli()),

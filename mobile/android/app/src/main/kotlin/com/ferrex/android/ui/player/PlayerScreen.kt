@@ -796,6 +796,9 @@ private fun PlayerContent(
     val exoPlayer = session.player ?: return
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
     val audioTrackWarning by session.audioWarning.collectAsState()
+    val controlProblem by session.controlProblem.collectAsState()
+    val nativeUpdate by session.updates.collectAsState()
+    val attached = remember(session, attachment, nativeUpdate) { attachment?.let(session::attached) == true }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(activity, exoPlayer, session, attachment) {
@@ -824,7 +827,6 @@ private fun PlayerContent(
                 (if (chrome == PlayerChrome.Phone) PhonePlayerView(ctx) else PlayerView(ctx)).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    if (attachment?.let(session::attached) == true) player = exoPlayer
                     useController = chrome == PlayerChrome.Phone
                     controllerAutoShow = true
                     controllerShowTimeoutMs = 3_000
@@ -832,7 +834,7 @@ private fun PlayerContent(
                 }
             },
             update = { view ->
-                if (attachment?.let(session::attached) == true) view.player = exoPlayer
+                if (attached) view.bindPlaybackPlayer(exoPlayer, session.surfaceCurrent(attachment, exoPlayer))
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
@@ -864,7 +866,7 @@ private fun PlayerContent(
             )
         }
 
-        audioTrackWarning?.let { warning ->
+        (controlProblem ?: audioTrackWarning)?.let { warning ->
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

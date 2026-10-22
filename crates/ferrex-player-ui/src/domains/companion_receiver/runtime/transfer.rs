@@ -902,10 +902,39 @@ impl Runtime {
                     binding,
                     mut released,
                 } => {
+                    let completed =
+                        driver.transfer_record(operation).is_some_and(|r| {
+                            matches!(
+                                r.receipt.state,
+                                TransferState::DestinationStarted
+                                    | TransferState::Superseded
+                                    | TransferState::Cancelled
+                                    | TransferState::Expired
+                            ) && r.receipt.ownership_committed
+                                && r.normal_receipt.is_some()
+                        });
                     if let Some(owner) = player
                         .native_owner_identity()
                         .filter(|owner| *owner != proof.native_owner())
                     {
+                        // The empty decoder may have been prepared on a prior
+                        // async turn. Preserve its actual idle ticket so the
+                        // acknowledged rotation emits the same exact-return
+                        // signal as the synchronous allocation branch below.
+                        // A newer active/local owner is never a return signal.
+                        let allocation = (completed && released)
+                            .then(|| {
+                                player.capture_empty_companion_runtime().ok()
+                            })
+                            .flatten()
+                            .filter(|allocation| {
+                                allocation.owner() == owner
+                                    && player
+                                        .read_empty_companion_runtime(
+                                            allocation,
+                                        )
+                                        .is_ok()
+                            });
                         return Ok(task(run, async move {
                             let result = driver
                                 .rotate_native_executor(&proof, owner)
@@ -916,7 +945,7 @@ impl Runtime {
                                     TransferIo::SourceRotated {
                                         operation,
                                         proof,
-                                        allocation: None,
+                                        allocation,
                                         result,
                                     },
                                 )),
@@ -994,17 +1023,6 @@ impl Runtime {
                             return Err(driver);
                         }
                     }
-                    let completed =
-                        driver.transfer_record(operation).is_some_and(|r| {
-                            matches!(
-                                r.receipt.state,
-                                TransferState::DestinationStarted
-                                    | TransferState::Superseded
-                                    | TransferState::Cancelled
-                                    | TransferState::Expired
-                            ) && r.receipt.ownership_committed
-                                && r.normal_receipt.is_some()
-                        });
                     if completed
                         && !(self.status == RuntimeStatus::NeedsRecovery
                             && released)

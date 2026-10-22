@@ -93,7 +93,14 @@ internal class AndroidOrdinaryPlaybackRoot(
         return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
             { issued, position -> prepareOwned(authority, issued, position) }, leaseRemaining,
-            invalidated = {}, progressCommitted = progressCommitted)).also { currentEntry = it; retainedEntries += it }
+            invalidated = {}, progressCommitted = progressCommitted)).also { entry ->
+                entry.owner.requestReplay = { route, current, complete ->
+                    request(route, caller = returnSurface(host.activeRoute), callerCurrent = current) { result ->
+                        complete((result as? OrdinaryLaunchResult.Unavailable)?.message)
+                    }
+                }
+                currentEntry = entry; retainedEntries += entry
+            }
     }
 
     private suspend fun prepareOwned(authority: OrdinaryRootAuthority, issued: IssuedOrdinaryPlayback, position: Long?): ApiResult<PreparedPlayback> {
@@ -115,7 +122,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                 val candidate = installed.entry
                 val record = candidate.owner.state.value
                 installed.context == host.context && installed.route == route &&
-                record?.binding == source.binding && record.phase == OrdinaryJournalPhase.Installed &&
+                record?.binding == source.binding && record.phase in setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed) &&
                     record.pending == null && record.terminalIntent == null &&
                     nativeCurrent(candidate.authority, endpoint, route)
             }?.entry?.owner

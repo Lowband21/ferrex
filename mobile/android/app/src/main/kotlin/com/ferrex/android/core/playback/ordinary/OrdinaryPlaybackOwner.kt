@@ -63,6 +63,8 @@ internal class OrdinaryPlaybackOwner(
     private val newId: () -> WireUuid = { receiverUuidV7() },
 ) {
     init { require(transport.scope == endpoint) }
+    /** Explicit player Replay uses the same authorized Begin/admission as Details; recovered facts cannot call it. */
+    var requestReplay: ((PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean)? = null
     private val starts = Mutex()
     private val mutable = MutableStateFlow<OrdinaryViewingRecord?>(null)
     val state = mutable.asStateFlow()
@@ -80,6 +82,12 @@ internal class OrdinaryPlaybackOwner(
         fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase != OrdinaryJournalPhase.Rejected &&
             (record.phase != OrdinaryJournalPhase.Closed || canonicalEofContinuationPending)
         fun current() = nativeCurrent() && writer.current() && authorized(issued.route)
+    }
+    fun hasInstalledContext(context: WirePlaybackContext?): Boolean {
+        val ordinary = context as? WirePlaybackContext.Ordinary ?: return false
+        val record = state.value ?: return false
+        return record.binding == ordinary.binding && record.phase == OrdinaryJournalPhase.Installed &&
+            record.pending == null && record.terminalIntent == null && sessions[record.operationId]?.current() == true
     }
     private fun failure(code: String, delivery: CompanionDelivery = CompanionDelivery.NotDispatched) = OrdinaryStartResult.Refused(OrdinaryHttpResult.Failure(delivery, code = code))
     suspend fun begin(route: PlaybackRouteContract, resumeViewingId: WireUuid? = null): OrdinaryStartResult = starts.withLock {
@@ -237,7 +245,10 @@ internal class OrdinaryPlaybackOwner(
                     session.streamPreparation(issued, position)
                 }
             }, flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
-            ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) })
+            ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) },
+            replay = requestReplay?.let { request -> { current, complete ->
+                request(issued.route.copy(startOver = true, startPositionSeconds = 0.0), current, complete)
+            } })
         val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }), startState)
         val admitted = if (allocatedGeneration == null) host.launchExecution(execution)
             else host.launchAllocatedExecution(execution, allocatedGeneration, isAuthorized)

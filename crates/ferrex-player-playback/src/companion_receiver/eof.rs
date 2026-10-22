@@ -153,6 +153,7 @@ impl PlayerDomainState {
         self.pending_source_attempt = None;
         self.is_resolving_stream_url = false;
         self.is_loading_video = false;
+        self.track_notification = None;
         self.playback_context = PlaybackContext::Ordinary;
         self.companion_start_unconfirmed = false;
         self.invalidate_companion_execution();

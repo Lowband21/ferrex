@@ -206,6 +206,7 @@ internal class BoundPlaybackSession(
     // Authoritative contexts must supply this and their own identified reporters. No legacy ticket fallback.
     val preparationSource: PlaybackPreparationSource? = null,
     val ended: (Long, Long) -> Unit = flush,
+    val replay: ((stillCurrent: () -> Boolean, complete: (String?) -> Unit) -> Boolean)? = null,
 )
 
 

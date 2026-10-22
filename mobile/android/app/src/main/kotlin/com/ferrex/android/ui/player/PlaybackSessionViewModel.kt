@@ -17,6 +17,7 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     val launchId get() = host.launchId
     val state get() = host.state
     val audioWarning get() = host.audioWarning
+    val controlProblem get() = host.controlProblem
     val updates get() = host.updates
     val player: Player? get() = host.screenPlayer
 
@@ -26,6 +27,13 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     fun attach(id: Long) = host.attach(id)
     fun detach(token: Long) = host.detach(token)
     internal fun attached(token: Long) = host.attached(token)
+    internal fun surfaceCurrent(attachment: Long?, player: Player): () -> Boolean {
+        val generation = host.nativeGeneration
+        val intent = host.localMutationSequence
+        val controls = host.controlGeneration
+        return { attachment?.let(host::attached) == true && host.screenPlayer === player &&
+            host.nativeGeneration == generation && host.localMutationSequence == intent && host.controlGeneration == controls }
+    }
     fun finish(id: Long = launchId, authorized: Boolean = true) = host.finish(id, authorized)
     // onCleared deliberately does not dispose the service or its progress writer.
 }

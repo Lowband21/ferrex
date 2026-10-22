@@ -1,4 +1,5 @@
 @file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 
 package com.ferrex.android.core.playback
 
@@ -30,6 +31,8 @@ class PlaybackRuntimeControlTest {
     private var volume = 0.6f
     private var setters = 0
     private var throwOnSet = false
+    private var nativeState = Player.STATE_READY
+    private var nativeSeeks = 0
     private var reports = 0
     private var ends = 0
     private var exits = 0
@@ -37,7 +40,7 @@ class PlaybackRuntimeControlTest {
     private lateinit var events: SessionPlayer.Events
     private lateinit var host: PlaybackSessionHost
     private val commands = Player.Commands.Builder()
-        .add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME)
+        .add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION).add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME)
         .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
     private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
         when (method.name) {
@@ -45,7 +48,9 @@ class PlaybackRuntimeControlTest {
             "getAvailableCommands" -> commands
             "isCommandAvailable" -> commands.contains(args!![0] as Int)
             "getPlayWhenReady", "isPlaying" -> play
-            "getPlaybackState" -> Player.STATE_READY
+            "getPlaybackState" -> nativeState
+            "getCurrentMediaItemIndex" -> 0
+            "seekToDefaultPosition" -> { nativeSeeks++; nativeState = Player.STATE_READY; null }
             "getVolume" -> volume
             "getCurrentPosition" -> 12000L
             "getDuration" -> 100000L
@@ -83,7 +88,7 @@ class PlaybackRuntimeControlTest {
     }
     @After fun cleanup() { host.close(); Dispatchers.resetMain() }
 
-    private fun launch(startState: PlaybackStartState? = null) {
+    private fun launch(startState: PlaybackStartState? = null, replay: ((() -> Boolean, (String?) -> Unit) -> Boolean)? = null) {
         assertTrue(host.launchExecution(PlaybackExecution(context, route, BoundPlaybackSession(
             null, null, null,
             object : PlaybackProgressReporter {
@@ -92,7 +97,7 @@ class PlaybackRuntimeControlTest {
                 }
             }, { current }, {}, {}, { _, _ -> exits++ },
             preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 12000, 60)) },
-            ended = { _, _ -> ends++ },
+            ended = { _, _ -> ends++ }, replay = replay,
         ), changes, startState)))
     }
 
@@ -221,6 +226,32 @@ class PlaybackRuntimeControlTest {
         current = false
         fresh.play()
         assertEquals(1, setters)
+    }
+
+    @Test fun media3EndedPlayUsesOneFreshReplayAndNeverSeeksTheRetiredViewing() = runtimeTest {
+        var requests = 0
+        var currentReplay: (() -> Boolean)? = null
+        var complete: ((String?) -> Unit)? = null
+        launch(replay = { current, done -> requests++; currentReplay = current; complete = done; true }); runCurrent()
+        nativeState = Player.STATE_ENDED; events.ended()
+        val original = host.screenPlayer!!
+        val generation = host.nativeGeneration
+        androidx.media3.common.util.Util.handlePlayButtonAction(original)
+        assertEquals(1, requests); assertEquals(0, nativeSeeks); assertEquals(0, setters)
+        assertEquals(generation, host.nativeGeneration); assertEquals(1, ends)
+        assertTrue(currentReplay!!())
+        launch(); runCurrent()
+        assertFalse(currentReplay!!())
+        complete!!("Old replay failure")
+        assertNull(host.controlProblem.value)
+        original.seekToDefaultPosition(); original.play()
+        assertEquals(1, requests); assertEquals(0, nativeSeeks)
+    }
+
+    @Test fun aCompletedViewingWithoutReplayAuthorityCannotBypassItsFenceThroughDefaultSeek() = runtimeTest {
+        launch(); runCurrent(); nativeState = Player.STATE_ENDED; events.ended()
+        androidx.media3.common.util.Util.handlePlayButtonAction(host.screenPlayer!!)
+        assertEquals(0, nativeSeeks); assertEquals(0, setters); assertEquals(1, ends)
     }
 
     @Test fun ordinaryInputsShareOwnershipUntilAnActualSourceChange() = runtimeTest {

@@ -195,12 +195,7 @@ internal class AndroidReceiverRuntimeRoot(
         it.commandLifecycle && ContextKind.Ordinary in it.contexts && ActionKind.PlaySelected in it.actions
     } == true
 
-    private fun installedOrdinary(context: PlaybackContext?, owner: OrdinaryPlaybackOwner?): Boolean {
-        val ordinary = context as? PlaybackContext.Ordinary ?: return false
-        val record = owner?.state?.value ?: return false
-        return record.binding == ordinary.binding && record.phase == com.ferrex.android.core.playback.ordinary.OrdinaryJournalPhase.Installed &&
-            record.pending == null && record.terminalIntent == null
-    }
+    private fun installedOrdinary(context: PlaybackContext?, owner: OrdinaryPlaybackOwner?) = owner?.hasInstalledContext(context) == true
     private fun transferSupported(context: PlaybackContext?, owner: OrdinaryPlaybackOwner?): Boolean =
         originalTransfers.size < 256 && service?.let { it.commandLifecycle && it.transfer && ActionKind.Transfer in it.actions } == true &&
             when (context) {

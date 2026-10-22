@@ -37,6 +37,9 @@ internal class PlaybackSessionHost(
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
+    private var replayPending: Any? = null
+    private val _controlProblem = MutableStateFlow<String?>(null)
+    val controlProblem = _controlProblem.asStateFlow()
     // Actual process/native lifecycle counter, including transition to idle. Never restored from C1.
     var nativeGeneration = 1L
         private set
@@ -236,7 +239,8 @@ internal class PlaybackSessionHost(
                 FencedPlaybackPlayer(actual, {
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || dependencies.preparationSource == null)
-                }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) })
+                }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) },
+                    replay = { requestReplay(id, actual) })
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
@@ -370,6 +374,7 @@ internal class PlaybackSessionHost(
             return
         }
         if (authorized && !cleared) beforeLocalMutation()
+        replayPending = null; _controlProblem.value = null
         live = null // Revoke every callback before cancelling or releasing.
         audioRecoveryOwner = null
         audioDecoderRecoveryPending = false
@@ -415,6 +420,30 @@ internal class PlaybackSessionHost(
     suspend fun resolveSourceChange(): Boolean {
         if (!transferResolutionRequired()) return true
         return kotlinx.coroutines.withTimeoutOrNull(5000) { resolveTransferForInput() } == true && !transferSuspended
+    }
+
+    /** An ended service viewing cannot be revived by a native seek: Replay needs its own fresh Begin. */
+    internal fun requestReplay(id: Long = launchId, expectedPlayer: Player? = player): Boolean {
+        val session = live?.takeIf { it.id == id && it.player?.media3 === expectedPlayer } ?: return false
+        val actual = expectedPlayer ?: return false
+        val request = session.dependencies.replay ?: return false
+        val generation = nativeGeneration
+        val intent = localMutationSequence
+        val controls = controlGeneration
+        fun current() = accepts(id) && live === session && player === actual && actual.playbackState == Player.STATE_ENDED &&
+            generation == nativeGeneration && intent == localMutationSequence && controls == controlGeneration &&
+            !nativeObservationPending && !audioDecoderRecoveryPending && !transferSuspended
+        if (!current()) return false
+        if (replayPending != null) return true // Media3 Play first requests default seek, then Play.
+        val token = Any(); replayPending = token; _controlProblem.value = null
+        val admitted = request(::current) { problem ->
+            if (replayPending === token) { replayPending = null; if (current()) _controlProblem.value = problem }
+        }
+        if (!admitted && replayPending === token) {
+            replayPending = null
+            if (current()) _controlProblem.value = "Replay could not start. Press Play again to check the original request."
+        }
+        return admitted
     }
 
     /** All ordinary input adapters enter the same generation-bound runtime admission. */

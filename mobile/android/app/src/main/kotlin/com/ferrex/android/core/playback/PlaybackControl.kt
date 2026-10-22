@@ -9,6 +9,7 @@ import androidx.media3.common.TrackSelectionParameters
 internal sealed interface PlaybackControl {
     data class SetPlaying(val playing: Boolean) : PlaybackControl
     data class Seek(val positionMs: Long, val mediaItemIndex: Int? = null) : PlaybackControl
+    data class SeekDefault(val mediaItemIndex: Int? = null) : PlaybackControl
     data object SeekBack : PlaybackControl
     data object SeekForward : PlaybackControl
     data class Volume(val level: Float) : PlaybackControl
@@ -25,6 +26,7 @@ internal sealed interface PlaybackControl {
         val command = when (this) {
             is SetPlaying -> Player.COMMAND_PLAY_PAUSE
             is Seek -> Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
+            is SeekDefault -> Player.COMMAND_SEEK_TO_DEFAULT_POSITION
             SeekBack -> Player.COMMAND_SEEK_BACK
             SeekForward -> Player.COMMAND_SEEK_FORWARD
             is Volume, is Muted -> Player.COMMAND_SET_VOLUME
@@ -34,6 +36,7 @@ internal sealed interface PlaybackControl {
         return when (this) {
             is Seek -> positionMs >= 0 && (mediaItemIndex == null || mediaItemIndex == player.currentMediaItemIndex) &&
                 (player.duration <= 0 || positionMs <= player.duration)
+            is SeekDefault -> mediaItemIndex == null || mediaItemIndex == player.currentMediaItemIndex
             is Volume -> level.isFinite() && level in 0f..1f
             is Muted -> player.isCommandAvailable(Player.COMMAND_GET_VOLUME)
             else -> true
@@ -45,6 +48,7 @@ internal sealed interface PlaybackControl {
         when (this) {
             is SetPlaying -> player.playWhenReady = playing
             is Seek -> player.seekTo(positionMs)
+            is SeekDefault -> if (mediaItemIndex == null) player.seekToDefaultPosition() else player.seekToDefaultPosition(mediaItemIndex)
             SeekBack -> player.seekBack()
             SeekForward -> player.seekForward()
             is Volume -> volume(level)
