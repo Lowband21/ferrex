@@ -342,16 +342,24 @@ internal fun PhoneHomeScreen(
     val companionInspectionVisit = collectionState.inspection?.navigationId
     val companionOrigin = remember(companionOriginVisit, companionInspectionVisit) { companionOriginVisit to companionInspectionVisit }
     val companionRoot = rememberPhoneCompanionRoot(connectedPlayback, companionOrigin) {
-        routes.selectedDetailVisit === companionOriginVisit && collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit &&
-            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        routes.selectedDetailVisit === companionOriginVisit && collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit
     }
     val companionPlayEntry = com.ferrex.android.navigation.PhoneDetailPlayEntry.capture(routes) {
         collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit &&
-            companionRoot.playbackDestinationCurrent() &&
-            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+            companionRoot.playbackDestinationCurrent() && (!companionRoot.playbackDestination.local ||
+            (com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false))
     }
     if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
-        PhoneLoadingScreen()
+        // Catalog admission has no authority over the already authenticated live remote link.
+        androidx.compose.foundation.layout.Column {
+            companionRoot.strip?.invoke()
+            if(companionRoot.nowPlaying) companionRoot.content(androidx.compose.foundation.layout.PaddingValues())
+            else {
+                androidx.compose.material3.TextButton(onClick={companionRoot.openNowPlaying?.invoke()}) { androidx.compose.material3.Text("Now Playing") }
+                PhoneLoadingScreen()
+            }
+        }
+        companionRoot.sheets()
         return
     }
     LaunchedEffect(shell, collectionSaveController, state.sessionKey, shell?.admissionGeneration) {
@@ -970,6 +978,11 @@ internal fun PhoneHomeScreen(
 
     fun launchPlayback(contract: PlaybackRouteContract, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null) {
         if (entered != null && !entered.current()) return
+        if(!companionRoot.playbackDestination.local) {
+            if(!companionRoot.playbackDestinationCurrent() || companionRoot.stageRoute?.invoke(contract)!=true)
+                showPlaybackFailure("The selected device cannot play here right now.")
+            return
+        }
         when (
             val decision = PlaybackLaunchPolicy.phone(
                 route = contract,
@@ -985,19 +998,6 @@ internal fun PhoneHomeScreen(
                 playbackNoticeVisit = null
                 if (!companionRoot.playbackDestinationCurrent()) {
                     showPlaybackFailure("Playback destination changed")
-                    return
-                }
-                if (!companionRoot.playbackDestination.local) {
-                    val intent = if (decision.route.startOver) com.ferrex.android.core.companion.CompanionStartIntent.ReplayFromBeginning
-                        else com.ferrex.android.core.companion.CompanionStartIntent.Resume
-                    val target = when (decision.route.mediaType) {
-                        BrowseMediaType.Movie -> com.ferrex.android.core.companion.CompanionStartTarget.Movie(decision.route.logicalMediaId, intent)
-                        BrowseMediaType.Episode -> com.ferrex.android.core.companion.CompanionStartTarget.Episode(decision.route.logicalMediaId, intent)
-                        else -> null
-                    }
-                    val title = detailResult?.let { DetailPageMapper.toPage(it).title }
-                    val staged = target != null && (entered?.current() ?: true) && companionRoot.stageRoute?.invoke(decision.route)==true
-                    if (!staged) showPlaybackFailure(companionRoot.playFailureMessage(target, entered?.let { it::current }))
                     return
                 }
                 if (ordinaryPlayback == null) {
@@ -1549,6 +1549,7 @@ internal fun PhoneHomeScreen(
                 imageLoader = imageLoader,
                 scope = scope,
                 preparedPlaybackContract = null,
+                remotePlaybackEnabled = if(companionRoot.playbackDestination.local) null else companionRoot.acceptsPlay,
                 connectionStatus = detailConnectionUi,
                 actionNotice = playbackNotice,
                 onOpenNowPlaying = openPlaybackRecovery,

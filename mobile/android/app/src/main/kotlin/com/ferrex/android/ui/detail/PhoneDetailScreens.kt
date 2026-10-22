@@ -91,6 +91,7 @@ internal fun PhoneDetailScreen(
     seriesFollow: PhoneDetailFollow? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState? = null,
+    remotePlaybackEnabled: Boolean? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
@@ -102,6 +103,7 @@ internal fun PhoneDetailScreen(
         surfacedFreshness,
         connectionStatus.networkActionsEnabled,
         connectionStatus.networkActionMessage,
+        remotePlaybackEnabled,
     ) {
         DetailPageMapper.toPage(
             result = detailResult,
@@ -110,7 +112,9 @@ internal fun PhoneDetailScreen(
             imageResolutions = imageResolutions,
             networkActionsEnabled = connectionStatus.networkActionsEnabled,
             networkActionMessage = connectionStatus.networkActionMessage,
-        )
+        ).let { page -> if(remotePlaybackEnabled==null) page else page.copy(actions=page.actions.map { action ->
+            if(action.playbackContract==null) action else action.copy(enabled=remotePlaybackEnabled,disabledReason=if(remotePlaybackEnabled) null else "The selected device cannot play here right now.")
+        }) }
     }
     val manual = remember(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null) {
         phoneDetailManualWatch(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null)

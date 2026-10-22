@@ -29,6 +29,7 @@ internal class PhoneCompanionRootBinding(
     val sheets: @Composable () -> Unit,
     val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
     val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { _, _, _ -> false },
+    val acceptsPlay: Boolean = false,
     val stageRoute: ((com.ferrex.android.core.playback.PlaybackRouteContract) -> Boolean)? = null,
     val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { _, _ -> "Playback destination changed. Check devices before trying again." },
 )
@@ -108,6 +109,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
                 confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.confirm()}) { androidx.compose.material3.Text("Replace") }})
         },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) },
+        acceptsPlay=runtime!=null && device!=null && runtime.roster.eligible(device!!,com.ferrex.android.core.remote.Kind.Video),
         stageRoute={ route ->
             val item=com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(route.logicalMediaId),com.ferrex.android.core.remote.Kind.Video)
             val from=if(route.startOver) com.ferrex.android.core.remote.From.Start else com.ferrex.android.core.remote.From.At(com.ferrex.android.core.remote.At((route.initialStartPositionMs*1000).toULong()))
