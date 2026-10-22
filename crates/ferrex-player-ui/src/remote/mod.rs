@@ -477,6 +477,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 state.api_service.hydrate_media_references(request.clone());
             let command = state.remote.pending.as_ref().unwrap().command.id;
             let attempt = state.domains.player.state.playback_attempt;
+            let run = state.remote.run;
             Task::batch([
                 stopped,
                 Task::perform(
@@ -488,10 +489,13 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                         Ok(response)
                     },
                     move |response| {
-                        DomainMessage::Remote(Message::Hydrated {
-                            command,
-                            attempt,
-                            response,
+                        DomainMessage::Remote(Message::Transport {
+                            run,
+                            message: Box::new(Message::Hydrated {
+                                command,
+                                attempt,
+                                response,
+                            }),
                         })
                     },
                 ),
