@@ -33,10 +33,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private fun stop() { load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
     fun cancelUnpromoted() {
         queue.clear(); receipts.clear()
-        if(template?.role==Role.Follower || load?.isActive==true) stop() else pending=null
+        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop() else pending=null
     }
     fun localSelection() {
-        if(template?.role==Role.Follower || load?.isActive==true) stop()
+        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop()
         else { load?.cancel(); pending=null; queue.clear() }
     }
     fun identityChanged() { cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
