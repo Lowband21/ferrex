@@ -14,7 +14,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     profiling::scope!("Application::Subscription::Total");
 
     let subscriptions = vec![
-        crate::live_target::subscription(state),
+        crate::remote::subscription(state),
         crate::domains::ui::windows::focus_subscription(&state.windows),
         if state.playback_runtime.operations.is_some() {
             iced::time::every(std::time::Duration::from_millis(250)).map(|_| DomainMessage::CompanionReceiverTick)

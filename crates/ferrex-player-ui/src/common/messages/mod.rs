@@ -103,6 +103,7 @@ pub enum DomainMessage {
     },
     CompanionReceiver(crate::domains::companion_receiver::shell::Message),
     CompanionReceiverTick,
+    Remote(crate::remote::Message),
     LiveTarget(crate::live_target::Message),
     CompanionBoundary(crate::companion_receiver_root::normal::Message),
     /// Actual native window focus; contains no widget, account or content action.
@@ -244,6 +245,7 @@ impl DomainMessage {
             Self::LibraryStartup(_)
                 | Self::CompanionReceiver(_)
                 | Self::CompanionReceiverTick
+                | Self::Remote(_)
                 | Self::LiveTarget(_)
                 | Self::CompanionBoundary(_)
                 | Self::Ui(UiMessage::Library(
@@ -263,6 +265,7 @@ impl DomainMessage {
             Self::EndpointScoped { message, .. } => message.name(),
             Self::CompanionReceiver(_) => "CompanionReceiver",
             Self::CompanionReceiverTick => "CompanionReceiverTick",
+            Self::Remote(_) => "Remote",
             Self::LiveTarget(_) => "LiveTarget",
             Self::CompanionBoundary(_) => "CompanionBoundary",
             Self::WindowFocusObserved { .. } => "WindowFocusObserved",
@@ -300,6 +303,7 @@ impl std::fmt::Debug for DomainMessage {
                 f.debug_tuple("CompanionReceiver").field(message).finish()
             }
             Self::CompanionReceiverTick => f.write_str("CompanionReceiverTick"),
+            Self::Remote(_) => f.write_str("Remote"),
             Self::LiveTarget(_) => f.write_str("LiveTarget"),
             Self::CompanionBoundary(_) => f.write_str("CompanionBoundary"),
             Self::WindowFocusObserved { window, focused } => f

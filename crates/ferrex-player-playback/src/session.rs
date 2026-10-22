@@ -434,6 +434,15 @@ impl PlaybackSession {
         }
     }
 
+    /// Request a new native position observation, including stationary paused playback.
+    pub fn request_position_sample(&mut self) {
+        match &mut self.backend {
+            BackendSession::Subwave(adapter) => adapter.request_position_sample(),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => adapter.request_position_sample(),
+        }
+    }
+
     pub fn synchronize_snapshot(&mut self) {
         match &mut self.backend {
             BackendSession::Subwave(adapter) => {

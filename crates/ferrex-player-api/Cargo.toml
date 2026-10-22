@@ -36,6 +36,7 @@ default = []
 demo = ["ferrex-core/demo"]
 
 [dependencies]
+ferrex-remote-core = { path = "../ferrex-remote-core" }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }

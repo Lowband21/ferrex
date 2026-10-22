@@ -60,6 +60,7 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
         prepared: Some(api.prepare_ordinary_viewing(&request).unwrap()),
         request,
         start: Start {
+            start_paused: false,
             media: MediaFile {
                 id: Uuid::new_v4(),
                 media_id,

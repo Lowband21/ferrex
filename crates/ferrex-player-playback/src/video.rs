@@ -186,7 +186,7 @@ where
     state.playback_generation = generation;
 
     let source =
-        source.with_title(state.display_title().unwrap_or("Ferrex playback"));
+        source.with_title(state.display_title().unwrap_or("Ferrex playback")).with_start_paused(state.start_paused);
     let start = Duration::try_from_secs_f64(res_pos).unwrap_or_default();
 
     // Create the selected adapter synchronously and update state immediately.

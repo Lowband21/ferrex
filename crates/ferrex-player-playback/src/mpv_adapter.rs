@@ -132,6 +132,7 @@ enum PendingAction {
     Stop,
     Seek,
     SeekPosition(MpvRequestId),
+    PositionSample(std::time::Instant),
     Control(&'static str),
     CompanionPause,
     CompanionControl,
@@ -1459,7 +1460,7 @@ impl MpvPlaybackAdapter {
         self.submit_load_request_with_preferences(
             source,
             start,
-            &Default::default(),
+            &crate::companion_receiver::selected_start::NativeStartPreferences { paused: source.start_paused(), ..Default::default() },
         )
     }
     fn submit_load_request_with_preferences(
@@ -1526,6 +1527,16 @@ impl MpvPlaybackAdapter {
         {
             self.absolute_seeks.clear();
             log::warn!("could not submit coalesced mpv seek: {error}");
+        }
+    }
+
+    pub(crate) fn request_position_sample(&mut self) {
+        if self.pending.values().any(|p| matches!(p, PendingAction::PositionSample(_))) { return; }
+        let sent = std::time::Instant::now();
+        if let Ok(worker) = self.worker() {
+            if let Ok(id) = worker.get_property_async("time-pos", MpvFormat::Double) {
+                self.pending.insert(id, PendingAction::PositionSample(sent));
+            }
         }
     }
 
@@ -1697,6 +1708,13 @@ impl MpvPlaybackAdapter {
                     return;
                 }
                 let action = self.pending.remove(&reply.id);
+                if let Some(PendingAction::PositionSample(sent)) = action {
+                    if let Some(position) = reply.result.as_ref().ok().and_then(|node| node_nonnegative_f64(node.as_ref())).and_then(|p| Duration::try_from_secs_f64(p).ok()) {
+                        let elapsed = sent.elapsed();
+                        self.snapshot.native_sample = Some(crate::contract::NativePositionSample { position, sampled_at: sent + elapsed / 2, uncertainty: elapsed / 2 });
+                    }
+                    return;
+                }
                 if action == Some(PendingAction::CompanionStart) {
                     return;
                 }
@@ -1774,6 +1792,7 @@ impl MpvPlaybackAdapter {
                         self.finish_startup_diagnostics();
                     } else {
                         let operation = match action {
+                            Some(PendingAction::PositionSample(_)) => "sample position",
                             Some(PendingAction::Stop) => "stop",
                             Some(PendingAction::Seek) => "seek",
                             Some(PendingAction::SeekPosition(_)) => {

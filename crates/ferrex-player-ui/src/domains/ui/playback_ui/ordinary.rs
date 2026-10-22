@@ -34,6 +34,7 @@ pub struct Start {
     pub position: Option<f32>,
     pub duration: f64,
     pub backend: BackendRequest,
+    pub start_paused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +153,14 @@ impl Controller {
             && (self.begin.is_some() || !self.writes.is_empty())
     }
 }
+/// Cancel the ordinary request before replacement or Stop. Existing attempt checks
+/// reject asynchronous completions; outgoing progress writes remain owned here.
+pub(crate) fn cancel_pending(state: &mut State) {
+    state.ordinary_playback.begin = None;
+    state.ordinary_playback.deferred = None;
+    state.ordinary_playback.watch_read = None;
+}
+
 fn message(value: Message) -> DomainMessage {
     DomainMessage::Ui(super::PlaybackMessage::Ordinary(value).into())
 }
@@ -260,6 +269,7 @@ fn capture_api(state: &mut State) -> PersonalResult<PersonalChannelApi> {
 }
 
 fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
+    state.domains.player.state.start_paused = start.start_paused;
     state.domains.player.state.backend_request = start.backend;
     state.domains.player.state.last_valid_position =
         start.position.unwrap_or(0.0) as f64;
@@ -605,6 +615,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     .or(Some(player.last_valid_position as f32)),
                 duration: player.last_valid_duration,
                 backend: player.backend_request,
+                start_paused: player.start_paused,
             };
             start(state, recovered, Some(binding.viewing_id))
         }
@@ -663,6 +674,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                         state.ordinary_playback.connected_issued =
                             Some(binding.clone());
                         let start = begin.start;
+                        state.domains.player.state.start_paused = start.start_paused;
                         state.domains.player.state.backend_request =
                             start.backend;
                         state.domains.player.state.last_valid_position =

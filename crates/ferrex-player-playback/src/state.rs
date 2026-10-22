@@ -107,6 +107,7 @@ pub struct PlayerDomainState {
     // Watch progress tracking
     pub last_progress_update: Option<Instant>,
     pub last_progress_sent: f64,
+    pub start_paused: bool,
     pub pending_resume_position: Option<f32>, // Position to resume at when video loads
 
     // Playback state
@@ -309,6 +310,7 @@ impl Default for PlayerDomainState {
             native_presenter_unavailable_generation: None,
             last_progress_update: None,
             last_progress_sent: 0.0,
+            start_paused: false,
             pending_resume_position: None,
             buffered_percentage: 0.0, // Start with no buffer
             dragging: false,
@@ -420,6 +422,7 @@ impl PlayerDomainState {
         self.native_presenter_unavailable_generation = None;
         self.last_progress_update = None;
         self.last_progress_sent = 0.0;
+        self.start_paused = false;
         self.pending_resume_position = None;
         self.last_valid_position = 0.0;
         self.last_valid_duration = 0.0;

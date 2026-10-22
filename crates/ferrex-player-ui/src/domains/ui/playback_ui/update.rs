@@ -149,6 +149,10 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    let (message, start_paused) = match message {
+        PlaybackMessage::PlayMediaWithOptions { id, position, start_paused } => (PlaybackMessage::PlayMediaWithIdAt(id, position), start_paused),
+        message => (message, false),
+    };
     if let PlaybackMessage::Ordinary(message) = message {
         return super::ordinary::update(state, message);
     }
@@ -239,6 +243,7 @@ pub fn update_playback_ui(
             player.current_url = None;
             player.channel_suspended = false;
         }
+        super::ordinary::cancel_pending(state);
         if state
             .domains
             .player
@@ -251,6 +256,7 @@ pub fn update_playback_ui(
     }
     let replay =
         matches!(message, PlaybackMessage::PlayMediaWithIdFromStart(_));
+    if ordinary { state.domains.player.state.start_paused = start_paused; }
     let attempt = state.domains.player.state.playback_attempt;
     let mut result = update_playback_ui_inner(state, message);
     if ordinary {
@@ -279,6 +285,7 @@ fn fence_prepared_start(
     let position = state.domains.media.state.pending_resume_position;
     let duration = state.domains.player.state.last_valid_duration;
     let backend = state.domains.player.state.backend_request;
+    let start_paused = state.domains.player.state.start_paused;
     result.task = Task::batch(tasks).map(move |message| {
         use crate::domains::player::messages::PlayerMessage;
         match message {
@@ -309,6 +316,7 @@ fn fence_prepared_start(
                             position,
                             duration,
                             backend,
+                            start_paused,
                         },
                     ))
                     .into(),
@@ -330,6 +338,7 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
+        PlaybackMessage::PlayMediaWithOptions { .. } => unreachable!("options normalized before ordinary start"),
         PlaybackMessage::Ordinary(_) => {
             unreachable!("handled at the root transport adapter")
         }

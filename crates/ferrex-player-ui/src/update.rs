@@ -103,9 +103,13 @@ pub fn update(
     {
         return Task::none();
     }
-    if crate::playback_runtime::defer_input(state, &message) {
-        return Task::none();
-    }
+    let local_start = if matches!(&message, DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
+        crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithId(_)
+        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdAt(..)
+        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdFromStart(_)
+        | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithOptions { .. }
+        | crate::domains::ui::playback_ui::PlaybackMessage::PlaySeriesNextEpisode(_)
+    ))) { crate::remote::local_start(state) } else { Task::none() };
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -175,6 +179,7 @@ pub fn update(
     // Process the message and collect any events
     let was_authenticated = state.is_authenticated;
     let update_result = match message {
+        DomainMessage::Remote(message) => DomainUpdateResult::task(crate::remote::update(state, message)),
         DomainMessage::LiveTarget(message) => {
             DomainUpdateResult::task(crate::live_target::update(state, message))
         }
@@ -475,8 +480,7 @@ pub fn update(
         // Session expiry/revocation has the same callback boundary as logout.
         crate::live_target::revoke(state);
     }
-    tasks.push(crate::playback_runtime::drain_inputs(state));
-    crate::live_target::publish(state);
+    tasks.push(local_start);
     tasks.push(
         crate::domains::ui::views::library_surface::card_summaries::reconcile(
             state,

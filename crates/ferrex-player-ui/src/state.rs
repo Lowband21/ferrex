@@ -91,6 +91,7 @@ impl InterfaceMode {
 pub struct State {
     pub endpoint: crate::endpoint::Lifetime,
     pub(crate) companion_api: ApiClient,
+    pub(crate) remote: crate::remote::Owner,
     pub(crate) live_target: crate::live_target::Owner,
     pub playback_runtime: crate::playback_runtime::Runtime,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
@@ -409,6 +410,7 @@ impl State {
         let mut state = Self {
             endpoint: Default::default(),
             companion_api: api_client.clone(),
+            remote: Default::default(),
             live_target: crate::live_target::Owner::new(api_client.clone()),
             playback_runtime: crate::playback_runtime::Runtime::new(
                 api_client.clone(),

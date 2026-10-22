@@ -134,6 +134,7 @@ impl fmt::Debug for PlaybackCookie {
 pub struct PlaybackSource {
     uri: Url,
     title: Option<String>,
+    start_paused: bool,
     headers: Vec<PlaybackHttpHeader>,
     cookies: Vec<PlaybackCookie>,
 }
@@ -143,10 +144,14 @@ impl PlaybackSource {
         Self {
             uri,
             title: None,
+            start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
         }
     }
+
+    pub fn with_start_paused(mut self, paused: bool) -> Self { self.start_paused = paused; self }
+    pub fn start_paused(&self) -> bool { self.start_paused }
 
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
@@ -917,7 +922,15 @@ pub struct PlaybackPositionObservation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct NativePositionSample {
+    pub position: Duration,
+    pub sampled_at: std::time::Instant,
+    pub uncertainty: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackSnapshot {
+    pub native_sample: Option<NativePositionSample>,
     pub generation: SessionGeneration,
     pub last_sequence: Option<EventSequence>,
     pub last_position_sequence: Option<EventSequence>,
@@ -959,6 +972,7 @@ impl PlaybackSnapshot {
     ) -> Self {
         Self {
             generation,
+            native_sample: None,
             last_sequence: None,
             last_position_sequence: None,
             last_seek_completion_sequence: None,

@@ -28,3 +28,5 @@ pub mod subscriptions;
 pub mod update;
 /// Iced view modules and widgets.
 pub mod view;
+
+pub mod remote;

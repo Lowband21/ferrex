@@ -1,0 +1,903 @@
+//! Remote projection and adapter over the ordinary application player.
+mod link;
+use crate::{
+    common::messages::DomainMessage,
+    domains::{
+        player::messages::PlayerMessage,
+        ui::playback_ui::{PlaybackMessage, ordinary},
+    },
+    state::State,
+};
+use ferrex_core::player_prelude::{EpisodeID, Media, MediaID, MovieID};
+use ferrex_remote_core::{
+    controller::remember_execution,
+    timeline::{self, Alignment, ClockSync, Correction},
+    wire::*,
+};
+use iced::Task;
+pub use link::subscription;
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex, mpsc};
+use uuid::Uuid;
+#[derive(Clone, Debug)]
+pub enum Message {
+    Connected,
+    Disconnected,
+    Wire {
+        frame: ServerFrame,
+        received: Instant,
+    },
+    Hydrated {
+        command: Uuid,
+        response: Result<
+            ferrex_player_api::media_references::ReferenceHydrationResponse,
+            String,
+        >,
+    },
+    Tick,
+}
+struct Pending {
+    command: Command,
+    applied: Instant,
+    alignment: Alignment,
+    scheduled: Option<PlaybackTimeline>,
+    prepared: bool,
+}
+pub struct Owner {
+    run: Uuid,
+    tx: mpsc::Sender<ClientFrame>,
+    rx: Arc<Mutex<mpsc::Receiver<ClientFrame>>>,
+    clock_start: Instant,
+    clock: ClockSync,
+    boot: Uuid,
+    you: Option<DeviceKey>,
+    roster: Option<Roster>,
+    state: DeviceState,
+    template: Option<Session>,
+    pending: Option<Pending>,
+    queue: VecDeque<Command>,
+    completed: VecDeque<(Command, CommandResult)>,
+    last_ping: Option<Instant>,
+    last_sample_request: Option<Instant>,
+    last_sample: Option<Instant>,
+    linked: bool,
+}
+impl std::fmt::Debug for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteOwner")
+            .field("you", &self.you)
+            .finish_non_exhaustive()
+    }
+}
+impl Default for Owner {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel(64);
+        Self {
+            run: Uuid::new_v4(),
+            tx,
+            rx: Arc::new(Mutex::new(rx)),
+            clock_start: Instant::now(),
+            clock: ClockSync::default(),
+            boot: Uuid::nil(),
+            you: None,
+            roster: None,
+            state: DeviceState {
+                name: Text::new("Ferrex desktop").unwrap(),
+                accepts_remote_start: true,
+                background: false,
+                volume_ppm: 1_000_000,
+                session: None,
+                last_intents: Limited::default(),
+            },
+            template: None,
+            pending: None,
+            queue: VecDeque::new(),
+            completed: VecDeque::new(),
+            last_ping: None,
+            last_sample_request: None,
+            last_sample: None,
+            linked: false,
+        }
+    }
+}
+impl Owner {
+    fn us(&self, time: Instant) -> u64 {
+        time.saturating_duration_since(self.clock_start).as_micros() as u64
+    }
+    fn send(&mut self, frame: ClientFrame) {
+        if self.tx.try_send(frame).is_err() {
+            // Replacing the subscription drops this socket and its queued traffic.
+            self.run = Uuid::new_v4();
+            self.linked = false;
+        }
+    }
+    fn publish(&mut self) {
+        self.send(ClientFrame::State(self.state.clone()));
+    }
+    fn finish(&mut self, command: Command, result: CommandResult) {
+        remember_execution(&mut self.state, &command, &result);
+        self.publish(); // Always precedes Result on this one FIFO link.
+        self.send(ClientFrame::Result {
+            command: command.id,
+            result: result.clone(),
+        });
+        if self.completed.len() == 64 {
+            self.completed.pop_front();
+        }
+        self.completed.push_back((command, result));
+    }
+}
+fn player(state: &mut State, message: PlayerMessage) -> Task<DomainMessage> {
+    let update = crate::domains::player::update::update_player(state, message);
+    let mut tasks = vec![update.task];
+    for event in update.events {
+        tasks.push(crate::common::messages::cross_domain::handle_event(
+            state, event,
+        ));
+    }
+    Task::batch(tasks)
+}
+fn stop(state: &mut State) -> Task<DomainMessage> {
+    ordinary::cancel_pending(state);
+    state.remote.pending = None;
+    state.remote.template = None;
+    state.remote.state.session = None;
+    player(state, PlayerMessage::Stop)
+}
+fn cancel_unpromoted(state: &mut State) -> Task<DomainMessage> {
+    state.remote.queue.clear();
+    if state
+        .remote
+        .template
+        .as_ref()
+        .is_some_and(|s| s.role == Role::Follower)
+        || state
+            .remote
+            .pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.command.body, CommandBody::Load { .. }))
+    {
+        stop(state)
+    } else {
+        state.remote.pending = None;
+        Task::none()
+    }
+}
+/// Local source selection uses the ordinary cancellation path before its new start.
+pub fn local_start(state: &mut State) -> Task<DomainMessage> {
+    let task = cancel_unpromoted(state);
+    state.remote.template = None;
+    task
+}
+pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
+    match message {
+        Message::Connected => {
+            let task = cancel_unpromoted(state);
+            state.remote.linked = true;
+            state.remote.you = None;
+            state.remote.roster = None;
+            state.remote.last_ping = None;
+            let hello = Hello {
+                protocol: PROTOCOL,
+                run: state.remote.run,
+                roles: Limited::new(vec![LinkRole::Output]).unwrap(),
+                platform: Text::new("desktop").unwrap(),
+                caps: Caps {
+                    video: true,
+                    audio: false,
+                },
+                state: state.remote.state.clone(),
+            };
+            state.remote.send(ClientFrame::Hello(hello));
+            task
+        }
+        Message::Disconnected => {
+            state.remote.linked = false;
+            state.remote.you = None;
+            state.remote.roster = None;
+            cancel_unpromoted(state)
+        }
+        Message::Wire { frame, received } => match frame {
+            ServerFrame::Welcome { you, boot_id, .. } => {
+                let task = cancel_unpromoted(state);
+                state.remote.you = Some(you);
+                state.remote.boot = boot_id;
+                state.remote.clock.reset(boot_id);
+                state.remote.roster = None;
+                state.remote.completed.clear();
+                state.remote.last_ping = Some(Instant::now());
+                let c0 = state.remote.us(Instant::now());
+                state.remote.send(ClientFrame::Ping { c0 });
+                task
+            }
+            ServerFrame::Pong { c0, s1, s2 } => {
+                let c3 = state.remote.us(received);
+                state
+                    .remote
+                    .clock
+                    .observe(state.remote.boot, c0, s1, s2, c3);
+                Task::none()
+            }
+            ServerFrame::Roster(roster) => {
+                state.remote.roster = Some(roster);
+                Task::none()
+            }
+            ServerFrame::Command(command) => {
+                if let Some((_, result)) = state
+                    .remote
+                    .completed
+                    .iter()
+                    .find(|(old, _)| *old == command)
+                {
+                    let result = result.clone();
+                    state.remote.publish();
+                    state.remote.send(ClientFrame::Result {
+                        command: command.id,
+                        result,
+                    });
+                    return Task::none();
+                }
+                if state
+                    .remote
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.command == command)
+                    || state.remote.queue.iter().any(|c| *c == command)
+                {
+                    return Task::none();
+                }
+                if matches!(
+                    command.body,
+                    CommandBody::Discard { .. }
+                        | CommandBody::Follow { .. }
+                        | CommandBody::Adopt { .. }
+                        | CommandBody::Release { .. }
+                ) {
+                    return execute(state, command);
+                }
+                if state.remote.pending.is_none() {
+                    execute(state, command)
+                } else if state.remote.queue.len() < 64 {
+                    state.remote.queue.push_back(command);
+                    Task::none()
+                } else {
+                    state.remote.run = Uuid::new_v4();
+                    cancel_unpromoted(state)
+                }
+            }
+            ServerFrame::Error { .. } => {
+                state.remote.linked = false;
+                cancel_unpromoted(state)
+            }
+            ServerFrame::IntentStatus { .. } => Task::none(),
+        },
+        Message::Hydrated { command, response } => {
+            if !state
+                .remote
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.command.id == command)
+            {
+                return Task::none();
+            }
+            match response {
+                Ok(response) => {
+                    let mut selected = None;
+                    for item in response.items {
+                        if let Some((media, library)) =
+                            item.media.zip(item.library_id)
+                        {
+                            let id = item.media_id;
+                            if state
+                                .domains
+                                .library
+                                .state
+                                .repo_accessor
+                                .upsert(media, &library)
+                                .is_ok()
+                            {
+                                selected = Some(id);
+                            }
+                        }
+                    }
+                    if let Some(id) = selected {
+                        start_ordinary(state, id)
+                    } else {
+                        fail(state, "This item is not available to play.")
+                    }
+                }
+                Err(detail) => fail(state, &detail),
+            }
+        }
+        Message::Tick => tick(state),
+    }
+}
+fn fail(state: &mut State, detail: &str) -> Task<DomainMessage> {
+    if let Some(pending) = state.remote.pending.take() {
+        state.remote.finish(
+            pending.command,
+            CommandResult::Err {
+                detail: Text::new(detail.chars().take(256).collect::<String>())
+                    .unwrap(),
+            },
+        );
+    }
+    Task::none()
+}
+fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
+    let Some(p) = state.remote.pending.as_ref() else {
+        return Task::none();
+    };
+    let CommandBody::Load { from, start, .. } = &p.command.body else {
+        return Task::none();
+    };
+    let position = match from {
+        From::Start => 0.0,
+        From::At { us } => *us as f32 / 1_000_000.0,
+    };
+    let start_paused = *start != Start::Playing;
+    let result = crate::domains::ui::playback_ui::update::update_playback_ui(
+        state,
+        PlaybackMessage::PlayMediaWithOptions {
+            id,
+            position,
+            start_paused,
+        },
+    );
+    Task::batch([result.task])
+}
+fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
+    match &command.body {
+        CommandBody::Load {
+            session,
+            owner_rev,
+            item,
+            from,
+            role,
+            queue,
+            ..
+        } => {
+            if state.remote.template.as_ref().is_some_and(|s| {
+                s.id == *session
+                    && s.role == Role::Leader
+                    && s.owner_rev > *owner_rev
+            }) {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("Playback changed").unwrap(),
+                    },
+                );
+                return Task::none();
+            }
+            // Stop cancels ordinary metadata/source futures synchronously before a new request.
+            let stopped = stop(state);
+            let position_us = match from {
+                From::Start => 0,
+                From::At { us } => *us,
+            };
+            state.remote.template = Some(Session {
+                id: *session,
+                owner_rev: *owner_rev,
+                item: item.clone(),
+                rendering: Rendering::Loading,
+                role: *role,
+                timeline: PlaybackTimeline {
+                    clock_id: state.remote.boot,
+                    anchor_us: 0,
+                    position_us,
+                    rate_ppm: 0,
+                },
+                queue: queue.clone(),
+                outputs: Limited::default(),
+                members: Limited::default(),
+            });
+            let id = item.id;
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                alignment: Alignment::default(),
+                scheduled: None,
+                prepared: false,
+            });
+            let ids =
+                [MediaID::Movie(MovieID(id)), MediaID::Episode(EpisodeID(id))];
+            if let Some(id) = ids.into_iter().find(|id| {
+                matches!(
+                    state.domains.ui.state.repo_accessor.get(id),
+                    Ok(Media::Movie(_) | Media::Episode(_))
+                )
+            }) {
+                return Task::batch([stopped, start_ordinary(state, id)]);
+            }
+            let Some(authority) = state.content_access.clone() else {
+                return Task::batch([
+                    stopped,
+                    fail(state, "Content access is unavailable."),
+                ]);
+            };
+            let request = ferrex_player_api::media_references::ReferenceHydrationRequest { request_id: Uuid::new_v4(), authority, media_ids: ids.to_vec() };
+            let read =
+                state.api_service.hydrate_media_references(request.clone());
+            let command = state.remote.pending.as_ref().unwrap().command.id;
+            Task::batch([
+                stopped,
+                Task::perform(
+                    async move {
+                        let response = read.await.map_err(|e| e.to_string())?;
+                        request
+                            .validate_response(&response)
+                            .map_err(|e| e.to_string())?;
+                        Ok(response)
+                    },
+                    move |response| {
+                        DomainMessage::Remote(Message::Hydrated {
+                            command,
+                            response,
+                        })
+                    },
+                ),
+            ])
+        }
+        CommandBody::Discard { session, item } => {
+            let matches = state.remote.template.as_ref().is_some_and(|s| {
+                s.id == *session && s.item == *item && s.role == Role::Follower
+            });
+            let task = if matches { stop(state) } else { Task::none() };
+            state.remote.finish(command, CommandResult::Ok);
+            task
+        }
+        CommandBody::Release { session, below_rev } => {
+            let matches =
+                state.remote.template.as_ref().is_some_and(|s| {
+                    s.id == *session && s.owner_rev < *below_rev
+                });
+            let task = if matches { stop(state) } else { Task::none() };
+            state.remote.finish(command, CommandResult::Ok);
+            task
+        }
+        CommandBody::Adopt {
+            session,
+            owner_rev,
+            item,
+        } => {
+            if let Some(s) = state
+                .remote
+                .template
+                .as_mut()
+                .filter(|s| s.id == *session && s.item == *item)
+            {
+                s.owner_rev = *owner_rev;
+                s.role = Role::Leader;
+            }
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                alignment: Alignment::default(),
+                scheduled: None,
+                prepared: false,
+            });
+            Task::none()
+        }
+        CommandBody::Follow {
+            session,
+            item,
+            timeline,
+        } => {
+            if !state.remote.template.as_ref().is_some_and(|s| {
+                s.id == *session && s.item == *item && s.role == Role::Follower
+            }) {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("Playback changed").unwrap(),
+                    },
+                );
+                return Task::none();
+            }
+            let scheduled = state
+                .remote
+                .clock
+                .future(*timeline, state.remote.us(Instant::now()));
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                alignment: Alignment::default(),
+                scheduled,
+                prepared: false,
+            });
+            Task::none()
+        }
+        CommandBody::Control { session, action } => {
+            if !state
+                .remote
+                .template
+                .as_ref()
+                .is_some_and(|s| s.id == *session)
+            {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("Playback changed").unwrap(),
+                    },
+                );
+                return Task::none();
+            }
+            let input = match action {
+                Action::Play => PlayerMessage::Play,
+                Action::Pause => PlayerMessage::Pause,
+                Action::Seek { us, .. } => {
+                    PlayerMessage::SeekTo(Duration::from_micros(*us))
+                }
+                Action::Next { .. } => PlayerMessage::NextEpisode,
+            };
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                alignment: Alignment::default(),
+                scheduled: None,
+                prepared: false,
+            });
+            player(state, input)
+        }
+        CommandBody::Volume { ppm } => {
+            let task = player(
+                state,
+                PlayerMessage::SetVolume(*ppm as f64 / 1_000_000.0),
+            );
+            state.remote.finish(command, CommandResult::Ok);
+            task
+        }
+        CommandBody::QueueNext { item, .. } => {
+            if let Some(s) = state.remote.template.as_mut() {
+                let mut queue = s.queue.to_vec();
+                if queue.len() < 64 {
+                    queue.push(item.clone());
+                    s.queue = Limited::new(queue).unwrap();
+                }
+            }
+            state.remote.finish(command, CommandResult::Ok);
+            Task::none()
+        }
+    }
+}
+fn tick(state: &mut State) -> Task<DomainMessage> {
+    let now = Instant::now();
+    let mut tasks = Vec::new();
+    if state.remote.linked
+        && state.remote.you.is_some()
+        && state
+            .remote
+            .last_ping
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
+    {
+        state.remote.last_ping = Some(now);
+        let c0 = state.remote.us(now);
+        state.remote.send(ClientFrame::Ping { c0 });
+    }
+    let shared = state.remote.template.as_ref().is_some_and(|s| {
+        s.role == Role::Follower
+            || state.remote.roster.as_ref().is_some_and(|r| {
+                r.devices
+                    .iter()
+                    .filter(|d| {
+                        d.state
+                            .session
+                            .as_ref()
+                            .is_some_and(|peer| peer.id == s.id)
+                    })
+                    .count()
+                    > 1
+            })
+    });
+    let interval = Duration::from_millis(if shared { 10 } else { 250 });
+    if state
+        .remote
+        .last_sample_request
+        .is_none_or(|t| now.duration_since(t) >= interval)
+    {
+        state.remote.last_sample_request = Some(now);
+        if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+            video.request_position_sample();
+            video.synchronize_snapshot();
+        }
+    }
+    let snapshot = state.domains.player.state.playback_snapshot().cloned();
+    let current_id = state
+        .domains
+        .player
+        .state
+        .current_media_id
+        .map(|id| *id.as_uuid());
+    if let (Some(snapshot), Some(id)) = (snapshot, current_id) {
+        if state
+            .remote
+            .template
+            .as_ref()
+            .is_none_or(|s| s.item.id != id)
+        {
+            state.remote.template = Some(Session {
+                id: SessionId(Uuid::new_v4()),
+                owner_rev: OwnerRev::LOCAL,
+                item: Item {
+                    id,
+                    kind: Kind::Video,
+                },
+                rendering: Rendering::Loading,
+                role: Role::Leader,
+                timeline: PlaybackTimeline {
+                    clock_id: state.remote.boot,
+                    anchor_us: 0,
+                    position_us: 0,
+                    rate_ppm: 0,
+                },
+                queue: Limited::default(),
+                outputs: Limited::default(),
+                members: Limited::default(),
+            });
+        }
+        if let Some(sample) = snapshot
+            .native_sample
+            .as_ref()
+            .filter(|s| state.remote.last_sample != Some(s.sampled_at))
+        {
+            state.remote.last_sample = Some(sample.sampled_at);
+            if let Some(server_us) = state
+                .remote
+                .clock
+                .server_us(state.remote.us(sample.sampled_at))
+            {
+                use ferrex_player_playback::contract::PlaybackState as Native;
+                let rendering = match snapshot.state {
+                    Native::Playing => Rendering::Playing,
+                    Native::Paused => Rendering::Paused,
+                    Native::Loading => Rendering::Loading,
+                    _ => Rendering::Buffering,
+                };
+                let rate_ppm = if rendering == Rendering::Playing {
+                    (snapshot.speed * 1_000_000.0).round() as i32
+                } else {
+                    0
+                };
+                let mut native = state.remote.template.clone().unwrap();
+                native.rendering = rendering;
+                native.timeline = PlaybackTimeline {
+                    clock_id: state.remote.boot,
+                    anchor_us: server_us,
+                    position_us: sample.position.as_micros() as u64,
+                    rate_ppm,
+                };
+                if let Some(roster) = &state.remote.roster {
+                    native.outputs = Limited::new(
+                        roster
+                            .devices
+                            .iter()
+                            .filter_map(|d| {
+                                d.state
+                                    .session
+                                    .as_ref()
+                                    .filter(|s| s.id == native.id)
+                                    .map(|s| Output {
+                                        device: d.key,
+                                        role: s.role,
+                                    })
+                            })
+                            .take(2)
+                            .collect(),
+                    )
+                    .unwrap();
+                }
+                let previous = state.remote.state.clone();
+                state.remote.state.volume_ppm =
+                    (snapshot.volume.clamp(0.0, 1.0) * 1_000_000.0) as u32;
+                state.remote.state.session = Some(native.clone());
+                state.remote.template = Some(native.clone());
+                let publish = if shared {
+                    previous.session.as_ref().is_none_or(|p| {
+                        timeline::shared_needs_state(
+                            p, &native, server_us, false,
+                        )
+                    })
+                } else {
+                    timeline::state_changed(
+                        &previous,
+                        &state.remote.state,
+                        server_us,
+                    )
+                };
+                if publish && state.remote.you.is_some() {
+                    state.remote.publish();
+                }
+                if let Some(mut p) = state.remote.pending.take() {
+                    let fresh = sample.sampled_at > p.applied;
+                    let mut complete = false;
+                    match &p.command.body {
+                        CommandBody::Follow {
+                            timeline: leader_timeline,
+                            ..
+                        } => {
+                            if p.scheduled.is_none() {
+                                p.scheduled = state.remote.clock.future(
+                                    *leader_timeline,
+                                    state.remote.us(now),
+                                );
+                            }
+                            if let Some(scheduled) = p.scheduled {
+                                if !p.prepared {
+                                    tasks.push(player(
+                                        state,
+                                        PlayerMessage::Pause,
+                                    ));
+                                    tasks.push(player(
+                                        state,
+                                        PlayerMessage::SeekTo(
+                                            Duration::from_micros(
+                                                scheduled.position_us,
+                                            ),
+                                        ),
+                                    ));
+                                    p.prepared = true;
+                                }
+                                if state
+                                    .remote
+                                    .clock
+                                    .server_us(state.remote.us(now))
+                                    .is_some_and(|t| t >= scheduled.anchor_us)
+                                {
+                                    let desired_paused =
+                                        leader_timeline.rate_ppm == 0;
+                                    if desired_paused != snapshot.is_paused() {
+                                        tasks.push(player(
+                                            state,
+                                            if desired_paused {
+                                                PlayerMessage::Pause
+                                            } else {
+                                                PlayerMessage::Play
+                                            },
+                                        ));
+                                    }
+                                    if fresh {
+                                        let target_rate =
+                                            match timeline::correction(
+                                                *leader_timeline,
+                                                native.timeline,
+                                                server_us,
+                                            ) {
+                                                Some(Correction::Rate {
+                                                    ppm,
+                                                }) => ppm,
+                                                Some(Correction::Seek {
+                                                    us,
+                                                }) => {
+                                                    tasks.push(player(state, PlayerMessage::SeekTo(Duration::from_micros(us))));
+                                                    leader_timeline.rate_ppm
+                                                }
+                                                _ => leader_timeline.rate_ppm,
+                                            };
+                                        if target_rate != 0
+                                            && (snapshot.speed
+                                                - target_rate as f64
+                                                    / 1_000_000.0)
+                                                .abs()
+                                                > 0.000001
+                                        {
+                                            tasks.push(player(
+                                                state,
+                                                PlayerMessage::SetPlaybackSpeed(
+                                                    target_rate as f64
+                                                        / 1_000_000.0,
+                                                ),
+                                            ));
+                                        }
+                                        let mut leader = native.clone();
+                                        leader.role = Role::Leader;
+                                        leader.timeline = *leader_timeline;
+                                        leader.rendering = if desired_paused {
+                                            Rendering::Paused
+                                        } else {
+                                            Rendering::Playing
+                                        };
+                                        let uncertainty = state
+                                            .remote
+                                            .clock
+                                            .uncertainty_us()
+                                            .unwrap_or(u64::MAX)
+                                            .saturating_add(
+                                                sample.uncertainty.as_micros()
+                                                    as u64,
+                                            );
+                                        complete = p.alignment.observe(
+                                            &leader,
+                                            &native,
+                                            uncertainty,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        CommandBody::Load { start, .. } => {
+                            complete = fresh
+                                && if *start == Start::Playing {
+                                    native.rendering == Rendering::Playing
+                                } else {
+                                    native.rendering == Rendering::Paused
+                                };
+                        }
+                        CommandBody::Adopt { .. } => {
+                            complete = fresh
+                                && native.role == Role::Leader
+                                && matches!(
+                                    native.rendering,
+                                    Rendering::Playing | Rendering::Paused
+                                )
+                        }
+                        CommandBody::Control { action, .. } => {
+                            complete = fresh
+                                && match action {
+                                    Action::Play => {
+                                        native.rendering == Rendering::Playing
+                                    }
+                                    Action::Pause => {
+                                        native.rendering == Rendering::Paused
+                                    }
+                                    Action::Seek { us, .. } => {
+                                        native
+                                            .timeline
+                                            .position_us
+                                            .abs_diff(*us)
+                                            < 250_000
+                                    }
+                                    Action::Next { from_item } => {
+                                        native.item.id != *from_item
+                                    }
+                                }
+                        }
+                        _ => {}
+                    }
+                    if complete {
+                        state.remote.finish(p.command, CommandResult::Ok);
+                    } else {
+                        state.remote.pending = Some(p);
+                    }
+                }
+            }
+        }
+        if snapshot.state
+            == ferrex_player_playback::contract::PlaybackState::Failed
+        {
+            tasks.push(fail(
+                state,
+                &snapshot
+                    .last_error
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "Playback failed".into()),
+            ));
+        }
+    } else if !state.domains.player.state.is_loading_video
+        && !state.domains.player.state.is_resolving_stream_url
+        && state.remote.pending.is_none()
+        && state.remote.state.session.is_some()
+    {
+        state.remote.template = None;
+        state.remote.state.session = None;
+        if state.remote.you.is_some() {
+            state.remote.publish();
+        }
+    }
+    if let crate::domains::ui::types::ViewState::VideoError { message } =
+        &state.domains.ui.state.view
+    {
+        let detail = message.clone();
+        tasks.push(fail(state, &detail));
+    }
+    if state.remote.pending.is_none() {
+        if let Some(command) = state.remote.queue.pop_front() {
+            tasks.push(execute(state, command));
+        }
+    }
+    Task::batch(tasks)
+}
