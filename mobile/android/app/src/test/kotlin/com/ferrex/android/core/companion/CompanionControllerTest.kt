@@ -48,6 +48,26 @@ class CompanionControllerTest {
         assertEquals(CompanionOperationStatus.Unknown, state.operationJournal.single().status)
     }
 
+    @Test fun retiredMoveReadbackReleasesOnlyItsOriginalFenceAndCannotClearANewerMove() {
+        ready(); controller.request(CompanionCommand.Transfer(grant(iced)))
+        val old = submitted.single().first
+        receipt(0, CompanionOperationStatus.Unknown)
+        assertTrue(controller.readback(old.id))
+        val callback = reads.single().second
+        callback(CompanionReceipt(old.id, CompanionOperationStatus.Superseded, 5))
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Transfer(grant(iced)), now))
+        assertNull(controller.state.value.pendingMoveSource())
+        controller.request(CompanionCommand.Transfer(grant(iced)))
+        val current = submitted.last().first
+        assertNotEquals(old.id, current.id)
+        receipt(1, CompanionOperationStatus.Accepted)
+        callback(CompanionReceipt(old.id, CompanionOperationStatus.Observed, 6))
+        assertEquals(current, controller.state.value.operation!!.operation)
+        assertEquals(CompanionOperationStatus.Accepted, controller.state.value.operation!!.status)
+        assertEquals(CompanionOperationStatus.Superseded, controller.state.value.operationJournal.single { it.operation.id == old.id }.status)
+        assertFalse(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
+    }
+
     @Test fun stopUsesReceiptOwnerWhileIdleSourceRemainsSelectedAndStaleDisplayedOwnerCannotStopAgain() {
         ready()
         controller.request(CompanionCommand.Transfer(grant(iced)))

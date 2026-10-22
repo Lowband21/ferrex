@@ -36,7 +36,10 @@ class ServiceTransferDeliveryBindingTest {
     @Test fun committedOwnershipWithFailedSourceWatchForceExplicitlyRetriesOriginalCleanupWithoutAnotherPostOrPause() = exercise(true)
     @Test fun localAndRemoteInputsWaitForCancelledTransferAndOriginalHeartbeatBeforeResuming() = exercise(false, cancelForInput = true)
     @Test fun cancelledTransferRetriesOriginalHeartbeatBeforeAnotherInputCanResume() = exercise(false, cancelForInput = true, failCancelHeartbeat = true)
-    private fun exercise(failSourceClosure: Boolean, cancelForInput: Boolean = false, failCancelHeartbeat: Boolean = false) = runTest {
+    @Test fun retiredMoveRejoinsOnlyTheOriginalPausedSourceWithoutAnotherLoadPauseOrPlay() = exercise(false, retireForInput = true)
+    @Test fun uncertainRetirementAdviceCannotReleaseTheHeldSourceReporter() = exercise(false, retireForInput = true, retirementProof = false)
+    private fun exercise(failSourceClosure: Boolean, cancelForInput: Boolean = false, failCancelHeartbeat: Boolean = false,
+        retireForInput: Boolean = false, retirementProof: Boolean = true) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "paired-driver-")
         val server = MockWebServer().also { it.start() }
@@ -103,7 +106,7 @@ class ServiceTransferDeliveryBindingTest {
                 override suspend fun begin(body: String) = OrdinaryHttpResult.Success((rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding)
                 override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
                     sdkWrites++
-                    check(cancelForInput && currentReceipt.get()?.state == TransferState.Cancelled)
+                    check(cancelForInput && currentReceipt.get()?.state == TransferState.Cancelled || retireForInput && currentReceipt.get()?.state == TransferState.Expired)
                     val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                     sdkCommands += request.commandId
                     if (failCancelHeartbeat && sdkWrites == 1) return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain)
@@ -236,10 +239,12 @@ class ServiceTransferDeliveryBindingTest {
             val sourceSnapshot = sourceSession.authorizationSnapshot()!!.snapshot
             val destinationSnapshot = destinationSession.authorizationSnapshot()!!.snapshot
             val operation = receiverUuidV7(Instant.parse(issuedAt).toEpochMilli())
-            val original = SubmitTransfer(1, operation, issuedAt, "2026-10-14T12:00:30Z", TransferEndpoint(rxId(22), 2, sourceSnapshot.expected(), 7),
+            val original = SubmitTransfer(if (retireForInput) 2 else 1, operation, issuedAt, "2026-10-14T12:00:30Z", TransferEndpoint(rxId(22), 2, sourceSnapshot.expected(), 7),
                 TransferEndpoint(rxId(23), 3, destinationSnapshot.expected(), 11), Placement.Now)
             val accepted = TransferReceipt(1, operation, rxId(24), 1, issuedAt, original.expiresAt, sourceScope.incarnation, destinationScope.incarnation,
-                7, 11, TransferState.Accepted, false, false, null, null, null, null, null, null)
+                7, 11, TransferState.Accepted, false, false, null, null, null, null, null, null,
+                if (retireForInput) ReliableTransferFacts(PlaybackSession(rxId(100), 1, endpoint.clientDeviceId, sourceScope.incarnation,
+                    sourceSnapshot.context!!, 7), true, RuntimeState.Paused, SemanticTrackPreferences(null, null, true), TransferRecovery.None) else null)
             currentReceipt.set(accepted)
             assertTrue(sourceClient.capabilities() is CompanionHttpResult.Success); assertTrue(destinationClient.capabilities() is CompanionHttpResult.Success)
             val clock = CompanionServiceClock.capture(issuedAt, 100)
@@ -248,27 +253,56 @@ class ServiceTransferDeliveryBindingTest {
             val sourceDelivery = TransferDelivery(operation, "a".repeat(64), original, accepted)
             assertEquals(TransferState.SourcePausedObserved, actual { sourceBinding.onDelivery(sourceDelivery) }!!.state)
             assertNull(sourceBinding.lastFailure)
-            assertEquals(1, sourcePauses); assertEquals(1, sourceLoads); assertEquals(0, destinationLoads); assertEquals(0, sdkWrites)
+            assertEquals(0, sourcePauses); assertEquals(1, sourceLoads); assertEquals(0, destinationLoads); assertEquals(0, sdkWrites)
             assertTrue(sourceSupervisor.enroll(sourceFacts)); runCurrent()
+            assertNotNull(sourceSession.scope.predecessorClosureWitness)
             assertNull(sourceSession.publicationSnapshot()) // Paused predecessor is not published before ownership is settled.
+            if (retireForInput) {
+                val prior = currentReceipt.get()!!
+                val expired = prior.copy(sequence = 4, state = TransferState.Expired, reliable = prior.reliable!!.copy(
+                    recovery = if (retirementProof) TransferRecovery.ChooseFreshPlayback else TransferRecovery.WaitForSourceClosure))
+                currentReceipt.set(expired)
+                assertEquals(expired, actual { sourceBinding.onDelivery(sourceDelivery.copy(receipt = expired)) })
+                val watch = sourceOwner.recoverFacts(sourcePlayback.operationId)!!
+                assertEquals(!retirementProof, sourceBinding.hasTransferringSource())
+                assertEquals(retirementProof, sourceOwner.hasInstalledContext(sourcePlayback.context.issued))
+                assertEquals(0, sourcePlays); assertEquals(0, sourcePauses); assertEquals(1, sourceLoads); assertEquals(0, destinationLoads)
+                assertEquals(if (retirementProof) 1 else 0, sdkWrites)
+                if (retirementProof) {
+                    assertNull(watch.transferSourceExecutionId); assertNull(watch.pending)
+                    assertEquals(expired, watch.retiredTransfers.single().receipt)
+                    assertEquals(expired, sourceStore.read(sourceScope).records.single().transferFacts)
+                    assertTrue(watch.cancelledTransfers.isEmpty()); assertNull(watch.transferOwnershipFact)
+                    assertFalse(expired.sourceOwnershipVerifiedAtClose); assertNotNull(expired.sourceExecutionId)
+                    assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
+                    val posts = synchronized(requestPaths) { requestPaths.count { it.startsWith("POST") } }
+                    actual { sourceBinding.onDelivery(sourceDelivery.copy(receipt = expired)) }
+                    assertEquals(1, sdkWrites); assertEquals(0, sourcePauses); assertEquals(0, sourcePlays)
+                    assertEquals(posts, synchronized(requestPaths) { requestPaths.count { it.startsWith("POST") } })
+                } else {
+                    assertNotNull(watch.pending); assertNotNull(watch.transferSourceExecutionId)
+                    assertTrue(watch.retiredTransfers.isEmpty()); assertNull(sourceSession.publicationSnapshot())
+                }
+                return@runTest
+            }
             if (cancelForInput) {
                 sourceHost.transferResolutionRequired = sourceBinding::hasTransferringSource
                 sourceHost.resolveTransferForInput = sourceBinding::resolveSourceInput
                 val remote = CompletableDeferred<Boolean>()
                 assertTrue(sourceHost.dispatchOrdinary(completed = { remote.complete(it) }) { sourceHost.player!!.play() })
-                assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
+                assertEquals(0, sourcePlays); assertEquals(0, sourcePauses)
                 val applied = actual { remote.await() }
                 if (failCancelHeartbeat) {
                     assertFalse(applied)
                     assertTrue(sourceBinding.hasTransferringSource())
-                    assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
+                    assertEquals(0, sourcePlays); assertEquals(0, sourcePauses)
                     val retried = CompletableDeferred<Boolean>()
                     assertTrue(sourceHost.dispatchOrdinary(completed = { retried.complete(it) }) { sourceHost.player!!.play() })
                         assertTrue(actual { retried.await() })
                     assertEquals(sdkCommands[0], sdkCommands[1])
                 }
                 else assertTrue("failure=${sourceBinding.lastFailure}; receipt=${currentReceipt.get()}; writes=$sdkWrites; watch=${sourceOwner.recoverFacts(sourcePlayback.operationId)}", applied)
-                assertEquals(1, sourcePlays); assertEquals(1, sourcePauses)
+                assertEquals(1, sourcePlays); assertEquals(0, sourcePauses)
                 assertEquals(if (failCancelHeartbeat) 2 else 1, sdkWrites); assertEquals(1, sdkCommands.toSet().size); assertEquals(0, destinationLoads)
                 assertEquals(TransferState.Cancelled, currentReceipt.get()!!.state)
                 assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
@@ -295,7 +329,7 @@ class ServiceTransferDeliveryBindingTest {
                 assertEquals(TransferState.DestinationStarted, actual { sourceBinding.retryOriginalObservation(original.operationId) }!!.state)
                 assertNull(sourceBinding.lastFailure); assertEquals(2, sourceClosureWrites)
                 assertEquals(posts, synchronized(requestPaths) { requestPaths.count { it.startsWith("POST") } })
-                assertEquals(1, sourcePauses); assertEquals(1, sourceLoads); assertEquals(1, destinationLoads); assertEquals(0, sdkWrites)
+                assertEquals(0, sourcePauses); assertEquals(1, sourceLoads); assertEquals(1, destinationLoads); assertEquals(0, sdkWrites)
                 actual { sourceBinding.retryOriginalObservation(original.operationId) }
                 assertEquals(2, sourceClosureWrites)
             } else assertEquals(TransferState.DestinationStarted, actual { sourceBinding.onDelivery(sourceDelivery.copy(receipt = currentReceipt.get()!!)) }!!.state)
@@ -312,7 +346,7 @@ class ServiceTransferDeliveryBindingTest {
             actual { sourceBinding.onDelivery(sourceDelivery.copy(receipt = currentReceipt.get()!!)) }
             actual { destinationBinding.retryOriginalObservation(accepted.destinationOperationId) }
             assertEquals(effectsBefore, synchronized(requestPaths) { requestPaths.count { it.startsWith("POST") } })
-            assertEquals(1, sourcePauses); assertEquals(1, sourceLoads); assertEquals(1, destinationLoads); assertEquals(0, sdkWrites)
+            assertEquals(0, sourcePauses); assertEquals(1, sourceLoads); assertEquals(1, destinationLoads); assertEquals(0, sdkWrites)
             assertEquals(1L, sourceStore.read(sourceScope).lastDispatchSequence)
             assertEquals(1L, destinationStore.read(destinationScope).lastDispatchSequence)
             sourceSession.executor.fence(); sourceSession.executor.drain(); destinationSession.executor.fence(); destinationSession.executor.drain()

@@ -836,7 +836,10 @@ class CompanionGateway(
         val latestTransfers = (p.client.recoverTransfers() as? CompanionHttpResult.Success)?.value ?: return false
         synchronized(lock) { if (!current(p)) return false; mutable.value = state.value.copy(history = history.map { item ->
             item.copy(channelRecovery = latest.singleOrNull { it.operationId.value == item.operationId }?.let(CompanionChannelRecoveryOrigin::fromCommand))
-        }, transferHistory = transferHistory.map { item -> item.copy(recovery = latestTransfers.singleOrNull { it.operationId.value == item.operationId }?.let(CompanionTransferRecoveryOrigin::fromTransfer)) }) }
+        }, transferHistory = transferHistory.map { item ->
+            val latest = latestTransfers.singleOrNull { it.operationId.value == item.operationId }
+            item.copy(phase = latest?.phase ?: item.phase, recovery = latest?.let(CompanionTransferRecoveryOrigin::fromTransfer))
+        }) }
         loadRecovery(p)
         return true
     }

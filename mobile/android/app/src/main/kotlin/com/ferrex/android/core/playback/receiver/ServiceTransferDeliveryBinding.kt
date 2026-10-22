@@ -182,6 +182,8 @@ internal class ServiceTransferDeliveryBinding(
                 value.sourceReleased = true
                 currentSession()?.takeIf { it !== session && it.scope.predecessorClosureWitness == value.sourceClosed?.closed?.witnessId }
                     ?.confirmTransferredSourceIdle(requireNotNull(value.nativeRecord))
+            } else if (value.role == TransferEndpointRole.Source && !value.sourceReleased && value.latest.controllerAuthorityRetired()) {
+                if (!releaseRetainedSource(value)) { failure("retired_transfer_source_rejoin_unconfirmed"); return false }
             }
         }
         lastReceipt = value.latest
@@ -365,6 +367,7 @@ internal class ServiceTransferDeliveryBinding(
         if (!current()) return@withLock false
         for (value in live.values.filter { it.role == TransferEndpointRole.Source && !it.sourceReleased }) {
             readFacts(value)
+            if (value.sourceReleased) continue
             // Terminal facts before any native pause have no source to release.
             if (value.nativeRecord == null && value.latest.state in setOf(TransferState.Cancelled, TransferState.Superseded, TransferState.Expired)) {
                 value.sourceReleased = true
@@ -378,16 +381,20 @@ internal class ServiceTransferDeliveryBinding(
             }
             if (value.latest.ownershipCommitted) return@withLock false
             if (value.latest.state != TransferState.Cancelled || !value.latest.sourceOwnershipVerifiedAtClose) return@withLock false
-            val record = value.nativeRecord
-            if (record != null) {
-                val originalSession = value.session ?: return@withLock false
-                if (value.sourceClosed == null || !originalSession.confirmSourceTransferCancelled(record, value.latest)) return@withLock false
-                val successor = currentSession()
-                if (successor != null && successor !== originalSession && !successor.confirmCancelledSource(record)) return@withLock false
-            }
-            value.sourceReleased = true
+            if (!releaseRetainedSource(value)) return@withLock false
         }
         true
+    }
+    private suspend fun releaseRetainedSource(value: Live): Boolean {
+        val record = value.nativeRecord
+        if (record != null) {
+            val originalSession = value.session ?: return false
+            if (value.sourceClosed == null || !originalSession.confirmSourceTransferRetained(record, value.latest)) return false
+            val successor = currentSession()
+            if (successor != null && successor !== originalSession && !successor.confirmRetainedSource(record)) return false
+        }
+        value.sourceReleased = true
+        return true
     }
     private suspend fun readFacts(value: Live) {
         when (val result = client.receiverTransferFacts(endpoint.serverOrigin, endpoint.serverAuthSessionId, value.original)) {

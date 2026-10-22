@@ -81,7 +81,11 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
                 TransferState.DestinationStarted -> CompanionOperationStatus.Observed
                 TransferState.Cancelled -> CompanionOperationStatus.Rejected
                 TransferState.Superseded -> CompanionOperationStatus.Superseded
-                TransferState.Expired -> if (result.value.sourceExecutionId == null) CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
+                TransferState.Expired -> when {
+                    result.value.controllerAuthorityRetired() -> CompanionOperationStatus.Superseded
+                    result.value.sourceExecutionId == null -> CompanionOperationStatus.Rejected
+                    else -> CompanionOperationStatus.Unknown
+                }
             }
             is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
@@ -103,7 +107,7 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             is CompanionHttpResult.Failure -> result.playbackProblem(status == CompanionOperationStatus.Unknown)
             is CompanionHttpResult.Success -> if (status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Unknown, CompanionOperationStatus.Superseded))
                 companionProblem(receipt?.reason ?: if (receipt?.state == TransferState.Expired) "transfer_expired" else null, status == CompanionOperationStatus.Unknown) else null
-        }
+        }?.let { if (receipt?.controllerAuthorityRetired() == true) it.copy(recovery = CompanionRecoveryAction.ChooseDevice) else it }
         val owner = receipt?.reliable?.session?.let { session ->
             val key = listOfNotNull(source.target.key, transfer?.destination?.target?.key).singleOrNull { it.incarnation == session.ownerIncarnation.value }
             key?.let { CompanionMoveOwner(session.fence(), it, receipt.state == TransferState.DestinationStarted ||

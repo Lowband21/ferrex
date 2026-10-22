@@ -12,6 +12,7 @@ import com.ferrex.android.core.channels.ChannelResult
 import com.ferrex.android.core.playback.ordinary.OrdinaryPlaybackOwner
 import com.ferrex.android.core.playback.ordinary.OrdinaryStartResult
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.controllerAuthorityRetired
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
@@ -487,9 +488,10 @@ internal class Media3ReceiverNativePort(
         val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson)
         return packet.execution_id == record.executionId && packet.effect is ObservedEffect.Started && snapshots.confirmTransferStarted(packet, receipt)
     }
-    suspend fun confirmSourceTransferCancelled(record: ReceiverExecutionRecord): Boolean {
+    suspend fun confirmSourceTransferRetained(record: ReceiverExecutionRecord): Boolean {
         if (record.scope != snapshots.scope || record.authorizationKind != ReceiverAuthorizationKind.TransferSource ||
-            record.transferFacts?.let { it.state == TransferState.Cancelled && !it.ownershipCommitted && it.sourceOwnershipVerifiedAtClose } != true) return false
+            record.transferFacts?.let { it.controllerAuthorityRetired() ||
+                it.state == TransferState.Cancelled && !it.ownershipCommitted && it.sourceOwnershipVerifiedAtClose } != true) return false
         val closure = connectedJson.decodeFromString<ReceiverTransferSourceClosure>(record.sourceClosureJson ?: return false)
         val context = host.context ?: return false
         if (host.nativeGeneration != closure.snapshot.fence.localGeneration || !transferContextCompatible(closure.snapshot.context, context.toReceiverWireContext()) ||
@@ -497,7 +499,7 @@ internal class Media3ReceiverNativePort(
         val original = record.transferRequest?.delivery()?.request ?: return false
         val receipt = record.transferFacts ?: return false
         if (closure.snapshot.context is PlaybackContext.Ordinary) {
-            if (ordinary?.confirmTransferCancelled(original, receipt, closure) != true) return false
+            if (ordinary?.confirmTransferSourceRetained(original, receipt, closure) != true) return false
         } else if (channels?.confirmReceiverCheckpointCancelled(original, receipt, closure) != true) return false
         return host.cancelTransferSuspension(host.launchId, context)
     }

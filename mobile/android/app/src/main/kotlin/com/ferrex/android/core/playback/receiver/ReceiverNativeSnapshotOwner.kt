@@ -116,7 +116,7 @@ internal class ReceiverNativeSnapshotOwner(
     fun publicationWithheld(): Boolean = host.localMutationSequence == localMutationSequence &&
         (allocationWithheld || sourceContinuationWithheld || pendingStartedFence != null || host.transferOutputQuiescing)
     fun publicSnapshot(): ReceiverSnapshot? = if (publicationWithheld()) null else snapshot()
-    fun confirmCancelledSource(source: ReceiverSnapshot): Boolean {
+    fun confirmRetainedSource(source: ReceiverSnapshot): Boolean {
         val actual = capture(null, confirmed = false) ?: return false
         if (scope.predecessorClosureWitness == null || !transferContextCompatible(source.context, actual.context) || actual.state != RuntimeState.Paused || actual.fence != source.fence) return false
         sourceContinuationWithheld = false

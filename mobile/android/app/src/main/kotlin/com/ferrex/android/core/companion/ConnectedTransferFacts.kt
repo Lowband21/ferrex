@@ -2,6 +2,13 @@ package com.ferrex.android.core.companion
 
 import com.ferrex.android.core.companion.wire.*
 
+/** The source pause may remain unknown after this move can no longer acquire destination authority. */
+internal fun TransferReceipt.controllerAuthorityRetired(): Boolean = state == TransferState.Expired &&
+    !ownershipCommitted && destinationExecutionId == null && observed == null && reliable?.let {
+        it.recovery == TransferRecovery.ChooseFreshPlayback && it.compensation == null &&
+            it.session.ownerIncarnation == sourceIncarnation
+    } == true
+
 /** Shared factual merge only; no execution inventory, writer or authority is created. */
 internal fun mergeTransferReceipt(original: SubmitTransfer, prior: TransferReceipt?, incoming: TransferReceipt): TransferReceipt {
     incoming.validateFor(original)
@@ -11,6 +18,9 @@ internal fun mergeTransferReceipt(original: SubmitTransfer, prior: TransferRecei
         if (incoming != prior) throw CompanionJournalConflict()
         return prior
     }
+    if (prior.controllerAuthorityRetired() && (incoming.ownershipCommitted || incoming.destinationExecutionId != null ||
+        incoming.reliable?.compensation != null || incoming.state !in setOf(TransferState.Expired, TransferState.Cancelled, TransferState.Superseded)))
+        throw CompanionJournalConflict()
     if (prior.destinationOperationId != incoming.destinationOperationId || prior.acceptedAt != incoming.acceptedAt || prior.expiresAt != incoming.expiresAt ||
         prior.ownershipCommitted && !incoming.ownershipCommitted ||
         prior.sourceExecutionId != null && prior.sourceExecutionId != incoming.sourceExecutionId ||

@@ -361,7 +361,7 @@ class CompanionCommandJournal(private val privateRoot: File) {
         // A delayed reply cannot reopen a definite pre-effect rejection.
         if (old.phase == CompanionJournalPhase.Settled && old.transferReceipt == null) throw CompanionJournalConflict()
         val known = mergeTransferReceipt(request, old.transferReceipt, receipt)
-        val nextPhase = if (old.retiredTransferFacts != null) CompanionJournalPhase.Retired else if (
+        val nextPhase = if (old.phase == CompanionJournalPhase.Retired || old.retiredTransferFacts != null || known.controllerAuthorityRetired()) CompanionJournalPhase.Retired else if (
             known.state in setOf(TransferState.DestinationStarted, TransferState.Cancelled) ||
             known.state == TransferState.Expired && known.sourceExecutionId == null) CompanionJournalPhase.Settled else CompanionJournalPhase.Uncertain
         write(file, old.copy(transferReceipt = known, phase = nextPhase,

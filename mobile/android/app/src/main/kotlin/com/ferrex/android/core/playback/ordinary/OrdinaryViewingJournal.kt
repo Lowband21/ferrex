@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback.ordinary
 
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.controllerAuthorityRetired
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.receiverSha256
 import com.ferrex.android.core.playback.receiver.validateOrdinarySourceSettlement
@@ -51,6 +52,8 @@ import java.util.UUID
     val parkedTransferFact: OrdinaryTransferOwnershipFact? = null,
     val returnedTransferFact: OrdinaryTransferOwnershipFact? = null,
     val cancelledTransfers: List<OrdinaryTransferOwnershipFact> = emptyList(),
+    /** Authority retired while source pause history remains factual; this is not a cancellation receipt. */
+    val retiredTransfers: List<OrdinaryTransferOwnershipFact> = emptyList(),
     val replacementSourceFact: OrdinaryReplacementSourceFact? = null,
 ) {
     fun validate() {
@@ -89,6 +92,14 @@ import java.util.UUID
             connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body).terminal == OrdinaryTerminal.Heartbeat
         } == true)))
         require(cancelledTransfers.size <= 64)
+        require(retiredTransfers.size <= 64)
+        retiredTransfers.forEach { fact ->
+            fact.original.validate(); fact.receipt.validateFor(fact.original)
+            val session = requireNotNull(fact.receipt.reliable).session
+            require(fact.receipt.controllerAuthorityRetired() &&
+                (fact.original.source.expected.context as? PlaybackContext.Ordinary)?.binding == binding &&
+                session.context == PlaybackContext.Ordinary(requireNotNull(binding)) && session.ownerClientDeviceId == scope.clientDeviceId)
+        }
         cancelledTransfers.forEach { fact ->
             fact.original.validate(); fact.receipt.validateFor(fact.original)
             require(fact.receipt.state == TransferState.Cancelled && !fact.receipt.ownershipCommitted && fact.receipt.sourceOwnershipVerifiedAtClose &&
@@ -167,8 +178,9 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
                 require(old.replacementSourceExecutionId == null || old.replacementSourceExecutionId == record.replacementSourceExecutionId)
                 require(old.replacementSourceFact == null || old.replacementSourceFact == record.replacementSourceFact)
                 require(old.transferSourceExecutionId == null || old.transferSourceExecutionId == record.transferSourceExecutionId ||
-                    record.transferSourceExecutionId == null && record.cancelledTransfers.any { it.receipt.sourceExecutionId == old.transferSourceExecutionId })
+                    record.transferSourceExecutionId == null && (record.cancelledTransfers + record.retiredTransfers).any { it.receipt.sourceExecutionId == old.transferSourceExecutionId })
                 require(record.cancelledTransfers.take(old.cancelledTransfers.size) == old.cancelledTransfers)
+                require(record.retiredTransfers.take(old.retiredTransfers.size) == old.retiredTransfers)
                 require(old.transferOwnershipFact == null || old.transferOwnershipFact == record.transferOwnershipFact)
                 require(old.parkedTransferFact == null || old.parkedTransferFact == record.parkedTransferFact)
                 require(old.returnedTransferFact == null || old.returnedTransferFact == record.returnedTransferFact)

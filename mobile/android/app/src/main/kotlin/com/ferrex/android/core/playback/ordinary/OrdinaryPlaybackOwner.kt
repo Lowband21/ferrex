@@ -2,6 +2,7 @@ package com.ferrex.android.core.playback.ordinary
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.companion.controllerAuthorityRetired
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackContext
 import com.ferrex.android.core.playback.*
@@ -449,21 +450,27 @@ internal class OrdinaryPlaybackOwner(
             request
         }
     }
-    /** A confirmed cancelled transfer returns its held heartbeat to this same writer. */
-    suspend fun confirmTransferCancelled(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
+    /** Rejoin only this same paused source, preserving cancellation and retired-authority facts separately. */
+    suspend fun confirmTransferSourceRetained(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
         val context = closure.snapshot.context as? WirePlaybackContext.Ordinary ?: return false
         val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
         return session.serial.withLock {
             session.staged?.let { persist(session, it) }
-            if (!session.current() || receipt.state != TransferState.Cancelled || receipt.ownershipCommitted || !receipt.sourceOwnershipVerifiedAtClose ||
+            val retired = receipt.controllerAuthorityRetired() && receipt.reliable?.session?.let {
+                it.context == context && it.ownerClientDeviceId == endpoint.clientDeviceId && it.ownerIncarnation == closure.snapshot.fence.incarnation
+            } == true
+            val cancelled = receipt.state == TransferState.Cancelled && !receipt.ownershipCommitted && receipt.sourceOwnershipVerifiedAtClose
+            if (!session.current() || (!cancelled && !retired) ||
                 receipt.sourceExecutionId != closure.executionId || runCatching { receipt.validateFor(original) }.isFailure) return@withLock false
-            val known = session.record.cancelledTransfers.any { it.original == original && it.receipt == receipt }
+            val known = (session.record.cancelledTransfers + session.record.retiredTransfers).any { it.original == original && it.receipt == receipt }
             if (!known) {
                 val pending = session.record.pending ?: return@withLock false
                 if (session.record.transferSourceExecutionId != closure.executionId ||
                     closure.heartbeat.jsonObject["request"] != connectedJson.parseToJsonElement(pending.body)) return@withLock false
+                val fact = OrdinaryTransferOwnershipFact(original, receipt)
                 persist(session, session.record.copy(transferSourceExecutionId = null,
-                    cancelledTransfers = session.record.cancelledTransfers + OrdinaryTransferOwnershipFact(original, receipt)))
+                    cancelledTransfers = session.record.cancelledTransfers + listOfNotNull(fact.takeIf { cancelled }),
+                    retiredTransfers = session.record.retiredTransfers + listOfNotNull(fact.takeIf { retired })))
             }
             session.record.pending == null || sendPending(session) is ApiResult.Success
         }
