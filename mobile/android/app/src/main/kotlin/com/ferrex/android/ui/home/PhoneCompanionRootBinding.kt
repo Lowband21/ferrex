@@ -27,6 +27,8 @@ internal class PhoneCompanionRootBinding(
     val content: @Composable (PaddingValues) -> Unit,
     val sheets: @Composable () -> Unit,
     val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
+    val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { _, _, _ -> false },
+    val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { _, _ -> "Playback destination changed. Check devices before trying again." },
 )
 private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Play }
 private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence,
@@ -61,8 +63,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val renderedNowPlaying = nowPlayingVisit
     var sheet by remember(root, origin, observed.authority) { mutableStateOf<CompanionSheetVisit?>(null) }
     val authority = observed.authority
-    fun current() = root != null && authority != null && root.companion.state.value.authority == authority &&
-        root.companionClient.value?.isCurrent() == true && originCurrent()
+    fun authorizationCurrent() = root != null && authority != null && root.companion.state.value.authority == authority &&
+        root.companionClient.value?.isCurrent() == true
+    fun current() = authorizationCurrent() && originCurrent()
     fun open(kind: CompanionSheetKind) {
         if (!current()) return
         val fence = gateway?.controller?.readFence() ?: return
@@ -107,7 +110,15 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     fun startSeparately(pending: CompanionPendingOperation?) {
         if (current() && pending != null && actions?.stageBlockedSeparateStart(pending) == true) open(CompanionSheetKind.Destination)
     }
-    val presentation = PhoneCompanionPresentation.from(observed, now)
+    val readProblem = gatewayState.playbackReadProblem.takeIf { gatewayState.playbackReadFence == gateway?.controller?.readFence() }
+    val presentation = PhoneCompanionPresentation.from(observed, now).let {
+        // A pending request keeps its original Check status action. A separate failed
+        // device read must not replace that operation's recovery identity.
+        if (it.failure == null && readProblem != null) {
+            if (it.operationStatus in pendingStatuses) it.copy(problem = readProblem.phoneMessage())
+            else it.copy(problem = readProblem.phoneMessage(), failure = readProblem)
+        } else it
+    }
     val openNow: (() -> Unit)? = if (root == null) null else ({ if (current()) nowPlayingVisit = UUID.randomUUID().toString() })
     val displayedDestination = CompanionActionFence.capture(observed)
     val displayedWaitingReturn = observed.observation?.let {
@@ -118,12 +129,36 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
         (root == null || authority != null && root.companionClient.value?.isCurrent() == true) && playbackDestination.isCurrent(
             root?.companion?.state?.value ?: observed, root?.localPlaybackSelected ?: true)
     }
-    val stagePlay: ((CompanionStartTarget, String?) -> Boolean)? = displayedDestination?.let { original ->
-        { target, title ->
-            current() && if (gateway?.captureDisplayedQueuePlaybackResume(target, original) != null)
+    val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { target, title, entryCurrent ->
+        val original = displayedDestination
+        if (original == null || !authorizationCurrent() || !entryCurrent()) false else {
+            val staged = if (gateway?.captureDisplayedQueuePlaybackResume(target, original) != null)
                 actions?.stageDisplayedQueuePlaybackResume(target, original, title) == true
             else actions?.stageDisplayedPlay(target, original, title) == true
+            // An unsettled original Play has its existing result/check-status sheet. Do
+            // not turn a local admission failure into another operation or a fake blocker.
+            val originalId = if (staged) null else gateway?.displayedPlayAvailability(target, original)?.blockingOperationId
+            if (!staged && originCurrent() && originalId != null && gateway?.controller?.state?.value?.retainedPlayResult(originalId) != null) {
+                sheet = CompanionSheetVisit(CompanionSheetKind.Play, UUID.randomUUID().toString(), original.readFence, originalId)
+                true
+            } else staged
         }
+    }
+    val stagePlay: ((CompanionStartTarget, String?) -> Boolean)? = displayedDestination?.let {
+        { target, title -> stagePlayFromEntry(target, title, originCurrent) }
+    }
+    val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { target, entryCurrent ->
+        val failure = when {
+            !authorizationCurrent() -> companionProblem("binding_changed")
+            !(entryCurrent ?: originCurrent)() -> companionProblem("playback_changed")
+            target == null -> companionProblem("playback_not_supported")
+            displayedDestination == null -> companionProblem("receiver_read_pending")
+            else -> gateway?.displayedPlayAvailability(target, displayedDestination)?.problem
+                ?: companionProblem("playback_changed")
+        }
+        com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionStart",
+            "entry rejected reason=${failure.reasonCode} displayed=${displayedDestination != null} origin=${originCurrent()}")
+        failure.phoneMessage()
     }
     val displayedChannelPlay: (ChannelFeatureFence, ChannelBoardReadModel, () -> Boolean) -> ChannelDisplayedRemotePlay? = {
         shownFence, shownBoard, boardCurrent ->
@@ -196,5 +231,5 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     return PhoneCompanionRootBinding(nowPlayingVisit != null, sheet != null, openNow, stagePlay,
         playbackDestination, playbackDestinationCurrent, displayedChannelPlay, {
         if (current() && nowPlayingVisit == renderedNowPlaying) nowPlayingVisit = null
-    }, ::close, strip, content, sheets, canStagePlay)
+    }, ::close, strip, content, sheets, canStagePlay, stagePlayFromEntry, playFailureMessage)
 }

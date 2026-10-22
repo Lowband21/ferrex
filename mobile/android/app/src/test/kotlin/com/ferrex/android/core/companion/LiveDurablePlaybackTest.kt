@@ -33,7 +33,12 @@ class LiveDurablePlaybackTest {
 
     @Test fun unchangedIdleTargetCanStartAfterTenMinutesAndRenewsItsInternalGrantWithoutReplaying() = idleController(false)
     @Test fun legacyWelcomeStillExposesHttpV2BlockerAndExplicitSeparateConsentWithoutALocalExecutor() = idleController(true)
-    private fun idleController(reliableRecovery: Boolean) = runBlocking {
+    @Test fun initialDurableReadFailureRecoversWhileLiveIdleContextStaysUnchanged() = idleController(false, Startup.ReadFailure)
+    @Test fun capabilityOnlyReadinessRefreshesDurableFactsBeforeExplicitPlay() = idleController(false, Startup.CapabilityPromotion)
+    @Test fun explicitRefreshReconcilesDurableReadWithoutChangingLiveContext() = idleController(false, Startup.ReadFailureRefresh)
+    private enum class Startup { Ready, ReadFailure, ReadFailureRefresh, CapabilityPromotion }
+    private fun idleController(reliableRecovery: Boolean, startup: Startup = Startup.Ready) = runBlocking {
+        val failRead = startup in setOf(Startup.ReadFailure, Startup.ReadFailureRefresh)
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + main)
         val now = AtomicLong(1000)
@@ -46,15 +51,21 @@ class LiveDurablePlaybackTest {
             incarnation = wireId(93), clientDeviceId = wireId(92), deviceSessionId = wireId(91), platform = ReceiverPlatform.AndroidPhone))
         val actual = snapshot().copy(context = null, state = RuntimeState.Idle, position = null,
             capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected)))
+        val actualSample = AtomicReference(if (startup == Startup.CapabilityPromotion)
+            actual.copy(capabilities = actual.capabilities.copy(actions = emptyList())) else actual)
         val liveState = LivePlaybackState(50, actual.fence.localGeneration, null, RuntimeState.Idle, null, actual.volume,
-            emptyList(), emptyList(), null, null, ReceiverCapabilities(emptyList(), emptyList()))
+            emptyList(), emptyList(), null, null, if (failRead) actual.capabilities else ReceiverCapabilities(emptyList(), emptyList()))
         val socket = AtomicReference<WebSocket?>()
         val submitted = CopyOnWriteArrayList<SubmitCommand>()
         val separate = CopyOnWriteArrayList<SubmitSeparatePlayback>()
         val paths = CopyOnWriteArrayList<String>()
         val blocker = PlaybackBlocker(wireId(112), target.key.clientDeviceId, wireId(114), listOf(PlaybackRecoveryAction.ChooseFreshPlayback), 7)
         val grants = AtomicInteger()
-        val stateUnavailable = java.util.concurrent.atomic.AtomicBoolean()
+        val stateUnavailable = java.util.concurrent.atomic.AtomicBoolean(failRead)
+        val firstPresence = java.util.concurrent.CountDownLatch(1)
+        val releaseFirstPresence = java.util.concurrent.CountDownLatch(if (failRead) 1 else 0)
+        val durableNotifications = AtomicInteger()
+        val stateFailures = AtomicInteger()
         fun WebSocket.push(message: LiveServerMessage) { check(send(liveJson.encodeToString(message))) }
         val server = MockWebServer()
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
@@ -76,6 +87,10 @@ class LiveDurablePlaybackTest {
                     }
                 })
                 "/api/v1/companion/capabilities" -> {
+                    if (failRead && firstPresence.count > 0) {
+                        firstPresence.countDown()
+                        check(releaseFirstPresence.await(5, TimeUnit.SECONDS))
+                    }
                     // Real preparation consumes time after the command identity is issued.
                     now.addAndGet(80)
                     reply(PresenceCapabilities(1, true, true, emptyList(), false, false,
@@ -83,6 +98,7 @@ class LiveDurablePlaybackTest {
                 }
                 "/api/v1/companion/connected/capabilities?reliable_transfer_version=2" -> reply(ConnectedServiceCapabilities(1,
                     listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected), true, true, true, false, 64, 64, 30, 15, 2))
+                "/api/v1/companion/connected/grants/${wireId(71).value}/session" -> reply<PlaybackSession?>(null)
                 "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> reply(QueueSnapshot(1, 1, emptyList(), emptyList(), null, false))
                 "/api/v1/companion/connected/commands?reliable_transfer_version=2" -> {
                     submitted += connectedJson.decodeFromString<SubmitCommand>(request.body.readUtf8())
@@ -102,7 +118,10 @@ class LiveDurablePlaybackTest {
                 "/api/v1/companion/connected/grants" -> reply(ConnectedGrant(wireId(71), 1, wireId(70), target.receiver.incarnation,
                     time().plusSeconds(300).toString(), listOf(ActionKind.PlaySelected)))
                 "/api/v1/companion/connected/grants/${wireId(71).value}/state" ->
-                    if (stateUnavailable.get()) MockResponse().setResponseCode(503) else reply(actual)
+                    if (stateUnavailable.get()) {
+                        stateFailures.incrementAndGet()
+                        MockResponse().setResponseCode(503)
+                    } else reply(actualSample.get())
                 "/api/v1/companion/connected/commands" -> {
                     val command = connectedJson.decodeFromString<SubmitCommand>(request.body.readUtf8()); submitted += command
                     reply(CommandReceipt(1, command.operationId, 1, command.issuedAt, command.expiresAt, command.expected,
@@ -124,19 +143,72 @@ class LiveDurablePlaybackTest {
         val connection = LiveCompanionConnection(scope, OkHttpClient(), now::get, ReceiverPlatform.AndroidPhone,
             projection::restore, projection::event, projection::disconnected, { _, _ -> error("No receiver commands") },
             preferReliable = reliableRecovery, protocol = client::liveProtocol)
-        suspend fun eventually(check: () -> Boolean) { withTimeout(5000) { while (!withContext(main) { check() }) delay(10) } }
+        suspend fun eventually(check: () -> Boolean) {
+            try { withTimeout(5000) { while (!withContext(main) { check() }) delay(10) } }
+            catch (failure: TimeoutCancellationException) {
+                throw AssertionError("startup=$startup live=${gateway.controller.state.value} reads=${gateway.state.value} paths=$paths", failure)
+            }
+        }
         try {
             withContext(main) {
                 gateway.bind(client)
-                gateway.live = projection; projection.connection = connection; projection.changed = gateway::durableChanged
+                gateway.live = projection; projection.connection = connection
+                projection.changed = { durableNotifications.incrementAndGet(); gateway.durableChanged() }
                 connection.bind(binding)
             }
             eventually { gateway.controller.state.value.targets.size == 2 }
             withContext(main) { assertTrue(gateway.chooseDestination(ReceiverKey(target.receiver.deviceSessionId.value, target.receiver.incarnation.value))) }
-            eventually { CompanionCapability.PlayNow in gateway.controller.state.value.observation?.capabilities.orEmpty() }
+            if (failRead) {
+                // Choose and the first live state must both enqueue before the first HTTP read
+                // finishes. Both initial reads then fail before connectivity is restored.
+                eventually { firstPresence.count == 0L && durableNotifications.get() >= 2 &&
+                    gateway.controller.state.value.observation != null }
+                releaseFirstPresence.countDown()
+                eventually { stateFailures.get() >= 2 }
+            }
+            eventually { gateway.controller.state.value.observation != null &&
+                paths.any { it.endsWith("/state") } && (startup != Startup.Ready ||
+                    CompanionCapability.PlayNow in gateway.controller.state.value.observation?.capabilities.orEmpty()) }
             val choiceSequence = gateway.controller.state.value.selectionSequence
             val actions = PhoneCompanionActions(gateway, now::get)
             val movie = CompanionStartTarget.Movie(wireId(101).value, CompanionStartIntent.Resume)
+            if (startup != Startup.Ready) {
+                withContext(main) {
+                    val before = CompanionActionFence.capture(gateway.controller.state.value)!!
+                    assertFalse(actions.stageDisplayedPlay(movie, before))
+                    assertNull(actions.playChoice.value)
+                    assertTrue(submitted.isEmpty())
+                    if (failRead) assertEquals("receiver_read_failed", gateway.displayedPlayAvailability(movie, before).problem?.reasonCode)
+                    if (failRead) {
+                        stateUnavailable.set(false)
+                        now.addAndGet(2_000)
+                        if (startup == Startup.ReadFailureRefresh) assertTrue(gateway.refresh())
+                        else assertTrue(gateway.startUpdates(1_000))
+                    } else {
+                        actualSample.set(actual.copy(sequence = actual.sequence + 1))
+                        socket.get()!!.push(LiveServerMessage.State(target,
+                            liveState.copy(sequence = 51, capabilities = actual.capabilities)))
+                    }
+                }
+                eventually {
+                    CompanionActionFence.capture(gateway.controller.state.value)?.let {
+                        actions.canStageDisplayedPlay(movie, it)
+                    } == true
+                }
+                val result = withContext(main) {
+                    gateway.stopUpdates()
+                    assertEquals(choiceSequence, gateway.controller.state.value.selectionSequence)
+                    assertTrue(submitted.isEmpty()) // Read reconciliation must never start playback.
+                    val frame = CompanionActionFence.capture(gateway.controller.state.value)!!
+                    assertTrue(actions.stageDisplayedPlay(movie, frame))
+                    assertTrue(actions.playChoice.value!!.nowAvailable)
+                    actions.choosePlacement(Placement.Now)!!
+                }
+                assertEquals(CompanionOperationStatus.Accepted, withContext(Dispatchers.IO) { result.get(5, TimeUnit.SECONDS) }.status)
+                assertEquals(1, submitted.size)
+                assertEquals(actualSample.get().expected(), submitted.single().expected)
+                return@runBlocking
+            }
             val originalFrame = withContext(main) { CompanionActionFence.capture(gateway.controller.state.value)!! }
             if (reliableRecovery) {
                 assertTrue(client.reliableControllerAvailable()); assertFalse(client.reliableAvailable())
@@ -173,6 +245,11 @@ class LiveDurablePlaybackTest {
             assertEquals(CompanionOperationStatus.Rejected, withContext(Dispatchers.IO) { rejected.get(5, TimeUnit.SECONDS) }.status)
             assertTrue(submitted.isEmpty())
             stateUnavailable.set(false)
+            // A known failed read is not treated as healthy cached admission. Explicit
+            // Refresh reconciles facts without replaying the rejected Play.
+            assertTrue(withContext(main) { gateway.refresh() })
+            eventually { actions.canStageDisplayedPlay(movie, originalFrame) }
+            assertTrue(submitted.isEmpty())
             assertTrue(withContext(main) { actions.stageDisplayedPlay(movie, originalFrame) })
             val result = withContext(main) { actions.choosePlacement(Placement.Now)!! }
             assertEquals(CompanionOperationStatus.Accepted, withContext(Dispatchers.IO) { result.get(5, TimeUnit.SECONDS) }.status)
@@ -186,6 +263,7 @@ class LiveDurablePlaybackTest {
             assertFalse(withContext(main) { actions.stageDisplayedPlay(movie, originalFrame) })
             assertEquals(1, submitted.size)
         } finally {
+            releaseFirstPresence.countDown()
             withContext(main) { connection.close(); gateway.close() }
             scope.coroutineContext[Job]?.cancelAndJoin(); server.shutdown(); main.close()
         }

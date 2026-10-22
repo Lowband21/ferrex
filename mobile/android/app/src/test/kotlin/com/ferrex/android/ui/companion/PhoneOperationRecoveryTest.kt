@@ -31,6 +31,24 @@ class PhoneOperationRecoveryTest {
     private val operation = CompanionOperation("original-play", authority, 1, selection, null, 1, 1, 1,
         CompanionCommand.PlayItem(CompanionStartTarget.Movie("fixture-media", CompanionStartIntent.Resume), Placement.Now), null, 1)
 
+    @Test fun readFailureHasRefreshWithoutInventingAPlaybackOperationOrReplayingAnything() {
+        var refreshed = false
+        render(null, check = { assertNull(it); refreshed = true }, choose = { error("Read recovery is not device replacement") },
+            place = { error("Read recovery must never submit playback") }, readOnlyProblem = companionProblem("receiver_read_failed")) { nodes ->
+            assertTrue(nodes.any { it.text().contains("Couldn't check playback") })
+            assertFalse(nodes.any { it.text() in setOf("Sending", "Waiting for destination", "Request rejected") })
+            nodes.single { it.text() == "Refresh playback" && it.config.getOrNull(SemanticsActions.OnClick) != null }
+                .config[SemanticsActions.OnClick].action!!.invoke()
+            assertTrue(refreshed)
+        }
+    }
+
+    @Test fun uncertainEffectsKeepOriginalReadbackEvenForAKnownReadFailureReason() {
+        val problem = companionProblem("receiver_read_failed", uncertain = true)
+        assertEquals(CompanionRecoveryAction.CheckOriginal, problem.recovery)
+        assertEquals("receiver_read_failed", problem.reasonCode)
+    }
+
     @Test fun originalPlaySheetShowsTypedReasonAndReconcilesTheOriginalRequest() {
         var checked: String? = null
         var issued = false
@@ -162,12 +180,15 @@ class PhoneOperationRecoveryTest {
         }
     }
 
-    private fun render(pending: CompanionPendingOperation, check: (String?) -> Unit, choose: () -> Unit,
+    private fun render(pending: CompanionPendingOperation?, check: (String?) -> Unit, choose: () -> Unit,
         place: () -> Unit, separate: (CompanionPendingOperation) -> Unit = {}, receiverChanged: Boolean = false,
-        inspect: (List<SemanticsNode>) -> Unit) {
+        readOnlyProblem: CompanionProblem? = null, inspect: (List<SemanticsNode>) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
-        activity.setContent { PhonePlayChoiceSheet(null, pending, false, false, { _, _ -> place() }, check, {}, choose, separate, receiverChanged) }
+        activity.setContent {
+            if (readOnlyProblem != null) CompanionTheme { CompanionOperationNotice(null, null, check, readOnlyProblem, choose) }
+            else PhonePlayChoiceSheet(null, pending, false, false, { _, _ -> place() }, check, {}, choose, separate, receiverChanged)
+        }
         controller.visible()
         try {
             repeat(8) {

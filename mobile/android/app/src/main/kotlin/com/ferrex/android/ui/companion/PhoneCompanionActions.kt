@@ -179,12 +179,21 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         gateway.tick()
         val state = gateway.controller.state.value
         val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
-        if (!displayed.matches(state, nowCommand)) return false
+        if (!displayed.matches(state, nowCommand)) {
+            return false
+        }
         val fence = displayed.readFence
         val availability = gateway.displayedPlayAvailability(target, displayed, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
         val now = availability.now
         val next = availability.next
-        if (!now && !next) return false
+        if (!now && !next) {
+            com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionStart",
+                "stage rejected reason=${availability.problem?.reasonCode ?: availability.problem?.kind} " +
+                    "device=${displayed.receiver.deviceSessionId} incarnation=${displayed.receiver.incarnation} " +
+                    "generation=${displayed.localGeneration} epoch=${displayed.controlEpoch} " +
+                    "selection=${displayed.readFence.selectionSequence} original=${availability.blockingOperationId}")
+            return false
+        }
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
             state.observation?.takeIf { it.sessionId != null }?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") },
             now, next, fence, state.observation ?: return false, title, displayed, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)

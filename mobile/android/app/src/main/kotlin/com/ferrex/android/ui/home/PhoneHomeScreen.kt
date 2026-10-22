@@ -345,6 +345,11 @@ internal fun PhoneHomeScreen(
         routes.selectedDetailVisit === companionOriginVisit && collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
     }
+    val companionPlayEntry = com.ferrex.android.navigation.PhoneDetailPlayEntry.capture(routes) {
+        collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit &&
+            companionRoot.playbackDestinationCurrent() &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+    }
     if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
         PhoneLoadingScreen()
         return
@@ -963,7 +968,8 @@ internal fun PhoneHomeScreen(
         }
     }
 
-    fun launchPlayback(contract: PlaybackRouteContract) {
+    fun launchPlayback(contract: PlaybackRouteContract, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null) {
+        if (entered != null && !entered.current()) return
         when (
             val decision = PlaybackLaunchPolicy.phone(
                 route = contract,
@@ -989,8 +995,10 @@ internal fun PhoneHomeScreen(
                         BrowseMediaType.Episode -> com.ferrex.android.core.companion.CompanionStartTarget.Episode(decision.route.logicalMediaId, intent)
                         else -> null
                     }
-                    if (target == null || companionRoot.stagePlay?.invoke(target, detailResult?.let { DetailPageMapper.toPage(it).title }) != true)
-                        showPlaybackFailure("Destination unavailable")
+                    val title = detailResult?.let { DetailPageMapper.toPage(it).title }
+                    val staged = target != null && if (entered == null) companionRoot.stagePlay?.invoke(target, title) == true
+                        else companionRoot.stagePlayFromEntry(target, title, entered::current)
+                    if (!staged) showPlaybackFailure(companionRoot.playFailureMessage(target, entered?.let { it::current }))
                     return
                 }
                 if (ordinaryPlayback == null) {
@@ -999,7 +1007,7 @@ internal fun PhoneHomeScreen(
                 } else {
                     val detailCurrent = routes.captureDetailCaller()
                     val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
-                    val current = { detailCurrent() && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
+                    val current = { detailCurrent() && entered?.current() != false && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
                         companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
                     if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { result ->
@@ -1016,24 +1024,24 @@ internal fun PhoneHomeScreen(
         }
     }
 
-    fun playResolved(detail: DetailLoadResult) {
+    fun playResolved(detail: DetailLoadResult, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry) {
         val page = DetailPageMapper.toPage(detail, watchState = watchRepository?.state?.value ?: watchState,
             networkActionsEnabled = detailConnectionUi.networkActionsEnabled, networkActionMessage = detailConnectionUi.networkActionMessage)
         val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
-        if (action?.playbackContract != null) launchPlayback(action.playbackContract)
+        if (action?.playbackContract != null) launchPlayback(action.playbackContract, entered)
         else showPlaybackFailure(page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback unavailable")
     }
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
-        routes.selectDetail(card.route)
+        val entered = companionPlayEntry.enter(card.route) ?: return
         val detailVisit = routes.selectedDetailVisit
         val detailCallerCurrent = routes.captureDetailCaller()
-        fun current() = detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route &&
+        fun current() = entered.current() && detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route &&
             routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             refreshVisibleWatchState(detail, ::current)
-            if (current() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail)
+            if (current() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail, entered)
         }
     }
     fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {
@@ -1072,8 +1080,8 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                routes.selectDetail(detail.route)
-                if (play && routes.selectedDetailRoute == detail.route) playResolved(detail)
+                if (play) companionPlayEntry.enter(detail.route)?.let { playResolved(detail, it) }
+                else routes.selectDetail(detail.route)
             } else {
                 collectionActionBusy = false
                 collectionActionError = "Couldn't load series. Check the connection and Retry."
@@ -1099,8 +1107,7 @@ internal fun PhoneHomeScreen(
             refreshVisibleWatchState(detail, ::current)
             if (!current()) return@launch
             homePlayRequest = null
-            routes.selectDetail(capture.route)
-            if (routes.selectedDetailRoute == capture.route) playResolved(detail)
+            companionPlayEntry.enter(capture.route)?.let { playResolved(detail, it) }
         }
     }
     fun resolveCollectionMember(member: CollectionMember, play: Boolean, sourceCurrent: () -> Boolean = { true }) {
@@ -1132,8 +1139,8 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                routes.selectDetail(detail.route)
-                if (play && routes.selectedDetailRoute == detail.route) playResolved(detail)
+                if (play) companionPlayEntry.enter(detail.route)?.let { playResolved(detail, it) }
+                else routes.selectDetail(detail.route)
             } else {
                 collectionActionBusy = false
                 collectionActionError = if (result is com.ferrex.android.core.api.ApiResult.HttpError && result.code == 404)

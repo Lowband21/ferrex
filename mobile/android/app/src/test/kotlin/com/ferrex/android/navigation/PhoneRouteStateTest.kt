@@ -39,6 +39,30 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class PhoneRouteStateTest {
+    @Test fun explicitPlayEntryRetainsAuthorizationAndExpiresWithItsExactDetailVisit() {
+        val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
+        val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
+        val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie", "library", BrowseSourceSurface.LibraryGrid)
+        var originalDestinationCurrent = true
+        var authorized = true
+        val displayed = PhoneDetailPlayEntry.capture(routes) { originalDestinationCurrent && authorized }
+        val entered = requireNotNull(displayed.enter(detail))
+        assertTrue(entered.current())
+        assertFalse(displayed.current()) // The explicit successor alone can continue after navigation.
+        originalDestinationCurrent = false
+        assertFalse(entered.current())
+        originalDestinationCurrent = true
+        authorized = false
+        assertFalse(entered.current())
+        authorized = true
+        routes.selectDetail(null)
+        routes.selectDetail(detail)
+        assertFalse(entered.current()) // Reopening the equal route never revives an old callback.
+        val interrupted = PhoneDetailPlayEntry.capture(routes) { true }
+        routes.selectDestination(PhoneShellDestination.Channels)
+        assertNull(interrupted.enter(detail))
+    }
+
     @Test fun lateBeginAfterBackAndEqualDetailReopenCannotInstallWithoutANewPlay() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)

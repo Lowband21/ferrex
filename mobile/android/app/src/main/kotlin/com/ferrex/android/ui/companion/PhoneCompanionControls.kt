@@ -236,9 +236,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 @Composable internal fun CompanionOperationNotice(status: CompanionOperationStatus?, operationId: String?, onCheck: (String?) -> Unit,
     failure: CompanionProblem? = null, onChooseDevice: () -> Unit = { onCheck(null) },
     onStartSeparately: () -> Unit = onChooseDevice, statusText: String? = null, explanation: String? = null) {
-    if (status == null) return
+    if (status == null && failure == null) return
     Column(Modifier.fillMaxWidth().background(T.Drawer, RoundedCornerShape(5.dp)).padding(12.dp)) {
-        Text(statusText ?: status.phoneStatus(), color = T.Muted, fontSize = 14.sp)
+        (statusText ?: status?.phoneStatus())?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
         explanation?.let { Text(it, color = T.Text, fontSize = 14.sp) }
         if (failure != null) {
             if (explanation == null || failure.kind != CompanionProblemKind.Unconfirmed) Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
@@ -254,7 +254,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 CompanionRecoveryAction.Reconnect, CompanionRecoveryAction.SignIn -> "Reconnect"
                 CompanionRecoveryAction.Refresh -> "Refresh playback"
             }) }
-        } else if (status in pendingStatuses) TextButton(onClick = { onCheck(operationId) }) { Text("Check status") }
+        } else if (status != null && status in pendingStatuses) TextButton(onClick = { onCheck(operationId) }) { Text("Check status") }
     }
 }
 

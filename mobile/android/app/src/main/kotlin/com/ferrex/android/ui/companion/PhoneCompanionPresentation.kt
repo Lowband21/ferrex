@@ -105,7 +105,13 @@ internal fun Long?.phoneTime(): String {
         else "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
-internal fun CompanionProblem.phoneMessage(): String = when (kind) {
+internal fun CompanionProblem.phoneMessage(): String = when (reasonCode) {
+    "receiver_read_pending" -> "Checking the selected device. Refresh playback if it stays unavailable."
+    "receiver_read_failed" -> "Couldn't check playback on the selected device. Refresh playback to reconnect."
+    "receiver_read_invalid_response", "receiver_read_too_large" -> "The server returned invalid playback information. Refresh playback or check that the server is up to date."
+    "receiver_read_redirect_refused" -> "Playback information was redirected to another address. Check the server address and reconnect."
+    "receiver_not_ready" -> "The selected device isn't ready to start playback. View its controls and refresh playback."
+    else -> when (kind) {
     CompanionProblemKind.SourceUnreachable -> "Source unreachable. Playback may continue there. Reconnect before moving it."
     CompanionProblemKind.DestinationUnavailable -> "Destination unavailable. Check devices or choose another device."
     CompanionProblemKind.SourcePauseUnknown -> "Source pause unconfirmed. Check the original move; playback may still be running there."
@@ -124,4 +130,5 @@ internal fun CompanionProblem.phoneMessage(): String = when (kind) {
     CompanionProblemKind.ReceiverBusy -> "This device is still resolving another playback request. Playback may continue there. Refresh playback to check the device."
     CompanionProblemKind.Unclassified -> "The request was rejected${reasonCode?.let { ": ${it.replace('_', ' ')}" } ?: ""}. Check the selected device."
     CompanionProblemKind.Unconfirmed -> "Playback is unconfirmed. Check the original request before starting anything else."
+}
 }

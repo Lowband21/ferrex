@@ -28,7 +28,7 @@ internal class LiveCompanionController(
             ?.takeIf { it.serverId == scope.serverId && it.accountId == scope.accountId }
         return selected
     }
-    fun refresh(): Boolean = connection.refresh(selected)
+    fun refresh(): Boolean = connection.refresh(selected).also { if (it) changed() }
     fun selectedPlayback(): SelectedCompanionPlayback? {
         val (target, actual) = snapshot ?: return null
         if (connectionId == null || target.key != selected || targets.none {
@@ -58,6 +58,7 @@ internal class LiveCompanionController(
     }
     fun queue(observation: CompanionObservation) { durable = observation; project() }
     fun event(message: LiveServerMessage) {
+        var admissionChanged = false
         when (message) {
             is LiveServerMessage.Welcome -> { own = message.target.key; connectionId = message.connectionId.value }
             is LiveServerMessage.Directory -> {
@@ -70,13 +71,17 @@ internal class LiveCompanionController(
                 if (message.target.key != selected || targets.none { it.key == message.target.key && it.receiver.incarnation == message.target.receiver.incarnation }) return
                 val previous = snapshot?.takeIf { it.first.receiver.incarnation == message.target.receiver.incarnation }?.second
                 if (message.state.sequence <= (previous?.sequence ?: 0) || message.state.generation < (previous?.generation ?: 1)) return
-                val changedContext = previous?.context != message.state.context || previous?.generation != message.state.generation
+                admissionChanged = previous?.context != message.state.context || previous?.generation != message.state.generation ||
+                    previous?.controlEpoch != message.state.controlEpoch || previous?.session != message.state.session ||
+                    previous?.state != message.state.state || previous?.capabilities != message.state.capabilities
                 snapshot = message.target to message.state
-                if (changedContext) changed()
             }
             else -> return
         }
         project()
+        // Admission reads must see this projection, including readiness-only changes. Position
+        // samples do not trigger HTTP reads and a healthy unchanged target is not polled.
+        if (admissionChanged) changed()
     }
     fun request(command: CompanionCommand, generation: Long) = connection.request(
         requireNotNull(targets.singleOrNull { it.key == selected }), command, generation,
