@@ -27,10 +27,17 @@ use uuid::Uuid;
 /// Aggregates auth-focused domain services for HTTP handlers.
 #[derive(Clone)]
 pub struct AuthApplicationFacade {
+    revocations: tokio::sync::broadcast::Sender<AuthRevocation>,
     auth_service: Arc<AuthenticationService>,
     device_trust_service: Arc<DeviceTrustService>,
     pin_management_service: Arc<PinManagementService>,
     unit_of_work: Arc<AppUnitOfWork>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AuthRevocation {
+    Account(Uuid),
+    Device { account: Uuid, client: Uuid },
 }
 
 impl std::fmt::Debug for AuthApplicationFacade {
@@ -62,11 +69,59 @@ impl AuthApplicationFacade {
         unit_of_work: Arc<AppUnitOfWork>,
     ) -> Self {
         Self {
+            revocations: tokio::sync::broadcast::channel(128).0,
             auth_service,
             device_trust_service,
             pin_management_service,
             unit_of_work,
         }
+    }
+
+    pub fn revocations(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<AuthRevocation> {
+        self.revocations.subscribe()
+    }
+    fn device_revoked(&self, account: Uuid, device: &DeviceSession) {
+        if let Some(client) = device
+            .metadata()
+            .get("device_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            let _ = self
+                .revocations
+                .send(AuthRevocation::Device { account, client });
+        }
+    }
+    pub async fn logout_device(
+        &self,
+        user: Uuid,
+        auth_session: Uuid,
+    ) -> Result<(), AuthFacadeError> {
+        let record = self
+            .auth_service
+            .find_session_by_id(auth_session)
+            .await?
+            .ok_or(AuthenticationError::SessionExpired)?;
+        if record.user_id != user {
+            return Err(AuthenticationError::InvalidCredentials.into());
+        }
+        if let Some(device_id) = record.device_session_id {
+            let device = self.get_device_by_id(device_id).await?;
+            self.auth_service
+                .revoke_sessions_for_device(user, device_id)
+                .await?;
+            self.device_revoked(user, &device);
+        } else {
+            self.auth_service
+                .revoke_session_by_id(
+                    auth_session,
+                    RevocationReason::UserLogout,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     pub fn auth_service(&self) -> Arc<AuthenticationService> {
@@ -181,10 +236,10 @@ impl AuthApplicationFacade {
             }
         }
 
-        self.auth_service
-            .change_password(request)
-            .await
-            .map_err(AuthFacadeError::from)
+        let user = request.user_id;
+        self.auth_service.change_password(request).await?;
+        let _ = self.revocations.send(AuthRevocation::Account(user));
+        Ok(())
     }
 
     pub async fn get_device_by_id(
@@ -234,6 +289,10 @@ impl AuthApplicationFacade {
         reason: Option<String>,
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthFacadeError> {
+        let device = self
+            .device_trust_service
+            .get_device(user_id, fingerprint)
+            .await?;
         self.auth_service
             .revoke_device_with_context(user_id, fingerprint, reason, context)
             .await
@@ -250,6 +309,7 @@ impl AuthApplicationFacade {
                 }
                 error => AuthFacadeError::Authentication(error),
             })?;
+        self.device_revoked(user_id, &device);
         Ok(())
     }
 
@@ -316,6 +376,10 @@ impl AuthApplicationFacade {
         self.auth_service
             .revoke_session_by_id(session_id, RevocationReason::UserLogout)
             .await?;
+        if let Some(id) = record.device_session_id {
+            let device = self.get_device_by_id(id).await?;
+            self.device_revoked(user_id, &device);
+        }
 
         Ok(())
     }
@@ -327,6 +391,7 @@ impl AuthApplicationFacade {
         self.auth_service
             .revoke_all_sessions_for_user(user_id, RevocationReason::UserLogout)
             .await?;
+        let _ = self.revocations.send(AuthRevocation::Account(user_id));
         Ok(())
     }
 

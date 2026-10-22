@@ -1028,6 +1028,9 @@ where
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
+    let remote = context.remote();
+    let remote_shutdown = shutdown.clone();
+    tokio::spawn(async move { remote_shutdown.cancelled().await; remote.shutdown(); });
     let signal_token = shutdown.clone();
     let signal_task = tokio::spawn(async move {
         shutdown_signal().await;

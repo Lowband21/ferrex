@@ -2576,6 +2576,7 @@ dependencies = [
  "ferrex-core",
  "ferrex-flatbuffers",
  "ferrex-model",
+ "ferrex-remote-core",
  "ferrexctl",
  "ffmpeg-next",
  "flatbuffers",

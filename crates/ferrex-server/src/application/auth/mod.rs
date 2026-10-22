@@ -1,3 +1,3 @@
 mod facade;
 
-pub use facade::{AuthApplicationFacade, AuthFacadeError};
+pub use facade::{AuthApplicationFacade, AuthFacadeError, AuthRevocation};

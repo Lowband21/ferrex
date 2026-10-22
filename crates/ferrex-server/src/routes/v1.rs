@@ -120,10 +120,12 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
 /// Create protected routes that require authentication
 fn create_protected_routes(state: AppState) -> Router<AppState> {
     Router::new()
+        .route("/api/v1/remote", get(crate::infra::remote::upgrade))
         .merge(crate::handlers::companion::routes(state.clone()))
         .merge(auth::tv_authorization::protected_routes())
         // Auth endpoints
         .route(v1::auth::LOGOUT, post(auth::handlers::logout))
+        .route("/api/v1/auth/logout-everywhere", post(auth::handlers::logout_everywhere))
         .route(v1::auth::device::ENROLLMENT, get(auth::device_enrollment::status).post(auth::device_enrollment::enroll))
         .route(v1::auth::device::ENROLLMENT_CHALLENGE, post(auth::device_enrollment::challenge))
         // Device authentication management

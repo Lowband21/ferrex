@@ -41,3 +41,5 @@ pub mod startup;
 pub mod thumbnail_service;
 /// Websocket connection management and event messages.
 pub mod websocket;
+
+pub mod remote;

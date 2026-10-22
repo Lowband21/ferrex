@@ -116,13 +116,19 @@ pub async fn refresh(
 pub async fn logout(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(auth): Extension<super::middleware::ValidatedAuthSessionContext>,
 ) -> Result<StatusCode, AppError> {
     state
         .auth_facade()
-        .revoke_all_user_sessions(user.id)
+        .logout_device(user.id, auth.session_id)
         .await
         .map_err(map_auth_facade_error)?;
 
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn logout_everywhere(State(state): State<AppState>, Extension(user): Extension<User>) -> Result<StatusCode, AppError> {
+    state.auth_facade().revoke_all_user_sessions(user.id).await.map_err(map_auth_facade_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

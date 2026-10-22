@@ -7,7 +7,8 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
     if *method == Method::GET {
         matches!(
             route,
-            v1::users::CURRENT
+            "/api/v1/remote"
+                | v1::users::CURRENT
                 | v1::users::CURRENT_PREFERENCES
                 | v1::roles::MY_PERMISSIONS
                 | "/api/v1/users/me/content-access"

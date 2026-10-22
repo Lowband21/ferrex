@@ -1619,6 +1619,50 @@ impl AuthenticationService {
         Ok(())
     }
 
+    /// Ordinary logout revokes credentials for its calling device only.
+    pub async fn revoke_sessions_for_device(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+    ) -> Result<(), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            service
+                .revoke_sessions_for_device_inner(user_id, device_id)
+                .await?;
+            transaction
+                .lock()
+                .await
+                .take()
+                .expect("active auth transaction")
+                .commit()
+                .await
+                .map_err(anyhow::Error::from)?;
+            return Ok(());
+        }
+        self.revoke_sessions_for_device_inner(user_id, device_id)
+            .await
+    }
+    async fn revoke_sessions_for_device_inner(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+    ) -> Result<(), AuthenticationError> {
+        let sessions = self.session_repo.find_by_user_id(user_id).await?;
+        if !sessions.iter().any(|s| s.id() == device_id) {
+            return Err(AuthenticationError::DeviceNotFound);
+        }
+        self.session_store
+            .revoke_by_device(device_id, RevocationReason::UserLogout)
+            .await?;
+        self.refresh_repo
+            .revoke_for_device(device_id, RevocationReason::UserLogout)
+            .await?;
+        Ok(())
+    }
+
     pub async fn revoke_all_sessions_for_user(
         &self,
         user_id: Uuid,

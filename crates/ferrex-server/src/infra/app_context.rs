@@ -32,6 +32,7 @@ pub struct AppContext {
     thumbnail_service: Arc<ThumbnailService>,
     image_service: Arc<ImageService>,
     websocket_manager: Arc<ConnectionManager>,
+    remote: crate::infra::remote::RemoteHub,
     companion_live: Arc<crate::infra::companion_live::LiveHub>,
     auth_facade: Arc<AuthApplicationFacade>,
     auth_crypto: Arc<AuthCrypto>,
@@ -65,6 +66,8 @@ impl AppContext {
         cache_enabled: bool,
         #[cfg(feature = "demo")] demo: Option<Arc<DemoCoordinator>>,
     ) -> Self {
+        let remote = crate::infra::remote::RemoteHub::spawn();
+        remote.observe_revocations(auth_facade.revocations());
         Self {
             config,
             unit_of_work,
@@ -73,6 +76,7 @@ impl AppContext {
             thumbnail_service,
             image_service,
             websocket_manager,
+            remote,
             companion_live: Arc::new(
                 crate::infra::companion_live::LiveHub::default(),
             ),
@@ -85,6 +89,8 @@ impl AppContext {
             demo,
         }
     }
+
+    pub fn remote(&self) -> crate::infra::remote::RemoteHub { self.remote.clone() }
 
     pub fn config(&self) -> &Config {
         self.config.as_ref()

@@ -125,6 +125,7 @@ rustls-pki-types.workspace = true
 rand.workspace = true
 
 # Internal dependencies
+ferrex-remote-core = { path = "../ferrex-remote-core" }
 ferrex-core = { path = "../ferrex-core" }
 ferrex-flatbuffers = { path = "../ferrex-flatbuffers" }
 ferrexctl = { path = "../ferrexctl" }
