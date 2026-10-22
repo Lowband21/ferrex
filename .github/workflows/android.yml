@@ -5,6 +5,8 @@ on:
     branches: ["dev", "main"]
     paths:
       - "mobile/android/**"
+      - "fixtures/remote/**"
+      - "scripts/remote/RemoteWireGolden.kt"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
       - ".github/workflows/android.yml"
@@ -12,6 +14,8 @@ on:
     branches: ["dev", "main"]
     paths:
       - "mobile/android/**"
+      - "fixtures/remote/**"
+      - "scripts/remote/RemoteWireGolden.kt"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
       - ".github/workflows/android.yml"

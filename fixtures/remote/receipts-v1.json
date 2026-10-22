@@ -1,0 +1,79 @@
+[
+  {
+    "State": {
+      "name": "Controller",
+      "accepts_remote_start": true,
+      "background": false,
+      "volume_ppm": 500000,
+      "session": null,
+      "last_intents": [
+        {
+          "intent": {
+            "controller": {
+              "account_id": "00000000-0000-0000-0000-000000000064",
+              "client_device_id": "00000000-0000-0000-0000-000000000003"
+            },
+            "id": "00000000-0000-0000-0000-000000000320"
+          },
+          "outcome": {
+            "Failed": {
+              "reason": "Timeout"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "State": {
+      "name": "Desktop",
+      "accepts_remote_start": true,
+      "background": false,
+      "volume_ppm": 500000,
+      "session": {
+        "id": "00000000-0000-0000-0000-0000000002bc",
+        "owner_rev": 1,
+        "item": {
+          "id": "00000000-0000-0000-0000-0000000001f4",
+          "kind": "Video"
+        },
+        "rendering": "Playing",
+        "timeline": {
+          "clock_id": "00000000-0000-0000-0000-0000000003e7",
+          "anchor_us": 0,
+          "position_us": 12000000,
+          "rate_ppm": 1000000
+        },
+        "queue": [],
+        "outputs": [
+          {
+            "device": {
+              "account_id": "00000000-0000-0000-0000-000000000064",
+              "client_device_id": "00000000-0000-0000-0000-000000000002"
+            },
+            "role": "Leader"
+          }
+        ],
+        "members": [
+          {
+            "user": "00000000-0000-0000-0000-000000000064",
+            "role": "Leader"
+          }
+        ],
+        "role": "Leader"
+      },
+      "last_intents": [
+        {
+          "intent": {
+            "controller": {
+              "account_id": "00000000-0000-0000-0000-000000000064",
+              "client_device_id": "00000000-0000-0000-0000-000000000003"
+            },
+            "id": "00000000-0000-0000-0000-000000000320"
+          },
+          "outcome": "Done"
+        }
+      ]
+    }
+  }
+]

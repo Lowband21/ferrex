@@ -2547,6 +2547,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-remote-core"
+version = "0.1.2-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "ferrex-server"
 version = "0.1.2-alpha"
 dependencies = [

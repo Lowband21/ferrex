@@ -1,0 +1,1585 @@
+use crate::wire::*;
+use std::collections::{BTreeMap, VecDeque};
+use uuid::Uuid;
+
+pub const MAX_DEVICES: usize = 64;
+pub const MAX_FLOORS: usize = 256;
+pub const MAX_PENDING: usize = 128;
+pub const MAX_RESULTS: usize = 256;
+pub const LINK_QUEUE: usize = 64;
+const SECOND: u64 = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LinkId(pub Uuid);
+#[derive(Clone, Copy, Debug)]
+pub struct Now {
+    pub us: u64,
+    pub unix_ms: u64,
+}
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// Only the authenticated upgrade shell constructs this event; Hello has no identity.
+    Connect {
+        key: DeviceKey,
+        link: LinkId,
+        hello: Hello,
+    },
+    Frame {
+        link: LinkId,
+        frame: ClientFrame,
+    },
+    Lost {
+        link: LinkId,
+    },
+    Invalid {
+        link: LinkId,
+    },
+    Overflow {
+        link: LinkId,
+    },
+    Revoke {
+        key: DeviceKey,
+    },
+    Tick,
+    Shutdown,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Send {
+        link: LinkId,
+        frame: ServerFrame,
+    },
+    /// The shell replaces a latest-value slot, never enqueues rosters behind commands.
+    Roster {
+        link: LinkId,
+        roster: Roster,
+    },
+    Close {
+        link: LinkId,
+    },
+}
+#[derive(Clone, Debug)]
+struct LiveDevice {
+    link: Option<LinkId>,
+    lost_at: Option<u64>,
+    last_ping: u64,
+    caps: Caps,
+    state: DeviceState,
+    // One existing ownership correction per live device; no additional ordering fact.
+    tie_adopt: Option<Command>,
+}
+impl LiveDevice {
+    fn presence(&self, now: Now) -> Presence {
+        if self.link.is_some() {
+            Presence::Online
+        } else if self
+            .lost_at
+            .is_some_and(|t| now.us < t.saturating_add(10 * SECOND))
+        {
+            Presence::Reconnecting
+        } else {
+            Presence::Offline
+        }
+    }
+}
+#[derive(Clone, Debug)]
+struct Source {
+    key: DeviceKey,
+    session: Session,
+}
+#[derive(Clone, Debug)]
+enum Stage {
+    Waiting,
+    Confirming {
+        replacing: SessionId,
+    },
+    Preparing {
+        command: Command,
+        ready: bool,
+    },
+    Following {
+        command: Command,
+        leader: Session,
+        observed: bool,
+    },
+    Promoting {
+        command: Command,
+    },
+    Executing {
+        command: Command,
+    },
+}
+#[derive(Clone, Debug)]
+struct Pending {
+    intent: Intent,
+    target: DeviceKey,
+    source: Option<Source>,
+    created: u64,
+    deadline: u64,
+    stage: Stage,
+}
+#[derive(Clone, Debug)]
+struct Completed {
+    key: IntentKey,
+    outcome: IntentOutcome,
+}
+/// All maps have admission limits. Offline reports are a reclaimable cache. Live/reconnecting reports and pending
+/// commands retain their referenced ownership facts until they become unreachable.
+#[derive(Debug)]
+pub struct HubCore {
+    boot_id: Uuid,
+    roster_rev: u64,
+    devices: BTreeMap<DeviceKey, LiveDevice>,
+    floors: BTreeMap<(Uuid, SessionId), OwnerRev>,
+    pending: BTreeMap<IntentKey, Pending>,
+    results: VecDeque<Completed>,
+    effects: Vec<Effect>,
+}
+impl HubCore {
+    pub fn new(boot_id: Uuid) -> Self {
+        Self {
+            boot_id,
+            roster_rev: 0,
+            devices: BTreeMap::new(),
+            floors: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            results: VecDeque::new(),
+            effects: Vec::new(),
+        }
+    }
+    /// The actor must deliver Tick even without inbound traffic. All times use its injected clock.
+    pub fn step(&mut self, event: Event, now: Now) -> Vec<Effect> {
+        self.effects.clear();
+        let before_rev = self.roster_rev;
+        // Timeouts happen before inbound work, so late progress cannot revive an expired intent.
+        self.expire(now);
+        self.reclaim_floors();
+        match event {
+            Event::Connect { key, link, hello } => {
+                self.connect(key, link, hello, now)
+            }
+            Event::Frame { link, frame } => {
+                if let Some(key) = self.key_for(link) {
+                    self.frame(key, link, frame, now);
+                }
+            }
+            Event::Lost { link } => {
+                self.disconnect(link, false, now);
+            }
+            Event::Invalid { link } => {
+                self.close(link, ErrorCode::InvalidData, now)
+            }
+            Event::Overflow { link } => {
+                self.close(link, ErrorCode::Overflow, now)
+            }
+            Event::Revoke { key } => {
+                if let Some(link) = self.devices.get(&key).and_then(|d| d.link)
+                {
+                    self.close(link, ErrorCode::Revoked, now);
+                }
+            }
+            Event::Shutdown => {
+                let keys: Vec<_> = self.pending.keys().copied().collect();
+                for key in keys {
+                    self.finish(
+                        key,
+                        IntentOutcome::Failed {
+                            reason: FailedReason::Superseded,
+                        },
+                        now,
+                    );
+                }
+                let links: Vec<_> =
+                    self.devices.values().filter_map(|d| d.link).collect();
+                for link in links {
+                    self.close(link, ErrorCode::ServerRestarting, now);
+                }
+            }
+            Event::Tick => {}
+        }
+        self.progress(now);
+        let mut accounts: Vec<_> =
+            self.devices.keys().map(|k| k.account_id).collect();
+        accounts.sort_unstable();
+        accounts.dedup();
+        for account in accounts {
+            self.reconcile(account, now);
+        }
+        self.reclaim_floors();
+        if before_rev != self.roster_rev {
+            self.publish(now);
+        }
+        debug_assert!(
+            self.devices.len() <= MAX_DEVICES
+                && self.floors.len() <= MAX_FLOORS
+        );
+        debug_assert!(
+            self.pending.len() <= MAX_PENDING
+                && self.results.len() <= MAX_RESULTS
+        );
+        std::mem::take(&mut self.effects)
+    }
+    fn key_for(&self, link: LinkId) -> Option<DeviceKey> {
+        self.devices
+            .iter()
+            .find_map(|(k, d)| (d.link == Some(link)).then_some(*k))
+    }
+    fn closed_in_step(&self, link: LinkId) -> bool {
+        self.effects
+            .iter()
+            .any(|e| matches!(e, Effect::Close { link: l } if *l == link))
+    }
+    fn send(&mut self, link: LinkId, frame: ServerFrame, now: Now) {
+        if self.closed_in_step(link) {
+            return;
+        }
+        if self
+            .effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Send { link: l, .. } if *l == link))
+            .count()
+            >= LINK_QUEUE
+        {
+            self.close(link, ErrorCode::Overflow, now);
+        } else {
+            self.effects.push(Effect::Send { link, frame });
+        }
+    }
+    fn send_to(&mut self, key: DeviceKey, frame: ServerFrame, now: Now) {
+        if let Some(link) = self.devices.get(&key).and_then(|d| d.link) {
+            self.send(link, frame, now);
+        }
+    }
+    fn status(&mut self, key: IntentKey, status: Status, now: Now) {
+        self.send_to(
+            key.controller,
+            ServerFrame::IntentStatus { id: key.id, status },
+            now,
+        );
+    }
+    fn close(&mut self, link: LinkId, code: ErrorCode, now: Now) {
+        if self.closed_in_step(link) {
+            return;
+        }
+        // Reserved error/close effects are outside the command capacity.
+        self.effects.push(Effect::Send {
+            link,
+            frame: ServerFrame::Error { code },
+        });
+        self.effects.push(Effect::Close { link });
+        self.disconnect(link, false, now);
+    }
+    fn disconnect(&mut self, link: LinkId, bye: bool, now: Now) {
+        if let Some(key) = self.key_for(link) {
+            let d = self.devices.get_mut(&key).unwrap();
+            d.link = None;
+            d.tie_adopt = None;
+            d.lost_at = if bye { None } else { Some(now.us) };
+            self.changed();
+            let affected: Vec<_> = self
+                .pending
+                .iter()
+                .filter_map(|(id, p)| {
+                    (p.target == key && matches!(p.intent, Intent::Move { .. }))
+                        .then_some(*id)
+                })
+                .collect();
+            for id in affected {
+                self.finish(
+                    id,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::DeviceOffline,
+                    },
+                    now,
+                );
+            }
+        }
+    }
+    fn changed(&mut self) {
+        self.roster_rev = self
+            .roster_rev
+            .checked_add(1)
+            .expect("roster revision exhausted");
+    }
+    fn valid_state(key: DeviceKey, state: &DeviceState) -> bool {
+        state.volume_ppm <= 1_000_000
+            && state
+                .last_intents
+                .iter()
+                .all(|h| h.intent.controller.account_id == key.account_id)
+            && state.session.as_ref().is_none_or(|s| {
+                s.owner_rev.get() > 0
+                    && s.owner_rev.get() < u64::MAX
+                    && s.timeline.rate_ppm.unsigned_abs() <= 16_000_000
+                    && s.outputs
+                        .iter()
+                        .all(|o| o.device.account_id == key.account_id)
+            })
+    }
+    fn connect(
+        &mut self,
+        key: DeviceKey,
+        link: LinkId,
+        hello: Hello,
+        now: Now,
+    ) {
+        if hello.protocol != PROTOCOL {
+            self.close(link, ErrorCode::ProtocolMismatch, now);
+            return;
+        }
+        if self.key_for(link).is_some() || !Self::valid_state(key, &hello.state)
+        {
+            self.close(link, ErrorCode::InvalidData, now);
+            return;
+        }
+        if !self.devices.contains_key(&key) && self.devices.len() == MAX_DEVICES
+        {
+            self.reclaim_devices(now);
+        }
+        if !self.devices.contains_key(&key) && self.devices.len() == MAX_DEVICES
+        {
+            self.close(link, ErrorCode::Overflow, now);
+            return;
+        }
+        if !self.ensure_floor(key.account_id, hello.state.session.as_ref()) {
+            self.close(link, ErrorCode::Overflow, now);
+            return;
+        }
+        if let Some(old) = self.devices.get(&key).and_then(|d| d.link) {
+            self.close(old, ErrorCode::Replaced, now);
+        }
+        self.devices.insert(
+            key,
+            LiveDevice {
+                link: Some(link),
+                lost_at: None,
+                last_ping: now.us,
+                caps: hello.caps,
+                state: hello.state,
+                tie_adopt: None,
+            },
+        );
+        self.send(
+            link,
+            ServerFrame::Welcome {
+                you: key,
+                boot_id: self.boot_id,
+                server_us: now.us,
+            },
+            now,
+        );
+        self.changed();
+    }
+    fn ensure_floor(
+        &mut self,
+        account: Uuid,
+        session: Option<&Session>,
+    ) -> bool {
+        if let Some(s) = session {
+            let key = (account, s.id);
+            if !self.floors.contains_key(&key)
+                && self.floors.len() == MAX_FLOORS
+            {
+                return false;
+            }
+            self.floors
+                .entry(key)
+                .and_modify(|r| *r = (*r).max(s.owner_rev))
+                .or_insert(s.owner_rev);
+        }
+        true
+    }
+    fn frame(
+        &mut self,
+        key: DeviceKey,
+        link: LinkId,
+        frame: ClientFrame,
+        now: Now,
+    ) {
+        match frame {
+            ClientFrame::Hello(_) => {
+                self.close(link, ErrorCode::InvalidData, now)
+            }
+            ClientFrame::Ping { c0 } => {
+                self.devices.get_mut(&key).unwrap().last_ping = now.us;
+                self.send(
+                    link,
+                    ServerFrame::Pong {
+                        c0,
+                        s1: now.us,
+                        s2: now.us,
+                    },
+                    now,
+                );
+            }
+            ClientFrame::Bye => {
+                self.disconnect(link, true, now);
+                self.close(link, ErrorCode::ClientBye, now);
+            }
+            ClientFrame::State(state) => {
+                if !Self::valid_state(key, &state) {
+                    self.close(link, ErrorCode::InvalidData, now);
+                    return;
+                }
+                if !self.ensure_floor(key.account_id, state.session.as_ref()) {
+                    self.close(link, ErrorCode::Overflow, now);
+                    return;
+                }
+                for p in self.pending.values_mut().filter(|p| p.target == key) {
+                    if let Stage::Executing {
+                        command:
+                            Command {
+                                body:
+                                    CommandBody::Load {
+                                        session,
+                                        owner_rev,
+                                        item,
+                                        ..
+                                    },
+                                ..
+                            },
+                    }
+                    | Stage::Preparing {
+                        command:
+                            Command {
+                                body:
+                                    CommandBody::Load {
+                                        session,
+                                        owner_rev,
+                                        item,
+                                        ..
+                                    },
+                                ..
+                            },
+                        ..
+                    } = &p.stage
+                        && state.session.as_ref().is_some_and(|s| {
+                            s.id == *session
+                                && s.owner_rev == *owner_rev
+                                && s.item == *item
+                                && s.rendering == Rendering::Loading
+                        })
+                    {
+                        p.deadline = now
+                            .us
+                            .saturating_add(20 * SECOND)
+                            .min(p.created.saturating_add(45 * SECOND));
+                    }
+                }
+                for p in self.pending.values_mut().filter(|p| p.target == key) {
+                    if let Stage::Following { observed, .. } = &mut p.stage {
+                        *observed = true;
+                    }
+                }
+                if self.devices[&key].state != state {
+                    self.devices.get_mut(&key).unwrap().state = state;
+                    self.changed();
+                }
+            }
+            ClientFrame::Intent { id, intent } => self.intent(
+                IntentKey {
+                    controller: key,
+                    id,
+                },
+                intent,
+                now,
+            ),
+            ClientFrame::Result { command, result } => {
+                self.result(key, command, result, now)
+            }
+        }
+    }
+    fn mint(
+        &mut self,
+        account: Uuid,
+        session: SessionId,
+        now: Now,
+    ) -> Option<OwnerRev> {
+        let key = (account, session);
+        if !self.floors.contains_key(&key) && self.floors.len() == MAX_FLOORS {
+            return None;
+        }
+        let value = self
+            .floors
+            .get(&key)
+            .map_or(Some(1), |r| r.get().checked_add(1))?
+            .max(now.unix_ms);
+        if value == u64::MAX {
+            return None;
+        }
+        let rev = OwnerRev(value);
+        self.floors.insert(key, rev);
+        Some(rev)
+    }
+    fn command(
+        &self,
+        key: IntentKey,
+        label: &[u8],
+        body: CommandBody,
+    ) -> Command {
+        let namespace =
+            Uuid::new_v5(&key.controller.client_device_id, key.id.as_bytes());
+        let namespace =
+            Uuid::new_v5(&key.controller.account_id, namespace.as_bytes());
+        let namespace = Uuid::new_v5(&self.boot_id, namespace.as_bytes());
+        Command {
+            id: Uuid::new_v5(&namespace, label),
+            intent: Some(key),
+            body,
+        }
+    }
+    fn renderer(&self, account: Uuid, session: SessionId) -> Option<Source> {
+        self.devices
+            .iter()
+            .filter(|(k, _)| k.account_id == account)
+            .filter_map(|(k, d)| {
+                d.state
+                    .session
+                    .as_ref()
+                    .filter(|s| {
+                        s.id == session
+                            && s.role == Role::Leader
+                            && s.rendering.steady()
+                    })
+                    .map(|s| Source {
+                        key: *k,
+                        session: s.clone(),
+                    })
+            })
+            .max_by_key(|s| s.session.owner_rev)
+    }
+    fn controller_outcome(&self, key: IntentKey) -> Option<IntentOutcome> {
+        // Only this authenticated device's own receipt is controller-known authority.
+        self.devices
+            .get(&key.controller)?
+            .state
+            .last_intents
+            .iter()
+            .find(|receipt| receipt.intent == key)
+            .map(|receipt| receipt.outcome.clone())
+    }
+    fn intent(&mut self, key: IntentKey, intent: Intent, now: Now) {
+        if let Some(outcome) = self.controller_outcome(key) {
+            if self.pending.contains_key(&key) {
+                self.finish(key, outcome, now);
+            } else {
+                self.remember(key, outcome.clone());
+                self.status(key, outcome.into(), now);
+            }
+            return;
+        }
+        if let Some(index) = self.results.iter().position(|r| r.key == key) {
+            let entry = self.results.remove(index).unwrap();
+            self.status(key, entry.outcome.clone().into(), now);
+            self.results.push_back(entry);
+            return;
+        }
+        if let Some(existing) = self.pending.get(&key).cloned() {
+            if existing.intent == intent {
+                let status = match existing.stage {
+                    Stage::Confirming { replacing } => {
+                        Status::Confirm { replacing }
+                    }
+                    _ => Status::Accepted,
+                };
+                self.status(key, status, now);
+                return;
+            }
+            // The same id may upgrade only an outstanding busy confirmation to Replace.
+            if !matches!(existing.stage, Stage::Confirming { .. })
+                || !Self::is_replace_of(&existing.intent, &intent)
+            {
+                if let Some(link) =
+                    self.devices.get(&key.controller).and_then(|d| d.link)
+                {
+                    self.close(link, ErrorCode::InvalidData, now);
+                }
+                return;
+            }
+            self.pending.get_mut(&key).unwrap().intent = intent;
+            self.pending.get_mut(&key).unwrap().stage = Stage::Waiting;
+            return;
+        }
+        // The target's authenticated report carries bounded completed outcomes across rehydration.
+        if let Some(outcome) = self
+            .devices
+            .iter()
+            .filter(|(k, _)| k.account_id == key.controller.account_id)
+            .flat_map(|(_, d)| d.state.last_intents.iter())
+            .find(|h| h.intent == key)
+            .map(|h| h.outcome.clone())
+        {
+            self.remember(key, outcome.clone());
+            self.status(key, outcome.into(), now);
+            return;
+        }
+        let source = match &intent {
+            Intent::Move { session, .. } | Intent::Control { session, .. } => {
+                self.renderer(key.controller.account_id, *session)
+            }
+            _ => None,
+        };
+        let target = match &intent {
+            Intent::Play { to, .. }
+            | Intent::Move { to, .. }
+            | Intent::Volume { to, .. } => *to,
+            Intent::Control { .. } => match &source {
+                Some(s) => s.key,
+                None => {
+                    self.fail_direct(key, FailedReason::SessionGone, now);
+                    return;
+                }
+            },
+        };
+        if target.account_id != key.controller.account_id {
+            self.fail_direct(key, FailedReason::DeviceOffline, now);
+            return;
+        }
+        if matches!(intent, Intent::Move { .. }) && source.is_none() {
+            self.fail_direct(key, FailedReason::SessionGone, now);
+            return;
+        }
+        if let Intent::Control {
+            action: Action::Seek { item, .. } | Action::Next { from_item: item },
+            ..
+        } = &intent
+            && source.as_ref().is_none_or(|s| s.session.item.id != *item)
+        {
+            self.fail_direct(key, FailedReason::ItemMismatch, now);
+            return;
+        }
+        if let Intent::Volume { ppm, .. } = intent
+            && ppm > 1_000_000
+        {
+            if let Some(l) = self.devices[&key.controller].link {
+                self.close(l, ErrorCode::InvalidData, now);
+            }
+            return;
+        }
+        if self.pending.len() == MAX_PENDING {
+            // Overflow resets the offending controller, including the submitted operation.
+            // Store the terminal outcome before closing, so its existing outbox can replay it.
+            self.fail_direct(key, FailedReason::Superseded, now);
+            if let Some(l) = self.devices[&key.controller].link {
+                self.close(l, ErrorCode::Overflow, now);
+            }
+            return;
+        }
+        let earlier = if let Intent::Move { session, .. } = intent {
+            self.pending.iter().filter_map(|(k, p)|
+                (k.controller.account_id == key.controller.account_id && matches!(p.intent, Intent::Move { session: s, .. } if s == session)).then_some(*k)).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let duration =
+            if matches!(intent, Intent::Control { .. } | Intent::Volume { .. })
+            {
+                5
+            } else {
+                20
+            };
+        self.pending.insert(
+            key,
+            Pending {
+                intent,
+                target,
+                source,
+                created: now.us,
+                deadline: now.us.saturating_add(duration * SECOND),
+                stage: Stage::Waiting,
+            },
+        );
+        for old in earlier {
+            self.finish(
+                old,
+                IntentOutcome::Failed {
+                    reason: FailedReason::Superseded,
+                },
+                now,
+            );
+        }
+        self.status(key, Status::Accepted, now);
+    }
+    fn is_replace_of(a: &Intent, b: &Intent) -> bool {
+        let mut updated = a.clone();
+        match &mut updated {
+            Intent::Play { replace, .. } | Intent::Move { replace, .. } => {
+                *replace = true
+            }
+            _ => return false,
+        }
+        updated == *b
+    }
+    fn remember(&mut self, key: IntentKey, outcome: IntentOutcome) {
+        if let Some(index) =
+            self.results.iter().position(|entry| entry.key == key)
+        {
+            let mut entry = self.results.remove(index).unwrap();
+            entry.outcome = outcome;
+            self.results.push_back(entry);
+            return;
+        }
+        if self.results.len() == MAX_RESULTS {
+            self.results.pop_front();
+        }
+        self.results.push_back(Completed { key, outcome });
+    }
+    fn fail_direct(&mut self, key: IntentKey, reason: FailedReason, now: Now) {
+        let outcome = IntentOutcome::Failed { reason };
+        self.remember(key, outcome.clone());
+        self.status(key, outcome.into(), now);
+    }
+    fn finish(&mut self, key: IntentKey, outcome: IntentOutcome, now: Now) {
+        let Some(p) = self.pending.remove(&key) else {
+            return;
+        };
+        if !matches!(outcome, IntentOutcome::Done)
+            && matches!(
+                p.stage,
+                Stage::Preparing { .. }
+                    | Stage::Following { .. }
+                    | Stage::Promoting { .. }
+            )
+            && let Some(source) = &p.source
+        {
+            // FIFO-only, never retained or replayed after a replacement Prepare.
+            let mut command = self.command(
+                key,
+                b"discard",
+                CommandBody::Discard {
+                    session: source.session.id,
+                    item: source.session.item.clone(),
+                },
+            );
+            command.intent = None;
+            self.send_to(p.target, ServerFrame::Command(command), now);
+        }
+        self.remember(key, outcome.clone());
+        self.status(key, outcome.into(), now);
+    }
+    fn result(
+        &mut self,
+        from: DeviceKey,
+        command: Uuid,
+        result: CommandResult,
+        now: Now,
+    ) {
+        let matched = self.pending.iter().find_map(|(key, p)| {
+            let current = match &p.stage {
+                Stage::Executing { command }
+                | Stage::Preparing { command, .. }
+                | Stage::Following { command, .. }
+                | Stage::Promoting { command } => command,
+                _ => return None,
+            };
+            (p.target == from && current.id == command).then_some(*key)
+        });
+        let Some(key) = matched else {
+            return;
+        };
+        if let CommandResult::Err { detail } = result {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::LoadFailed { detail },
+                },
+                now,
+            );
+            return;
+        }
+        let p = self.pending[&key].clone();
+        match p.stage.clone() {
+            Stage::Preparing { .. } => {
+                if let Stage::Preparing { ready, .. } =
+                    &mut self.pending.get_mut(&key).unwrap().stage
+                {
+                    *ready = true;
+                }
+            }
+            Stage::Following {
+                leader,
+                observed: true,
+                ..
+            } => {
+                if self
+                    .current_source(&p)
+                    .is_some_and(|s| Self::same_timeline(&s, &leader))
+                    && self.aligned(&p, &leader, now)
+                {
+                    let Some(owner_rev) =
+                        self.mint(key.controller.account_id, leader.id, now)
+                    else {
+                        self.overflow_controller(key, now);
+                        return;
+                    };
+                    let command = self.command(
+                        key,
+                        b"promote",
+                        CommandBody::Adopt {
+                            session: leader.id,
+                            item: leader.item,
+                            owner_rev,
+                        },
+                    );
+                    // Only the actual promoted Leader report completes the Move.
+                    self.pending.get_mut(&key).unwrap().stage =
+                        Stage::Promoting {
+                            command: command.clone(),
+                        };
+                    self.send_to(p.target, ServerFrame::Command(command), now);
+                }
+            }
+            Stage::Executing { .. }
+                if !matches!(
+                    p.intent,
+                    Intent::Play {
+                        mode: Mode::Now,
+                        ..
+                    }
+                ) =>
+            {
+                self.finish(key, IntentOutcome::Done, now)
+            }
+            _ => {}
+        }
+    }
+    fn same_timeline(a: &Session, b: &Session) -> bool {
+        a.id == b.id
+            && a.item == b.item
+            && a.owner_rev == b.owner_rev
+            && a.role == b.role
+            && a.rendering == b.rendering
+            && a.timeline == b.timeline
+    }
+    fn current_source(&self, p: &Pending) -> Option<Session> {
+        let source = p.source.as_ref()?;
+        self.devices
+            .get(&source.key)
+            .filter(|d| d.link.is_some())?
+            .state
+            .session
+            .as_ref()
+            .filter(|s| {
+                s.id == source.session.id
+                    && s.item == source.session.item
+                    && s.role == Role::Leader
+                    && s.timeline.clock_id == self.boot_id
+            })
+            .cloned()
+    }
+    fn aligned(&self, p: &Pending, leader: &Session, now: Now) -> bool {
+        self.devices
+            .get(&p.target)
+            .filter(|d| d.link.is_some())
+            .and_then(|d| d.state.session.as_ref())
+            .is_some_and(|s| {
+                s.id == leader.id
+                    && s.item == leader.item
+                    && s.role == Role::Follower
+                    && s.owner_rev == leader.owner_rev
+                    && s.timeline.clock_id == self.boot_id
+                    && matches!(
+                        s.rendering,
+                        Rendering::Playing | Rendering::Paused
+                    )
+                    && s.rendering == leader.rendering
+                    && s.timeline.rate_ppm == leader.timeline.rate_ppm
+                    && s.timeline
+                        .position_at(now.us)
+                        .abs_diff(leader.timeline.position_at(now.us))
+                        < 15_000
+            })
+    }
+    fn follow(
+        &mut self,
+        key: IntentKey,
+        p: &Pending,
+        previous: Uuid,
+        now: Now,
+    ) {
+        let Some(leader) = self.current_source(p) else {
+            return;
+        };
+
+        // Existing command identity chains distinguish concurrent Follow completions.
+        // It is not an exposed ordering counter or preparation token.
+        let mut command = self.command(
+            key,
+            previous.as_bytes(),
+            CommandBody::Follow {
+                session: leader.id,
+                item: leader.item.clone(),
+                timeline: leader.timeline,
+            },
+        );
+        command.intent = None;
+        self.pending.get_mut(&key).unwrap().stage = Stage::Following {
+            command: command.clone(),
+            leader,
+            observed: false,
+        };
+        self.send_to(p.target, ServerFrame::Command(command), now);
+    }
+    fn expire(&mut self, now: Now) {
+        let links: Vec<_> = self
+            .devices
+            .iter()
+            .filter_map(|(key, d)| {
+                let interval = if d.state.background { 15 } else { 5 };
+                let lost_at = d.last_ping.saturating_add(3 * interval * SECOND);
+                (now.us >= lost_at)
+                    .then_some(d.link.map(|link| (*key, link, lost_at)))
+                    .flatten()
+            })
+            .collect();
+        for (key, link, lost_at) in links {
+            self.close(link, ErrorCode::PingTimeout, now);
+            // A delayed Tick cannot lengthen the existing 10-second reconnect bound.
+            self.devices.get_mut(&key).unwrap().lost_at = Some(lost_at);
+        }
+        // Publish exactly once when Reconnecting becomes Offline, even with no incoming frames.
+        let mut changed = false;
+        for d in self.devices.values_mut() {
+            if d.lost_at
+                .is_some_and(|t| now.us >= t.saturating_add(10 * SECOND))
+            {
+                d.lost_at = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.changed();
+        }
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(k, p)| (now.us >= p.deadline).then_some(*k))
+            .collect();
+        for key in expired {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::Timeout,
+                },
+                now,
+            );
+        }
+    }
+    fn progress(&mut self, now: Now) {
+        let keys: Vec<_> = self.pending.keys().copied().collect();
+        for key in keys {
+            let Some(p) = self.pending.get(&key).cloned() else {
+                continue;
+            };
+            if let Some(outcome) = self.controller_outcome(key) {
+                self.finish(key, outcome, now);
+                continue;
+            }
+            match p.stage.clone() {
+                Stage::Waiting => self.begin(key, p, now),
+                Stage::Confirming { .. } => {}
+                Stage::Preparing { command, ready } => {
+                    if self.move_source_replaced(&p) {
+                        self.finish(
+                            key,
+                            IntentOutcome::Failed {
+                                reason: FailedReason::Superseded,
+                            },
+                            now,
+                        );
+                    } else if ready
+                        && self
+                            .devices
+                            .get(&p.target)
+                            .and_then(|d| d.state.session.as_ref())
+                            .is_some_and(|s| {
+                                s.id == p.source.as_ref().unwrap().session.id
+                                    && s.item
+                                        == p.source
+                                            .as_ref()
+                                            .unwrap()
+                                            .session
+                                            .item
+                                    && s.role == Role::Follower
+                                    && s.rendering == Rendering::Paused
+                            })
+                    {
+                        self.follow(key, &p, command.id, now);
+                    } else if !ready {
+                        self.send_to(
+                            p.target,
+                            ServerFrame::Command(command),
+                            now,
+                        );
+                    }
+                }
+                Stage::Following {
+                    command, leader, ..
+                } => {
+                    if self.move_source_replaced(&p) {
+                        self.finish(
+                            key,
+                            IntentOutcome::Failed {
+                                reason: FailedReason::Superseded,
+                            },
+                            now,
+                        );
+                    } else if let Some(current) = self.current_source(&p) {
+                        if !Self::same_timeline(&leader, &current) {
+                            self.follow(key, &p, command.id, now);
+                        } else {
+                            self.send_to(
+                                p.target,
+                                ServerFrame::Command(command),
+                                now,
+                            );
+                        }
+                    }
+                }
+                Stage::Promoting { command } => {
+                    if let CommandBody::Adopt {
+                        session,
+                        owner_rev,
+                        item,
+                    } = &command.body
+                    {
+                        if self
+                            .devices
+                            .get(&p.target)
+                            .filter(|d| d.link.is_some())
+                            .and_then(|d| d.state.session.as_ref())
+                            .is_some_and(|s| {
+                                s.id == *session
+                                    && s.item == *item
+                                    && s.owner_rev >= *owner_rev
+                                    && s.role == Role::Leader
+                                    && matches!(
+                                        s.rendering,
+                                        Rendering::Playing | Rendering::Paused
+                                    )
+                            })
+                        {
+                            self.finish(key, IntentOutcome::Done, now);
+                        } else {
+                            self.send_to(
+                                p.target,
+                                ServerFrame::Command(command),
+                                now,
+                            );
+                        }
+                    }
+                }
+                Stage::Executing { command } => {
+                    if let Some(outcome) = self
+                        .devices
+                        .get(&p.target)
+                        .and_then(|d| {
+                            d.state
+                                .last_intents
+                                .iter()
+                                .find(|h| h.intent == key)
+                        })
+                        .map(|h| h.outcome.clone())
+                    {
+                        self.finish(key, outcome, now);
+                        continue;
+                    }
+                    if let CommandBody::Load {
+                        session,
+                        owner_rev,
+                        ref item,
+                        ..
+                    } = command.body
+                    {
+                        let report = self
+                            .devices
+                            .get(&p.target)
+                            .filter(|d| d.link.is_some())
+                            .and_then(|d| d.state.session.as_ref());
+                        if report.is_some_and(|s| {
+                            s.id == session
+                                && s.owner_rev == owner_rev
+                                && s.item == *item
+                                && s.role == Role::Leader
+                                && s.rendering.steady()
+                        }) {
+                            self.finish(key, IntentOutcome::Done, now);
+                            continue;
+                        }
+                    }
+                    self.send_to(p.target, ServerFrame::Command(command), now);
+                }
+            }
+        }
+    }
+    fn move_source_replaced(&self, p: &Pending) -> bool {
+        p.source.as_ref().is_some_and(|source| {
+            self.devices.get(&source.key).is_some_and(|d| {
+                d.link.is_some()
+                    && d.state.session.as_ref().is_none_or(|s| {
+                        s.id != source.session.id
+                            || s.item != source.session.item
+                            || s.role != Role::Leader
+                    })
+            })
+        })
+    }
+    fn begin(&mut self, key: IntentKey, p: Pending, now: Now) {
+        let Some(d) = self.devices.get(&p.target) else {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::DeviceOffline,
+                },
+                now,
+            );
+            return;
+        };
+        match d.presence(now) {
+            Presence::Reconnecting => return,
+            Presence::Offline => {
+                self.finish(
+                    key,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::DeviceOffline,
+                    },
+                    now,
+                );
+                return;
+            }
+            Presence::Online => {}
+        }
+        let item = match &p.intent {
+            Intent::Play { item, .. } => Some(item.clone()),
+            Intent::Move { .. } => {
+                p.source.as_ref().map(|s| s.session.item.clone())
+            }
+            _ => None,
+        };
+        if let Some(item) = item {
+            let reason = if !d.state.accepts_remote_start {
+                Some(FailedReason::NotAccepting)
+            } else if !d.caps.supports(item.kind) {
+                Some(FailedReason::NotCapable)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.finish(key, IntentOutcome::Failed { reason }, now);
+                return;
+            }
+            let replace = match p.intent {
+                Intent::Play { replace, .. } | Intent::Move { replace, .. } => {
+                    replace
+                }
+                _ => true,
+            };
+            if let Some(s) = &d.state.session
+                && !(s.role == Role::Follower
+                    && p.source.as_ref().is_some_and(|source| {
+                        source.session.id == s.id
+                            && source.session.item == s.item
+                    }))
+                && !replace
+                && !matches!(
+                    p.intent,
+                    Intent::Play {
+                        mode: Mode::Next,
+                        ..
+                    }
+                )
+                && !p
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.key == p.target)
+            {
+                let replacing = s.id;
+                self.pending.get_mut(&key).unwrap().stage =
+                    Stage::Confirming { replacing };
+                self.status(key, Status::Confirm { replacing }, now);
+                return;
+            }
+        }
+        if matches!(
+            p.intent,
+            Intent::Play {
+                mode: Mode::Now,
+                ..
+            } | Intent::Move { .. }
+        ) {
+            let competing: Vec<_> = self
+                .pending
+                .iter()
+                .filter_map(|(k, other)| {
+                    (*k != key
+                        && other.target == p.target
+                        && matches!(
+                            other.intent,
+                            Intent::Play {
+                                mode: Mode::Now,
+                                ..
+                            } | Intent::Move { .. }
+                        ))
+                    .then_some(*k)
+                })
+                .collect();
+            for older in competing {
+                self.finish(
+                    older,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::Superseded,
+                    },
+                    now,
+                );
+            }
+        }
+        let body = match p.intent.clone() {
+            Intent::Play {
+                item,
+                from,
+                mode: Mode::Now,
+                ..
+            } => {
+                let namespace = Uuid::new_v5(
+                    &key.controller.client_device_id,
+                    key.id.as_bytes(),
+                );
+                let session = SessionId(Uuid::new_v5(
+                    &key.controller.account_id,
+                    namespace.as_bytes(),
+                ));
+                let Some(owner_rev) =
+                    self.mint(key.controller.account_id, session, now)
+                else {
+                    self.overflow_controller(key, now);
+                    return;
+                };
+                CommandBody::Load {
+                    session,
+                    owner_rev,
+                    item,
+                    from,
+                    start: Start::Playing,
+                    queue: Limited::default(),
+                    role: Role::Leader,
+                    leader: None,
+                    timeline: None,
+                }
+            }
+            Intent::Play {
+                item,
+                mode: Mode::Next,
+                ..
+            } => {
+                let Some(s) = self.devices[&p.target].state.session.as_ref()
+                else {
+                    self.finish(
+                        key,
+                        IntentOutcome::Failed {
+                            reason: FailedReason::SessionGone,
+                        },
+                        now,
+                    );
+                    return;
+                };
+                CommandBody::QueueNext {
+                    session: s.id,
+                    item,
+                }
+            }
+            Intent::Control { session, action } => {
+                CommandBody::Control { session, action }
+            }
+            Intent::Volume { ppm, .. } => CommandBody::Volume { ppm },
+            Intent::Move { .. } => {
+                let source = p.source.as_ref().unwrap();
+                if source.key == p.target {
+                    self.finish(key, IntentOutcome::Done, now);
+                    return;
+                }
+                self.prepare_move(key, p, now);
+                return;
+            }
+        };
+        let command = self.command(key, b"execute", body);
+        self.pending.get_mut(&key).unwrap().stage = Stage::Executing {
+            command: command.clone(),
+        };
+        self.send_to(p.target, ServerFrame::Command(command), now);
+    }
+    fn overflow_controller(&mut self, key: IntentKey, now: Now) {
+        self.finish(
+            key,
+            IntentOutcome::Failed {
+                reason: FailedReason::Superseded,
+            },
+            now,
+        );
+        if let Some(link) = self.devices[&key.controller].link {
+            self.close(link, ErrorCode::Overflow, now);
+        }
+    }
+    fn prepare_move(&mut self, key: IntentKey, p: Pending, now: Now) {
+        let Some(source) = self.current_source(&p) else {
+            return;
+        };
+        let mut command = self.command(
+            key,
+            b"prepare",
+            CommandBody::Load {
+                session: source.id,
+                owner_rev: source.owner_rev,
+                item: source.item.clone(),
+                from: From::At {
+                    us: source.timeline.position_at(now.us),
+                },
+                start: Start::Prepare,
+                queue: source.queue.clone(),
+                role: Role::Follower,
+                leader: Some(p.source.as_ref().unwrap().key),
+                timeline: Some(source.timeline),
+            },
+        );
+        command.intent = None;
+        self.pending.get_mut(&key).unwrap().stage = Stage::Preparing {
+            command: command.clone(),
+            ready: false,
+        };
+        self.send_to(p.target, ServerFrame::Command(command), now);
+    }
+    fn reconcile(&mut self, account: Uuid, now: Now) {
+        let renderers: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|(k, d)| k.account_id == account && d.link.is_some())
+            .filter_map(|(k, d)| {
+                d.state
+                    .session
+                    .as_ref()
+                    .filter(|s| s.role == Role::Leader && s.rendering.steady())
+                    .map(|s| (*k, s.clone()))
+            })
+            .collect();
+        // Approved P9 equal-revision rule. A pending correction is retained until
+        // its renderer report, a changed natural key, or the existing link loss bound.
+        let keys: Vec<_> = self
+            .devices
+            .keys()
+            .filter(|key| key.account_id == account)
+            .copied()
+            .collect();
+        for key in keys {
+            let valid =
+                self.devices[&key].tie_adopt.as_ref().is_none_or(|command| {
+                    if let CommandBody::Adopt {
+                        session,
+                        owner_rev,
+                        item,
+                        ..
+                    } = &command.body
+                    {
+                        self.devices[&key].link.is_some()
+                            && renderers.iter().any(|(k, s)| {
+                                *k == key
+                                    && s.id == *session
+                                    && s.item == *item
+                                    && s.owner_rev < *owner_rev
+                            })
+                            && !renderers.iter().any(|(_, s)| {
+                                s.id == *session && s.owner_rev >= *owner_rev
+                            })
+                    } else {
+                        false
+                    }
+                });
+            if !valid {
+                self.devices.get_mut(&key).unwrap().tie_adopt = None;
+            }
+        }
+        let mut sessions: Vec<_> =
+            renderers.iter().map(|(_, session)| session.id).collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        for session in sessions {
+            let highest = renderers
+                .iter()
+                .filter(|(_, s)| s.id == session)
+                .map(|(_, s)| s.owner_rev)
+                .max()
+                .unwrap();
+            let candidates: Vec<_> = renderers
+                .iter()
+                .filter(|(_, s)| s.id == session && s.owner_rev == highest)
+                .collect();
+            let pending = self.devices.iter().filter(|(key, _)| key.account_id == account).any(|(_, device)| device.tie_adopt.as_ref().is_some_and(|command| matches!(command.body, CommandBody::Adopt { session: s, .. } if s == session)));
+            if candidates.len() > 1 && !pending {
+                let (winner, report) =
+                    candidates.into_iter().min_by_key(|(key, _)| *key).unwrap();
+                if let Some(owner_rev) = self.mint(account, session, now) {
+                    let id = Uuid::new_v5(
+                        &self.boot_id,
+                        &[
+                            b"tie-adopt".as_slice(),
+                            winner.account_id.as_bytes(),
+                            winner.client_device_id.as_bytes(),
+                            session.0.as_bytes(),
+                            &owner_rev.get().to_be_bytes(),
+                        ]
+                        .concat(),
+                    );
+                    let command = Command {
+                        id,
+                        intent: None,
+                        body: CommandBody::Adopt {
+                            session,
+                            owner_rev,
+                            item: report.item.clone(),
+                        },
+                    };
+                    self.devices.get_mut(winner).unwrap().tie_adopt =
+                        Some(command);
+                }
+            }
+        }
+        let adopts: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|(key, _)| key.account_id == account)
+            .filter_map(|(key, device)| {
+                device.tie_adopt.clone().map(|command| (*key, command))
+            })
+            .collect();
+        for (key, command) in adopts {
+            self.send_to(key, ServerFrame::Command(command), now);
+        }
+        for (key, session) in &renderers {
+            // Only an actual higher-revision renderer triggers Release; floors and absence do not.
+            if let Some(rev) = renderers
+                .iter()
+                .filter(|(_, s)| {
+                    s.id == session.id && s.owner_rev > session.owner_rev
+                })
+                .map(|(_, s)| s.owner_rev)
+                .max()
+            {
+                let id = Uuid::new_v5(
+                    &session.id.0,
+                    &[
+                        key.account_id.as_bytes().as_slice(),
+                        key.client_device_id.as_bytes().as_slice(),
+                        &rev.get().to_be_bytes(),
+                    ]
+                    .concat(),
+                );
+                self.send_to(
+                    *key,
+                    ServerFrame::Command(Command {
+                        id,
+                        intent: None,
+                        body: CommandBody::Release {
+                            session: session.id,
+                            below_rev: rev,
+                        },
+                    }),
+                    now,
+                );
+            }
+        }
+    }
+    fn referenced_device(&self, key: DeviceKey) -> bool {
+        self.pending.iter().any(|(k, p)| {
+            k.controller == key
+                || p.target == key
+                || p.source.as_ref().is_some_and(|s| s.key == key)
+        })
+    }
+    fn reclaim_devices(&mut self, now: Now) {
+        let dead: Vec<_> = self
+            .devices
+            .iter()
+            .filter_map(|(key, device)| {
+                (device.presence(now) == Presence::Offline
+                    && !self.referenced_device(*key))
+                .then_some(*key)
+            })
+            .collect();
+        if !dead.is_empty() {
+            for key in dead {
+                self.devices.remove(&key);
+            }
+            self.changed();
+        }
+        self.reclaim_floors();
+    }
+    fn reclaim_floors(&mut self) {
+        // Report replacement removes the old session's reference. An offline device cache is
+        // reclaimed on device pressure; a later Hello rebuilds its facts under P7.
+        let mut reachable = std::collections::BTreeSet::new();
+        for (key, device) in &self.devices {
+            if let Some(s) = &device.state.session {
+                reachable.insert((key.account_id, s.id));
+            }
+            if let Some(Command {
+                body: CommandBody::Adopt { session, .. },
+                ..
+            }) = &device.tie_adopt
+            {
+                reachable.insert((key.account_id, *session));
+            }
+        }
+        for (key, pending) in &self.pending {
+            if let Some(s) = &pending.source {
+                reachable.insert((key.controller.account_id, s.session.id));
+            }
+            if let Stage::Executing {
+                command:
+                    Command {
+                        body: CommandBody::Load { session, .. },
+                        ..
+                    },
+            } = &pending.stage
+            {
+                reachable.insert((key.controller.account_id, *session));
+            }
+        }
+        self.floors.retain(|key, _| reachable.contains(key));
+    }
+    fn publish(&mut self, now: Now) {
+        // Called only on a complete-state/presence change or Welcome, never idle Ping/Tick.
+        let links: Vec<_> = self
+            .devices
+            .iter()
+            .filter_map(|(k, d)| d.link.map(|l| (*k, l)))
+            .collect();
+        for (key, link) in links {
+            let devices = self
+                .devices
+                .iter()
+                .filter(|(k, _)| k.account_id == key.account_id)
+                .map(|(k, d)| Device {
+                    key: *k,
+                    presence: d.presence(now),
+                    caps: d.caps,
+                    state: d.state.clone(),
+                })
+                .collect();
+            self.effects.push(Effect::Roster {
+                link,
+                roster: Roster {
+                    boot_id: self.boot_id,
+                    rev: self.roster_rev,
+                    devices: Limited::new(devices).unwrap(),
+                },
+            });
+        }
+    }
+    /// Observable bounded-state counts for simulator assertions and shell diagnostics.
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.devices.len(),
+            self.floors.len(),
+            self.pending.len(),
+            self.results.len(),
+        )
+    }
+}

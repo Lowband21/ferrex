@@ -1,0 +1,10 @@
+[
+  {
+    "Ping": {
+      "c0": 123,
+      "future": {
+        "additive": true
+      }
+    }
+  }
+]
