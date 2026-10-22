@@ -29,6 +29,7 @@ internal class PhoneCompanionRootBinding(
     val sheets: @Composable () -> Unit,
     val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
     val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { _, _, _ -> false },
+    val stageRoute: ((com.ferrex.android.core.playback.PlaybackRouteContract) -> Boolean)? = null,
     val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { _, _ -> "Playback destination changed. Check devices before trying again." },
 )
 /** Chooser, Details Play and controls depend only on the pushed roster and one intent sender. */
@@ -48,7 +49,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     var chooser by remember(runtime,origin) { mutableStateOf(false) }
     var nowPlaying by remember(runtime,origin) { mutableStateOf(false) }
     val device=roster?.devices?.firstOrNull { it.key==(selected ?: you) }
-    val session=roster?.devices?.mapNotNull { it.state.session }?.firstOrNull { it.id==followed }
+    val session=roster?.devices?.mapNotNull { it.state.session }?.filter { it.id==followed && it.role==com.ferrex.android.core.remote.Role.Leader }?.maxByOrNull { it.owner_rev.value }
     val local=selected==null || selected==you
     val destination=PhonePlaybackDestination.capture(CompanionState(),local)
     fun target(target: CompanionStartTarget): com.ferrex.android.core.remote.Item? = when(target) {
@@ -77,7 +78,11 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 session?.let { s ->
                     androidx.compose.material3.TextButton(onClick={ runtime?.control(s.id,if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }) { androidx.compose.material3.Text(if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) "Pause" else "Play") }
                     if(s.queue.isNotEmpty()) androidx.compose.material3.TextButton(onClick={runtime?.control(s.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(s.item.id)))}) { androidx.compose.material3.Text("Next") }
-                    androidx.compose.material3.TextButton(onClick={ runtime?.control(s.id,com.ferrex.android.core.remote.Action.Seek(com.ferrex.android.core.remote.Seek(s.item.id,(s.timeline.position_us.toLong()-10_000_000).coerceAtLeast(0).toULong()))) }) { androidx.compose.material3.Text("Back 10 seconds") }
+                    androidx.compose.material3.TextButton(onClick={ runtime?.seekBy(s,-10_000_000) }) { androidx.compose.material3.Text("Back 10 seconds") }
+                }
+                device?.let { d ->
+                    androidx.compose.material3.TextButton(onClick={runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(d.key,(d.state.volume_ppm.toLong()-100_000).coerceAtLeast(0).toUInt())))}) { androidx.compose.material3.Text("Volume −") }
+                    androidx.compose.material3.TextButton(onClick={runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(d.key,(d.state.volume_ppm.toLong()+100_000).coerceAtMost(1_000_000).toUInt())))}) { androidx.compose.material3.Text("Volume +") }
                 }
                 androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices / Move playback") }
                 intent?.let { request -> androidx.compose.material3.Text(when(val status=request.status) {
@@ -102,5 +107,10 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             if(confirm!=null) androidx.compose.material3.AlertDialog(onDismissRequest={},title={androidx.compose.material3.Text("Replace current playback?")},text={androidx.compose.material3.Text("This device is playing another session.")},
                 dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
                 confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.confirm()}) { androidx.compose.material3.Text("Replace") }})
-        },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) })
+        },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) },
+        stageRoute={ route ->
+            val item=com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(route.logicalMediaId),com.ferrex.android.core.remote.Kind.Video)
+            val from=if(route.startOver) com.ferrex.android.core.remote.From.Start else com.ferrex.android.core.remote.From.At(com.ferrex.android.core.remote.At((route.initialStartPositionMs*1000).toULong()))
+            (originCurrent() && runtime!=null && device!=null && runtime.roster.eligible(device!!,item.kind) && runtime.play(item,from)).also { if(it) nowPlaying=true }
+        })
 }

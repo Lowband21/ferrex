@@ -123,6 +123,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         return intents.submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))!=null
     }
     fun move(session: Id,to: DeviceKey): Boolean = intents.submit(Intent.Move(MoveIntent(session,to,false)))!=null
+    fun seekBy(session: Session,deltaUs: Long) {
+        val server=clock.server(nowUs()) ?: return
+        control(session.id,Action.Seek(Seek(session.item.id,(session.timeline.positionAt(server)+deltaUs).coerceAtLeast(0).toULong())))
+    }
     fun control(session: Id,action: Action) { intents.submit(Intent.Control(Control(session,action))) }
     override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; link.close(); adapter.cancelUnpromoted(); runCatching { connectivity.unregisterNetworkCallback(network) }; scope.cancel() }
 }

@@ -996,8 +996,7 @@ internal fun PhoneHomeScreen(
                         else -> null
                     }
                     val title = detailResult?.let { DetailPageMapper.toPage(it).title }
-                    val staged = target != null && if (entered == null) companionRoot.stagePlay?.invoke(target, title) == true
-                        else companionRoot.stagePlayFromEntry(target, title, entered::current)
+                    val staged = target != null && (entered?.current() ?: true) && companionRoot.stageRoute?.invoke(decision.route)==true
                     if (!staged) showPlaybackFailure(companionRoot.playFailureMessage(target, entered?.let { it::current }))
                     return
                 }
