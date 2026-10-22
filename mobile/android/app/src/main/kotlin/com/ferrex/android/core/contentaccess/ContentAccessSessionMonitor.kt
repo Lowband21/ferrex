@@ -122,6 +122,7 @@ class ContentAccessSessionMonitor private constructor(
                     state.v2Established, ::requestCurrent, ::sessionCurrent)
                 client.newCall(request).execute().use { response ->
                     diagnostic?.httpSuccess = BootstrapDiagnostics.flag(response.isSuccessful && response.cacheResponse == null)
+                    if (response.code in 500..599) throw IOException("Content access verification temporarily unavailable")
                     if (!response.isSuccessful || response.cacheResponse != null) return@use null
                     diagnostic?.envelopeDecoded = BootstrapDiagnostics.Flag.No
                     val element = json.parseToJsonElement(response.body?.string().orEmpty())

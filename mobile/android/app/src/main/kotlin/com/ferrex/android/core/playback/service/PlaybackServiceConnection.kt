@@ -10,6 +10,8 @@ import okhttp3.OkHttpClient
 
 /** One process handle shared by Activity attachments, receiver transport and the service. */
 internal object PlaybackServiceConnection {
+    var isForeground: Boolean = false
+        internal set
     private var appContext: Context? = null
     @Volatile private var dependencies: PlaybackSessionDependencies? = null
     @Volatile private var retained: PlaybackSessionHost? = null

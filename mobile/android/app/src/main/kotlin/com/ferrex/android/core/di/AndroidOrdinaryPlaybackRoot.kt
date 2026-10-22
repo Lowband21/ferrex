@@ -166,6 +166,7 @@ internal class AndroidOrdinaryPlaybackRoot(
         if (request?.isActive == true || !localSelected() || !callerCurrent() ||
             route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
             runCatching { WireUuid(route.logicalMediaId); WireUuid(route.targetMediaId) }.isFailure) return false
+        host.onOrdinarySourceSelection()
         val authority = capture() ?: return false
         val original = pending?.takeIf {
             if (it.entry.authority.device.loginGeneration != authority.device.loginGeneration ||

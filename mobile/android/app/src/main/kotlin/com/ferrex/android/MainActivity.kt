@@ -32,6 +32,9 @@ class MainActivity : ComponentActivity() {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
     }
 
+    override fun onStart() { super.onStart(); dependencies.connectedPlayback().remote.visible=true }
+    override fun onStop() { dependencies.connectedPlayback().remote.visible=false; super.onStop() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

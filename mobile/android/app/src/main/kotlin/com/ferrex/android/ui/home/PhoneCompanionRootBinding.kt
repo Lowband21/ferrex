@@ -3,6 +3,7 @@ package com.ferrex.android.ui.home
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.channels.*
@@ -30,206 +31,76 @@ internal class PhoneCompanionRootBinding(
     val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { _, _, _ -> false },
     val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { _, _ -> "Playback destination changed. Check devices before trying again." },
 )
-private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Play }
-private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence,
-    val operationId: String? = null)
-
-/** Presentation lifetime only; all transport, choices and dispatched intent stay on the service graph. */
+/** Chooser, Details Play and controls depend only on the pushed roster and one intent sender. */
 @Composable
-internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, origin: Any,
+internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,origin: Any,
     originCurrent: () -> Boolean): PhoneCompanionRootBinding {
-    val gateway = root?.companionGateway
-    val actions = root?.companionActions
-    val empty = remember { mutableStateOf(CompanionState()) }
-    val observed by gateway?.controller?.state?.collectAsState() ?: empty
-    val emptyGateway = remember { mutableStateOf(CompanionGatewayState()) }
-    val gatewayState by gateway?.state?.collectAsState() ?: emptyGateway
-    val emptyPlay = remember { mutableStateOf<PhonePlayChoice?>(null) }
-    val play by actions?.playChoice?.collectAsState() ?: emptyPlay
-    val emptyTransfer = remember { mutableStateOf<PhoneTransferChoice?>(null) }
-    val transfer by actions?.transferChoice?.collectAsState() ?: emptyTransfer
-    val emptySeparateStart = remember { mutableStateOf<PhoneSeparateStartChoice?>(null) }
-    val separateStart by actions?.separateStartChoice?.collectAsState() ?: emptySeparateStart
-    val emptyDraft = remember { mutableStateOf(PhoneTransferDraft()) }
-    val transferDraft by actions?.transferDraft?.collectAsState() ?: emptyDraft
-    val emptyPreparing = remember { mutableStateOf(false) }
-    val preparing by actions?.transferPreparing?.collectAsState() ?: emptyPreparing
-    val emptyProblem = remember { mutableStateOf<String?>(null) }
-    val problem by actions?.transferProblem?.collectAsState() ?: emptyProblem
-    val scope = rememberCoroutineScope()
-    var now by remember(root) { mutableStateOf(root?.monotonicNow() ?: 0L) }
-    LaunchedEffect(root) { if (root != null) while (isActive) { now = root.monotonicNow(); delay(1000) } }
-    var nowPlayingVisit by remember(root, origin, observed.authority) { mutableStateOf<String?>(null) }
-    val renderedNowPlaying = nowPlayingVisit
-    var sheet by remember(root, origin, observed.authority) { mutableStateOf<CompanionSheetVisit?>(null) }
-    val authority = observed.authority
-    fun authorizationCurrent() = root != null && authority != null && root.companion.state.value.authority == authority &&
-        root.companionClient.value?.isCurrent() == true
-    fun current() = authorizationCurrent() && originCurrent()
-    fun open(kind: CompanionSheetKind) {
-        if (!current()) return
-        val fence = gateway?.controller?.readFence() ?: return
-        val operationId = if (kind == CompanionSheetKind.Play && actions?.playChoice?.value == null)
-            gateway.controller.state.value.operation?.takeIf { it.operation.command is CompanionCommand.PlayItem }?.operation?.id else null
-        sheet = CompanionSheetVisit(kind, UUID.randomUUID().toString(), fence, operationId)
-        if (kind == CompanionSheetKind.Destination) scope.launch { if (current()) gateway.refresh() }
+    val runtime=root?.remote
+    val emptyRoster=remember { mutableStateOf<com.ferrex.android.core.remote.RosterPayload?>(null) }
+    val roster by runtime?.roster?.roster?.collectAsState() ?: emptyRoster
+    val emptyKey=remember { mutableStateOf<com.ferrex.android.core.remote.DeviceKey?>(null) }
+    val selected by runtime?.selected?.collectAsState() ?: emptyKey
+    val you by runtime?.you?.collectAsState() ?: emptyKey
+    val emptyId=remember { mutableStateOf<com.ferrex.android.core.remote.Id?>(null) }
+    val followed by runtime?.followed?.collectAsState() ?: emptyId
+    val emptyIntent=remember { mutableStateOf<com.ferrex.android.core.remote.IntentView?>(null) }
+    val intent by runtime?.intents?.view?.collectAsState() ?: emptyIntent
+    var chooser by remember(runtime,origin) { mutableStateOf(false) }
+    var nowPlaying by remember(runtime,origin) { mutableStateOf(false) }
+    val device=roster?.devices?.firstOrNull { it.key==(selected ?: you) }
+    val session=roster?.devices?.mapNotNull { it.state.session }?.firstOrNull { it.id==followed }
+    val local=selected==null || selected==you
+    val destination=PhonePlaybackDestination.capture(CompanionState(),local)
+    fun target(target: CompanionStartTarget): com.ferrex.android.core.remote.Item? = when(target) {
+        is CompanionStartTarget.Movie -> com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(target.mediaId),com.ferrex.android.core.remote.Kind.Video)
+        is CompanionStartTarget.Episode -> com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(target.mediaId),com.ferrex.android.core.remote.Kind.Video)
+        else -> null
     }
-    val renderedSheet = sheet
-    fun sheetCurrent() = current() && renderedSheet != null && sheet == renderedSheet &&
-        gateway?.controller?.readFence() == renderedSheet.fence
-    // Choosing a device is scoped to this account and sheet visit. The old
-    // destination's incarnation can change while the directory remains open.
-    fun destinationSheetCurrent() = current() && renderedSheet?.kind == CompanionSheetKind.Destination && sheet == renderedSheet
-    fun dismissSheet() {
-        if (sheet != renderedSheet) return
-        sheet = null
-        if (current() && actions != null && actions.playChoice.value === play && actions.transferChoice.value === transfer &&
-            actions.transferDraft.value == transferDraft) actions.closeChoices()
+    fun canPlay(target: CompanionStartTarget)=originCurrent() && runtime!=null && device!=null && target(target)!=null && runtime.roster.eligible(device!!,com.ferrex.android.core.remote.Kind.Video)
+    fun play(target: CompanionStartTarget): Boolean {
+        if(!canPlay(target)) return false
+        return runtime!!.play(target(target) ?: return false).also { if(it) nowPlaying=true }
     }
-    fun close() {
-        if (!current() || sheet != renderedSheet || nowPlayingVisit != renderedNowPlaying) return
-        sheet = null; nowPlayingVisit = null
-        if (actions != null && actions.playChoice.value === play && actions.transferChoice.value === transfer &&
-            actions.transferDraft.value == transferDraft) actions.closeChoices()
+    val confirm=intent?.takeIf { it.status is com.ferrex.android.core.remote.Status.Confirm }
+    val strip: @Composable ()->Unit = {
+        androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text(device?.state?.name ?: "Devices") }
     }
-    fun command(displayed: CompanionDisplayedCommand) { if (current()) actions?.request(displayed) }
-    fun check(id: String?) {
-        if (!current()) return
-        if (id != null) actions?.checkStatus(id) else scope.launch { gateway?.refresh() }
-    }
-    LaunchedEffect(play) { if (play != null && current()) open(CompanionSheetKind.Play) }
-    val playResult = observed.retainedPlayResult(renderedSheet?.operationId)
-    val resultReceiverChanged = playResult != null && observed.selection?.target?.key?.let {
-        it != playResult.operation.selection.target.key
-    } == true
-    LaunchedEffect(renderedSheet?.id, renderedSheet?.operationId, observed.selection?.target?.key, playResult?.status) {
-        val retained = playResult ?: return@LaunchedEffect
-        if (current() && renderedSheet?.kind == CompanionSheetKind.Play && resultReceiverChanged &&
-            retained.status in pendingStatuses) actions?.checkStatus(retained.operation.id)
-    }
-    fun startSeparately(pending: CompanionPendingOperation?) {
-        if (current() && pending != null && actions?.stageBlockedSeparateStart(pending) == true) open(CompanionSheetKind.Destination)
-    }
-    val readProblem = gatewayState.playbackReadProblem.takeIf { gatewayState.playbackReadFence == gateway?.controller?.readFence() }
-    val presentation = PhoneCompanionPresentation.from(observed, now).let {
-        // A pending request keeps its original Check status action. A separate failed
-        // device read must not replace that operation's recovery identity.
-        if (it.failure == null && readProblem != null) {
-            if (it.operationStatus in pendingStatuses) it.copy(problem = readProblem.phoneMessage())
-            else it.copy(problem = readProblem.phoneMessage(), failure = readProblem)
-        } else it
-    }
-    val openNow: (() -> Unit)? = if (root == null) null else ({ if (current()) nowPlayingVisit = UUID.randomUUID().toString() })
-    val displayedDestination = CompanionActionFence.capture(observed)
-    val displayedWaitingReturn = observed.observation?.let {
-        it.status == CompanionPlaybackStatus.Idle && it.sessionId == null && it.continuation != null && it.oneOffs.isEmpty()
-    } == true
-    val playbackDestination = PhonePlaybackDestination.capture(observed, root?.localPlaybackSelected ?: true)
-    val playbackDestinationCurrent = {
-        (root == null || authority != null && root.companionClient.value?.isCurrent() == true) && playbackDestination.isCurrent(
-            root?.companion?.state?.value ?: observed, root?.localPlaybackSelected ?: true)
-    }
-    val stagePlayFromEntry: (CompanionStartTarget, String?, () -> Boolean) -> Boolean = { target, title, entryCurrent ->
-        val original = displayedDestination
-        if (original == null || !authorizationCurrent() || !entryCurrent()) false else {
-            val staged = if (gateway?.captureDisplayedQueuePlaybackResume(target, original) != null)
-                actions?.stageDisplayedQueuePlaybackResume(target, original, title) == true
-            else actions?.stageDisplayedPlay(target, original, title) == true
-            // An unsettled original Play has its existing result/check-status sheet. Do
-            // not turn a local admission failure into another operation or a fake blocker.
-            val originalId = if (staged) null else gateway?.displayedPlayAvailability(target, original)?.blockingOperationId
-            if (!staged && originCurrent() && originalId != null && gateway?.controller?.state?.value?.retainedPlayResult(originalId) != null) {
-                sheet = CompanionSheetVisit(CompanionSheetKind.Play, UUID.randomUUID().toString(), original.readFence, originalId)
-                true
-            } else staged
-        }
-    }
-    val stagePlay: ((CompanionStartTarget, String?) -> Boolean)? = displayedDestination?.let {
-        { target, title -> stagePlayFromEntry(target, title, originCurrent) }
-    }
-    val playFailureMessage: (CompanionStartTarget?, (() -> Boolean)?) -> String = { target, entryCurrent ->
-        val failure = when {
-            !authorizationCurrent() -> companionProblem("binding_changed")
-            !(entryCurrent ?: originCurrent)() -> companionProblem("playback_changed")
-            target == null -> companionProblem("playback_not_supported")
-            displayedDestination == null -> companionProblem("receiver_read_pending")
-            else -> gateway?.displayedPlayAvailability(target, displayedDestination)?.problem
-                ?: companionProblem("playback_changed")
-        }
-        com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionStart",
-            "entry rejected reason=${failure.reasonCode} displayed=${displayedDestination != null} origin=${originCurrent()}")
-        failure.phoneMessage()
-    }
-    val displayedChannelPlay: (ChannelFeatureFence, ChannelBoardReadModel, () -> Boolean) -> ChannelDisplayedRemotePlay? = {
-        shownFence, shownBoard, boardCurrent ->
-        displayedDestination?.takeIf { root != null }?.let { original ->
-            phoneChannelRemotePlay(shownFence, shownBoard, original, { root!!.channelFeature.snapshot() },
-                { current() && playbackDestinationCurrent() && !playbackDestination.local && boardCurrent() },
-                { target, frame ->
-                    if (displayedWaitingReturn) gateway?.captureDisplayedQueueReturn(target, frame)?.let { originalQueue ->
-                        gateway.displayedPlayAvailability(target, frame, null, originalQueue).now
-                    } == true else actions?.canStageDisplayedPlay(target, frame) == true
-                },
-                { target, frame, title ->
-                    if (displayedWaitingReturn) actions?.stageDisplayedQueueReturnResume(target, frame, title) == true
-                    else actions?.stageDisplayedPlay(target, frame, title) == true
-                })
-        }
-    }
-    val strip: (@Composable () -> Unit)? = if (root == null || observed.destination == null) null else ({
-        PhoneCompanionStrip(presentation, { open(CompanionSheetKind.Destination) }, { openNow?.invoke() }, ::command)
-    })
-    val content: @Composable (PaddingValues) -> Unit = { padding ->
-        PhoneNowPlaying(presentation, ::command, { open(CompanionSheetKind.Destination) },
-            { open(CompanionSheetKind.Queue) },
-            { open(CompanionSheetKind.Audio) }, { open(CompanionSheetKind.Subtitle) }, ::check,
-            modifier = Modifier.padding(padding), onStartSeparately = { startSeparately(observed.operation) })
-    }
-    val sheets: @Composable () -> Unit = {
-        when (renderedSheet?.kind) {
-            CompanionSheetKind.Destination -> PhoneDestinationChooser(observed, now, gatewayState.refreshing,
-                onChoose = { key -> if (destinationSheetCurrent()) scope.launch {
-                    actions?.choosePlaybackDevice(key)
-                    if (destinationSheetCurrent() && actions?.transferChoice?.value == null && !preparing &&
-                        gateway?.controller?.state?.value?.destination?.key == key) sheet = null
-                } },
-                onViewControls = { key -> if (destinationSheetCurrent() && actions?.chooseDestination(key) == true) sheet = null },
-                choice = transfer, preparing = preparing, problem = problem ?: presentation.problem,
-                separateStart = separateStart, onSeparateStart = { choice -> if (destinationSheetCurrent()) scope.launch { if (actions?.confirmSeparateStart(choice) == true && choice.blockedPlay != null) open(CompanionSheetKind.Play) } },
-                onCancelChoice = { if (destinationSheetCurrent()) actions?.closeChoices() },
-                onConfirmReplace = { choice -> if (destinationSheetCurrent()) actions?.confirmTransfer(choice, true) },
-                onCheckStatus = ::check,
-                onRefresh = { if (destinationSheetCurrent()) scope.launch { gateway?.refresh() } }, onDismiss = ::dismissSheet)
-            CompanionSheetKind.Queue -> PhoneQueueSheet(presentation,
-                { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
-            CompanionSheetKind.Audio, CompanionSheetKind.Subtitle -> PhoneTrackChooser(presentation,
-                renderedSheet.kind == CompanionSheetKind.Subtitle, { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
-            CompanionSheetKind.Play -> PhonePlayChoiceSheet(play, playResult,
-                actions?.placementAvailable(Placement.Now) == true, actions?.placementAvailable(Placement.Next) == true,
-                onPlace = { choice, placement ->
-                    val channel = choice.target is CompanionStartTarget.FiniteChannel || choice.target is CompanionStartTarget.PersonalChannel
-                    if (sheetCurrent() && (!channel || placement == Placement.Now)) {
-                        val sent = actions?.choosePlacement(choice, placement)
-                        if (sent != null && !sent.isCompletedExceptionally && sheet == renderedSheet) {
-                            val issued = gateway?.controller?.state?.value?.operation?.operation
-                            if (issued?.command is CompanionCommand.PlayItem && issued.command.target == choice.target)
-                                sheet = renderedSheet.copy(operationId = issued.id)
-                        }
+    return PhoneCompanionRootBinding(nowPlaying,chooser || confirm!=null,{ nowPlaying=true },
+        { target,_ -> play(target) },destination,
+        { originCurrent() && runtime?.selected?.value==selected },
+        { _,_,_ -> null },{ nowPlaying=false },{ nowPlaying=false; chooser=false },strip,
+        content={ padding ->
+            androidx.compose.foundation.layout.Column(Modifier.padding(padding).padding(20.dp)) {
+                androidx.compose.material3.Text("Now Playing",style=androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+                androidx.compose.material3.Text(device?.state?.name ?: "Select a device")
+                androidx.compose.material3.Text(session?.rendering?.name ?: "Nothing playing")
+                session?.let { s ->
+                    androidx.compose.material3.TextButton(onClick={ runtime?.control(s.id,if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }) { androidx.compose.material3.Text(if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) "Pause" else "Play") }
+                    if(s.queue.isNotEmpty()) androidx.compose.material3.TextButton(onClick={runtime?.control(s.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(s.item.id)))}) { androidx.compose.material3.Text("Next") }
+                    androidx.compose.material3.TextButton(onClick={ runtime?.control(s.id,com.ferrex.android.core.remote.Action.Seek(com.ferrex.android.core.remote.Seek(s.item.id,(s.timeline.position_us.toLong()-10_000_000).coerceAtLeast(0).toULong()))) }) { androidx.compose.material3.Text("Back 10 seconds") }
+                }
+                androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices / Move playback") }
+                intent?.let { request -> androidx.compose.material3.Text(when(val status=request.status) {
+                    com.ferrex.android.core.remote.Status.Accepted -> "Working…"
+                    com.ferrex.android.core.remote.Status.Done -> "Done"
+                    is com.ferrex.android.core.remote.Status.Confirm -> "Replace current playback?"
+                    is com.ferrex.android.core.remote.Status.Failed -> when(val reason=status.value.reason) {
+                        is com.ferrex.android.core.remote.FailedReason.LoadFailed -> reason.value.detail
+                        else -> reason.toString()
                     }
-                },
-                onCheckStatus = ::check, onDismiss = ::dismissSheet, onChooseDevice = { open(CompanionSheetKind.Destination) },
-                onStartSeparately = ::startSeparately, receiverChanged = resultReceiverChanged)
-            null -> Unit
-        }
-    }
-    val canStagePlay: (CompanionStartTarget) -> Boolean = { target ->
-        displayedDestination != null && current() && playbackDestinationCurrent() &&
-            if (displayedWaitingReturn) gateway?.captureDisplayedQueueReturn(target, displayedDestination)?.let { original ->
-                gateway.displayedPlayAvailability(target, displayedDestination, null, original).now
-            } == true else actions?.canStageDisplayedPlay(target, displayedDestination) == true
-    }
-    return PhoneCompanionRootBinding(nowPlayingVisit != null, sheet != null, openNow, stagePlay,
-        playbackDestination, playbackDestinationCurrent, displayedChannelPlay, {
-        if (current() && nowPlayingVisit == renderedNowPlaying) nowPlayingVisit = null
-    }, ::close, strip, content, sheets, canStagePlay, stagePlayFromEntry, playFailureMessage)
+                }) }
+            }
+        },
+        sheets={
+            if(chooser) androidx.compose.material3.AlertDialog(onDismissRequest={chooser=false},title={androidx.compose.material3.Text("Devices")},
+                text={ androidx.compose.foundation.layout.Column { roster?.devices.orEmpty().forEach { d ->
+                    androidx.compose.material3.TextButton(onClick={runtime?.select(d.key); chooser=false}) {
+                        androidx.compose.material3.Text(d.state.name+if(d.presence!=com.ferrex.android.core.remote.Presence.Online) " · ${d.presence}" else if(!d.state.accepts_remote_start) " · Open Ferrex to play here" else "")
+                    }
+                    session?.let { s -> if(runtime?.roster?.eligible(d,s.item.kind)==true) androidx.compose.material3.TextButton(onClick={ runtime.move(s.id,d.key); runtime.select(d.key); nowPlaying=true; chooser=false }) { androidx.compose.material3.Text("Move here") } }
+                } } },confirmButton={ androidx.compose.material3.TextButton(onClick={chooser=false}) { androidx.compose.material3.Text("Close") } })
+            if(confirm!=null) androidx.compose.material3.AlertDialog(onDismissRequest={},title={androidx.compose.material3.Text("Replace current playback?")},text={androidx.compose.material3.Text("This device is playing another session.")},
+                dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
+                confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.confirm()}) { androidx.compose.material3.Text("Replace") }})
+        },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) })
 }

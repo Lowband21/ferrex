@@ -35,6 +35,10 @@ class FerrexPlaybackService : MediaSessionService() {
     private var idle: ExoPlayer? = null
     private var delegated: Player? = null
     private var foreground = false
+        set(value) { field=value; PlaybackServiceConnection.isForeground=value }
+    private var pausedSince: Long? = null
+    private val retentionHandler=android.os.Handler(Looper.getMainLooper())
+    private val retentionTick=object:Runnable { override fun run() { updateNotification(); retentionHandler.postDelayed(this,1000) } }
     private var notificationNonce = java.util.UUID.randomUUID().toString()
     private var notificationFence: Pair<Long, Long>? = null
     private var nextAction: CompanionDisplayedCommand? = null
@@ -51,6 +55,7 @@ class FerrexPlaybackService : MediaSessionService() {
             return
         }
         host = owner
+        retentionHandler.postDelayed(retentionTick,1000)
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
         session = MediaSession.Builder(this, guarded(empty))
             .setCallback(object : MediaSession.Callback {
@@ -183,7 +188,13 @@ class FerrexPlaybackService : MediaSessionService() {
                 .setSessionCommand(nextSessionCommand()).build())
         } ?: emptyList()
         mediaSession.setCustomLayout(nextLayout)
-        val needsForeground = ongoing(owner.player) || ongoing(selected)
+        val loaded = owner.activeRoute != null && owner.player?.currentMediaItem != null
+        val playing = ongoing(owner.player) || ongoing(selected)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (playing || !loaded) pausedSince=null else if(pausedSince==null) pausedSince=now
+        val expired = pausedSince?.let { now-it>=30*60*1000L }==true
+        if(expired) { owner.finish(priorityStop=true); pausedSince=null; return }
+        val needsForeground = playing || loaded
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
         if (selected?.currentMediaItem == null && !needsForeground) {
@@ -238,6 +249,8 @@ class FerrexPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        retentionHandler.removeCallbacks(retentionTick)
+        foreground=false
         delegated?.removeListener(notificationListener)
         delegated = null
         nextAction = null

@@ -106,6 +106,19 @@ class ContentAccessSessionMonitorTest {
         }
     }
 
+    @Test fun temporaryServerErrorRetainsTheExistingLeaseWithoutExtendingIt() = runBlocking {
+        Fixture().use { f ->
+            f.verify()
+            val original=ContentAccessAuthority.state.value
+            val remaining=original.remainingValidityMillis()
+            f.clock.elapsed += 1_000_000_000L
+            f.reply={ MockResponse().setResponseCode(503) }
+            f.verify()
+            assertSame(original.verification,ContentAccessAuthority.state.value.verification)
+            assertEquals(remaining-1000,ContentAccessAuthority.state.value.remainingValidityMillis())
+        }
+    }
+
     @Test fun newerRequestWinsAndInFlightRenewalDoesNotInvalidateAcceptedGrant() = runBlocking {
         Fixture().use { f ->
             f.verify()
@@ -135,9 +148,10 @@ class ContentAccessSessionMonitorTest {
         }
     }
 
-    @Test fun refreshDuringHttpFencesOldBearerResponseAndSameTokenCallDoesNotRevokeNewGrant() = runBlocking {
+    @Test fun refreshDuringHttpRetainsGrantAndRejectsOldBearerResponse() = runBlocking {
         Fixture().use { f ->
             f.verify()
+            val original = ContentAccessAuthority.state.value.verification
             val entered = CountDownLatch(1)
             val release = CountDownLatch(1)
             f.reply = { request -> entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); f.response(request) }
@@ -148,7 +162,7 @@ class ContentAccessSessionMonitorTest {
                 assertTrue(f.auth.setRefreshedAccessToken("fixture-rotated", epoch))
                 release.countDown()
                 withTimeout(5_000) { old.await() }
-                assertNull(ContentAccessAuthority.state.value.snapshot)
+                assertSame(original, ContentAccessAuthority.state.value.verification)
                 assertTrue(ContentAccessAuthority.state.value.v2Established)
                 f.reply = { f.response(it) }
                 f.verify()

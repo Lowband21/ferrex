@@ -52,6 +52,21 @@ class PlaybackSessionLifetimeTest {
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { store.clear(); hosts.forEach { it.close() }; Dispatchers.resetMain() }
 
+    @Test fun ordinaryStartPausedIsAppliedToInitialNativePrepareAndCancelledLoadCannotAttach() = runTest(dispatcher) {
+        val owner=owner()
+        assertTrue(owner.host.launch(route,startPaused=true)); runCurrent()
+        assertFalse(players.single().isPlaying)
+        assertEquals(1,players.single().preparations)
+        owner.finish()
+        gate=CompletableDeferred()
+        assertTrue(owner.host.launch(route,startPaused=true)); runCurrent()
+        val stale=players.last()
+        owner.host.finish(priorityStop=true)
+        gate!!.complete(Unit); runCurrent()
+        assertEquals(0,stale.preparations)
+        assertNull(owner.host.activeRoute)
+    }
+
     @Test fun attachmentsAndDiagnosticsKeepTheActualSessionWithoutPreparingOrResettingIt() = runTest(dispatcher) {
         val owner = owner()
         assertNull(owner.activeRoute)
@@ -389,7 +404,7 @@ class PlaybackSessionLifetimeTest {
         override val positionMs get() = position
         override val durationMs = 100000L
         override val playing get() = isPlaying
-        override fun prepare(playback: PreparedPlayback) { preparations++; position = playback.startPositionMs; isPlaying = true }
+        override fun prepare(playback: PreparedPlayback) { preparations++; position = playback.startPositionMs; isPlaying = playback.playWhenReady }
         override fun listen(events: SessionPlayer.Events) { listeners++; this.events = events }
         override fun release() { releases++ }
     }

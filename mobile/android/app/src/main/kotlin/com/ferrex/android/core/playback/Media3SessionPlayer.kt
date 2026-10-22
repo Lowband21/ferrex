@@ -22,6 +22,7 @@ internal interface SessionPlayer {
     val media3: Player?
     val positionMs: Long
     val durationMs: Long
+    val renderingObserved: Boolean get() = false
     val playing: Boolean
     fun prepare(playback: PreparedPlayback)
     fun listen(events: Events)
@@ -46,6 +47,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var recoveringAudio = false
     private var errorDelivered = false
     override val media3: ExoPlayer
+    override var renderingObserved = false
+        private set
     private var listener: Player.Listener? = null
     init {
         val selector = DefaultTrackSelector(context).apply {
@@ -71,7 +74,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setMediaSourceFactory(mediaSource)
             .setLoadControl(loadControl)
             .build()
-            .also { it.addAnalyticsListener(Media3PlaybackDiagnostics()) }
+            .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
+                it.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                    override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) { renderingObserved=true }
+                    override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) { renderingObserved=true }
+                })
+            }
     }
     override val positionMs get() = media3.currentPosition.coerceAtLeast(0)
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
@@ -81,6 +89,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         audioRecovery.resetForMediaItem()
         recoveringAudio = false
         errorDelivered = false
+        renderingObserved = false
         playback.trackPreferences?.let { preferences ->
             media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)

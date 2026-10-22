@@ -1,0 +1,178 @@
+package com.ferrex.android.core.remote
+
+import com.ferrex.android.core.playback.*
+import kotlinx.coroutines.*
+import kotlin.math.abs
+import kotlin.math.sign
+import java.util.UUID
+
+/** The host is the sole playback owner. This adapter contains no Media3 API or alternate runtime. */
+internal class RemoteAdapter(private val host: PlaybackSessionHost,private val scope: CoroutineScope,
+    private val clock: RemoteClock,private val boot: () -> Id,private val nowUs: () -> Long,
+    private val route: suspend (Item) -> PlaybackRouteContract?,private val output: (DeviceState) -> Unit,
+    private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState) {
+    private data class Pending(val command: CommandPayload,val applied: Long,val alignment: NativeAlignment=NativeAlignment(),
+        var scheduled: Timeline?=null,var prepared: Boolean=false)
+    var state=initial
+        private set
+    private var template: Session?=null
+    private var pending: Pending?=null
+    private var load: Job?=null
+    private var launched: Long?=null
+    private var receipts=ArrayDeque<Pair<CommandPayload,CommandResult>>()
+    private val queue=ArrayDeque<CommandPayload>()
+    private var lastSample: Long?=null
+    private var discontinuityAt: Long?=null
+    fun discontinuity() { discontinuityAt=nowUs() }
+    private var lastPublished=initial
+    var shared=false
+        private set
+    fun remember(receipt: Remembered) { state=state.copy(last_intents=(state.last_intents.filterNot { it.intent==receipt.intent }+receipt).takeLast(64)); publish() }
+    fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(accepts_remote_start=accepting,background=background); if(next!=state) { state=next; publish() } }
+    private fun publish() { lastPublished=state; output(state) }
+    private fun stop() { load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    fun cancelUnpromoted() {
+        queue.clear(); receipts.clear()
+        if(template?.role==Role.Follower || load?.isActive==true) stop() else pending=null
+    }
+    fun localSelection() {
+        if(template?.role==Role.Follower || load?.isActive==true) stop()
+        else { load?.cancel(); pending=null; queue.clear() }
+    }
+    fun identityChanged() { cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
+    fun reset() { cancelUnpromoted(); receipts.clear() }
+    private fun complete(command: CommandPayload,value: CommandResult) {
+        val body=command.body
+        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
+            (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
+        command.intent?.takeIf { final && state.last_intents.none { old -> old.intent==it } }?.let {
+            val outcome=if(value==CommandResult.Ok) IntentOutcome.Done else IntentOutcome.Failed(Failed(FailedReason.LoadFailed((value as CommandResult.Err).value)))
+            state=state.copy(last_intents=(state.last_intents+Remembered(it,outcome)).takeLast(64))
+        }
+        publish(); result(command,value)
+        if(receipts.size==64) receipts.removeFirst()
+        receipts.addLast(command to value)
+    }
+    private fun reject(command: CommandPayload,message: String) = complete(command,CommandResult.Err(Detail(message.take(256))))
+    fun command(command: CommandPayload) {
+        receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
+        if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
+        val immediate=command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
+        if(pending!=null && !immediate) { if(queue.size<64) queue.addLast(command); return }
+        when(val body=command.body) {
+            is CommandBody.Load -> {
+                val value=body.value
+                if(template?.let { it.id==value.session && it.role==Role.Leader && it.owner_rev.value>value.owner_rev.value }==true) { reject(command,"Playback changed"); return }
+                stop()
+                template=Session(value.session,value.owner_rev,value.item,Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),value.role,value.queue)
+                pending=Pending(command,nowUs())
+                load=scope.launch {
+                    val resolved=route(value.item)
+                    ensureActive()
+                    if(pending?.command!=command) return@launch
+                    if(resolved==null) { pending=null; reject(command,"This item is not available to play."); return@launch }
+                    val position=when(val from=value.from) { From.Start -> 0.0; is From.At -> from.value.us.toDouble()/1_000_000 }
+                    if(!host.launch(resolved.copy(startPositionSeconds=position,startOver=false),startPaused=value.start!=Start.Playing,origin=PlaybackInputOrigin.Receiver)) { pending=null; reject(command,"Playback could not start."); return@launch }
+                    launched=host.launchId
+                    state=state.copy(session=template); publish()
+                }
+            }
+            is CommandBody.Discard -> { val value=body.value; if(template?.let { it.id==value.session && it.item==value.item && it.role==Role.Follower }==true) stop(); complete(command,CommandResult.Ok) }
+            is CommandBody.Release -> { val value=body.value; if(template?.let { it.id==value.session && it.owner_rev.value<value.below_rev.value }==true) stop(); complete(command,CommandResult.Ok) }
+            is CommandBody.Adopt -> {
+                val value=body.value
+                if(template?.let { it.id==value.session && it.item==value.item }!=true) { reject(command,"Playback changed"); return }
+                template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
+                pending=Pending(command,nowUs())
+            }
+            is CommandBody.Follow -> { val value=body.value
+                if(template?.let { it.id==value.session && it.item==value.item && it.role==Role.Follower }!=true) { reject(command,"Playback changed"); return }
+                pending=Pending(command,nowUs(),scheduled=clock.future(value.timeline,nowUs()))
+            }
+            is CommandBody.Control -> {
+                val value=body.value
+                if(template?.id!=value.session) { reject(command,"Playback changed"); return }
+                if(value.action is Action.Next) {
+                    val current=template!!
+                    val next=current.queue.firstOrNull()
+                    if(current.item.id!=value.action.value.from_item || next==null) { reject(command,"There is no next item."); return }
+                    val load=Load(current.id,current.owner_rev,next,From.Start,Start.Playing,current.queue.drop(1),current.role)
+                    command(command.copy(body=CommandBody.Load(load)))
+                    return
+                }
+                val applied=when(val action=value.action) {
+                    Action.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
+                    Action.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
+                    is Action.Seek -> template?.item?.id==action.value.item && host.dispatchControl(PlaybackControl.Seek((action.value.us/1000u).toLong()),origin=PlaybackInputOrigin.Receiver)
+                    is Action.Next -> false
+                }
+                if(applied) pending=Pending(command,nowUs()) else reject(command,"Playback control could not be applied.")
+            }
+            is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) complete(command,CommandResult.Ok) else reject(command,"Volume could not be applied.") }
+            is CommandBody.QueueNext -> { template=template?.copy(queue=(template!!.queue+body.value.item).take(64)); complete(command,CommandResult.Ok) }
+        }
+    }
+    suspend fun sample(roster: RosterPayload?) {
+        val native=host.sampleOrdinaryPlayback()
+        val active=host.activeRoute
+        if(active!=null && launched!=host.launchId) {
+            load?.cancel(); pending=null; queue.clear(); launched=host.launchId
+            template=Session(Id(UUID.randomUUID().toString()),OwnerRev(1u),Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0))
+        }
+        val template=template
+        if(native!=null && template!=null && native.logicalId==template.item.id.value && native.sampledUs!=lastSample) {
+            lastSample=native.sampledUs
+            val server=clock.server(native.sampledUs) ?: return
+            val rendering=when { native.loading -> Rendering.Loading; native.playing && native.rendered -> Rendering.Playing; native.paused && native.rendered -> Rendering.Paused; else -> Rendering.Buffering }
+            val rate=if(rendering==Rendering.Playing) (native.rate*1_000_000).toInt() else 0
+            val position=native.positionUs ?: template.timeline.position_us.toLong()
+            val outputs=roster?.devices.orEmpty().mapNotNull { d -> d.state.session?.takeIf { it.id==template.id }?.let { Output(d.key,it.role) } }.take(2)
+            val actual=template.copy(rendering=rendering,timeline=Timeline(boot(),server.toULong(),position.toULong(),rate),outputs=outputs)
+            this.template=actual
+            shared=actual.role==Role.Follower || outputs.size>1
+            state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
+            val changed=discontinuityAt?.let { native.requestedUs>=it }==true
+            if(changed) discontinuityAt=null
+            if(changed || publicationChanged(lastPublished,state,server,shared)) publish()
+            val p=pending
+            if(p!=null && native.requestedUs>p.applied) {
+                val done=when(val body=p.command.body) {
+                    is CommandBody.Load -> if(body.value.start==Start.Playing) rendering==Rendering.Playing else rendering==Rendering.Paused
+                    is CommandBody.Adopt -> actual.role==Role.Leader && rendering in setOf(Rendering.Playing,Rendering.Paused)
+                    is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> false }
+                    is CommandBody.Follow -> follow(p,body.value.timeline,actual,native)
+                    else -> false
+                }
+                if(done) { pending=null; complete(p.command,CommandResult.Ok) }
+                else if(native.failure!=null) { pending=null; reject(p.command,native.failure) }
+            }
+        } else if(active==null && load?.isActive!=true) { this.template=null; launched=null; if(state.session!=null) { state=state.copy(session=null); publish() } }
+        val failure=(host.state.value as? PlaybackPlayerState.Error)?.failure?.message
+        if(failure!=null) pending?.let { pending=null; reject(it.command,failure) }
+        if(pending==null && queue.isNotEmpty()) command(queue.removeFirst())
+    }
+    private fun follow(p: Pending,leader: Timeline,actual: Session,native: OrdinaryPlaybackFacts): Boolean {
+        if(p.scheduled==null) p.scheduled=clock.future(leader,nowUs())
+        val schedule=p.scheduled ?: return false
+        if(!p.prepared) {
+            host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
+            host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)
+            p.prepared=true; return false
+        }
+        if((clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()) return false
+        val paused=leader.rate_ppm==0
+        if(native.paused!=paused) host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)
+        val error=leader.positionAt(actual.timeline.anchor_us.toLong())-actual.timeline.position_us.toLong()
+        val abs=abs(error)
+        val nominal=leader.rate_ppm/1_000_000f
+        when {
+            abs>300_000 || (paused && abs>=15_000) -> host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)
+            !paused -> {
+                val rate=if(abs<15_000) nominal else nominal*(1f+error.sign*(abs/10).coerceIn(5000,30000)/1_000_000f)
+                if(abs(rate-native.rate)>0.000001f) host.setOrdinaryRate(rate)
+            }
+        }
+        val uncertainty=clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs }
+        return p.alignment.observe(leader,if(paused) Rendering.Paused else Rendering.Playing,actual,uncertainty)
+    }
+}

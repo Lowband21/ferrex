@@ -17,7 +17,7 @@ class AuthInterceptor : Interceptor {
 
     private fun replaceCredential() {
         _credentialRevision.value += 1
-        ContentAccessAuthority.revoke()
+
     }
 
     private val epoch = java.util.concurrent.atomic.AtomicLong()
@@ -52,6 +52,7 @@ class AuthInterceptor : Interceptor {
         val next = token?.takeIf { it.isNotBlank() }
         if (next != accessToken) {
             epoch.incrementAndGet()
+            ContentAccessAuthority.revoke()
             replaceCredential()
         }
         accessToken = next

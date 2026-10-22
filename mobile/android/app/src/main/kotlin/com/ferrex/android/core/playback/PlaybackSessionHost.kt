@@ -34,6 +34,8 @@ internal class PlaybackSessionHost(
     private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
     var onLocalPlayerChanged: (Player?) -> Unit = {}
     var onPlaybackChanged: () -> Unit = {}
+    var onOrdinarySourceSelection: () -> Unit = {}
+    var onOrdinaryDiscontinuity: () -> Unit = {}
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
@@ -91,6 +93,7 @@ internal class PlaybackSessionHost(
     private var attachmentSequence = 0L
     private var currentAttachment: Long? = null
     private var cleared = false
+    internal val ordinaryRenderingObserved get() = live?.player?.renderingObserved == true
     val player: Player? get() = live?.player?.media3 ?: allocated?.media3
     val screenPlayer: Player? get() = live?.screenPlayer
     val context: PlaybackContext? get() = live?.context
@@ -133,14 +136,18 @@ internal class PlaybackSessionHost(
         route: PlaybackRouteContract,
         caller: PlaybackReturnSurface? = null,
         expectedSessionKey: String? = null,
+        startPaused: Boolean = false,
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
     ): Boolean {
         if (cleared) return false
+        if(origin==PlaybackInputOrigin.Local) onOrdinarySourceSelection()
         val dependencies = bind(route) ?: return false
         if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) return false
-        return launchBound(route, caller, dependencies, null, changes)
+        return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
     }
 
     fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null): Boolean {
+        onOrdinarySourceSelection()
         // Even ordinary connected contexts require an issued preparation/identified progress owner.
         if (execution.binding.preparationSource == null) return false
         return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState)
@@ -183,7 +190,7 @@ internal class PlaybackSessionHost(
             if (allocated == null || live != null || nativeGeneration != allocatedGeneration || !initialPreparationAuthorized()) return false
             allocated.also { allocated = null }
         } else null
-        finish()
+        finish(priorityStop = true)
         transferSuspended = false
         audioDecoderRecoveryPending = false
         audioRecoveryOwner = null
@@ -362,6 +369,7 @@ internal class PlaybackSessionHost(
         finish(authorized = true, priorityStop = true)
     }
     fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false) {
+        if(!priorityStop && authorized) onOrdinarySourceSelection()
         if (!priorityStop && authorized && !cleared && live?.id == id && transferResolutionRequired()) {
             dispatchOrdinary(stillCurrent = { live?.id == id }) { finish(id, authorized) }
             return
@@ -461,6 +469,7 @@ internal class PlaybackSessionHost(
             if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
             val outcome = try {
                 control.applyTo(captured, ::setVolume, ::setMuted)
+                if(control !is PlaybackControl.Volume && control !is PlaybackControl.Muted) onOrdinaryDiscontinuity()
                 PlaybackControlResult.Applied
             } catch (_: Exception) { PlaybackControlResult.EffectUnknown }
             completed(outcome)

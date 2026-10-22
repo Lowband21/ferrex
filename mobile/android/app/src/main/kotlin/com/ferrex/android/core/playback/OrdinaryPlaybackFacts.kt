@@ -1,0 +1,31 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package com.ferrex.android.core.playback
+
+import android.os.SystemClock
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.exoplayer.ExoPlayer
+import com.ferrex.android.core.playback.receiver.Media3NativeQueue
+
+/** One fresh native query; requested positions and retained receiver snapshots are excluded. */
+internal data class OrdinaryPlaybackFacts(val launch: Long, val logicalId: String, val sampledUs: Long,val requestedUs: Long,
+    val uncertaintyUs: Long, val positionUs: Long?, val playing: Boolean, val paused: Boolean,
+    val loading: Boolean, val rendered: Boolean, val rate: Float, val volume: Float, val failure: String?)
+
+internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlaybackFacts? {
+    val route=activeRoute ?: return null
+    val launch=launchId
+    val actual=player ?: return null
+    val sent=SystemClock.elapsedRealtimeNanos()/1000
+    // Positive delivery orders this query after the ordinary setter on the actual playback queue.
+    (actual as? ExoPlayer)?.let { Media3NativeQueue.after(it).join() }
+    if (launchId!=launch || player!==actual || activeRoute!=route) return null
+    val sampled=SystemClock.elapsedRealtimeNanos()/1000
+    val ready=actual.playbackState==Player.STATE_READY
+    return OrdinaryPlaybackFacts(launch,route.logicalMediaId,sampled,sent,(sampled-sent)/2,
+        (actual.currentPosition.coerceAtLeast(0)*1000).takeIf { ready },
+        actual.isPlaying,ready && !actual.playWhenReady,!ready,ordinaryRenderingObserved,
+        actual.playbackParameters.speed,actual.volume,actual.playerError?.message)
+}
+internal fun PlaybackSessionHost.setOrdinaryRate(rate: Float): Boolean = dispatchControl(
+    PlaybackControl.Parameters(PlaybackParameters(rate)),origin=PlaybackInputOrigin.Receiver)

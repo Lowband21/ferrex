@@ -1532,13 +1532,13 @@ internal fun PhoneHomeScreen(
             val displayedNotice = playbackNotice
             val displayedNoticeVisit = playbackNoticeVisit
             val recoveryCallerCurrent = routes.captureDetailCaller()
-            val displayedOperation = connectedPlayback?.companion?.state?.value?.operation?.operation
+            val displayedOperation = connectedPlayback?.remote?.intents?.view?.value?.id
             val openPlaybackRecovery = companionRoot.openNowPlaying?.takeIf {
                 displayedNotice != null && displayedNoticeVisit != null && companionRoot.playbackDestinationCurrent()
             }?.let { open ->
                 {
                     if (recoveryCallerCurrent() && playbackNoticeVisit === displayedNoticeVisit && playbackNotice == displayedNotice && companionRoot.playbackDestinationCurrent() &&
-                        connectedPlayback?.companion?.state?.value?.operation?.operation == displayedOperation) open()
+                        connectedPlayback?.remote?.intents?.view?.value?.id == displayedOperation) open()
                 }
             }
             PhoneDetailScreen(

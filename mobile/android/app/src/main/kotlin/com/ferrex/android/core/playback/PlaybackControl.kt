@@ -45,7 +45,7 @@ internal sealed interface PlaybackControl {
             is SeekDefault -> mediaItemIndex == null || mediaItemIndex == player.currentMediaItemIndex
             is Volume -> level.isFinite() && level in 0f..1f
             is Muted -> player.isCommandAvailable(Player.COMMAND_GET_VOLUME)
-            is Parameters -> parameters.speed in LOCAL_PLAYBACK_SPEEDS && parameters.pitch == 1f
+            is Parameters -> parameters.speed.isFinite() && parameters.speed in 0.01f..8f && parameters.pitch == 1f
             else -> true
         }
     }
