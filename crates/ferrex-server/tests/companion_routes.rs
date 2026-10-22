@@ -1296,3 +1296,195 @@ async fn canonical_http_observations_reach_live_subscribers_without_publish_and_
     assert_eq!(state.volume, publication.volume);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn fresh_stamped_idle_receiver_without_queue_supports_first_selection_and_start(
+    pool: PgPool,
+) -> Result<()> {
+    use connected::*;
+    use ferrex_model::{MediaID, MovieID};
+    let (s, state, _temp) = server(pool.clone()).await?;
+    let account = owner(&pool).await?;
+    let (desktop, _, _) = login(&pool, &state, account).await?;
+    let (phone, _, _) = login(&pool, &state, account).await?;
+    let library = Uuid::now_v7();
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes) VALUES($1,'Fresh idle first-use fixture','movies',ARRAY['/fixture/first-use'],false,false)")
+        .bind(library).execute(&pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'first-use.mkv',100)")
+        .bind(file).bind(library).bind(media).bind(format!("/fixture/first-use/{media}.mkv")).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,550,'First-use synthetic movie',1)")
+        .bind(media).bind(library).bind(file).execute(&pool).await?;
+    let (mut native, target) =
+        live_connect_version(&s, &desktop, Uuid::now_v7(), 3).await?;
+    s.post(&format!(
+        "/api/v1/companion/connected/receivers/{}/executor",
+        target.receiver.incarnation
+    ))
+    .add_header("authorization", &desktop)
+    .json(&RegisterReceiverExecutor {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        executor_instance_id: Uuid::now_v7(),
+        reliable_transfer_version: 2,
+        passive_quiescence_version: None,
+    })
+    .await
+    .assert_status_ok();
+    let snapshot = ReceiverSnapshot {
+        version: 1,
+        native_observation_revision: Some(1),
+        sequence: 1,
+        fence: ReceiverFence {
+            incarnation: target.receiver.incarnation,
+            control_epoch: 0,
+            local_generation: 1,
+        },
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities {
+            contexts: vec![ContextKind::Ordinary],
+            actions: vec![ActionKind::Transfer, ActionKind::PlaySelected],
+        },
+    };
+    s.put(&format!("/api/v1/companion/connected/receivers/{}/state?native_observation_version=1",target.receiver.incarnation))
+        .add_header("authorization", &desktop).json(&snapshot).await.assert_status_ok();
+    let initial_queues: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_queues WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        initial_queues, 0,
+        "registration and idle publication have no queue history"
+    );
+    let selected = s
+        .post("/api/v1/companion/grants")
+        .add_header("authorization", &phone)
+        .json(&SelectTarget {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now(),
+            target_device_session_id: target.receiver.device_session_id,
+            expected_incarnation: target.receiver.incarnation,
+        })
+        .await;
+    selected.assert_status_ok();
+    let selected: SelectionGrant =
+        serde_json::from_value(selected.json::<Value>()["data"].clone())?;
+    let grant = s
+        .post("/api/v1/companion/connected/grants")
+        .add_header("authorization", &phone)
+        .json(&ConnectSelection {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now(),
+            selection_grant_id: selected.grant_id,
+            expected_revision: selected.revision as u64,
+        })
+        .await;
+    grant.assert_status_ok();
+    let grant: ConnectedGrant =
+        serde_json::from_value(grant.json::<Value>()["data"].clone())?;
+    assert!(grant.actions.contains(&ActionKind::Transfer));
+    assert!(grant.actions.contains(&ActionKind::PlaySelected));
+    let playback = s.get(&format!("/api/v1/companion/connected/grants/{}/playback?playback_session_version=1&native_observation_version=1",grant.grant_id))
+        .add_header("authorization", &phone).await;
+    playback.assert_status_ok();
+    let playback: SessionPlaybackProjection =
+        serde_json::from_value(playback.json::<Value>()["data"].clone())?;
+    assert_eq!(playback.observation, snapshot);
+    assert!(playback.session.is_none() && playback.blocker.is_none());
+    let before_queue_read: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_queues WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        before_queue_read, 0,
+        "selection and playback reads need no persisted queue"
+    );
+    let queue = s
+        .get(&format!(
+            "/api/v1/companion/connected/grants/{}/queue",
+            grant.grant_id
+        ))
+        .add_header("authorization", &phone)
+        .await;
+    queue.assert_status_ok();
+    let queue: QueueSnapshot =
+        serde_json::from_value(queue.json::<Value>()["data"].clone())?;
+    assert_eq!(queue.revision, 1);
+    assert!(
+        queue.entries.is_empty()
+            && queue.continuation.is_none()
+            && !queue.boundary_pending
+    );
+    let after_queue_read: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_queues WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    eprintln!(
+        "first-use queue rows before={before_queue_read} after={after_queue_read}; revision={}",
+        queue.revision
+    );
+    // A valid unchanged live attestation may arrive while the controller is
+    // bracketing its queue read. Native identity is unchanged, canonical cursor is not.
+    let mut published = live::PlaybackState::idle(838, 1);
+    published.native_observation_revision = Some(1);
+    published.capabilities = snapshot.capabilities.clone();
+    live_send(
+        &mut native,
+        live::ClientMessage::Publish { state: published },
+    )
+    .await?;
+    live_send(&mut native, live::ClientMessage::Ping).await?;
+    live_until(&mut native, |m| {
+        matches!(m, live::ServerMessage::Pong { .. })
+    })
+    .await?;
+    let after = s.get(&format!("/api/v1/companion/connected/grants/{}/state?native_observation_version=1",grant.grant_id))
+        .add_header("authorization", &phone).await;
+    after.assert_status_ok();
+    let after: ReceiverSnapshot =
+        serde_json::from_value(after.json::<Value>()["data"].clone())?;
+    assert!(after.sequence > playback.observation.sequence);
+    assert_eq!(
+        after.native_observation_revision,
+        playback.observation.native_observation_revision
+    );
+    assert_eq!(after.fence, playback.observation.fence);
+    assert_eq!(after.context, playback.observation.context);
+    assert_ne!(
+        after.expected(),
+        playback.observation.expected(),
+        "legacy-style exact bracketing rejects freshness-only advance"
+    );
+    // Original displayed expected identity remains admissible; do not rewrite
+    // its queue/consent frame merely to substitute the new canonical cursor.
+    let issued_at = Utc::now();
+    let request = SubmitCommand { version: 1, operation_id: Uuid::now_v7(), issued_at, expires_at: issued_at+Duration::seconds(30),
+        grant_id: grant.grant_id, grant_revision: grant.revision, expected: playback.observation.expected(),
+        action: Action::PlaySelected { target: StartTarget::OrdinaryMedia { media_id: MediaID::Movie(MovieID(media)), intent: ferrex_core::domain::watch::OrdinaryViewingStartIntent::Resume }, placement: Placement::Now },
+    };
+    let accepted = s
+        .post("/api/v1/companion/connected/commands")
+        .add_header("authorization", &phone)
+        .json(&request)
+        .await;
+    accepted.assert_status_ok();
+    let accepted: CommandReceipt =
+        serde_json::from_value(accepted.json::<Value>()["data"].clone())?;
+    assert_eq!(accepted.expected, request.expected);
+    assert_eq!(accepted.execution, Execution::Pending);
+    Ok(())
+}

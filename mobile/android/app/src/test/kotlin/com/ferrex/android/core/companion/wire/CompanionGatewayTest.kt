@@ -34,6 +34,55 @@ class CompanionGatewayTest {
         wireId(session).value, wireId(91).value, wireId(92).value)
     private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
 
+    @Test fun stampedPairRetainsOriginalProjectionAcrossFreshnessOnlyCanonicalUpdates() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val canonicalSequence = AtomicLong(10)
+        val monotonic = AtomicLong(1000)
+        val playbackReads = CopyOnWriteArrayList<ReceiverSnapshot>()
+        try {
+            val queue = QueueSnapshot(1, 2, emptyList(), emptyList(), null, false)
+            val context = ordinary().copy(binding = ordinary().binding.copy(deviceId = target().clientDeviceId))
+            val logical = PlaybackSession(wireId(99), 1, target().clientDeviceId, target().incarnation, context, queue.revision)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
+                    "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                    "/api/v1/companion/connected/capabilities" -> reply(service().copy(queue = true, transfer = true,
+                        reliableTransferVersion = 2, nativeObservationVersion = 1, playbackSessionVersion = 1))
+                    "/api/v1/companion/targets" -> reply(listOf(target()))
+                    "/api/v1/companion/grants" -> reply(selected())
+                    "/api/v1/companion/connected/grants" -> reply(connected())
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/playback" -> {
+                        val observed = snapshot().copy(sequence = canonicalSequence.incrementAndGet(), context = context, nativeObservationRevision = 42)
+                        playbackReads += observed
+                        reply(SessionPlaybackProjection(1, logical, PlaybackOutputBinding(target().clientDeviceId,
+                            target().incarnation, null, observed.fence, logical.ownershipRevision), observed, null, null,
+                            PlaybackClockSample(wireId(98), 100, 200)))
+                    }
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> reply(queue)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }),
+                OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = true,
+                nativeObservationRequested = true, playbackSessionRequested = true, monotonicMicros = { monotonic.getAndAdd(10) })
+            val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) })
+            try {
+                gateway.bind(client); assertTrue(gateway.refresh())
+                val pair = gateway.acquirePairEndpoint(ReceiverKey(target().deviceSessionId.value, target().incarnation.value))!!
+                assertEquals(2, playbackReads.size)
+                assertNotEquals(playbackReads.first().sequence, playbackReads.last().sequence)
+                assertEquals(playbackReads.first(), pair.snapshot)
+                assertEquals(playbackReads.first().expected(), pair.queue!!.expected)
+                assertEquals(playbackReads.first().sequence, pair.observation.sequence)
+                assertEquals(logical, pair.session)
+                assertEquals(playbackReads.first(), pair.observation.sessionPlayback!!.projection.observation)
+                assertNull(gateway.controller.state.value.destination)
+                assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
+            } finally { gateway.close() }
+        } finally { scope.cancel(); server.shutdown() }
+    }
+
     @Test fun displayedChannelPlayEligibilityIsPureAndUsesActualCapabilitiesAndSupportedIdleOrChannelSourceBeforeStaging() = runBlocking {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

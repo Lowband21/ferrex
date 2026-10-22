@@ -12,10 +12,14 @@ class ConnectedQueuePort(private val client: ConnectedCompanionClient,
             (client.queueReturnTarget(grant) as? CompanionHttpResult.Success)?.value?.takeIf {
                 it.queueRevision == facts.revision && it.target.contextKind() == facts.continuation && it.retiredQueue == null
             } else null
-        // QueueSnapshot does not contain a playback fence. Bracket its read with an actual same-snapshot
-        // status check rather than attaching a caller's earlier context to uncorrelated queue facts.
-        val after = (client.state(grant) as? CompanionHttpResult.Success)?.value ?: return null
-        if (after.expected() != snapshot.expected() || !client.isCurrent()) return null
+        // QueueSnapshot has no native fence. Correlate the later actual observation, preserving
+        // the original snapshot/cursor rather than rebasing it onto a newer freshness attestation.
+        val read = (client.playback(grant) as? CompanionHttpResult.Success)?.value ?: return null
+        val after = read.observation ?: return null
+        val stamped = client.nativeObservationAvailable()
+        if (after.sequence < snapshot.sequence || !snapshot.sameCommandObservation(after, stamped) || !client.isCurrent()) return null
+        if (read.session != null && read.session.queueRevision != facts.revision) return null
+        if (!client.isCurrent()) return null
         return CompanionQueueFacts(snapshot.expected(), facts.revision, facts.entries.map { entry ->
             val unavailable = entry.entryId in facts.unavailableEntryIds
             CompanionOneOff(entry.entryId.value, if (unavailable) "Unavailable item" else display.title(entry.target) ?: when ((entry.target as StartTarget.OrdinaryMedia).mediaId.kind) {
