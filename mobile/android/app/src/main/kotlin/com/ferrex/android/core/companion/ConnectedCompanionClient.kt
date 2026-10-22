@@ -879,9 +879,20 @@ class ConnectedCompanionClient(
             is CompanionHttpResult.Success -> CompanionHttpResult.Success(read.value.projection.authority())
             is CompanionHttpResult.Failure -> read
         }
+        return readReceiverAuthority(receiver, timeoutMillis)
+    }
+    /** A matched local-event acknowledgement precedes the new native observation. Only this
+     * transition reads current authority independently; ordinary reads keep the session projection. */
+    internal suspend fun receiverAuthorityAfterLocalEvent(receiver: ReceiverKey, acknowledgedEpoch: Long,
+        timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
+        if (acknowledgedEpoch <= 0) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        return readReceiverAuthority(receiver, timeoutMillis, acknowledgedEpoch)
+    }
+    private suspend fun readReceiverAuthority(receiver: ReceiverKey, timeoutMillis: Long,
+        expectedEpoch: Long? = null): CompanionHttpResult<ReceiverPlaybackAuthority> {
         if (!ownBoundary(receiver) || !reliableControllerAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
         return getBounded("$CONNECTED/receivers/${receiver.incarnation}/authority", timeoutMillis) {
-            it.incarnation.value == receiver.incarnation && it.controlEpoch >= 0 &&
+            it.incarnation.value == receiver.incarnation && it.controlEpoch >= 0 && (expectedEpoch == null || it.controlEpoch == expectedEpoch) &&
                 (it.session?.ownershipRevision ?: 1) > 0 && (it.session == null || it.context != null)
         }
     }

@@ -326,7 +326,7 @@ fun PlayerScreen(
         phoneOrientationLocked = phoneOrientationLocked,
     )
 
-    PlaybackWindowPolicyEffect(windowPolicy)
+    PlaybackWindowPolicyEffect(windowPolicy, chrome)
 
     BackHandler(enabled = chrome == PlayerChrome.Phone || playerState !is PlaybackPlayerState.Ready) {
         attachedAction(onBack)
@@ -395,12 +395,12 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision) {
+private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chrome: PlayerChrome) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val restoresOrientation = policy.orientationRequest != PlaybackOrientationRequest.None
 
-    DisposableEffect(activity, policy.immersiveFullscreen, policy.transientSystemBarsBySwipe, restoresOrientation) {
+    DisposableEffect(activity, policy.immersiveFullscreen, policy.transientSystemBarsBySwipe, restoresOrientation, chrome) {
         if (activity == null || !policy.immersiveFullscreen) {
             onDispose { }
         } else {
@@ -415,7 +415,8 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision) {
 
             onDispose {
                 controller.show(WindowInsetsCompat.Type.systemBars())
-                WindowCompat.setDecorFitsSystemWindows(window, true)
+                // Phone MainActivity owns edge-to-edge for the whole shell. TV retains its fitted host policy.
+                WindowCompat.setDecorFitsSystemWindows(window, chrome == PlayerChrome.Tv)
                 if (restoresOrientation) {
                     activity.requestedOrientation = previousOrientation
                 }
@@ -794,6 +795,7 @@ private fun PlayerContent(
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val exoPlayer = session.player ?: return
+    val outputDiagnostics = remember { PlayerOutputDiagnostics() }
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
     val audioTrackWarning by session.audioWarning.collectAsState()
     val controlProblem by session.controlProblem.collectAsState()
@@ -834,7 +836,11 @@ private fun PlayerContent(
                 }
             },
             update = { view ->
-                if (attached) view.bindPlaybackPlayer(exoPlayer, session.surfaceCurrent(attachment, exoPlayer))
+                if (attached) {
+                    val current = session.surfaceCurrent(attachment, exoPlayer)
+                    outputDiagnostics.bind(view, exoPlayer, session.host.nativeGeneration, current)
+                    view.bindPlaybackPlayer(exoPlayer, current)
+                }
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
@@ -850,6 +856,7 @@ private fun PlayerContent(
                 )
             },
             onRelease = { view ->
+                outputDiagnostics.unbind(view)
                 view.player = null
             },
             modifier = Modifier.fillMaxSize(),

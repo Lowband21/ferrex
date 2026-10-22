@@ -4,6 +4,7 @@ package com.ferrex.android.core.playback
 
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.TrackSelectionParameters
 
 /** A retained view cannot control an expired/replaced execution, or replay a completed channel ticket. */
@@ -37,4 +38,9 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     override fun seekForward() = submit(PlaybackControl.SeekForward)
     override fun setVolume(volume: Float) = submit(PlaybackControl.Volume(volume))
     override fun setTrackSelectionParameters(parameters: TrackSelectionParameters) = submit(PlaybackControl.Tracks(parameters))
+    // Media3's visible speed menu calls setPlaybackParameters; it must fence just like a seek.
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = submit(PlaybackControl.Parameters(playbackParameters))
+    override fun setPlaybackSpeed(speed: Float) {
+        if (canControl() && speed.isFinite() && speed > 0) setPlaybackParameters(source.playbackParameters.withSpeed(speed))
+    }
 }

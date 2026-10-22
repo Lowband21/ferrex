@@ -619,7 +619,11 @@ internal class AndroidReceiverRuntimeRoot(
                 val confirmed = readEnrollment(captured, facts.endpoint, original.facts.receiver.incarnation) ?: return@launch
                 if (confirmed.first.controlEpoch != original.acceptedEpoch || confirmed.first.localSequence != original.request.localSequence) return@launch
                 val authority = if (captured.reliableControllerAvailable()) {
-                    (readPlaybackAuthority(captured, ReceiverKey(facts.endpoint.deviceSessionId.value, facts.receiver.incarnation.value)) as? CompanionHttpResult.Success)?.value
+                    // The session projection contains the last published native epoch. It must
+                    // remain old until this settlement opens publication; reading it here would
+                    // wait for our own withheld observation. Read current authority instead.
+                    (captured.receiverAuthorityAfterLocalEvent(ReceiverKey(facts.endpoint.deviceSessionId.value, facts.receiver.incarnation.value),
+                        requireNotNull(original.acceptedEpoch)) as? CompanionHttpResult.Success)?.value
                         ?.takeIf { it.controlEpoch == confirmed.first.controlEpoch } ?: return@launch
                 } else null
                 if (!current(captured, facts.endpoint) || pendingLocal !== original) return@launch

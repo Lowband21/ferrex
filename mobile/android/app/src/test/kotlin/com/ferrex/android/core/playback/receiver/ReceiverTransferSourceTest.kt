@@ -36,14 +36,16 @@ class ReceiverTransferSourceTest {
     @Test fun nativeSourcePauseRetainsOriginalProofWithIndependentCanonicalCursor() = exercise(false, modern = true)
     @Test fun playingSourceConfirmsPauseAndItsOriginalReporterBeforeClosure() = exercise(false, modern = true, playingSource = true)
     @Test fun newerLocalPauseRetainsHistoryButFencesThePreviousQuiescenceProof() = exercise(false, localBeforeProof = true)
-    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false, modern: Boolean = false, playingSource: Boolean = false, localBeforeProof: Boolean = false) = runTest {
+    @Test fun visibleSpeedMenuCannotMutateAQuiescedSourceBehindItsOriginalProof() = exercise(false, speedDuringProof = true)
+    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false, modern: Boolean = false, playingSource: Boolean = false, localBeforeProof: Boolean = false, speedDuringProof: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "eof-capture-")
         val queues = mutableListOf<ExoPlayer>()
         val changes = MutableStateFlow(0)
         var nativeState = Player.STATE_IDLE; var loads = 0; var pauses = 0; var playing = playingSource
         lateinit var events: SessionPlayer.Events
-        val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        var parameters = androidx.media3.common.PlaybackParameters.DEFAULT
+        val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SET_SPEED_AND_PITCH).build()
         val host = PlaybackSessionHost({ error("No legacy fallback") }, changes, {
             val queue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build().also(queues::add)
             nativeState = Player.STATE_IDLE
@@ -57,6 +59,8 @@ class ReceiverTransferSourceTest {
                 "getCurrentPosition" -> 48000L
                 "getDuration" -> 100000L
                 "getVolume" -> 1f
+                "getPlaybackParameters" -> parameters
+                "setPlaybackParameters" -> { parameters = args!![0] as androidx.media3.common.PlaybackParameters; events.changed(); null }
                 "getPlayWhenReady", "isPlaying" -> playing
                 "getPlayerError" -> null
                 "pause", "setPlayWhenReady" -> { pauses++; playing = (args?.firstOrNull() as? Boolean) ?: false; events.changed(); null }
@@ -173,6 +177,15 @@ class ReceiverTransferSourceTest {
             val saved = bound.executor.captureTransferSourceProof(closed, permit.executionId, proofBody)!!
             val retainedSource = ReceiverTransferClosedSource(closed, record, closure)
             assertTrue(bound.executor.transferSourceProofCurrent(retainedSource))
+            if (speedDuringProof) {
+                host.screenPlayer!!.playbackParameters = androidx.media3.common.PlaybackParameters(2f)
+                runCurrent()
+                assertEquals(androidx.media3.common.PlaybackParameters.DEFAULT, parameters)
+                assertEquals(0L, host.localMutationSequence)
+                assertTrue(bound.executor.transferSourceProofCurrent(retainedSource))
+                assertEquals(proofBody, store.read(scope).transfers.single().sourceProofJson)
+                return@runTest
+            }
             if (localBeforeProof) {
                 host.dispatchControl(PlaybackControl.SetPlaying(false))
                 assertEquals(1L, host.localMutationSequence)

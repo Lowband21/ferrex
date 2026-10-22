@@ -47,7 +47,7 @@ class AndroidReceiverStopPublicationTest {
 
     @Test fun localPauseResumePauseSettlesEpochBeforePublicationAndReceiverPauseDoesNotSelfFence() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val f = Fixture(backgroundScope, false, false, false, false)
+        val f = Fixture(backgroundScope, false, false, true, false)
         try {
             runCurrent(); f.runtime.bind(f.client, null, f.receiver.incarnation)
             await(f::diagnostics) { f.canonical.get()?.context != null && f.runtime.liveAuthority() != null }
@@ -63,6 +63,7 @@ class AndroidReceiverStopPublicationTest {
             assertTrue(f.runtime.nativePublicationWithheld()); f.live.refreshAuthority(); assertEquals(published, f.published.size)
             await(f::diagnostics) { f.enrollmentEpoch() == 1L && !f.runtime.nativePublicationWithheld() }
             assertEquals(1L, f.runtime.liveAuthority()!!.controlEpoch)
+            assertTrue("Settlement must read current authority while the observation still has its old epoch", f.readAuthorityBeyondObservation)
             f.live.refreshAuthority(); assertEquals(1L, f.published.last().controlEpoch)
             assertEquals(0L, f.localRequests.single().expectedControlEpoch)
             assertEquals(1L, f.localRequests.single().localSequence)
@@ -153,6 +154,7 @@ class AndroidReceiverStopPublicationTest {
         private val epoch = AtomicLong()
         private val localSequence = AtomicLong()
         @Volatile var acceptLocal = false
+        @Volatile var readAuthorityBeyondObservation = false
         private val committed = AtomicReference<StoppedReceiverPlayback?>()
         val now = AtomicLong(1000)
         val canonical = AtomicReference<ReceiverSnapshot?>()
@@ -245,10 +247,14 @@ class AndroidReceiverStopPublicationTest {
                 val registration = connectedJson.decodeFromString<RegisterReceiverExecutor>(request.body.readUtf8())
                 registrations += registration; reply(registration)
             }
-            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/authority" -> reply(authority())
+            "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/authority" -> {
+                if (epoch.get() > (canonical.get()?.fence?.controlEpoch ?: 0)) readAuthorityBeyondObservation = true
+                reply(authority())
+            }
             "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/playback" -> {
                 val observation = canonical.get() ?: return MockResponse().setResponseCode(503)
-                val session = if (epoch.get() == 0L) PlaybackSession(logical.id, logical.ownershipRevision,
+                if (observation.fence.controlEpoch != epoch.get()) return MockResponse().setResponseCode(409)
+                val session = if (observation.context != null) PlaybackSession(logical.id, logical.ownershipRevision,
                     endpoint.clientDeviceId, receiver.incarnation, rxContext(), 1) else null
                 reply(SessionPlaybackProjection(1, session, PlaybackOutputBinding(endpoint.clientDeviceId, receiver.incarnation,
                     null, observation.fence, session?.ownershipRevision), observation, null, null, PlaybackClockSample(rxId(93), 100, 200)))
@@ -261,7 +267,7 @@ class AndroidReceiverStopPublicationTest {
                 localRequests += value
                 if (!acceptLocal) MockResponse().setResponseCode(503).setHeadersDelay(if (delayedLocal && localRequests.size == 1) 500 else 0, TimeUnit.MILLISECONDS) else {
                     check(value.expectedControlEpoch == epoch.get()); epoch.incrementAndGet(); localSequence.set(value.localSequence)
-                    canonical.set(canonical.get()!!.copy(fence = canonical.get()!!.fence.copy(controlEpoch = epoch.get())))
+                    // Local supersession changes authority, not the last actual observation.
                     reply(epoch.get())
                 }
             }

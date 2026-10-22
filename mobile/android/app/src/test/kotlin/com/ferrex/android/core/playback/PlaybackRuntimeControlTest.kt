@@ -6,6 +6,7 @@ package com.ferrex.android.core.playback
 import android.app.Application
 import android.os.Looper
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Tracks
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
@@ -29,6 +30,7 @@ class PlaybackRuntimeControlTest {
     private var current = true
     private var play = true
     private var volume = 0.6f
+    private var parameters = PlaybackParameters.DEFAULT
     private var setters = 0
     private var throwOnSet = false
     private var nativeState = Player.STATE_READY
@@ -41,7 +43,7 @@ class PlaybackRuntimeControlTest {
     private lateinit var host: PlaybackSessionHost
     private val commands = Player.Commands.Builder()
         .add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION).add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME)
-        .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
+        .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).add(Player.COMMAND_SET_SPEED_AND_PITCH).build()
     private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
         when (method.name) {
             "getApplicationLooper" -> Looper.getMainLooper()
@@ -52,6 +54,7 @@ class PlaybackRuntimeControlTest {
             "getCurrentMediaItemIndex" -> 0
             "seekToDefaultPosition" -> { nativeSeeks++; nativeState = Player.STATE_READY; null }
             "getVolume" -> volume
+            "getPlaybackParameters" -> parameters
             "getCurrentPosition" -> 12000L
             "getDuration" -> 100000L
             "getCurrentTracks" -> Tracks.EMPTY
@@ -65,6 +68,12 @@ class PlaybackRuntimeControlTest {
             "setVolume" -> {
                 setters++
                 volume = args!![0] as Float
+                events.changed()
+                null
+            }
+            "setPlaybackParameters" -> {
+                setters++
+                parameters = args!![0] as PlaybackParameters
                 events.changed()
                 null
             }
@@ -289,6 +298,45 @@ class PlaybackRuntimeControlTest {
         screen.volume = 0.8f
         assertEquals(1, setters)
         assertTrue(host.notificationControlsCurrent)
+    }
+
+    @Test fun media3SpeedMenuParametersFenceBeforeNativeMutationAndStaleViewsCannotChangeThem() = runtimeTest {
+        launch(); runCurrent()
+        val generation = host.nativeGeneration
+        val fences = mutableListOf<Pair<Long, Int>>()
+        host.onLocalMutation = { actual, sequence -> assertEquals(generation, actual); fences += sequence to setters }
+        val screen = host.screenPlayer!!
+        // This is the exact setter used by Media3 PlayerControlView's visible speed menu.
+        screen.playbackParameters = PlaybackParameters(1.5f)
+        screen.setPlaybackSpeed(2f)
+        assertEquals(listOf(1L to 0, 2L to 1), fences)
+        assertEquals(PlaybackParameters(2f), parameters)
+        assertEquals(generation, host.nativeGeneration)
+        screen.playbackParameters = PlaybackParameters(3f)
+        screen.playbackParameters = PlaybackParameters(1f, 1.1f)
+        assertEquals(2, setters); assertEquals(2L, host.localMutationSequence)
+        val token = host.beginNativeObservation(host.launchId, context)!!
+        screen.playbackParameters = PlaybackParameters.DEFAULT
+        assertEquals(2, setters); assertEquals(2L, host.localMutationSequence)
+        host.endNativeObservation(token)
+        current = false
+        screen.setPlaybackSpeed(1f)
+        assertEquals(2, setters); assertEquals(2L, host.localMutationSequence)
+    }
+
+    @Test fun speedMenuCannotBypassAnUnresolvedHandoffOrExecuteAfterItsInputExpires() = runtimeTest {
+        launch(); runCurrent()
+        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        host.transferResolutionRequired = { true }
+        host.resolveTransferForInput = { resolution.await() }
+        host.screenPlayer!!.playbackParameters = PlaybackParameters(2f)
+        runCurrent()
+        assertEquals(PlaybackParameters.DEFAULT, parameters)
+        assertEquals(0, setters); assertEquals(0L, host.localMutationSequence)
+        testScheduler.advanceTimeBy(5_001)
+        resolution.complete(true); runCurrent()
+        assertEquals(PlaybackParameters.DEFAULT, parameters)
+        assertEquals(0, setters); assertEquals(0L, host.localMutationSequence)
     }
 
     @Test fun retryWaitsForNativeObservationThenRotatesPreparationWithoutChangingIssuedContext() = runtimeTest {

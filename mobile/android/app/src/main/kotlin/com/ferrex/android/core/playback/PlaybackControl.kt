@@ -3,7 +3,11 @@
 package com.ferrex.android.core.playback
 
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.TrackSelectionParameters
+
+// The existing Media3 phone menu's supported rates; pitch has no product control.
+private val LOCAL_PLAYBACK_SPEEDS = setOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
 /** Inputs from screens, platform media controls and remote delivery share these native semantics. */
 internal sealed interface PlaybackControl {
@@ -15,6 +19,7 @@ internal sealed interface PlaybackControl {
     data class Volume(val level: Float) : PlaybackControl
     data class Muted(val muted: Boolean) : PlaybackControl
     data class Tracks(val parameters: TrackSelectionParameters) : PlaybackControl
+    data class Parameters(val parameters: PlaybackParameters) : PlaybackControl
 
     val changesSource: Boolean get() = when (this) {
         is SetPlaying -> playing
@@ -31,6 +36,7 @@ internal sealed interface PlaybackControl {
             SeekForward -> Player.COMMAND_SEEK_FORWARD
             is Volume, is Muted -> Player.COMMAND_SET_VOLUME
             is Tracks -> Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS
+            is Parameters -> Player.COMMAND_SET_SPEED_AND_PITCH
         }
         if (!player.isCommandAvailable(command)) return false
         return when (this) {
@@ -39,6 +45,7 @@ internal sealed interface PlaybackControl {
             is SeekDefault -> mediaItemIndex == null || mediaItemIndex == player.currentMediaItemIndex
             is Volume -> level.isFinite() && level in 0f..1f
             is Muted -> player.isCommandAvailable(Player.COMMAND_GET_VOLUME)
+            is Parameters -> parameters.speed in LOCAL_PLAYBACK_SPEEDS && parameters.pitch == 1f
             else -> true
         }
     }
@@ -54,6 +61,7 @@ internal sealed interface PlaybackControl {
             is Volume -> volume(level)
             is Muted -> muted(this.muted)
             is Tracks -> player.trackSelectionParameters = parameters
+            is Parameters -> player.playbackParameters = parameters
         }
     }
 }
