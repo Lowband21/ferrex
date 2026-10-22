@@ -375,7 +375,7 @@ impl BoundaryOperation {
                     == self.request.snapshot.fence.control_epoch
                 && request.runtime.fence.local_generation
                     > self.request.snapshot.fence.local_generation
-                && request.runtime.sequence > self.request.snapshot.sequence,
+                && request.runtime.observed_after(&self.request.snapshot),
         )?;
         self.receipt.queue_revision = queue_revision;
         if let Some(prepared) = prepared {
@@ -450,7 +450,7 @@ impl BoundaryOperation {
         report.snapshot.validate()?;
         require(
             report.snapshot.fence == baseline.fence
-                && report.snapshot.sequence > baseline.sequence
+                && report.snapshot.observed_after(baseline)
                 && report.snapshot.context.as_ref() == Some(&context)
                 && matches!(
                     report.snapshot.state,

@@ -591,8 +591,10 @@ pub(super) fn apply_transfer(
                     r.delivery.request.source.expected.context.as_ref(),
                     request.request.snapshot.context.as_ref(),
                 )
-                || request.request.snapshot.sequence
-                    < r.delivery.request.source.expected.snapshot_sequence
+                || !reaches_expected(
+                    &request.request.snapshot,
+                    r.delivery.request.source.expected.snapshot_sequence,
+                )
             {
                 return Err(JournalError::Conflict);
             }
@@ -668,7 +670,10 @@ pub(super) fn apply_transfer(
                             p.expected.context.as_ref(),
                             w.snapshot.context.as_ref(),
                         )
-                        || w.snapshot.sequence <= p.expected.snapshot_sequence
+                        || !advances_expected(
+                            &w.snapshot,
+                            p.expected.snapshot_sequence,
+                        )
                 })
                 || r.endpoint_executor_instance_id
                     != Some(w.closed_executor.executor_instance_id)
@@ -704,7 +709,7 @@ pub(super) fn apply_transfer(
                 || runtime.fence.incarnation != old.fence.incarnation
                 || runtime.fence.control_epoch != old.fence.control_epoch
                 || runtime.fence.local_generation <= old.fence.local_generation
-                || runtime.sequence <= old.snapshot_sequence
+                || !advances_expected(runtime, old.snapshot_sequence)
                 || r.endpoint_executor_instance_id == Some(target)
             {
                 return Err(JournalError::Conflict);

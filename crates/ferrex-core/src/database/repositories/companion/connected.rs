@@ -36,14 +36,29 @@ impl PostgresCompanionRepository {
             Self::presence(&mut tx, actor.owner_id, &receiver).await?;
         let row = sqlx::query("SELECT control_epoch,local_sequence FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
-        let sequence: Option<i64> = sqlx::query_scalar("SELECT sequence FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        let published: Option<(i64, Value, Option<Value>)> = sqlx::query_as("SELECT sequence,snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        let sequence = if let Some((canonical_sequence, snapshot, receipt)) =
+            published
+        {
+            let snapshot: ReceiverSnapshot = serde_json::from_value(snapshot)?;
+            if snapshot.native_observation_revision.is_some() {
+                receipt
+                    .map(serde_json::from_value::<ReceiverSnapshot>)
+                    .transpose()?
+                    .map(|publication| publication.sequence)
+            } else {
+                Some(canonical_sequence as u64)
+            }
+        } else {
+            None
+        };
         let enrollment = ReceiverEnrollment {
             version: rules::VERSION,
             receiver: presence,
             control_epoch: row.try_get::<i64, _>("control_epoch")? as u64,
             local_sequence: row.try_get::<i64, _>("local_sequence")? as u64,
-            snapshot_sequence: sequence.map(|v| v as u64),
+            snapshot_sequence: sequence,
             server_time: Self::now(&mut tx).await?,
         };
         Self::finish(tx, actor).await?;
@@ -243,20 +258,29 @@ impl PostgresCompanionRepository {
             .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
         if let Some((previous, receipt)) = previous {
             let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
-            // A live native observation may have advanced the canonical body
-            // at this HTTP cursor. Reconcile only the exact original payload;
-            // never roll observation/timeline back to answer a lost-ack retry.
+            // Original HTTP cursor/payload is a replay identity. The canonical
+            // observation may have advanced independently via WS or a factual
+            // operation; never compare this cursor to its server revision.
             let receipt: Option<ReceiverSnapshot> =
                 receipt.map(serde_json::from_value).transpose()?;
-            if snapshot.sequence == previous.sequence {
-                if receipt.as_ref() == Some(snapshot) {
+            if let Some(receipt) = &receipt {
+                if snapshot.sequence == receipt.sequence && snapshot == receipt
+                {
                     Self::finish(tx, actor).await?;
                     return Ok(snapshot.clone());
                 }
+                if snapshot.sequence <= receipt.sequence {
+                    return Err(CompanionError::Conflict("context_changed"));
+                }
             }
             if !snapshot.admit_after(&previous).map_err(admission)? {
+                // This frame can already be canonical through an operation or
+                // live update. Still acknowledge/store this original HTTP body
+                // so its own exact lost-ack retry remains idempotent.
+                sqlx::query("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2")
+                    .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
                 Self::finish(tx, actor).await?;
-                return Ok(previous);
+                return Ok(snapshot.clone());
             }
         }
         Self::project_connected_session(

@@ -68,9 +68,9 @@ internal data class ReceiverChannelReplacementRequest(val scope: ReceiverExecuti
         val packet = request()
         require(source.operationId == operationId && source.executionId == sourceExecutionId && source.channelSourceQuiesce() &&
             source.expected.fence == originalExpected.fence && source.expected.context == originalExpected.context &&
-            originalExpected.snapshotSequence in 1..source.expected.snapshotSequence)
+            packet.sourceSnapshot.reachesExpectedCursor(originalExpected.snapshotSequence, source.expected.snapshotSequence))
         require(validChannelReplacementPacket(source, body) && packet.sourceSnapshot == closure.sourceSnapshot && packet.checkpoint == closure.checkpoint &&
-            closure.sourceExecutionId == sourceExecutionId && packet.sourceSnapshot.sequence > source.expected.snapshotSequence &&
+            closure.sourceExecutionId == sourceExecutionId && packet.sourceSnapshot.advancesExpectedCursor(source.expected.snapshotSequence) &&
             packet.closedExecutor.witnessId == scope.predecessorClosureWitness && packet.closedExecutor.dispatchBarrier > 0 &&
             packet.runtime.fence.incarnation == scope.incarnation && packet.runtime.fence.controlEpoch == scope.controlEpoch)
         firstResult?.validate(this)

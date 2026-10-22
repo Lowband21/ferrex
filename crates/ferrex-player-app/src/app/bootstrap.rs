@@ -316,7 +316,7 @@ pub(super) fn authentication_task(state: &State) -> Task<DomainMessage> {
                                     "[Auth] Failed to apply stored auth: {}",
                                     e
                                 );
-                                Ok::<Option<bool>, String>(Some(false))
+                                Err::<Option<bool>, String>(e.to_string())
                             }
                         }
                     } else {
@@ -330,31 +330,35 @@ pub(super) fn authentication_task(state: &State) -> Task<DomainMessage> {
                 }
                 Err(e) => {
                     log::error!("[Auth] Error loading stored auth: {}", e);
-                    Ok::<Option<bool>, String>(None)
+                    Err::<Option<bool>, String>(e.to_string())
                 }
             }
         },
-        |result| match result {
-            Ok(Some(true)) => {
-                log::info!(
-                    "[Auth] Auto-login enabled, sending CheckAuthStatus"
-                );
-                DomainMessage::Auth(auth_messages::AuthMessage::CheckAuthStatus)
-            }
-            Ok(Some(false)) | Ok(None) => {
-                log::info!(
-                    "[Auth] Auto-login disabled or no stored auth, sending LoadUsers"
-                );
-                DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
-            }
-            Err(e) => {
-                log::error!("[Auth] Error during auth check: {}", e);
-                DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
-            }
-        },
+        authentication_result,
     );
 
     auth_task
+}
+
+fn authentication_result(
+    result: Result<Option<bool>, String>,
+) -> DomainMessage {
+    match result {
+        Ok(Some(true)) => {
+            log::info!("[Auth] Auto-login enabled, sending CheckAuthStatus");
+            DomainMessage::Auth(auth_messages::AuthMessage::CheckAuthStatus)
+        }
+        Ok(Some(false)) | Ok(None) => {
+            log::info!(
+                "[Auth] Auto-login disabled or no stored auth, sending LoadUsers"
+            );
+            DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
+        }
+        Err(e) => {
+            log::error!("[Auth] Error during auth check: {}", e);
+            DomainMessage::Auth(auth_messages::AuthMessage::AutoLoginFailed(e))
+        }
+    }
 }
 
 /// Boot logic for the running application, returning the initial state and task batch.
@@ -483,6 +487,24 @@ pub fn reset_to_first_run(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_auth_transport_failure_routes_to_retry_instead_of_user_loading() {
+        assert!(matches!(
+            authentication_result(Err("transport unavailable".into())),
+            DomainMessage::Auth(auth_messages::AuthMessage::AutoLoginFailed(_))
+        ));
+        assert!(matches!(
+            authentication_result(Ok(Some(true))),
+            DomainMessage::Auth(auth_messages::AuthMessage::CheckAuthStatus)
+        ));
+        for absent_or_disabled in [None, Some(false)] {
+            assert!(matches!(
+                authentication_result(Ok(absent_or_disabled)),
+                DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
+            ));
+        }
+    }
 
     #[test]
     fn app_config_defaults_to_desktop_mode() {

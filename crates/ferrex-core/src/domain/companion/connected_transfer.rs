@@ -580,11 +580,16 @@ impl TransferOperation {
             .compensation_permit
             .as_ref()
             .ok_or(ConnectedError::ObservationMismatch)?;
+        let baseline = &self
+            .compensation_request
+            .as_ref()
+            .ok_or(ConnectedError::ObservationMismatch)?
+            .runtime;
         report.snapshot.validate()?;
         require(
             report.execution_id == permit.execution_id
                 && report.snapshot.fence == permit.expected.fence
-                && report.snapshot.sequence > permit.expected.snapshot_sequence
+                && report.snapshot.observed_after(baseline)
                 && report.snapshot.context.as_ref()
                     == Some(&permit.prepared.context())
                 && report.snapshot.state == permit.reliable.desired_state
@@ -749,7 +754,7 @@ impl TransferOperation {
                     && closed.snapshot.state == RuntimeState::Paused
                     && packet.runtime.fence.local_generation
                         > closed.snapshot.fence.local_generation
-                    && packet.runtime.sequence > closed.snapshot.sequence
+                    && packet.runtime.observed_after(&closed.snapshot)
                     && closed.closed_executor.witness_id.get_version_num() == 7
                     && !closed.closed_executor.executor_instance_id.is_nil()
                     && number(closed.closed_executor.dispatch_barrier)
@@ -761,7 +766,9 @@ impl TransferOperation {
             require(
                 packet.replaced.is_none()
                     && packet.runtime.fence == expected.fence
-                    && packet.runtime.sequence >= expected.snapshot_sequence,
+                    && packet
+                        .runtime
+                        .reaches_expected_cursor(expected.snapshot_sequence),
             )?;
         }
         self.advance(TransferState::Accepted)?;
@@ -863,7 +870,7 @@ impl TransferOperation {
                 && packet.source_queue_revision
                     == self.request.source.expected_queue_revision
                 && packet.snapshot.fence == baseline.fence
-                && packet.snapshot.sequence > baseline.sequence
+                && packet.snapshot.observed_for_quiescence_after(baseline)
                 && compatible_context(
                     &baseline.context,
                     &packet.snapshot.context,
@@ -913,7 +920,9 @@ impl TransferOperation {
                     == old.fence.control_epoch
                 && packet.runtime.fence.local_generation
                     > old.fence.local_generation
-                && packet.runtime.sequence > old.snapshot_sequence
+                && packet
+                    .runtime
+                    .advances_expected_cursor(old.snapshot_sequence)
                 && packet
                     .runtime
                     .capabilities
@@ -981,7 +990,7 @@ impl TransferOperation {
                 && self.receipt.destination_execution_id
                     == Some(report.execution_id)
                 && report.snapshot.fence == baseline.fence
-                && report.snapshot.sequence > baseline.sequence
+                && report.snapshot.observed_after(baseline)
                 && report.snapshot.context.as_ref() == Some(&context)
                 && matches!(
                     report.snapshot.state,

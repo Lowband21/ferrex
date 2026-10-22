@@ -54,7 +54,9 @@ impl ConnectedOperation {
         require(
             packet.source_snapshot.fence == baseline.fence
                 && packet.source_snapshot.context == baseline.context
-                && packet.source_snapshot.sequence > baseline.sequence
+                && packet
+                    .source_snapshot
+                    .observed_for_quiescence_after(baseline)
                 && packet.source_snapshot.state == RuntimeState::Paused,
         )?;
         match (
@@ -117,7 +119,7 @@ impl ConnectedOperation {
                     == baseline.fence.control_epoch
                 && packet.runtime.fence.local_generation
                     > baseline.fence.local_generation
-                && packet.runtime.sequence > packet.source_snapshot.sequence,
+                && packet.runtime.observed_after(&packet.source_snapshot),
         )
     }
 

@@ -1130,3 +1130,30 @@ async fn executor_rotation_pending_selection_needs_original_unspent_current_deli
     );
     driver.close().await.unwrap();
 }
+
+#[test]
+fn stamped_compatibility_preserves_exact_fence_and_context_with_divergent_cursors()
+ {
+    let mut current = snapshot();
+    current.native_observation_revision = Some(1);
+    let mut expected = current.expected();
+    expected.snapshot_sequence = current.sequence + 10_000;
+    assert!(compatible(&expected, &current));
+    let mut unrelated = current.clone();
+    unrelated.fence.control_epoch += 1;
+    assert!(!compatible(&expected, &unrelated));
+    unrelated = current.clone();
+    unrelated.fence.local_generation += 1;
+    assert!(!compatible(&expected, &unrelated));
+    unrelated = current.clone();
+    unrelated.fence.incarnation = Uuid::new_v4();
+    assert!(!compatible(&expected, &unrelated));
+    unrelated = current.clone();
+    unrelated.context = journal::historical_boundary_source().snapshot.context;
+    assert!(!compatible(&expected, &unrelated));
+    current.native_observation_revision = None;
+    assert!(
+        !compatible(&expected, &current),
+        "legacy frames still require their publication cursor"
+    );
+}

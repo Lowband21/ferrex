@@ -31,7 +31,8 @@ import java.nio.file.Path
 class ReceiverTransferDestinationTest {
     @Test fun distinctDestinationPermitPreservesTransferredViewingAndLoadsOnlyItsAllocatedPlayerAfterOwnershipCommit() = exercise(false)
     @Test fun destinationRetirementForcesItsOwnOriginalDrainAndRetainsObservedTransferFacts() = exercise(true)
-    private fun exercise(retire: Boolean) = runTest {
+    @Test fun nativeDestinationAllocationAndStartKeepIndependentCanonicalCursors() = exercise(false, modern = true)
+    private fun exercise(retire: Boolean, modern: Boolean = false) = runTest {
         val main = StandardTestDispatcher(testScheduler); Dispatchers.setMain(main)
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "idle-start-")
         val actualQueue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
@@ -84,7 +85,7 @@ class ReceiverTransferDestinationTest {
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(scope.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId, "Fixture", ReceiverPlatform.AndroidPhone,
                 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 6, 3, null, "2026-10-14T12:00:00Z")
             val bound = ServiceReceiverSession(host, scope, facts, ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined),
-                backgroundScope, { true }, { 100 }, ordinary, { route }, idleOrdinaryStartAvailable = { true }, transferAvailable = { true })
+                backgroundScope, { true }, { 100 }, ordinary, { route }, idleOrdinaryStartAvailable = { true }, transferAvailable = { true }, nativeObservationEnabled = { modern })
             assertTrue(bound.executor.initialize()); runCurrent()
             val published = mutableListOf<LivePlaybackState>()
             val live = LivePlaybackTarget(host, backgroundScope, { 100 }, { published += it }, { _, _, _ -> },
@@ -92,9 +93,10 @@ class ReceiverTransferDestinationTest {
             live.connected()
             val beforeAllocation = published.size
             val idle = bound.authorizationSnapshot()!!.snapshot
+            fun canonical(snapshot: ReceiverSnapshot) = snapshot.expected().let { if (modern) it.copy(snapshotSequence = it.snapshotSequence + 10_000) else it }
             val operation = receiverUuidV7(Instant.parse("2026-10-14T12:00:00Z").toEpochMilli())
             val original = SubmitTransfer(1, operation, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z",
-                TransferEndpoint(rxId(22), 2, rxSnapshot().expected(), 7), TransferEndpoint(rxId(23), 3, idle.expected(), 11),
+                TransferEndpoint(rxId(22), 2, rxSnapshot().expected(), 7), TransferEndpoint(rxId(23), 3, canonical(idle), 11),
                 com.ferrex.android.core.companion.wire.Placement.Now)
             val paused = TransferReceipt(1, operation, rxId(24), 2, original.issuedAt, original.expiresAt, rxScope().incarnation, scope.incarnation, 7, 11,
                 TransferState.SourcePausedObserved, false, false, rxId(25), null, null, null, null, null)
@@ -126,7 +128,7 @@ class ReceiverTransferDestinationTest {
             assertEquals(ReceiverExecutionStage.Observed, record.stage)
             assertEquals(ReceiverAuthorizationKind.TransferDestination, record.authorizationKind)
             assertEquals(paused.destinationOperationId, record.operationId); assertNotEquals(operation, record.operationId)
-            assertEquals(idle.expected(), record.originalExpected); assertEquals(authorized, record.transferFacts)
+            assertEquals(canonical(idle), record.originalExpected); assertEquals(authorized, record.transferFacts)
             assertEquals(body, record.authorizationJson)
             assertEquals(1, loads); assertEquals(1, creations); assertEquals(allocated.fence.localGeneration, host.nativeGeneration)
             val retained = ordinary.recoverFacts(paused.destinationOperationId)!!

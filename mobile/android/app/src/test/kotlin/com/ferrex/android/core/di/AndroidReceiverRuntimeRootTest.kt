@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
@@ -73,7 +74,9 @@ class AndroidReceiverRuntimeRootTest {
         }
     }
 
-    @Test fun idlePublicationDoesNotWaitForHistoricalClosureAndRecoveryRetainsItsOriginalIdentity() = runBlocking {
+    @Test fun idlePublicationDoesNotWaitForHistoricalClosureAndRecoveryRetainsItsOriginalIdentity() = scopedIdleRecovery(false)
+    @Test fun differentCommittedClosureDoesNotChurnTheScopedIdentityOrClaimSuccess() = scopedIdleRecovery(true)
+    private fun scopedIdleRecovery(conflict: Boolean) {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val process = CoroutineScope(SupervisorJob() + main)
@@ -82,16 +85,25 @@ class AndroidReceiverRuntimeRootTest {
         val origin = server.url("/").toString().trimEnd('/')
         val endpoint = rxEndpoint().copy(serverOrigin = origin)
         val leasePath = directory.resolve("process")
+        val oldFence = ReceiverFence(rxId(8), 0, 1)
         val previous = requireNotNull(ReceiverProcessLease.acquireExclusive(leasePath))
-        previous.record(endpoint, ReceiverFence(rxId(8), 0, 1))
-        previous.releaseForTest()
+        previous.record(endpoint, oldFence); previous.releaseForTest()
+        val foreignEndpoint = endpoint.copy(deviceSessionId = rxId(70), serverAuthSessionId = rxId(71))
+        val foreign = requireNotNull(ReceiverProcessLease.acquireExclusive(leasePath))
+        foreign.record(foreignEndpoint, ReceiverFence(rxId(72), 0, 1))
+        val foreignId = receiverUuidV7(java.time.Instant.parse("2026-10-14T14:00:00Z").toEpochMilli())
+        val oldRequest = ClosePreviousExecutor(1, foreignId, "2026-10-14T14:00:00Z", rxId(8), oldFence,
+            foreign.registrationExecutorId(rxId(72)), foreign.closureProof(foreign.previous(endpoint)!!, foreignId))
+        val foreignBytes = foreign.captureClosure(foreignEndpoint, rxId(8), rxId(72), oldRequest).requestJson
+        foreign.releaseForTest()
         val lease = requireNotNull(ReceiverProcessLease.acquireExclusive(leasePath))
         val time = "2026-10-14T14:00:00Z"
         val receiver = ReceiverPresence(rxId(9), endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture", ReceiverPlatform.AndroidPhone,
             1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
         val published = CompletableDeferred<ReceiverSnapshot>()
         val failedClosure = CompletableDeferred<Unit>()
-        val closed = CompletableDeferred<Unit>()
+        val secondReply = CompletableDeferred<Unit>()
+        val postReplyPoll = CompletableDeferred<Unit>()
         val closures = CopyOnWriteArrayList<ClosePreviousExecutor>()
         val registrations = CopyOnWriteArrayList<RegisterReceiverExecutor>()
         val offset = java.util.concurrent.atomic.AtomicLong()
@@ -113,11 +125,17 @@ class AndroidReceiverRuntimeRootTest {
                 }
                 request.path?.endsWith("/close-previous-executor") == true -> {
                     closures += connectedJson.decodeFromString<ClosePreviousExecutor>(request.body.readUtf8())
-                    if (closures.size == 1) {
-                        failedClosure.complete(Unit); MockResponse().setResponseCode(503)
-                    } else { closed.complete(Unit); reply(ExecutorClosureFacts(true, true, true, 0)) }
+                    if (closures.size == 1) failedClosure.complete(Unit)
+                    if (closures.size >= 2) secondReply.complete(Unit)
+                    if (closures.last().previousIncarnation != rxId(8)) MockResponse().setResponseCode(400)
+                    else if (conflict) MockResponse().setResponseCode(409).setBody("""{"error":{"code":"executor_closure_changed","delivery":"rejected"}}""")
+                    else if (closures.size == 1) MockResponse().setResponseCode(503)
+                    else reply(ExecutorClosureFacts(true, true, true, 0))
                 }
-                request.path?.contains("/commands?after=") == true -> reply(CommandEventPage(emptyList(), 0))
+                request.path?.contains("/commands?after=") == true -> {
+                    if (closures.size >= 2) postReplyPoll.complete(Unit)
+                    reply(CommandEventPage(emptyList(), 0))
+                }
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -131,6 +149,7 @@ class AndroidReceiverRuntimeRootTest {
             ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
             retainEnrollment = { _, _ -> }, processLease = lease)
         try {
+            runBlocking {
             withContext(main) { root.bind(client, null, receiver.incarnation) }
             val idle = withTimeout(5000) { published.await() }
             assertEquals(receiver.incarnation, idle.fence.incarnation)
@@ -141,14 +160,35 @@ class AndroidReceiverRuntimeRootTest {
             withContext(main) { assertNull(host.player); assertEquals(1L, host.nativeGeneration); offset.addAndGet(6000); root.wake() }
             withTimeout(5000) { failedClosure.await() }
             withContext(main) { assertNull(host.player) }
-            withTimeout(8000) { closed.await() }
+            withTimeout(8000) { secondReply.await() }
+            withContext(main) { root.wake() }; withTimeout(5000) { postReplyPoll.await() }
             assertEquals(2, closures.size); assertEquals(closures[0], closures[1])
             assertEquals(rxId(8), closures[0].previousIncarnation)
+            assertNotEquals(oldRequest.requestId, closures[0].requestId)
             assertEquals(registrations.single().executorInstanceId, closures[0].executorInstanceId)
+            assertScopedRecovery(conflict, lease, endpoint, leasePath, closures[0], foreignBytes)
+            }
         } finally {
-            withContext(main) { root.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
+            runBlocking { withContext(main) { root.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin() }
             lease.releaseForTest(); server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
         }
+    }
+
+    private fun assertScopedRecovery(conflict: Boolean, lease: ReceiverProcessLease, endpoint: ReceiverEndpointIdentity,
+        leasePath: java.nio.file.Path, request: ClosePreviousExecutor, foreignBytes: String) {
+            if (conflict) {
+                val retained = lease.predecessors(endpoint).single { it.registration.incarnation == rxId(8) }
+                assertEquals(foreignBytes, retained.closure!!.requestJson)
+                assertEquals(1, retained.scopedClosures.size)
+                assertEquals(request, retained.latestClosure()!!.request())
+            } else {
+                assertEquals(rxId(72), lease.predecessors(endpoint).single().registration.incarnation)
+                val file = Files.newDirectoryStream(leasePath, "*.json").use { it.single() }
+                val retired = connectedJson.parseToJsonElement(String(Files.readAllBytes(file), Charsets.UTF_8)).jsonObject.getValue("retired").jsonArray.single().jsonObject
+                val history = retired.getValue("history").jsonObject
+                assertEquals(foreignBytes, history.getValue("closure").jsonObject.getValue("requestJson").jsonPrimitive.content)
+                assertEquals(request, connectedJson.decodeFromString<ClosePreviousExecutor>(history.getValue("scopedClosures").jsonArray.single().jsonObject.getValue("requestJson").jsonPrimitive.content))
+            }
     }
 
     @Test fun originalOwnEnrollmentAndOverlappingLocalEventsDoNotPublishAnIntermediateEpoch() = runBlocking {

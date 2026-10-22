@@ -68,7 +68,7 @@ impl ConnectedOperation {
                     == baseline.fence.control_epoch
                 && packet.runtime.fence.local_generation
                     > baseline.fence.local_generation
-                && packet.runtime.sequence > packet.source_snapshot.sequence,
+                && packet.runtime.observed_after(&packet.source_snapshot),
         )?;
         Ok(())
     }

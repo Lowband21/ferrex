@@ -246,7 +246,9 @@ impl PostgresCompanionRepository {
                 != expected.fence.control_epoch
             || packet.snapshot.fence.local_generation
                 <= expected.fence.local_generation
-            || packet.snapshot.sequence <= expected.snapshot_sequence
+            || !packet
+                .snapshot
+                .advances_expected_cursor(expected.snapshot_sequence)
         {
             return Err(CompanionError::Conflict("context_changed"));
         }

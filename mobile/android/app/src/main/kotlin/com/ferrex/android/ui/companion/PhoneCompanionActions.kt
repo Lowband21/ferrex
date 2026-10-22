@@ -225,18 +225,26 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val generation = transferGeneration.incrementAndGet()
         mutableTransfer.value = null; mutablePreparing.value = true; mutableTransferProblem.value = null
         fun current() = transferGeneration.get() == generation && gateway.controller.readFence() == fence
+        fun failed(reason: String, message: String) = if (current()) transferPreparationFailed(reason, message) else false
         try {
-            val source = withTimeoutOrNull(5_000) { gateway.acquirePairEndpoint(from) } ?: return false
+            val source = withTimeoutOrNull(5_000) { gateway.acquirePairEndpoint(from) } ?: return failed("source_read_unavailable",
+                "Playback on the source device could not be confirmed. Refresh its controls and try again.")
             if (!current()) return false
-            val destination = withTimeoutOrNull(5_000) { gateway.acquirePairEndpoint(to) } ?: return false
+            val destination = withTimeoutOrNull(5_000) { gateway.acquirePairEndpoint(to) } ?: return failed("destination_read_unavailable",
+                "The destination could not be confirmed. Refresh devices and try again.")
             if (!current()) return false
+            if (CompanionCapability.Transfer !in source.observation.capabilities) return failed("source_transfer_unavailable",
+                "The source is not ready to move playback. Refresh its controls and try again.")
+            if (CompanionCapability.Transfer !in destination.observation.capabilities) return failed("destination_transfer_unavailable",
+                "The destination is not ready to receive playback. Refresh devices, or open its controls to check playback.")
             val busy = destination.observation.sessionId != null
             if (!busy && (destination.observation.oneOffs.isNotEmpty() || destination.observation.continuation != null)) {
                 mutableTransferProblem.value = "This device has an upcoming queue. View its controls to clear it before moving playback."
                 return false
             }
             val command = capturedTransferCommand(source, destination, busy)
-            if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return false
+            if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return failed("pair_not_admitted",
+                "Playback or device access changed while preparing the move. Refresh devices and try again.")
             mutableTransfer.value = PhoneTransferChoice(source, destination, busy, fence)
             return true
         } finally {
@@ -246,6 +254,11 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
                     mutableTransferProblem.value = "Could not confirm both devices. Playback stays selected here. Check devices and try again."
             }
         }
+    }
+    private fun transferPreparationFailed(reason: String, message: String): Boolean {
+        mutableTransferProblem.value = message
+        com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionTransfer", "stage=pair_prepare reason=$reason")
+        return false
     }
     fun setTransferDraft(draft: PhoneTransferDraft) {
         transferGeneration.incrementAndGet()

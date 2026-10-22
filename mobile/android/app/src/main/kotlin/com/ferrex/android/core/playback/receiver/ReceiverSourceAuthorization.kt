@@ -21,7 +21,7 @@ internal data class ReceiverSourceAuthorizationRequest(val scope: ReceiverExecut
         request.snapshot.validate()
         require(request.snapshot.fence.incarnation == scope.incarnation && request.snapshot.fence.controlEpoch == scope.controlEpoch &&
             request.snapshot.fence == original.expected.fence && request.snapshot.context == original.expected.context &&
-            request.snapshot.sequence >= original.expected.snapshotSequence && request.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
+            request.snapshot.reachesExpectedCursor(original.expected.snapshotSequence) && request.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
         if (next) require(setOf(ActionKind.PlaySelected, ActionKind.NextEpisode).all { it in request.snapshot.capabilities.actions })
         if (channelNow || ordinaryNow) require(ActionKind.PlaySelected in request.snapshot.capabilities.actions &&
             (original.action as Action.PlaySelected).target.contextKind() in request.snapshot.capabilities.contexts)

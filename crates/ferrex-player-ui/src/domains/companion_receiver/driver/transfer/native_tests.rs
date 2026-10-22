@@ -188,167 +188,201 @@ async fn transfer_pause_revision_projects_correlated_native_readback_and_fences_
     let path = std::env::var("FERREX_TRANSFER_SMOKE_MEDIA")
         .expect("synthetic fixture path");
     let source = PlaybackSource::new(url::Url::from_file_path(path).unwrap());
-    let receiver =
-        super::super::tests::receiver("http://fixture.invalid".into()).await;
-    let temporary = tempfile::tempdir().unwrap();
-    let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
-        .await
-        .unwrap();
-    let binding = OrdinaryViewingBinding {
-        version: 1,
-        viewing_id: Uuid::new_v4(),
-        media_id: MediaID::Movie(MovieID::new_uuid()),
-        canonical_media_key: CanonicalMediaKey::Movie {
-            provider: CanonicalProvider::Tmdb,
-            movie_id: 550,
-        },
-        device_id: receiver.identity().client_device_id,
-        delivery_id: Uuid::new_v4(),
-        server_generation: 1,
-        revision: 1,
-        progress_policy: ChannelProgressPolicy::Ordinary,
-    };
-    let context = PlaybackContext::Ordinary {
-        binding: binding.clone(),
-    };
-    let mut player = PlayerDomainState::default();
-    player.playback_attempt = 1;
-    player.playback_generation = SessionGeneration::INITIAL;
-    player.current_media_id = Some(binding.media_id);
-    player.identified_playback =
-        Some(IdentifiedPlaybackBinding::Ordinary(binding));
-    player.video_opt = Some(
-        open_playback_session(
-            &source,
-            Duration::ZERO,
-            SessionGeneration::INITIAL,
-            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
-        )
-        .unwrap(),
-    );
-    player.observe_companion_worker_join();
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        if player.companion_readback().is_ok_and(|r| {
-            r.snapshot.state == PlaybackState::Playing
-                && r.snapshot.last_position_sequence.is_some()
-        }) {
-            break;
-        }
-        assert!(Instant::now() < until, "synthetic media must actually play");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let ack = AcknowledgedEpoch {
-        run: receiver.identity().run_id,
-        incarnation: receiver.identity().incarnation,
-        epoch: 1,
-        local_gate: driver.fence.local_gate(),
-        snapshot_sequence: None,
-    };
-    let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
-    let baseline = projector
-        .project(player.companion_readback().unwrap(), context.clone())
-        .unwrap();
-    // Reproduce the omitted-handoff branch with the same real native baseline.
-    // It must reject the new revision even when the engine itself succeeds.
-    let mut without_handoff = SnapshotProjector::new(&receiver, &ack).unwrap();
-    without_handoff
-        .project(baseline.native.clone(), context.clone())
-        .unwrap();
-    let original_stamp = baseline.native.binding.local_control_stamp();
-    let operation = Uuid::new_v4();
-    driver.active_transfer = Some(operation);
-    let authorization = TransferSourceAuthorization {
-        permit: TransferQuiescePermit {
-            operation_id: operation,
-            execution_id: Uuid::new_v4(),
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(10),
-            expected: baseline.snapshot.expected(),
-        },
-        binding: baseline.native.binding.clone(),
-        owner: player.native_owner_identity().unwrap(),
-        run: receiver.identity().run_id,
-        epoch: driver.fence.local_gate(),
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
-    // This is the same consuming production dispatch called by SourceAuthorized.
-    let mut pending = driver
-        .dispatch_transfer_source(
-            authorization,
-            &mut player,
-            &baseline,
-            &mut projector,
-        )
-        .unwrap();
-    assert_ne!(
-        original_stamp,
-        pending.native_binding().local_control_stamp(),
-        "successful native submission changes the session revision"
-    );
-    assert!(
-        matches!(
-            without_handoff
-                .project(player.companion_readback().unwrap(), context.clone()),
-            Err(DriverError::EpochSynchronizationRequired)
-        ),
-        "the original omitted expectation reproduces the source-pause projection failure"
-    );
-    let paused = loop {
-        match driver.observe_transfer_source(
-            pending,
-            &mut player,
-            &mut projector,
-            context.clone(),
-        ) {
-            TransferSourceReadback::Pending(next) => pending = next,
-            TransferSourceReadback::Paused(paused) => break paused,
-            TransferSourceReadback::Unknown { .. } => panic!(
-                "the dispatched pause must remain projectable at its new revision"
-            ),
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert_eq!(paused.snapshot().state, RuntimeState::Paused);
-    assert!(paused.snapshot().sequence > baseline.snapshot.sequence);
-    let observed = paused.snapshot().position.as_ref().unwrap();
-    assert!(
-        observed.event_sequence
-            > baseline.snapshot.position.as_ref().unwrap().event_sequence
-    );
-    let passive = projector
-        .project(player.companion_readback().unwrap(), context.clone())
-        .unwrap();
-    assert_eq!(
-        passive.snapshot.position.as_ref().unwrap().event_sequence,
-        observed.event_sequence,
-        "passive readback cannot replace the original correlated pause sample"
-    );
-    player.video_opt.as_mut().unwrap().set_volume(0.4);
-    assert!(
-        matches!(
-            projector.project(player.companion_readback().unwrap(), context),
-            Err(DriverError::EpochSynchronizationRequired)
-        ),
-        "an unrelated local control must still require a new control epoch"
-    );
-    let owner = player.native_owner_identity().unwrap();
-    let stopping = Instant::now();
-    ferrex_player_playback::video::close_video(&mut player);
-    assert!(
-        stopping.elapsed() < Duration::from_secs(1),
-        "receiver Stop must return without waiting for a worker join on Iced"
-    );
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(joined) = player.take_companion_worker_join(owner) {
-            assert!(joined.worker_joined());
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "only actual native shutdown/join can prove source closure"
+    for already_paused in [false, true] {
+        let receiver =
+            super::super::tests::receiver("http://fixture.invalid".into())
+                .await;
+        let temporary = tempfile::tempdir().unwrap();
+        let mut driver =
+            Driver::open(&receiver, temporary.path().join("receiver"))
+                .await
+                .unwrap();
+        let binding = OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            canonical_media_key: CanonicalMediaKey::Movie {
+                provider: CanonicalProvider::Tmdb,
+                movie_id: 550,
+            },
+            device_id: receiver.identity().client_device_id,
+            delivery_id: Uuid::new_v4(),
+            server_generation: 1,
+            revision: 1,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        };
+        let context = PlaybackContext::Ordinary {
+            binding: binding.clone(),
+        };
+        let mut player = PlayerDomainState::default();
+        player.playback_attempt = 1;
+        player.playback_generation = SessionGeneration::INITIAL;
+        player.current_media_id = Some(binding.media_id);
+        player.identified_playback =
+            Some(IdentifiedPlaybackBinding::Ordinary(binding));
+        player.video_opt = Some(
+            open_playback_session(
+                &source,
+                Duration::ZERO,
+                SessionGeneration::INITIAL,
+                BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+            )
+            .unwrap(),
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        player.observe_companion_worker_join();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if player.companion_readback().is_ok_and(|r| {
+                r.snapshot.state == PlaybackState::Playing
+                    && r.snapshot.last_position_sequence.is_some()
+            }) {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "synthetic media must actually play"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if already_paused {
+            player.video_opt.as_mut().unwrap().set_paused(true);
+            let until = Instant::now() + Duration::from_secs(5);
+            while !player
+                .companion_readback()
+                .is_ok_and(|r| r.snapshot.state == PlaybackState::Paused)
+            {
+                assert!(
+                    Instant::now() < until,
+                    "local pause must be observed before remote admission"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let ack = AcknowledgedEpoch {
+            run: receiver.identity().run_id,
+            incarnation: receiver.identity().incarnation,
+            epoch: 1,
+            local_gate: driver.fence.local_gate(),
+            snapshot_sequence: None,
+        };
+        let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+        projector.native_observation_protocol(true);
+        let baseline = projector
+            .project(player.companion_readback().unwrap(), context.clone())
+            .unwrap();
+        // Reproduce the omitted-handoff branch with the same real native baseline.
+        // It must reject the new revision even when the engine itself succeeds.
+        let mut without_handoff =
+            SnapshotProjector::new(&receiver, &ack).unwrap();
+        without_handoff
+            .project(baseline.native.clone(), context.clone())
+            .unwrap();
+        let original_stamp = baseline.native.binding.local_control_stamp();
+        let operation = Uuid::new_v4();
+        driver.active_transfer = Some(operation);
+        let mut expected = baseline.snapshot.expected();
+        expected.snapshot_sequence += 10_000;
+        let authorization = TransferSourceAuthorization {
+            permit: TransferQuiescePermit {
+                operation_id: operation,
+                execution_id: Uuid::new_v4(),
+                expires_at: chrono::Utc::now() + chrono::Duration::seconds(10),
+                expected,
+            },
+            binding: baseline.native.binding.clone(),
+            owner: player.native_owner_identity().unwrap(),
+            run: receiver.identity().run_id,
+            epoch: driver.fence.local_gate(),
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        // This is the same consuming production dispatch called by SourceAuthorized.
+        let mut pending = driver
+            .dispatch_transfer_source(
+                authorization,
+                &mut player,
+                &baseline,
+                &mut projector,
+            )
+            .unwrap();
+        assert_ne!(
+            original_stamp,
+            pending.native_binding().local_control_stamp(),
+            "successful native submission changes the session revision"
+        );
+        assert!(
+            matches!(
+                without_handoff.project(
+                    player.companion_readback().unwrap(),
+                    context.clone()
+                ),
+                Err(DriverError::EpochSynchronizationRequired)
+            ),
+            "the original omitted expectation reproduces the source-pause projection failure"
+        );
+        let paused = loop {
+            match driver.observe_transfer_source(
+                pending,
+                &mut player,
+                &mut projector,
+                context.clone(),
+            ) {
+                TransferSourceReadback::Pending(next) => pending = next,
+                TransferSourceReadback::Paused(paused) => break paused,
+                TransferSourceReadback::Unknown { .. } => panic!(
+                    "the dispatched pause must remain projectable at its new revision"
+                ),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(paused.snapshot().state, RuntimeState::Paused);
+        assert!(paused.snapshot().sequence > baseline.snapshot.sequence);
+        let observed = paused.snapshot().position.as_ref().unwrap();
+        let previous_position_sequence =
+            baseline.snapshot.position.as_ref().unwrap().event_sequence;
+        if already_paused {
+            assert!(
+                observed.event_sequence >= previous_position_sequence,
+                "a correlated already-paused drain need not invent a new native position event"
+            );
+        } else {
+            assert!(observed.event_sequence > previous_position_sequence);
+        }
+        let passive = projector
+            .project(player.companion_readback().unwrap(), context.clone())
+            .unwrap();
+        assert_eq!(
+            passive.snapshot.position.as_ref().unwrap().event_sequence,
+            observed.event_sequence,
+            "passive readback cannot replace the original correlated pause sample"
+        );
+        player.video_opt.as_mut().unwrap().set_volume(0.4);
+        assert!(
+            matches!(
+                projector
+                    .project(player.companion_readback().unwrap(), context),
+                Err(DriverError::EpochSynchronizationRequired)
+            ),
+            "an unrelated local control must still require a new control epoch"
+        );
+        let owner = player.native_owner_identity().unwrap();
+        let stopping = Instant::now();
+        ferrex_player_playback::video::close_video(&mut player);
+        assert!(
+            stopping.elapsed() < Duration::from_secs(1),
+            "receiver Stop must return without waiting for a worker join on Iced"
+        );
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(joined) = player.take_companion_worker_join(owner) {
+                assert!(joined.worker_joined());
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "only actual native shutdown/join can prove source closure"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        driver.close().await.unwrap();
     }
-    driver.close().await.unwrap();
 }

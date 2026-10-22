@@ -166,7 +166,7 @@ impl Driver {
             || snapshot.fence.control_epoch != original.fence.control_epoch
             || snapshot.fence.local_generation
                 <= original.fence.local_generation
-            || snapshot.sequence <= original.snapshot_sequence
+            || !advances_expected(&snapshot, original.snapshot_sequence)
             || snapshot.context.is_some()
             || snapshot.position.is_some()
             || snapshot.state != RuntimeState::Idle

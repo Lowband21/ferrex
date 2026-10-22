@@ -2,6 +2,57 @@
 use super::*;
 use ferrex_core::api::types::companion::live::PlaybackState;
 
+pub(super) fn live_state(
+    snapshot: &ReceiverSnapshot,
+    sequence: u64,
+) -> PlaybackState {
+    PlaybackState {
+        native_observation_revision: snapshot.native_observation_revision,
+        sequence,
+        generation: snapshot.fence.local_generation,
+        context: snapshot.context.clone(),
+        state: snapshot.state,
+        position: snapshot.position.clone(),
+        volume: snapshot.volume.clone(),
+        audio_tracks: snapshot.audio_tracks.clone(),
+        subtitle_tracks: snapshot.subtitle_tracks.clone(),
+        selected_audio: snapshot.selected_audio.clone(),
+        selected_subtitle: snapshot.selected_subtitle.clone(),
+        capabilities: snapshot.capabilities.clone(),
+        session: None,
+        control_epoch: snapshot.fence.control_epoch,
+    }
+}
+
+pub(super) async fn publish_live_volume_changes(
+    f: &Fixture,
+    actor: CompanionActor,
+    incarnation: Uuid,
+    snapshot: &mut ReceiverSnapshot,
+    count: u64,
+) -> Result<()> {
+    for sequence in 1..=count {
+        snapshot.native_observation_revision = snapshot
+            .native_observation_revision
+            .map(|revision| revision + 1);
+        snapshot
+            .volume
+            .get_or_insert(PlayerVolume {
+                level: 500,
+                muted: false,
+            })
+            .level += 1;
+        f.repo
+            .project_live_playback_state(
+                actor,
+                incarnation,
+                live_state(snapshot, sequence),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn consolidated_projection_separates_timeline_output_and_observation_and_rechecks_authority(
     pool: PgPool,
@@ -333,6 +384,10 @@ async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_
     f.repo
         .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
         .await?;
+    let published = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
     let watch_before = watch_snapshot(&pool, f.owner).await?;
     let connection = Uuid::new_v4();
     f.repo
@@ -369,9 +424,10 @@ async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_
         .repo
         .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
         .await?;
-    assert_eq!(
-        paused.observation.sequence, 700,
-        "socket cursor never replaces HTTP cursor"
+    assert!(paused.observation.sequence > published.observation.sequence);
+    assert_ne!(
+        paused.observation.sequence, state.sequence,
+        "socket cursor is not canonical revision"
     );
     assert_eq!(paused.observation.state, RuntimeState::Paused);
     assert_eq!(paused.observation.position, state.position);
@@ -379,9 +435,17 @@ async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_
     assert_eq!(paused.output.fence, paused.observation.fence);
     assert_eq!(paused.timeline.as_ref().unwrap().position_us, 30_733_000);
     assert_eq!(paused.timeline.as_ref().unwrap().rate_ppm, 0);
-    let http_cursor: i64 = sqlx::query_scalar("SELECT sequence FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+    let http_cursor: i64 = sqlx::query_scalar("SELECT (publication_receipt->>'sequence')::bigint FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
         .bind(f.owner).bind(f.incarnation).fetch_one(&pool).await?;
     assert_eq!(http_cursor, 700);
+    assert_eq!(
+        f.repo
+            .connected_receiver_enrollment(f.receiver, f.incarnation)
+            .await?
+            .snapshot_sequence,
+        Some(700),
+        "reconnect resumes the HTTP cursor, not canonical revision"
+    );
     let own = f
         .repo
         .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
@@ -571,7 +635,17 @@ async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_
         .repo
         .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
         .await?;
-    assert_eq!(resumed.observation, f.snapshot);
+    let mut expected = f.snapshot.clone();
+    expected.sequence = resumed.observation.sequence;
+    assert_eq!(resumed.observation, expected);
+    assert!(resumed.observation.sequence > playing.observation.sequence);
+    assert_eq!(
+        f.repo
+            .connected_receiver_enrollment(f.receiver, f.incarnation)
+            .await?
+            .snapshot_sequence,
+        Some(702)
+    );
     assert!(resumed.timeline.is_none());
 
     // A retained anchor from an operation's previous observation cannot leak
@@ -667,5 +741,261 @@ async fn late_stamped_completion_settles_original_receipt_without_rewinding_nati
         "factual completion releases execution claim"
     );
     assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn stamped_completion_and_http_replay_use_native_order_after_live_canonical_advance(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    f.snapshot.sequence += 1;
+    f.snapshot.native_observation_revision = Some(100);
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let request = command(&f, Action::Pause);
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
+    let mut state = PlaybackState {
+        native_observation_revision: Some(100),
+        sequence: 1,
+        generation: f.snapshot.fence.local_generation,
+        context: f.snapshot.context.clone(),
+        state: f.snapshot.state,
+        position: f.snapshot.position.clone(),
+        volume: f.snapshot.volume.clone(),
+        audio_tracks: f.snapshot.audio_tracks.clone(),
+        subtitle_tracks: f.snapshot.subtitle_tracks.clone(),
+        selected_audio: f.snapshot.selected_audio.clone(),
+        selected_subtitle: f.snapshot.selected_subtitle.clone(),
+        capabilities: ReceiverCapabilities::default(),
+        session: None,
+        control_epoch: f.snapshot.fence.control_epoch,
+    };
+    for revision in 101..=105 {
+        state.sequence += 1;
+        state.native_observation_revision = Some(revision);
+        state.volume.as_mut().unwrap().level += 1;
+        f.repo
+            .project_live_playback_state(
+                f.receiver,
+                f.incarnation,
+                state.clone(),
+            )
+            .await?;
+    }
+    let before = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    let mut report = observed(&f, &permit);
+    report.snapshot.native_observation_revision = Some(106);
+    assert!(report.snapshot.sequence < before.observation.sequence);
+    let receipt = f
+        .repo
+        .observe_connected_command(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            report.clone(),
+        )
+        .await?;
+    assert_eq!(receipt.execution, Execution::Observed);
+    let committed = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(committed.observation.state, RuntimeState::Paused);
+    assert_eq!(committed.observation.native_observation_revision, Some(106));
+    assert!(committed.observation.sequence > before.observation.sequence);
+    assert_eq!(committed.timeline.as_ref().unwrap().rate_ppm, 0);
+    assert_eq!(
+        f.repo
+            .observe_connected_command(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                report
+            )
+            .await?,
+        receipt
+    );
+    assert_eq!(
+        f.repo
+            .connected_receiver_enrollment(f.receiver, f.incarnation)
+            .await?
+            .snapshot_sequence,
+        Some(f.snapshot.sequence)
+    );
+    let mut publication = committed.observation.clone();
+    publication.sequence = f.snapshot.sequence + 1;
+    publication.native_observation_revision = Some(107);
+    assert!(publication.sequence < committed.observation.sequence);
+    assert_eq!(
+        f.repo
+            .publish_connected_state(
+                f.receiver,
+                f.incarnation,
+                publication.clone()
+            )
+            .await?,
+        publication
+    );
+    assert_eq!(
+        f.repo
+            .connected_receiver_enrollment(f.receiver, f.incarnation)
+            .await?
+            .snapshot_sequence,
+        Some(publication.sequence)
+    );
+    let after_http = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert!(after_http.observation.sequence > committed.observation.sequence);
+    // The last HTTP receipt owns replay identity even after live/native updates.
+    state.sequence += 1;
+    state.native_observation_revision = Some(108);
+    state.state = RuntimeState::Paused;
+    state.volume = publication.volume.clone();
+    state.volume.as_mut().unwrap().level += 1;
+    f.repo
+        .project_live_playback_state(f.receiver, f.incarnation, state)
+        .await?;
+    let newest = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(
+        f.repo
+            .publish_connected_state(
+                f.receiver,
+                f.incarnation,
+                publication.clone()
+            )
+            .await?,
+        publication
+    );
+    let mut reused = publication.clone();
+    reused.native_observation_revision = Some(109);
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, reused.clone())
+            .await
+            .is_err()
+    );
+    reused.sequence -= 1;
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, reused)
+            .await
+            .is_err()
+    );
+    let unchanged = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(unchanged.observation, newest.observation);
+    assert_eq!(unchanged.timeline, newest.timeline);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn stamped_channel_start_and_completion_ignore_other_transport_cursor_advance(
+    pool: PgPool,
+) -> Result<()> {
+    let (mut f, _, definition, _) = channel_start::finite(&pool).await?;
+    f.snapshot.sequence += 1;
+    f.snapshot.native_observation_revision = Some(10);
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let mut native = f.snapshot.clone();
+    publish_live_volume_changes(&f, f.receiver, f.incarnation, &mut native, 5)
+        .await?;
+    let current = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    let mut request = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::FiniteChannel {
+                channel_id: definition.id,
+            },
+            placement: Placement::Now,
+        },
+    );
+    request.expected = current.observation.expected();
+    f.repo
+        .submit_connected_command(f.controller, &f.corpus, request.clone())
+        .await?;
+    let mut packet = channel_start::packet(&f, &request).await?;
+    packet.snapshot.native_observation_revision = Some(1);
+    assert!(packet.snapshot.sequence < request.expected.snapshot_sequence);
+    let ChannelStartReply::Prepare { permit, .. } = f
+        .repo
+        .authorize_connected_channel_start(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            packet.clone(),
+        )
+        .await?
+    else {
+        panic!("first channel load")
+    };
+    let before = channel_start::domain_state(&pool, f.owner).await?;
+    let mut started = packet.snapshot;
+    started.sequence += 1;
+    started.native_observation_revision = Some(2);
+    started.context = Some(permit.prepared.as_ref().unwrap().context());
+    started.state = RuntimeState::Playing;
+    let report = ObservedCommand {
+        execution_id: permit.execution_id,
+        progress: None,
+        effect: ObservedEffect::Started {
+            context: started.context.clone().unwrap(),
+            first_position: None,
+        },
+        snapshot: started.clone(),
+    };
+    let receipt = f
+        .repo
+        .observe_connected_command(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            report.clone(),
+        )
+        .await?;
+    assert_eq!(receipt.execution, Execution::Observed);
+    assert_eq!(
+        f.repo
+            .observe_connected_command(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                report
+            )
+            .await?,
+        receipt
+    );
+    let projection = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(projection.observation.context, started.context);
+    assert_eq!(projection.observation.native_observation_revision, Some(2));
+    assert!(projection.observation.sequence > current.observation.sequence);
+    assert_eq!(
+        channel_start::domain_state(&pool, f.owner).await?,
+        before,
+        "native completion never fabricates channel progress"
+    );
     Ok(())
 }

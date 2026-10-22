@@ -191,7 +191,7 @@ pub(super) fn apply_boundary(
                 || Some(r.expected.fence.incarnation)
                     != snapshot.scope.incarnation
                 || r.expected.fence != r.snapshot.fence
-                || r.expected.snapshot_sequence > r.snapshot.sequence
+                || !reaches_expected(&r.snapshot, r.expected.snapshot_sequence)
                 || r.snapshot.state != RuntimeState::Ended
                 || r.snapshot.context.is_none()
                 || r.snapshot.position.is_none()
@@ -363,7 +363,7 @@ pub(super) fn apply_boundary(
                 || runtime.fence.control_epoch != source.fence.control_epoch
                 || runtime.fence.local_generation
                     <= source.fence.local_generation
-                || runtime.sequence <= source.sequence
+                || !observed_after(runtime, source)
                 || runtime.context.is_some()
                 || runtime.position.is_some()
                 || runtime.state != RuntimeState::Idle

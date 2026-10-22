@@ -28,7 +28,9 @@ import java.nio.file.Path
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ReceiverIdleStartedBindingTest {
-    @Test fun oneExecutorLoadsAllocatedPlayerAndPublishesOnlyItsCorrelatedStartedFact() = runTest {
+    @Test fun oneExecutorLoadsAllocatedPlayerAndPublishesOnlyItsCorrelatedStartedFact() = exercise(false)
+    @Test fun nativeIdleAllocationAndStartedUseIndependentCanonicalCursors() = exercise(true)
+    private fun exercise(modern: Boolean) = runTest {
         val main = StandardTestDispatcher(testScheduler); Dispatchers.setMain(main)
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "idle-start-")
         val actualQueue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
@@ -79,7 +81,7 @@ class ReceiverIdleStartedBindingTest {
                 }, { 60000 }, {}, {})
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(rxId(8), rxId(3), rxId(4), "Fixture", ReceiverPlatform.AndroidPhone,
                 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T12:00:00Z")
-            val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, backgroundScope, idleOrdinaryStartAvailable = { true })
+            val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, backgroundScope, idleOrdinaryStartAvailable = { true }, nativeObservationEnabled = { modern })
             val port = Media3ReceiverNativePort(host, snapshots, ordinary) { route }
             val published = mutableListOf<LivePlaybackState>()
             val outcomes = mutableMapOf<WireUuid, LiveOutcome>()
@@ -90,8 +92,9 @@ class ReceiverIdleStartedBindingTest {
             val idle = snapshots.snapshot()!!
             val action = Action.PlaySelected(StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, rxId(10)), StartIntent.Resume),
                 com.ferrex.android.core.companion.wire.Placement.Now)
+            fun canonical(snapshot: ReceiverSnapshot) = snapshot.expected().let { if (modern) it.copy(snapshotSequence = it.snapshotSequence + 10_000) else it }
             val pending = CommandReceipt(1, rxId(13), 1, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z",
-                idle.expected(), action, Execution.Pending, null, null, null)
+                canonical(idle), action, Execution.Pending, null, null, null)
             val allocated = port.allocateIdleAuthorization(CommandDelivery(1, pending, "digest")) { true }!!
             assertTrue(allocated.fence.localGeneration > idle.fence.localGeneration)
             assertTrue(allocated.sequence > idle.sequence)

@@ -2,6 +2,10 @@ package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.*
 import java.util.UUID
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -94,6 +98,82 @@ class ReceiverProcessLeaseTest {
             assertEquals(proof.witnessId, (retained.latestClosure()!!.request().proof as ExecutorClosureProof.ExclusiveProcessLock).witnessId)
             assertEquals(setOf(a.incarnation, b.incarnation, c.incarnation), fourth.predecessors(endpoint).map { it.registration.incarnation }.toSet())
         } finally { fourth.releaseForTest() }
+    }
+
+    @Test fun validatedLegacyScopesSelectOnlyCurrentEnrollmentAndPreserveForeignUnscopedAndOriginalRequests() {
+        val directory = temporary.newFolder().toPath()
+        val first = ReceiverProcessLease.acquireExclusive(directory)!!
+        val a = ReceiverFence(id(), 1, 3); first.record(endpoint, a); first.releaseForTest()
+        val foreignEndpoint = endpoint.copy(deviceSessionId = id(), serverAuthSessionId = id())
+        val second = ReceiverProcessLease.acquireExclusive(directory)!!
+        val b = ReceiverFence(id(), 1, 1); second.record(foreignEndpoint, b)
+        val requestId = witness()
+        val original = ClosePreviousExecutor(1, requestId, com.ferrex.android.core.companion.CompanionRequestIdentity.timestamp(requestId.value).toString(),
+            a.incarnation, a, second.registrationExecutorId(b.incarnation), second.closureProof(second.previous(endpoint)!!, witness()))
+        // Historical buggy selection captured this request through a foreign enrollment. Never replay/reconcile it.
+        val originalBytes = second.captureClosure(foreignEndpoint, a.incarnation, b.incarnation, original).requestJson
+        second.releaseForTest()
+        val third = ReceiverProcessLease.acquireExclusive(directory)!!
+        val c = ReceiverFence(id(), 1, 1); third.record(endpoint, c); third.releaseForTest()
+        val unscoped = ReceiverProcessLease.acquireExclusive(directory)!!
+        val u = ReceiverFence(id(), 1, 1); unscoped.record(endpoint, u); unscoped.releaseForTest()
+        fun legacy(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.filterKeys { it != "deviceSessionId" }.mapValues { legacy(it.value) })
+            is JsonArray -> JsonArray(value.map(::legacy))
+            else -> value
+        }
+        Files.newDirectoryStream(directory, "*.json").use { files -> for (file in files)
+            Files.write(file, legacy(connectedJson.parseToJsonElement(String(Files.readAllBytes(file), Charsets.UTF_8))).toString().toByteArray(Charsets.UTF_8)) }
+        val journalRoot = temporary.newFolder().toPath()
+        fun retained(scope: ReceiverExecutionScope) {
+            val value = ReceiverJournalSnapshot(scope = scope, sequence = 0, records = emptyList())
+            value.validate()
+            Files.write(journalRoot.resolve(receiverSha256(connectedJson.encodeToString(scope).toByteArray()) + ".json"), connectedJson.encodeToString(value).toByteArray(Charsets.UTF_8))
+        }
+        retained(ReceiverExecutionScope(endpoint, a.incarnation, 1))
+        retained(ReceiverExecutionScope(foreignEndpoint, b.incarnation, 1))
+        retained(ReceiverExecutionScope(endpoint.copy(serverAuthSessionId = id()), c.incarnation, 1))
+        val ambiguous = id()
+        retained(ReceiverExecutionScope(endpoint, ambiguous, 1))
+        retained(ReceiverExecutionScope(foreignEndpoint, ambiguous, 1))
+        val corrupt = journalRoot.resolve("unrelated-corrupt-history.json")
+        val corruptBytes = "unreadable retained history".toByteArray(Charsets.UTF_8)
+        Files.write(corrupt, corruptBytes)
+        val current = ReceiverProcessLease.acquireExclusive(directory)!!
+        val d = ReceiverFence(id(), 1, 1)
+        try {
+            current.record(endpoint, d)
+            val evidence = runBlocking { ReceiverExecutionFileStore({ journalRoot }).retainedEnrollments(endpoint) }
+            assertEquals(mapOf(a.incarnation to endpoint.deviceSessionId, b.incarnation to foreignEndpoint.deviceSessionId,
+                c.incarnation to endpoint.deviceSessionId), evidence)
+            assertFalse(ambiguous in evidence); assertArrayEquals(corruptBytes, Files.readAllBytes(corrupt))
+            current.backfillEnrollments(endpoint, evidence)
+            assertEquals(listOf(a.incarnation, c.incarnation), current.closurePredecessors(endpoint, evidence).map { it.registration.incarnation })
+            val quarantined = current.predecessors(endpoint).first()
+            assertNull(current.closureForEnrollment(endpoint, quarantined, evidence))
+            val scopedId = receiverUuidV7(System.currentTimeMillis())
+            val fresh = ClosePreviousExecutor(1, scopedId, com.ferrex.android.core.companion.CompanionRequestIdentity.timestamp(scopedId.value).toString(),
+                a.incarnation, a, current.registrationExecutorId(d.incarnation), current.closureProof(quarantined.registration, witness()))
+            val scoped = current.captureScopedClosure(endpoint, a.incarnation, d.incarnation, fresh, evidence)
+            assertEquals(scoped, current.captureScopedClosure(endpoint, a.incarnation, d.incarnation, fresh, evidence))
+            assertTrue(runCatching { current.captureScopedClosure(endpoint, a.incarnation, d.incarnation,
+                fresh.copy(requestId = receiverUuidV7(System.currentTimeMillis())), evidence) }.isFailure)
+            assertEquals(scoped, current.closureForEnrollment(endpoint, current.predecessors(endpoint).first(), evidence))
+            val history = current.predecessors(endpoint)
+            assertEquals(listOf(a.incarnation, b.incarnation, c.incarnation, u.incarnation), history.map { it.registration.incarnation })
+            assertNull(history.last().registration.deviceSessionId) // Unknown provenance stays unknown, never closed.
+            assertEquals(foreignEndpoint.deviceSessionId, history[1].registration.deviceSessionId)
+            assertEquals(originalBytes, history[0].closure!!.requestJson)
+        } finally { current.releaseForTest() }
+        val restarted = ReceiverProcessLease.acquireExclusive(directory)!!
+        try {
+            assertEquals(listOf(a.incarnation, c.incarnation, d.incarnation), restarted.closurePredecessors(endpoint).map { it.registration.incarnation })
+            val active = restarted.predecessors(endpoint).first()
+            assertEquals(1, active.scopedClosures.size)
+            assertEquals(active.scopedClosures.single(), restarted.closureForEnrollment(endpoint, active))
+            assertEquals(originalBytes, restarted.predecessors(endpoint).first().closure!!.requestJson)
+            assertNull(restarted.predecessors(endpoint).single { it.registration.incarnation == u.incarnation }.registration.deviceSessionId)
+        } finally { restarted.releaseForTest() }
     }
 
     @Test fun sameProcessNewIncarnationGetsADistinctStableRegistrationWithoutAFalseTerminationProof() {

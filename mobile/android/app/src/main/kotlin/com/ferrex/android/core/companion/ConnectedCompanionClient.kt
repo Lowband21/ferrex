@@ -288,7 +288,7 @@ class ConnectedCompanionClient(
         val expected = delivery.receipt.expected
         if (!validDelivery(delivery) || delivery.receipt.execution != Execution.Pending || runCatching { snapshot.validate() }.isFailure ||
             expected.context == null && delivery.receipt.action.actionKind() !in setOf(ActionKind.SetVolume, ActionKind.SetMuted) ||
-            snapshot.fence != expected.fence || snapshot.context != expected.context || snapshot.sequence < expected.snapshotSequence ||
+            snapshot.fence != expected.fence || snapshot.context != expected.context || !snapshot.reachesExpectedCursor(expected.snapshotSequence) ||
             delivery.receipt.action.actionKind() !in snapshot.capabilities.actions)
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, snapshot))
@@ -320,9 +320,9 @@ class ConnectedCompanionClient(
             require(ContextKind.Ordinary in actual.capabilities.contexts && selected.contextKind() in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions)
             require(actual.fence.incarnation == old.fence.incarnation && actual.fence.controlEpoch == old.fence.controlEpoch)
             if (idle) require(actual.context == null && actual.state == RuntimeState.Idle && actual.position == null &&
-                actual.fence.localGeneration > old.fence.localGeneration && actual.sequence > old.snapshotSequence)
+                actual.fence.localGeneration > old.fence.localGeneration && actual.advancesExpectedCursor(old.snapshotSequence))
             else require(old.context is PlaybackContext.Ordinary && actual.context == old.context && actual.fence == old.fence &&
-                actual.sequence >= old.snapshotSequence && actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
+                actual.reachesExpectedCursor(old.snapshotSequence) && actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
         }.isSuccess
         if (!valid) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, actual))
@@ -349,7 +349,7 @@ class ConnectedCompanionClient(
         if (!validDelivery(delivery) || packet == null || capturedBody.toByteArray(Charsets.UTF_8).size > 65_536 ||
             delivery.receipt.expected.context !is PlaybackContext.Ordinary || sourcePermit.operationId != delivery.receipt.operationId ||
             sourcePermit.action != action || sourcePermit.expected.fence != delivery.receipt.expected.fence ||
-            sourcePermit.expected.context != delivery.receipt.expected.context || sourcePermit.expected.snapshotSequence < delivery.receipt.expected.snapshotSequence ||
+            sourcePermit.expected.context != delivery.receipt.expected.context || !packet.sourceSnapshot.reachesExpectedCursor(delivery.receipt.expected.snapshotSequence, sourcePermit.expected.snapshotSequence) ||
             !packet.validFor(sourcePermit)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         return when (val result = post<ChannelStartReply>("$CONNECTED/commands/${delivery.receipt.operationId.value}/authorize-channel-replacement", capturedBody) { reply ->
             when (reply) {
@@ -383,7 +383,7 @@ class ConnectedCompanionClient(
             require(validDelivery(delivery) && delivery.receipt.action == Action.NextEpisode && source.context is PlaybackContext.Ordinary &&
                 source.context.binding.mediaId.kind == MediaId.Kind.Episode)
             actual.validate()
-            require(actual.fence == source.fence && actual.context == source.context && actual.sequence >= source.snapshotSequence &&
+            require(actual.fence == source.fence && actual.context == source.context && actual.reachesExpectedCursor(source.snapshotSequence) &&
                 actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && ContextKind.Ordinary in actual.capabilities.contexts &&
                 setOf(ActionKind.NextEpisode, ActionKind.PlaySelected).all { it in actual.capabilities.actions })
         }.isSuccess
@@ -448,7 +448,7 @@ class ConnectedCompanionClient(
         if (!validDelivery(delivery) || delivery.receipt.execution != Execution.Pending || runCatching {
             actual.validate()
             require(actual.fence == delivery.receipt.expected.fence && actual.context == delivery.receipt.expected.context &&
-                actual.sequence >= delivery.receipt.expected.snapshotSequence && actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+                actual.reachesExpectedCursor(delivery.receipt.expected.snapshotSequence) && actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
                 delivery.receipt.action.actionKind() in actual.capabilities.actions)
         }.isFailure) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, actual))
@@ -492,7 +492,7 @@ class ConnectedCompanionClient(
         val source = delivery.receipt.expected
         if (!validDelivery(delivery) || delivery.receipt.execution != Execution.Pending || runCatching {
             actual.validate()
-            require(actual.context == source.context && actual.fence == source.fence && actual.sequence >= source.snapshotSequence &&
+            require(actual.context == source.context && actual.fence == source.fence && actual.reachesExpectedCursor(source.snapshotSequence) &&
                 actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
                 action.target.contextKind() in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions)
         }.isFailure) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -515,7 +515,7 @@ class ConnectedCompanionClient(
         if (!validDelivery(delivery) || packet == null || capturedBody.toByteArray(Charsets.UTF_8).size > 65_536 ||
             sourcePermit.operationId != delivery.receipt.operationId || sourcePermit.action != action ||
             sourcePermit.expected.fence != delivery.receipt.expected.fence || sourcePermit.expected.context != delivery.receipt.expected.context ||
-            sourcePermit.expected.snapshotSequence < delivery.receipt.expected.snapshotSequence || !packet.validFor(sourcePermit))
+            !packet.sourceSnapshot.reachesExpectedCursor(delivery.receipt.expected.snapshotSequence, sourcePermit.expected.snapshotSequence) || !packet.validFor(sourcePermit))
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         return when (val result = post<ChannelStartReply>("$CONNECTED/commands/${delivery.receipt.operationId.value}/authorize-channel-source-replacement", capturedBody,
             queueCasRejection = true) { reply ->
@@ -572,7 +572,7 @@ class ConnectedCompanionClient(
             actual.validate()
             require(actual.state == RuntimeState.Idle && actual.context == null && actual.position == null &&
                 actual.fence.incarnation == old.fence.incarnation && actual.fence.controlEpoch == old.fence.controlEpoch &&
-                actual.fence.localGeneration > old.fence.localGeneration && actual.sequence > old.snapshotSequence &&
+                actual.fence.localGeneration > old.fence.localGeneration && actual.advancesExpectedCursor(old.snapshotSequence) &&
                 kind in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions)
         }.isFailure) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, actual))
@@ -609,7 +609,7 @@ class ConnectedCompanionClient(
     suspend fun observeReceiver(delivery: CommandDelivery, permit: ExecutionPermit, packet: ObservedCommand): CompanionHttpResult<CommandReceipt> {
         if (!validDelivery(delivery) || packet.executionId != permit.executionId || permit.operationId != delivery.receipt.operationId ||
             permit.action != delivery.receipt.action || runCatching { packet.snapshot.validate() }.isFailure ||
-            packet.snapshot.fence != permit.expected.fence || packet.snapshot.sequence <= permit.expected.snapshotSequence ||
+            packet.snapshot.fence != permit.expected.fence || !packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) ||
             !observedContextMatches(permit, packet))
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         return post("$CONNECTED/commands/${permit.operationId.value}/observed", connectedJson.encodeToString(packet)) {
@@ -874,7 +874,7 @@ class ConnectedCompanionClient(
         }
     }
     suspend fun stoppedReceiver(receiver: ReceiverKey, request: StoppedReceiverPlayback, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
-        if (!ownBoundary(receiver) || !reliableAvailable() || request.version != 1 ||
+        if (!ownBoundary(receiver) || !reliableControllerAvailable() || request.version != 1 ||
             !boundaryIdentityValid(request.requestId, request.issuedAt) || request.expected.incarnation.value != receiver.incarnation ||
             request.snapshot.fence.incarnation != request.expected.incarnation || request.snapshot.fence.controlEpoch != request.expected.controlEpoch + 1 ||
             request.snapshot.fence.localGeneration <= request.expected.localGeneration || request.snapshot.context != null ||
@@ -937,7 +937,7 @@ class ConnectedCompanionClient(
         capturedBody: String): CompanionHttpResult<TransferReceipt> {
         val packet = runCatching { connectedJson.decodeFromString<ObservedCommand>(capturedBody) }.getOrNull()
         if (packet == null || !transferDeliveryValid(receiver, delivery, false) || packet.executionId != permit.executionId ||
-            packet.snapshot.fence != permit.expected.fence || packet.snapshot.sequence <= permit.expected.snapshotSequence ||
+            packet.snapshot.fence != permit.expected.fence || !packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) ||
             packet.snapshot.state != permit.reliable.desiredState || packet.snapshot.context != permit.prepared.boundaryContext() ||
             packet.effect != ObservedEffect.Started(packet.snapshot.context!!, packet.snapshot.position))
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -1116,7 +1116,7 @@ class ConnectedCompanionClient(
                 boundaryIdentityValid(packet.requestId, packet.issuedAt))
             packet.snapshot.validate()
             require(packet.snapshot.fence == delivery.request.source.expected.fence && transferContextCompatible(delivery.request.source.expected.context, packet.snapshot.context) &&
-                packet.snapshot.sequence >= delivery.request.source.expected.snapshotSequence && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+                packet.snapshot.reachesExpectedCursor(delivery.request.source.expected.snapshotSequence) && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
                 ActionKind.Transfer in packet.snapshot.capabilities.actions)
         }.isSuccess
         if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -1149,7 +1149,7 @@ class ConnectedCompanionClient(
                 boundaryIdentityValid(packet.requestId, packet.issuedAt) && permit.operationId == delivery.request.operationId && packet.executionId == permit.executionId)
             packet.snapshot.validate()
             require(packet.sourceQueueRevision == delivery.request.source.expectedQueueRevision && packet.snapshot.fence == permit.expected.fence &&
-                transferContextCompatible(permit.expected.context, packet.snapshot.context) && packet.snapshot.sequence > permit.expected.snapshotSequence && packet.snapshot.state == RuntimeState.Paused &&
+                transferContextCompatible(permit.expected.context, packet.snapshot.context) && packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) && packet.snapshot.state == RuntimeState.Paused &&
                 packet.closedExecutor.dispatchBarrier >= 0 && packet.closedExecutor.dispatchBarrier == packet.closedExecutor.drainedThrough &&
                 java.util.UUID.fromString(packet.closedExecutor.witnessId.value).version() == 7 && packet.validHeartbeat())
         }.isSuccess
@@ -1170,7 +1170,7 @@ class ConnectedCompanionClient(
             val original = delivery.request.destination.expected
             require(packet.runtime.state == RuntimeState.Idle && packet.runtime.context == null && packet.runtime.position == null &&
                 packet.runtime.fence.incarnation == original.fence.incarnation && packet.runtime.fence.controlEpoch == original.fence.controlEpoch &&
-                packet.runtime.fence.localGeneration > original.fence.localGeneration && packet.runtime.sequence > original.snapshotSequence &&
+                packet.runtime.fence.localGeneration > original.fence.localGeneration && packet.runtime.advancesExpectedCursor(original.snapshotSequence) &&
                 ActionKind.Transfer in packet.runtime.capabilities.actions)
         }.isSuccess
         if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -1208,7 +1208,7 @@ class ConnectedCompanionClient(
                 permit.operationId == delivery.request.operationId && permit.destinationOperationId == delivery.receipt.destinationOperationId && packet.executionId == permit.executionId)
             packet.snapshot.validate()
             val context = permit.prepared.boundaryContext(); val started = packet.effect as? ObservedEffect.Started ?: error("Actual Started required")
-            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.sequence > permit.expected.snapshotSequence &&
+            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) &&
                 packet.snapshot.context == context && started.context == context && started.firstPosition == packet.snapshot.position &&
                 packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
                 (permit.reliable == null || packet.snapshot.state == permit.reliable.desiredState))
@@ -1310,7 +1310,7 @@ class ConnectedCompanionClient(
                         original.runtime.context == null && original.runtime.state == RuntimeState.Idle && original.runtime.position == null &&
                         original.runtime.fence.incarnation == endpoint.expected.fence.incarnation &&
                         original.runtime.fence.controlEpoch == endpoint.expected.fence.controlEpoch &&
-                        original.runtime.fence.localGeneration > endpoint.expected.fence.localGeneration && original.runtime.sequence > endpoint.expected.snapshotSequence &&
+                        original.runtime.fence.localGeneration > endpoint.expected.fence.localGeneration && original.runtime.advancesExpectedCursor(endpoint.expected.snapshotSequence) &&
                         ActionKind.Transfer in original.runtime.capabilities.actions)
                     original.runtime.fence
                 } else {
@@ -1320,7 +1320,7 @@ class ConnectedCompanionClient(
                         delivery.receipt.state in setOf(TransferState.SourcePauseAuthorized, TransferState.SourcePauseUnknown,
                             TransferState.Cancelled, TransferState.Superseded, TransferState.Expired) &&
                         original.snapshot.fence == endpoint.expected.fence && transferContextCompatible(endpoint.expected.context, original.snapshot.context) &&
-                        original.snapshot.sequence >= endpoint.expected.snapshotSequence && original.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+                        original.snapshot.reachesExpectedCursor(endpoint.expected.snapshotSequence) && original.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
                         ActionKind.Transfer in original.snapshot.capabilities.actions)
                     original.snapshot.fence
                 }
@@ -1597,7 +1597,7 @@ class ConnectedCompanionClient(
                 permit.operationId == original.operationId && packet.executionId == permit.executionId)
             packet.snapshot.validate(); context.validate()
             val started = packet.effect as? ObservedEffect.Started ?: error("Actual Started required")
-            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.sequence > permit.expected.snapshotSequence &&
+            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) &&
                 packet.snapshot.context == context && started.context == context && started.firstPosition == packet.snapshot.position &&
                 packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
             if (context !is PlaybackContext.Ordinary) require(packet.progress == null)

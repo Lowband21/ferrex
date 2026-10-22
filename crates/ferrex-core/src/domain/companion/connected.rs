@@ -215,7 +215,7 @@ fn compatible_expected(
 ) -> bool {
     expected.fence == snapshot.fence
         && expected.snapshot_sequence > 0
-        && snapshot.sequence >= expected.snapshot_sequence
+        && snapshot.reaches_expected_cursor(expected.snapshot_sequence)
         && compatible_context(&expected.context, &snapshot.context)
 }
 impl ReceiverSnapshot {
@@ -277,6 +277,12 @@ impl ReceiverSnapshot {
     /// with the same sequence must be byte-equivalent after typed decoding.
     pub fn admit_after(&self, previous: &Self) -> Result<bool> {
         self.validate()?;
+        if self.uses_native_order_with(previous) {
+            self.admit_native_after(previous)?;
+            let mut normalized = self.clone();
+            normalized.sequence = previous.sequence;
+            return Ok(normalized != *previous);
+        }
         if self.fence.incarnation != previous.fence.incarnation
             || self.fence.control_epoch < previous.fence.control_epoch
             || self.sequence < previous.sequence
@@ -296,6 +302,22 @@ impl ReceiverSnapshot {
     /// Native ordering is shared by HTTP snapshots and live observations. Their
     /// publication counters have different scopes and must never be compared.
     pub(crate) fn admit_native_after(&self, previous: &Self) -> Result<()> {
+        self.admit_native_order_after(previous)?;
+        if self.fence == previous.fence
+            && !compatible_context(&previous.context, &self.context)
+        {
+            return Err(ConnectedError::ContextChanged);
+        }
+        Ok(())
+    }
+
+    /// Ordering for a domain-authorized context transition; it grants no context
+    /// authority by itself. Native stamps, epochs and position watermarks remain
+    /// mandatory independently of the transport cursor.
+    pub(crate) fn admit_native_order_after(
+        &self,
+        previous: &Self,
+    ) -> Result<()> {
         self.validate()?;
         if self.fence.incarnation != previous.fence.incarnation
             || self.fence.control_epoch < previous.fence.control_epoch
@@ -304,11 +326,6 @@ impl ReceiverSnapshot {
             return Err(ConnectedError::ContextChanged);
         }
         self.admit_native_revision_after(previous)?;
-        if self.fence == previous.fence
-            && !compatible_context(&previous.context, &self.context)
-        {
-            return Err(ConnectedError::ContextChanged);
-        }
         if self.fence.local_generation == previous.fence.local_generation {
             match (&previous.position, &self.position) {
                 // Retain the last actual sample through gaps/seeking. Accepting
@@ -325,6 +342,64 @@ impl ReceiverSnapshot {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn uses_native_order_with(&self, previous: &Self) -> bool {
+        self.native_observation_revision.is_some()
+            && previous.native_observation_revision.is_some()
+    }
+
+    pub(crate) fn observed_after(&self, previous: &Self) -> bool {
+        if self.uses_native_order_with(previous) {
+            self.admit_native_order_after(previous).is_ok()
+                && (self.fence != previous.fence
+                    || self.native_observation_revision
+                        != previous.native_observation_revision)
+        } else {
+            self.sequence > previous.sequence
+        }
+    }
+
+    pub(crate) fn observed_at_least_as_recent_as(
+        &self,
+        previous: &Self,
+    ) -> bool {
+        if self.uses_native_order_with(previous) {
+            self.admit_native_order_after(previous).is_ok()
+        } else {
+            self.sequence >= previous.sequence
+        }
+    }
+
+    /// A separately proven executor drain can confirm an already Paused frame
+    /// without inventing another native event. Callers must match the permit,
+    /// exact fence/context, drain witness and identified checkpoint themselves.
+    pub(crate) fn observed_for_quiescence_after(
+        &self,
+        previous: &Self,
+    ) -> bool {
+        if self.uses_native_order_with(previous) {
+            self.observed_at_least_as_recent_as(previous)
+        } else {
+            self.observed_after(previous)
+        }
+    }
+
+    /// ExpectedPlayback carries a legacy/canonical cursor, not the receiver's
+    /// native stamp. Callers still establish exact expected fence/context and
+    /// validate the modern native observation against current server facts.
+    pub(crate) fn reaches_expected_cursor(&self, cursor: u64) -> bool {
+        cursor > 0
+            && number(cursor)
+            && (self.native_observation_revision.is_some()
+                || self.sequence >= cursor)
+    }
+
+    pub(crate) fn advances_expected_cursor(&self, cursor: u64) -> bool {
+        cursor > 0
+            && number(cursor)
+            && (self.native_observation_revision.is_some()
+                || self.sequence > cursor)
     }
 
     /// Every persistence path applies this stamp guard, including correlated
@@ -965,7 +1040,7 @@ impl ConnectedOperation {
             || snapshot.fence.incarnation != old.fence.incarnation
             || snapshot.fence.control_epoch != old.fence.control_epoch
             || snapshot.fence.local_generation <= old.fence.local_generation
-            || snapshot.sequence <= old.snapshot_sequence
+            || !snapshot.advances_expected_cursor(old.snapshot_sequence)
             || !target_matches
             || !snapshot.capabilities.contexts.contains(&context.kind())
             || !service.contexts.contains(&context.kind())
@@ -1008,9 +1083,10 @@ impl ConnectedOperation {
             && latest.context.is_none()
             && latest.state == RuntimeState::Idle
             && latest.fence == report.snapshot.fence
-            && latest.sequence < report.snapshot.sequence
+            && report.snapshot.observed_after(latest)
             && self.authorization_snapshot.as_ref().is_some_and(|s| {
-                s.fence == latest.fence && latest.sequence >= s.sequence
+                s.fence == latest.fence
+                    && latest.observed_at_least_as_recent_as(s)
             })
     }
 
@@ -1135,7 +1211,7 @@ impl ConnectedOperation {
             self.prepared_start.as_ref().map(PreparedPlayback::context);
         let selected_start = selected_context.is_some();
         if report.snapshot.fence != baseline.fence
-            || report.snapshot.sequence <= baseline.sequence
+            || !report.snapshot.observed_after(baseline)
             || if selected_start {
                 report.snapshot.context != selected_context
             } else {

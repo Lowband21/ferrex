@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.connectedJson
+import com.ferrex.android.core.companion.wire.WireUuid
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,6 +29,34 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
         val text = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
         val snapshot = connectedJson.decodeFromString<ReceiverJournalSnapshot>(text).also { it.validate(); require(it.scope == scope) }
         return snapshot to bytes
+    }
+    override suspend fun retainedEnrollments(endpoint: ReceiverEndpointIdentity): Map<WireUuid, WireUuid> = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            if (!Files.isDirectory(root)) return@withLock emptyMap()
+            val enrollments = linkedMapOf<WireUuid, MutableSet<WireUuid>>()
+            var count = 0; var bytes = 0L
+            Files.newDirectoryStream(root, "*.json").use { files ->
+                for (file in files) {
+                    if (++count > 1024) return@withLock emptyMap()
+                    val size = runCatching { Files.size(file) }.getOrNull() ?: continue
+                    if (size !in 1..MAX_BYTES.toLong()) continue
+                    bytes += size
+                    if (bytes > 64L * 1024 * 1024) return@withLock emptyMap()
+                    val journal = runCatching {
+                        connectedJson.decodeFromString<ReceiverJournalSnapshot>(Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(Files.readAllBytes(file))).toString()).also {
+                            it.validate(); require(path(root, it.scope) == file)
+                        }
+                    }.getOrNull() ?: continue // Preserve invalid history without hiding independently validated scopes.
+                    val original = journal.scope.endpoint
+                    if (original.serverOrigin.trimEnd('/') == endpoint.serverOrigin.trimEnd('/') && original.serverId == endpoint.serverId &&
+                        original.accountId == endpoint.accountId && original.clientDeviceId == endpoint.clientDeviceId)
+                        enrollments.getOrPut(journal.scope.incarnation) { linkedSetOf() }.add(original.deviceSessionId)
+                }
+            }
+            enrollments.mapNotNull { (incarnation, values) -> values.singleOrNull()?.let { incarnation to it } }.toMap()
+        }
     }
     override suspend fun read(scope: ReceiverExecutionScope) = withContext(io) {
         val root = root()

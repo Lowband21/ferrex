@@ -1,4 +1,5 @@
 //! Feature-owned projection of actual native facts plus acknowledged authority.
+use super::observation_order::{advances_expected, same_native_frame};
 use super::{
     ReceiverIdentity,
     driver::{DriverError, millis, validate_native_snapshot, volume_level},
@@ -470,7 +471,7 @@ impl SnapshotProjector {
         )?;
         self.local_stamp = Some(stamp);
         self.remote_stamp = None;
-        if snapshot.sequence <= expected.snapshot_sequence {
+        if !advances_expected(&snapshot, expected.snapshot_sequence) {
             return Err(DriverError::Fenced);
         }
         Ok(snapshot)
@@ -669,21 +670,6 @@ impl SnapshotProjector {
         self.last = Some(snapshot.clone());
         Ok(())
     }
-}
-/// Native facts shared by both transports; delivery counters and control
-/// authority cannot give an unchanged native frame a newer identity.
-fn same_native_frame(a: &ReceiverSnapshot, b: &ReceiverSnapshot) -> bool {
-    a.fence.incarnation == b.fence.incarnation
-        && a.fence.local_generation == b.fence.local_generation
-        && a.context == b.context
-        && a.state == b.state
-        && a.position == b.position
-        && a.volume == b.volume
-        && a.audio_tracks == b.audio_tracks
-        && a.subtitle_tracks == b.subtitle_tracks
-        && a.selected_audio == b.selected_audio
-        && a.selected_subtitle == b.selected_subtitle
-        && a.capabilities == b.capabilities
 }
 fn retain_position(
     raw: &PlaybackSnapshot,

@@ -361,6 +361,18 @@ impl PostgresCompanionRepository {
                 .map_err(admission)?
             {
                 false
+            } else if report.snapshot.uses_native_order_with(&latest) {
+                report
+                    .snapshot
+                    .admit_native_order_after(&latest)
+                    .map_err(admission)?;
+                if latest.context.is_none()
+                    && latest.fence == report.snapshot.fence
+                {
+                    report.snapshot.observed_after(&latest)
+                } else {
+                    report.snapshot.admit_after(&latest).map_err(admission)?
+                }
             } else if report.snapshot.sequence >= latest.sequence {
                 if latest.context.is_none()
                     && latest.fence == report.snapshot.fence

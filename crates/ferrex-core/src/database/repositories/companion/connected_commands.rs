@@ -334,14 +334,30 @@ impl PostgresCompanionRepository {
         }
         let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
             .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        let mut canonical = snapshot.clone();
         if let Some(previous) = previous {
             let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
             snapshot
                 .admit_native_revision_after(&previous)
                 .map_err(admission)?;
+            if snapshot.native_observation_revision.is_some() {
+                snapshot
+                    .admit_native_order_after(&previous)
+                    .map_err(admission)?;
+                canonical.sequence = previous.sequence;
+                if canonical != previous {
+                    canonical.sequence = previous
+                        .sequence
+                        .checked_add(1)
+                        .filter(|sequence| *sequence <= i64::MAX as u64)
+                        .ok_or(CompanionError::Capacity)?;
+                }
+            }
+        } else if snapshot.native_observation_revision.is_some() {
+            canonical.sequence = 1;
         }
         sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
-            .bind(owner).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(snapshot)?).execute(&mut **tx).await?;
+            .bind(owner).bind(incarnation).bind(canonical.sequence as i64).bind(serde_json::to_value(&canonical)?).execute(&mut **tx).await?;
         Ok(())
     }
 
@@ -1369,6 +1385,17 @@ impl PostgresCompanionRepository {
                 .map_err(admission)?
             {
                 false
+            } else if report.snapshot.uses_native_order_with(&latest) {
+                report
+                    .snapshot
+                    .admit_native_order_after(&latest)
+                    .map_err(admission)?;
+                if stored.operation.admits_started_transition(&report, &latest)
+                {
+                    true
+                } else {
+                    report.snapshot.admit_after(&latest).map_err(admission)?
+                }
             } else if report.snapshot.sequence >= latest.sequence {
                 if stored.operation.admits_started_transition(&report, &latest)
                 {

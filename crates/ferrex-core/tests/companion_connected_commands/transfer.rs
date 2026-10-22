@@ -268,7 +268,14 @@ pub(super) async fn authorize_submitted_pair(
     let mut paused = f.snapshot.clone();
     paused.sequence += 1;
     paused.state = RuntimeState::Paused;
-    paused.position.as_mut().unwrap().event_sequence += 1;
+    if f.snapshot.native_observation_revision.is_none()
+        || f.snapshot.state != RuntimeState::Paused
+    {
+        paused.native_observation_revision = paused
+            .native_observation_revision
+            .map(|revision| revision + 1);
+        paused.position.as_mut().unwrap().event_sequence += 1;
+    } // A closed/drained already-paused executor need not invent a native frame.
     let original = match paused.context.as_ref() {
         Some(PlaybackContext::Ordinary { .. }) => {
             IdentifiedObservation::Ordinary {

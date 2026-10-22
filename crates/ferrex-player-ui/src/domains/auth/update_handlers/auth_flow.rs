@@ -552,7 +552,7 @@ pub fn handle_check_auth_status(state: &mut State) -> Task<AuthMessage> {
             }
             Err(err) => {
                 log::warn!("[Auth] Auto-login validation failed: {}", err);
-                AuthMessage::AutoLoginCheckComplete
+                AuthMessage::AutoLoginFailed(err)
             }
         },
     )

@@ -25,7 +25,7 @@ internal data class ReceiverTransferRequest(val scope: ReceiverExecutionScope, v
         require(snapshot.fence.incarnation == scope.incarnation && snapshot.fence.controlEpoch == scope.controlEpoch &&
             ActionKind.Transfer in snapshot.capabilities.actions)
         val expected = if (role == TransferEndpointRole.Source) delivery.request.source.expected else delivery.request.destination.expected
-        require(snapshot.sequence >= expected.snapshotSequence && snapshot.fence.incarnation == expected.fence.incarnation &&
+        require(snapshot.reachesExpectedCursor(expected.snapshotSequence) && snapshot.fence.incarnation == expected.fence.incarnation &&
             snapshot.fence.controlEpoch == expected.fence.controlEpoch)
         val id: WireUuid; val issued: String
         if (role == TransferEndpointRole.Source) {
@@ -37,7 +37,7 @@ internal data class ReceiverTransferRequest(val scope: ReceiverExecutionScope, v
             val body = connectedJson.decodeFromString<PrepareTransferDestination>(authorizationJson)
             id = body.requestId; issued = body.issuedAt
             require(snapshot.context == null && snapshot.position == null && snapshot.state == RuntimeState.Idle &&
-                snapshot.fence.localGeneration > expected.fence.localGeneration && snapshot.sequence > expected.snapshotSequence)
+                snapshot.fence.localGeneration > expected.fence.localGeneration && snapshot.advancesExpectedCursor(expected.snapshotSequence))
         }
         require(boundaryIdentityValid(id, issued))
         sourceProofJson?.let {
@@ -79,7 +79,7 @@ internal fun validateTransferSourceExecution(record: ReceiverExecutionRecord) {
         record.payloadDigest == delivery.payloadDigest && record.authorizationJson == request.authorizationJson && permit.operationId == delivery.request.operationId &&
         permit.executionId == record.executionId && record.originalExpected == delivery.request.source.expected &&
         permit.expected.fence == request.baseline().fence && transferContextCompatible(permit.expected.context, request.baseline().context) &&
-        request.baseline().sequence >= permit.expected.snapshotSequence && record.serverFacts == null && record.boundaryFacts == null && record.boundaryRequest == null)
+        request.baseline().reachesExpectedCursor(permit.expected.snapshotSequence) && record.serverFacts == null && record.boundaryFacts == null && record.boundaryRequest == null)
     record.transferFacts?.let {
         it.validateFor(delivery.request)
         require(it.sourceExecutionId == record.executionId)

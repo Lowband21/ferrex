@@ -23,7 +23,7 @@ internal data class ReceiverAuthorizedTransferReturn(val scope: ReceiverExecutio
 internal fun returnStartedMatches(permit: TransferSourceReturnPermit, packet: ReceiverObservedPacket): Boolean {
     val context = permit.prepared.issuedContext(); val started = packet.effect as? ObservedEffect.Started ?: return false
     return packet.execution_id == permit.executionId && packet.snapshot.fence == permit.expected.fence &&
-        packet.snapshot.sequence > permit.expected.snapshotSequence && packet.snapshot.context == context && started.context == context &&
+        packet.snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) && packet.snapshot.context == context && started.context == context &&
         started.firstPosition == packet.snapshot.position && packet.snapshot.state == permit.reliable.desiredState &&
         (context is PlaybackContext.Ordinary || packet.progress == null)
 }

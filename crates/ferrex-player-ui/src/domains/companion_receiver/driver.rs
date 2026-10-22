@@ -1,5 +1,6 @@
 //! Feature-owned durable operation driver. Foundation supplies actual snapshots
 //! and routes tasks; it does not implement this authorization/recovery reducer.
+use super::observation_order::{advances_expected, reaches_expected};
 use super::{
     Receiver, ReceiverIdentity,
     journal::{
@@ -804,6 +805,16 @@ impl Driver {
             return Ok(false);
         }
         self.current()?;
+        if lease.needs_enrollment_binding() {
+            let scopes = self.journal.retained_scopes().await?;
+            let owned = lease.clone();
+            tokio::task::spawn_blocking(move || {
+                owned.bind_legacy_enrollments(&scopes)
+            })
+            .await
+            .map_err(|_| DriverError::Unavailable)?
+            .map_err(|_| DriverError::Unavailable)?;
+        }
         let registration = lease
             .registered(self.identity.incarnation)
             .unwrap_or_else(|| super::process_lifetime::RegisteredExecutor {
@@ -812,6 +823,9 @@ impl Driver {
                 origin: self.identity.credentials.origin.clone(),
                 account_id: self.identity.credentials.account_id,
                 client_device_id: self.identity.client_device_id,
+                device_session_id: Some(
+                    self.identity.credentials.device_session_id,
+                ),
                 incarnation: self.identity.incarnation,
                 executor_instance_id: lease
                     .executor_id(self.identity.incarnation),
@@ -837,10 +851,11 @@ impl Driver {
             .map_err(DriverError::Transport)?;
         self.current()?;
         let needs_retirement = !lease
-            .predecessors(
+            .predecessors_for_enrollment(
                 &self.identity.credentials.origin,
                 self.identity.credentials.account_id,
                 self.identity.client_device_id,
+                self.identity.credentials.device_session_id,
             )
             .is_empty();
         // Publication must retain this process's actual native fence even while
@@ -855,10 +870,11 @@ impl Driver {
         self.current()?;
         let lease =
             self.process_lease.clone().ok_or(DriverError::Unavailable)?;
-        for predecessor in lease.predecessors(
+        for predecessor in lease.predecessors_for_enrollment(
             &self.identity.credentials.origin,
             self.identity.credentials.account_id,
             self.identity.client_device_id,
+            self.identity.credentials.device_session_id,
         ) {
             let previous_incarnation = predecessor.incarnation;
             let owned = lease.clone();
@@ -968,7 +984,10 @@ impl Driver {
             }
             let owned = lease.clone();
             tokio::task::spawn_blocking(move || {
-                owned.acknowledge_closure(previous_incarnation)
+                owned.acknowledge_closure(
+                    previous_incarnation,
+                    current_incarnation,
+                )
             })
             .await
             .map_err(|_| DriverError::Unavailable)?
@@ -1931,7 +1950,7 @@ fn ordinary_issuance_matches_row(
 }
 fn compatible(expected: &ExpectedPlayback, current: &ReceiverSnapshot) -> bool {
     if expected.fence != current.fence
-        || current.sequence < expected.snapshot_sequence
+        || !reaches_expected(current, expected.snapshot_sequence)
     {
         return false;
     }

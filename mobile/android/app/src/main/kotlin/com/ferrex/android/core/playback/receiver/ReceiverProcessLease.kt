@@ -22,18 +22,22 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
     val exclusiveLockId = WireUuid(UUID.randomUUID().toString())
     @Serializable data class Registration(val serverOrigin: String, val accountId: WireUuid, val clientDeviceId: WireUuid,
         val incarnation: WireUuid, val expected: ReceiverFence, val executorInstanceId: WireUuid, val exclusiveLockId: WireUuid,
-        val pendingExpected: ReceiverFence? = null, val processInstanceId: WireUuid = executorInstanceId)
-    @Serializable data class ClosureAttempt(val currentIncarnation: WireUuid, val requestJson: String) {
+        val pendingExpected: ReceiverFence? = null, val processInstanceId: WireUuid = executorInstanceId,
+        val deviceSessionId: WireUuid? = null)
+    @Serializable data class ClosureAttempt(val currentIncarnation: WireUuid, val requestJson: String, val deviceSessionId: WireUuid? = null) {
         fun request() = connectedJson.decodeFromString<ClosePreviousExecutor>(requestJson)
     }
     @Serializable data class ReconciliationAttempt(val currentIncarnation: WireUuid, val requestJson: String, val fenced: Boolean = false) {
         fun request() = connectedJson.decodeFromString<ReconcileExecutorClosure>(requestJson)
     }
     @Serializable data class Predecessor(val registration: Registration, val closure: ClosureAttempt? = null,
-        val linkedClosures: List<ClosureAttempt> = emptyList(), val reconciliations: List<ReconciliationAttempt> = emptyList()) {
-        fun latestClosure() = linkedClosures.lastOrNull() ?: closure
+        val linkedClosures: List<ClosureAttempt> = emptyList(), val reconciliations: List<ReconciliationAttempt> = emptyList(),
+        val scopedClosures: List<ClosureAttempt> = emptyList(), val activeClosureRequestId: WireUuid? = null) {
+        fun latestClosure(): ClosureAttempt? = activeClosureRequestId?.let { id ->
+            (listOfNotNull(closure) + linkedClosures + scopedClosures).single { it.request().requestId == id }
+        } ?: scopedClosures.lastOrNull() ?: linkedClosures.lastOrNull() ?: closure
     }
-    @Serializable private data class Retirement(val incarnation: WireUuid, val facts: ExecutorClosureFacts)
+    @Serializable private data class Retirement(val incarnation: WireUuid, val facts: ExecutorClosureFacts, val history: Predecessor? = null)
     @Serializable private data class Inventory(val version: Int = 2, val current: Registration? = null,
         val predecessors: List<Predecessor> = emptyList(), val retired: List<Retirement> = emptyList())
     private val inventories = mutableMapOf<String, Inventory>()
@@ -49,8 +53,8 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
                 it.clientDeviceId == endpoint.clientDeviceId && it.expected.incarnation == it.incarnation)
             it.expected.validate(); it.pendingExpected?.let { fence -> fence.validate(); require(fence.incarnation == it.incarnation) }
         }
-        require(inventory.predecessors.sumOf { it.linkedClosures.size + it.reconciliations.size } <= 128)
-        inventory.predecessors.forEach { predecessor -> (listOfNotNull(predecessor.closure) + predecessor.linkedClosures).forEach {
+        require(inventory.predecessors.sumOf { it.linkedClosures.size + it.reconciliations.size + it.scopedClosures.size } <= 128)
+        inventory.predecessors.forEach { predecessor -> (listOfNotNull(predecessor.closure) + predecessor.linkedClosures + predecessor.scopedClosures).forEach {
             val request = it.request()
             require(request.previousIncarnation == predecessor.registration.incarnation && request.expected.incarnation == request.previousIncarnation &&
                 request.executorInstanceId != predecessor.registration.executorInstanceId && boundaryIdentityValid(request.requestId, request.issuedAt))
@@ -87,15 +91,56 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
         return loaded
     }
     @Synchronized fun predecessors(endpoint: ReceiverEndpointIdentity): List<Predecessor> = inventory(endpoint).predecessors
+    /** Unknown and foreign enrollment history is retained, never selected as current closure authority. */
+    private fun enrollmentEvidence(old: Inventory, validatedScopes: Map<WireUuid, WireUuid>): Map<WireUuid, MutableSet<WireUuid>> {
+        val evidence = linkedMapOf<WireUuid, MutableSet<WireUuid>>()
+        fun add(incarnation: WireUuid, enrollment: WireUuid) { evidence.getOrPut(incarnation) { linkedSetOf() }.add(enrollment) }
+        (listOfNotNull(old.current) + old.predecessors.map { it.registration }).forEach { registration ->
+            registration.deviceSessionId?.let { add(registration.incarnation, it) }
+        }
+        validatedScopes.forEach { (incarnation, enrollment) -> add(incarnation, enrollment) }
+        return evidence
+    }
+    @Synchronized fun closurePredecessors(endpoint: ReceiverEndpointIdentity, validatedScopes: Map<WireUuid, WireUuid> = emptyMap()): List<Predecessor> {
+        val old = inventory(endpoint); val evidence = enrollmentEvidence(old, validatedScopes)
+        return old.predecessors.filter { evidence[it.registration.incarnation]?.singleOrNull() == endpoint.deviceSessionId }
+    }
+    /** An inaccessible historical attempt is not the authority for a new enrollment's factual closure. */
+    @Synchronized fun closureForEnrollment(endpoint: ReceiverEndpointIdentity, previous: Predecessor,
+        validatedScopes: Map<WireUuid, WireUuid> = emptyMap()): ClosureAttempt? {
+        val attempt = previous.latestClosure() ?: return null
+        val evidence = enrollmentEvidence(inventory(endpoint), validatedScopes)[attempt.currentIncarnation].orEmpty().toMutableSet()
+        attempt.deviceSessionId?.let(evidence::add)
+        return attempt.takeIf { evidence.singleOrNull() == endpoint.deviceSessionId }
+    }
+    @Synchronized fun captureScopedClosure(endpoint: ReceiverEndpointIdentity, previous: WireUuid, current: WireUuid,
+        request: ClosePreviousExecutor, validatedScopes: Map<WireUuid, WireUuid> = emptyMap()): ClosureAttempt {
+        val old = inventory(endpoint); val predecessor = old.predecessors.single { it.registration.incarnation == previous }
+        closureForEnrollment(endpoint, predecessor, validatedScopes)?.let { require(it.currentIncarnation == current && it.request() == request); return it }
+        require(predecessor.latestClosure() != null && closurePredecessors(endpoint, validatedScopes).any { it.registration.incarnation == previous })
+        require(old.current?.incarnation == current && old.current.deviceSessionId == endpoint.deviceSessionId &&
+            request.previousIncarnation == previous && request.executorInstanceId == registrationExecutorId(current))
+        val attempt = ClosureAttempt(current, connectedJson.encodeToString(request), endpoint.deviceSessionId)
+        write(endpoint, old.copy(predecessors = old.predecessors.map { if (it === predecessor)
+            it.copy(scopedClosures = it.scopedClosures + attempt, activeClosureRequestId = request.requestId) else it }))
+        return attempt
+    }
+    @Synchronized fun backfillEnrollments(endpoint: ReceiverEndpointIdentity, validatedScopes: Map<WireUuid, WireUuid>) {
+        val old = inventory(endpoint)
+        fun fill(value: Registration) = if (value.deviceSessionId == null && value.incarnation in validatedScopes)
+            value.copy(deviceSessionId = validatedScopes.getValue(value.incarnation)) else value
+        val next = old.copy(current = old.current?.let(::fill), predecessors = old.predecessors.map { it.copy(registration = fill(it.registration)) })
+        if (next != old) write(endpoint, next)
+    }
     @Synchronized fun previous(endpoint: ReceiverEndpointIdentity): Registration? = predecessors(endpoint).firstOrNull()?.registration
     @Synchronized fun record(endpoint: ReceiverEndpointIdentity, expected: ReceiverFence) {
         expected.validate(); val old = inventory(endpoint)
-        if (old.current?.let { it.processInstanceId == processInstanceId && it.expected == expected && it.pendingExpected == null } == true) return
+        if (old.current?.let { it.processInstanceId == processInstanceId && it.expected == expected && it.pendingExpected == null && it.deviceSessionId == endpoint.deviceSessionId } == true) return
         val previous = old.current?.takeIf { it.incarnation != expected.incarnation }
         val retained = old.predecessors + listOfNotNull(previous?.let(::Predecessor)).filter { candidate ->
             old.predecessors.none { it.registration.incarnation == candidate.registration.incarnation } }
         write(endpoint, old.copy(current = Registration(endpoint.serverOrigin, endpoint.accountId, endpoint.clientDeviceId,
-            expected.incarnation, expected, registrationExecutorId(expected.incarnation), exclusiveLockId, processInstanceId = processInstanceId), predecessors = retained))
+            expected.incarnation, expected, registrationExecutorId(expected.incarnation), exclusiveLockId, processInstanceId = processInstanceId, deviceSessionId = endpoint.deviceSessionId), predecessors = retained))
     }
     /** Retain both possible canonical fences when publication acknowledgement is lost. */
     @Synchronized fun publicationIntent(endpoint: ReceiverEndpointIdentity, expected: ReceiverFence) {
@@ -106,7 +151,7 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
     }
     @Synchronized fun captureClosure(endpoint: ReceiverEndpointIdentity, previous: WireUuid, current: WireUuid, request: ClosePreviousExecutor): ClosureAttempt {
         val old = inventory(endpoint); val predecessor = old.predecessors.single { it.registration.incarnation == previous }
-        val attempt = ClosureAttempt(current, connectedJson.encodeToString(request))
+        val attempt = ClosureAttempt(current, connectedJson.encodeToString(request), endpoint.deviceSessionId)
         predecessor.closure?.let { require(it == attempt); return it }
         write(endpoint, old.copy(predecessors = old.predecessors.map { if (it === predecessor) it.copy(closure = attempt) else it }))
         return attempt
@@ -139,8 +184,8 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
         require(request.previousIncarnation == previous && request.expected == original.expected && request.executorInstanceId == registrationExecutorId(current) &&
             oldProof.witnessId == newProof.witnessId && oldProof.terminatedExecutorInstanceId == newProof.terminatedExecutorInstanceId &&
             newProof.exclusiveLockId == exclusiveLockId)
-        val attempt = ClosureAttempt(current, connectedJson.encodeToString(request))
-        write(endpoint, old.copy(predecessors = old.predecessors.map { if (it === predecessor) it.copy(linkedClosures = it.linkedClosures + attempt) else it }))
+        val attempt = ClosureAttempt(current, connectedJson.encodeToString(request), endpoint.deviceSessionId)
+        write(endpoint, old.copy(predecessors = old.predecessors.map { if (it === predecessor) it.copy(linkedClosures = it.linkedClosures + attempt, activeClosureRequestId = request.requestId) else it }))
         return attempt
     }
     @Synchronized fun retire(endpoint: ReceiverEndpointIdentity, previous: WireUuid, facts: ExecutorClosureFacts) {
@@ -148,7 +193,7 @@ internal class ReceiverProcessLease private constructor(private val root: Path, 
         val old = inventory(endpoint)
         require(old.predecessors.any { it.registration.incarnation == previous && it.latestClosure() != null })
         write(endpoint, old.copy(predecessors = old.predecessors.filterNot { it.registration.incarnation == previous },
-            retired = (old.retired + Retirement(previous, facts)).takeLast(32)))
+            retired = (old.retired + Retirement(previous, facts, old.predecessors.single { it.registration.incarnation == previous })).takeLast(32)))
     }
     fun closureProof(previous: Registration, witness: WireUuid): ExecutorClosureProof.ExclusiveProcessLock {
         check(held && previous.processInstanceId != processInstanceId && previous.exclusiveLockId != exclusiveLockId)

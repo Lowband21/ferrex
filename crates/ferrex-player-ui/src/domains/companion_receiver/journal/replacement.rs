@@ -249,8 +249,10 @@ pub(super) fn apply_replacement(
                     request.source().context.as_ref(),
                 )
                 || request.source().fence != permit.expected.fence
-                || request.source().sequence
-                    <= permit.expected.snapshot_sequence
+                || !advances_expected(
+                    request.source(),
+                    permit.expected.snapshot_sequence,
+                )
                 || !matches!(
                     request.source().state,
                     RuntimeState::Paused | RuntimeState::Ended
@@ -269,7 +271,7 @@ pub(super) fn apply_replacement(
                     != permit.expected.fence.control_epoch
                 || runtime.fence.local_generation
                     <= request.source().fence.local_generation
-                || runtime.sequence <= request.source().sequence
+                || !observed_after(runtime, request.source())
                 || runtime.state != RuntimeState::Idle
                 || runtime.context.is_some()
                 || runtime.position.is_some()

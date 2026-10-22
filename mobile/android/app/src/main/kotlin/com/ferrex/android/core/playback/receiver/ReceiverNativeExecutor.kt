@@ -75,7 +75,7 @@ internal class ReceiverNativeExecutor(
             authorization.snapshot.validate()
             require(authorization.snapshot == capturedSnapshot.snapshot && capturedSnapshot.localMutationSequence == native.localMutationSequence())
             require(authorization.snapshot.fence == permit.expected.fence &&
-                authorization.snapshot.context == permit.expected.context && authorization.snapshot.sequence >= permit.expected.snapshotSequence)
+                authorization.snapshot.context == permit.expected.context && authorization.snapshot.reachesExpectedCursor(permit.expected.snapshotSequence))
             require(authorization.payloadDigest.isNotBlank() && expiresAtMonotonicMillis > nowMillis())
             require(permit.prepared == null || originalExpected.context == null) // Busy load requires its exact coupled form.
             ReceiverAuthorizedPermit(capturedScope, permit, permitJson, authorization.payloadDigest, authorizationJson, expiresAtMonotonicMillis,
@@ -200,7 +200,7 @@ internal class ReceiverNativeExecutor(
         val mutation = native.localMutationSequence()
         val actual = native.captureEndedSource(expected) ?: return null
         if (!acceptsFreshScope(scope) || mutation != native.localMutationSequence() || actual.state != RuntimeState.Ended ||
-            actual.position == null || actual.fence != expected.fence || actual.context != expected.context || actual.sequence <= expected.snapshotSequence) return null
+            actual.position == null || actual.fence != expected.fence || actual.context != expected.context || !actual.advancesExpectedCursor(expected.snapshotSequence)) return null
         return actual.also { endedSource = it to mutation }
     }
     fun closedEndedSource(actual: ReceiverSnapshot, closed: ReceiverExecutorDrain): ReceiverEndedSourceClosure? {
@@ -339,7 +339,7 @@ internal class ReceiverNativeExecutor(
         val actual = native.snapshot() ?: return false
         val expected = envelope.permit.expected
         return envelope.scope == scope && expected.fence.incarnation == scope.incarnation && expected.fence.controlEpoch == scope.controlEpoch &&
-            actual.fence == expected.fence && actual.context == null && actual.state == RuntimeState.Idle && actual.sequence >= expected.snapshotSequence &&
+            actual.fence == expected.fence && actual.context == null && actual.state == RuntimeState.Idle && actual.reachesExpectedCursor(expected.snapshotSequence) &&
             envelope.permit.prepared.issuedContext().contextKind() in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions &&
             envelope.request.localMutationSequence == native.localMutationSequence()
     }
@@ -665,7 +665,7 @@ internal class ReceiverNativeExecutor(
         envelope.request.localMutationSequence == native.localMutationSequence() && nowMillis() < envelope.expiresAtMonotonicMillis
     private fun compatibleTransferSource(envelope: ReceiverAuthorizedTransferSource): Boolean = native.snapshot()?.let { actual ->
         val expected = envelope.permit.expected
-        actual.fence == expected.fence && transferContextCompatible(expected.context, actual.context) && actual.sequence >= expected.snapshotSequence &&
+        actual.fence == expected.fence && transferContextCompatible(expected.context, actual.context) && actual.reachesExpectedCursor(expected.snapshotSequence) &&
             actual.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && ActionKind.Transfer in actual.capabilities.actions
     } == true
     private suspend fun executeTransferSource(envelope: ReceiverAuthorizedTransferSource, sequence: Long, capturedEpoch: Long): ReceiverExecutionRecord? {
@@ -723,7 +723,7 @@ internal class ReceiverNativeExecutor(
         val capturedEpoch = epoch
         fun current() = acceptsFreshScope(scope) && epoch == capturedEpoch && nowMillis() < deadline && request.localMutationSequence == native.localMutationSequence()
         fun compatible() = native.snapshot()?.let { it.fence == permit.expected.fence && it.context == null && it.state == RuntimeState.Idle &&
-            it.sequence >= permit.expected.snapshotSequence && permit.prepared.issuedContext().contextKind() in it.capabilities.contexts && ActionKind.Transfer in it.capabilities.actions } == true
+            it.reachesExpectedCursor(permit.expected.snapshotSequence) && permit.prepared.issuedContext().contextKind() in it.capabilities.contexts && ActionKind.Transfer in it.capabilities.actions } == true
         if (fresh.authority.serverOrigin.trimEnd('/') != scope.endpoint.serverOrigin.trimEnd('/') || fresh.authority.accountId != scope.endpoint.accountId.value ||
             fresh.authority.serverAuthSessionId != scope.endpoint.serverAuthSessionId.value || fresh.receiver.incarnation != scope.incarnation.value ||
             fresh.receiver.deviceSessionId != scope.endpoint.deviceSessionId.value || fresh.delivery != request.delivery() || fresh.requestJson != request.body ||
@@ -825,7 +825,7 @@ internal class ReceiverNativeExecutor(
         envelope.request.localMutationSequence == native.localMutationSequence() && nowMillis() < envelope.expiresAtMonotonicMillis
     private fun compatibleTransferDestination(envelope: ReceiverAuthorizedTransferDestination): Boolean = native.snapshot()?.let { actual ->
         actual.fence == envelope.permit.expected.fence && actual.context == null && actual.state == RuntimeState.Idle &&
-            actual.sequence >= envelope.permit.expected.snapshotSequence && ActionKind.Transfer in actual.capabilities.actions &&
+            actual.reachesExpectedCursor(envelope.permit.expected.snapshotSequence) && ActionKind.Transfer in actual.capabilities.actions &&
             envelope.permit.prepared.issuedContext().contextKind() in actual.capabilities.contexts
     } == true
     private suspend fun executeTransferDestination(envelope: ReceiverAuthorizedTransferDestination, sequence: Long, capturedEpoch: Long): ReceiverExecutionRecord? {
@@ -1146,7 +1146,7 @@ internal class ReceiverNativeExecutor(
                 }
                 if (closure != null) {
                     require(closure.source_execution_id == permit.executionId && closure.source_snapshot.fence == permit.expected.fence &&
-                        closure.source_snapshot.context == permit.expected.context && closure.source_snapshot.sequence > permit.expected.snapshotSequence &&
+                        closure.source_snapshot.context == permit.expected.context && closure.source_snapshot.advancesExpectedCursor(permit.expected.snapshotSequence) &&
                         closure.source_snapshot.state in setOf(RuntimeState.Paused, RuntimeState.Ended))
                     closure.source_snapshot.validate()
                     val context = closure.source_snapshot.context as? PlaybackContext.Ordinary ?: error("Ordinary source required")
@@ -1176,7 +1176,7 @@ internal class ReceiverNativeExecutor(
         if (permit.action == Action.NextEpisode && permit.prepared == null && !permit.ordinarySourceQuiesce()) return false
         val capability = if (permit.action == Action.NextEpisode && permit.prepared != null) ActionKind.PlaySelected else permit.action.actionKind()
         return permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch && current.fence == permit.expected.fence &&
-            current.context == permit.expected.context && current.sequence >= permit.expected.snapshotSequence &&
+            current.context == permit.expected.context && current.reachesExpectedCursor(permit.expected.snapshotSequence) &&
             capability in current.capabilities.actions &&
             ((permit.action as? Action.PlaySelected)?.target?.contextKind()?.let { it in current.capabilities.contexts } ?: true)
     }

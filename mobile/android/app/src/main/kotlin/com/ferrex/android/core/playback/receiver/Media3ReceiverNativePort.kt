@@ -43,7 +43,7 @@ internal class Media3ReceiverNativePort(
     /** EOF broker's actual final source sample; no normal EOF submission, load or completion delegation. */
     override suspend fun captureEndedSource(expected: ExpectedPlayback): ReceiverSnapshot? = withContext(Dispatchers.Main.immediate + NonCancellable) {
         val current = snapshot() ?: return@withContext null
-        if (current.fence != expected.fence || current.context != expected.context || current.sequence < expected.snapshotSequence) return@withContext null
+        if (current.fence != expected.fence || current.context != expected.context || !current.reachesExpectedCursor(expected.snapshotSequence)) return@withContext null
         val player = host.player as? ExoPlayer ?: return@withContext null
         val context = host.context ?: return@withContext null
         val token = host.beginEndedObservation(host.launchId, context) ?: return@withContext null
@@ -51,7 +51,7 @@ internal class Media3ReceiverNativePort(
             val queue = try { Media3NativeQueue.after(player) } catch (_: Exception) { brokenQueue = true; return@withContext null }
             pending += Pending(player, queue)
             queue.join()
-            snapshots.completed(player, expected)?.takeIf { it.state == RuntimeState.Ended && it.position != null && it.sequence > expected.snapshotSequence }
+            snapshots.completed(player, expected)?.takeIf { it.state == RuntimeState.Ended && it.position != null && it.advancesExpectedCursor(expected.snapshotSequence) }
         } finally { host.endNativeObservation(token) }
     }
 
@@ -75,7 +75,7 @@ internal class Media3ReceiverNativePort(
         val before = snapshot() ?: return null
         if (ActionKind.PlaySelected !in before.capabilities.actions || action.target.contextKind() !in before.capabilities.contexts) return null
         if (before.context != null || before.state != RuntimeState.Idle || before.fence != delivery.receipt.expected.fence ||
-            before.sequence < delivery.receipt.expected.snapshotSequence) return null
+            !before.reachesExpectedCursor(delivery.receipt.expected.snapshotSequence)) return null
         snapshots.withholdAllocation()
         val generation = host.allocateIdleReceiverRuntime(before.fence.localGeneration) {
             authorityCurrent() && snapshot()?.fence == before.fence && host.context == null
@@ -87,7 +87,7 @@ internal class Media3ReceiverNativePort(
         if (runCatching { delivery.validateFor(before.fence, destination = true) }.isFailure) return null
         val expected = delivery.request.destination.expected
         val source = delivery.request.source.expected.context ?: return null
-        if (before.fence != expected.fence || before.sequence < expected.snapshotSequence || before.context != null || before.state != RuntimeState.Idle ||
+        if (before.fence != expected.fence || !before.reachesExpectedCursor(expected.snapshotSequence) || before.context != null || before.state != RuntimeState.Idle ||
             ActionKind.Transfer !in before.capabilities.actions || source.contextKind() !in before.capabilities.contexts ||
             (if (source is PlaybackContext.Ordinary) ordinary == null else channels == null)) return null
         snapshots.withholdAllocation()

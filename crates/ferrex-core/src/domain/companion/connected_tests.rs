@@ -444,3 +444,40 @@ fn connected_native_observation_stamp_covers_context_across_authority_epoch_chan
         Err(ConnectedError::ContextChanged)
     );
 }
+
+#[test]
+fn connected_stamped_native_order_is_independent_of_both_transport_cursor_scales()
+ {
+    let mut baseline = snapshot();
+    baseline.sequence = 10_000;
+    baseline.native_observation_revision = Some(100);
+    let mut next = baseline.clone();
+    next.sequence = 2;
+    next.native_observation_revision = Some(101);
+    next.state = RuntimeState::Paused;
+    assert_eq!(next.admit_after(&baseline), Ok(true));
+    assert!(next.observed_after(&baseline));
+    assert!(next.observed_at_least_as_recent_as(&baseline));
+    assert!(!next.observed_after(&next));
+    assert!(next.observed_for_quiescence_after(&next));
+    let mut stale = baseline.clone();
+    stale.sequence = 50_000;
+    assert_eq!(
+        stale.admit_after(&next),
+        Err(ConnectedError::ContextChanged)
+    );
+    let mut equal_changed = next.clone();
+    equal_changed.sequence += 1;
+    equal_changed.state = RuntimeState::Playing;
+    assert_eq!(
+        equal_changed.admit_after(&next),
+        Err(ConnectedError::ContextChanged)
+    );
+    baseline.native_observation_revision = None;
+    next.native_observation_revision = None;
+    assert_eq!(
+        next.admit_after(&baseline),
+        Err(ConnectedError::ContextChanged),
+        "legacy cursor fences stay intact"
+    );
+}

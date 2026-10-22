@@ -59,7 +59,21 @@ fn empty_after(snapshot: &ReceiverSnapshot) -> ReceiverSnapshot {
 async fn reliable_move_requires_preflight_readiness_and_preserves_paused_session_semantics(
     pool: PgPool,
 ) -> Result<()> {
+    move_journey(pool, false).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_stamped_destination_completion_uses_native_order_after_live_updates(
+    pool: PgPool,
+) -> Result<()> {
+    move_journey(pool, true).await
+}
+
+async fn move_journey(pool: PgPool, stamped: bool) -> Result<()> {
     let mut f = fixture(&pool).await?;
+    if stamped {
+        f.snapshot.native_observation_revision = Some(10);
+    }
     f.snapshot.sequence += 1;
     f.snapshot.state = RuntimeState::Paused;
     let pair = transfer::pair(&mut f).await?;
@@ -161,10 +175,23 @@ async fn reliable_move_requires_preflight_readiness_and_preserves_paused_session
         facts.track_preferences.audio_language.as_deref(),
         Some("en")
     );
-    let idle = ferrex_core::api::types::companion::live::PlaybackState::idle(
-        1,
-        preparation.runtime.fence.local_generation,
-    );
+    let mut current_runtime = preparation.runtime.clone();
+    let idle = if stamped {
+        consolidation::publish_live_volume_changes(
+            &f,
+            pair.actor,
+            pair.incarnation,
+            &mut current_runtime,
+            5,
+        )
+        .await?;
+        consolidation::live_state(&current_runtime, 6)
+    } else {
+        ferrex_core::api::types::companion::live::PlaybackState::idle(
+            1,
+            preparation.runtime.fence.local_generation,
+        )
+    };
     let projected = f
         .repo
         .project_live_playback_state(pair.actor, pair.incarnation, idle)
@@ -188,6 +215,21 @@ async fn reliable_move_requires_preflight_readiness_and_preserves_paused_session
     observed.sequence += 1;
     observed.context = Some(permit.prepared.context());
     observed.state = RuntimeState::Playing;
+    if stamped {
+        observed.native_observation_revision = current_runtime
+            .native_observation_revision
+            .map(|revision| revision + 1);
+        observed.volume = current_runtime.volume;
+        let current = f
+            .repo
+            .own_connected_session_projection(
+                pair.actor,
+                &f.corpus,
+                pair.incarnation,
+            )
+            .await?;
+        assert!(observed.sequence < current.observation.sequence);
+    }
     let report = |snapshot: ReceiverSnapshot| ObservedCommand {
         execution_id: permit.execution_id,
         progress: None,
@@ -237,8 +279,34 @@ async fn reliable_move_requires_preflight_readiness_and_preserves_paused_session
 async fn reliable_positive_no_load_compensates_with_new_execution_and_exact_idempotence(
     pool: PgPool,
 ) -> Result<()> {
+    compensation_journey(pool, false).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_stamped_compensation_survives_live_canonical_cursor_advance(
+    pool: PgPool,
+) -> Result<()> {
+    compensation_journey(pool, true).await
+}
+
+async fn compensation_journey(pool: PgPool, stamped: bool) -> Result<()> {
     let mut f = fixture(&pool).await?;
+    if stamped {
+        f.snapshot.native_observation_revision = Some(10);
+    }
     let pair = transfer::pair(&mut f).await?;
+    if stamped {
+        let mut native = f.snapshot.clone();
+        consolidation::publish_live_volume_changes(
+            &f,
+            f.receiver,
+            f.incarnation,
+            &mut native,
+            5,
+        )
+        .await?;
+        f.snapshot = native;
+    }
     let intent = intent(&f, &pair).await?;
     f.repo
         .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
@@ -327,6 +395,20 @@ async fn reliable_positive_no_load_compensates_with_new_execution_and_exact_idem
     snapshot.sequence += 1;
     snapshot.context = Some(permit.prepared.context());
     snapshot.state = RuntimeState::Playing;
+    snapshot.native_observation_revision = snapshot
+        .native_observation_revision
+        .map(|revision| revision + 1);
+    if stamped {
+        let current = f
+            .repo
+            .own_connected_session_projection(
+                f.receiver,
+                &f.corpus,
+                f.incarnation,
+            )
+            .await?;
+        assert!(snapshot.sequence < current.observation.sequence);
+    }
     let report = ObservedCommand {
         execution_id: permit.execution_id,
         progress: None,
@@ -336,6 +418,23 @@ async fn reliable_positive_no_load_compensates_with_new_execution_and_exact_idem
         },
         snapshot,
     };
+    if stamped {
+        let mut stale_native = report.clone();
+        stale_native.snapshot.native_observation_revision = Some(1);
+        stale_native.snapshot.sequence = 100_000;
+        assert!(
+            f.repo
+                .observe_connected_transfer_source_return(
+                    f.receiver,
+                    &f.corpus,
+                    intent.transfer.operation_id,
+                    stale_native
+                )
+                .await
+                .is_err(),
+            "an unrelated transport counter cannot make a pre-permit native observation current"
+        );
+    }
     let observed = f
         .repo
         .observe_connected_transfer_source_return(
@@ -1667,13 +1766,49 @@ async fn reliable_uncommitted_retirement_is_explicitly_fenced_before_linked_repl
     // The original middle process dies before its POST commits.
     selected_start::restart_idle_receiver(&mut f).await?;
     let current_executor = executor(&f, f.receiver, f.incarnation).await?;
+    // The exact retained reconciliation body survives an outage beyond the
+    // command freshness window; its identity and proof must remain unchanged.
+    let issued_at = Utc::now() - Duration::seconds(120);
     let reconcile = ReconcileExecutorClosure {
-        request_id: Uuid::now_v7(),
-        issued_at: Utc::now(),
+        request_id: Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            issued_at.timestamp() as u64,
+            issued_at.timestamp_subsec_nanos(),
+        )),
+        issued_at,
         original_endpoint_incarnation: middle,
         original_request: original.clone(),
         replacement: None,
     };
+    let mut mismatched = reconcile.clone();
+    mismatched.request_id = Uuid::now_v7();
+    assert!(matches!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                f.receiver,
+                f.incarnation,
+                mismatched
+            )
+            .await,
+        Err(CompanionError::Invalid("invalid_request"))
+    ));
+    let mut future = reconcile.clone();
+    future.issued_at = Utc::now() + Duration::seconds(60);
+    future.request_id = Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        future.issued_at.timestamp() as u64,
+        future.issued_at.timestamp_subsec_nanos(),
+    ));
+    assert!(matches!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                f.receiver,
+                f.incarnation,
+                future
+            )
+            .await,
+        Err(CompanionError::Invalid("invalid_request"))
+    ));
     let fenced = f
         .repo
         .reconcile_connected_executor_closure(
@@ -2785,5 +2920,304 @@ async fn reliable_startup_closure_covers_journal_generation_ahead_of_uncommitted
     let saved: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
         .bind(f.owner).bind(old.incarnation).fetch_one(&pool).await?;
     assert_eq!(saved, serde_json::to_value(&request)?);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_historical_reconciliation_keeps_cross_enrollment_unavailable_without_retirement(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let original_actor = f.sibling;
+    let (old, old_executor) =
+        startup_receiver(&f, original_actor, None).await?;
+    let (middle, middle_executor) =
+        startup_receiver(&f, original_actor, Some(old.incarnation)).await?;
+    let reenrolled = actor(&pool, f.owner).await?;
+    sqlx::query("UPDATE auth_device_sessions SET metadata=jsonb_set(metadata,'{device_id}',$2) WHERE id=(SELECT device_session_id FROM auth_sessions WHERE id=$1)")
+        .bind(reenrolled.auth_session_id).bind(serde_json::json!(old.client_device_id)).execute(&pool).await?;
+    let (current, _) = startup_receiver(&f, reenrolled, None).await?;
+    let issued_at = Utc::now() - Duration::seconds(120);
+    let original = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old.incarnation,
+        expected: ReceiverFence {
+            incarnation: old.incarnation,
+            control_epoch: 0,
+            local_generation: 1,
+        },
+        executor_instance_id: middle_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    let request = ReconcileExecutorClosure {
+        request_id: Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            issued_at.timestamp() as u64,
+            issued_at.timestamp_subsec_nanos(),
+        )),
+        issued_at,
+        original_endpoint_incarnation: middle.incarnation,
+        original_request: original,
+        replacement: None,
+    };
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    assert!(matches!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                reenrolled,
+                current.incarnation,
+                request
+            )
+            .await,
+        Err(CompanionError::NotFound)
+    ));
+    let counts: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM companion_closure_attempts WHERE owner_id=$1),(SELECT count(*) FROM companion_executor_closures WHERE owner_id=$1)")
+        .bind(f.owner).fetch_one(&pool).await?;
+    assert_eq!(
+        counts,
+        (0, 0),
+        "unavailable history is not a closure or retirement fact"
+    );
+    let still_current: bool = sqlx::query_scalar("SELECT is_current AND NOT withdrawn FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(middle.incarnation).fetch_one(&pool).await?;
+    assert!(still_current);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_native_stop_retained_retry_preserves_exact_receipt_and_newer_output(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    executor(&f, f.receiver, f.incarnation).await?;
+    f.snapshot.sequence += 1;
+    f.snapshot.native_observation_revision = Some(10);
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let mut stopped_snapshot = empty_after(&f.snapshot);
+    stopped_snapshot.fence.control_epoch += 1;
+    stopped_snapshot.native_observation_revision = Some(1);
+    let issued_at = Utc::now() - Duration::seconds(120);
+    let request = StoppedReceiverPlayback {
+        version: 1,
+        request_id: Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            issued_at.timestamp() as u64,
+            issued_at.timestamp_subsec_nanos(),
+        )),
+        issued_at,
+        expected: f.snapshot.fence.clone(),
+        snapshot: stopped_snapshot.clone(),
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 7,
+            drained_through: 7,
+        },
+    };
+    // An already in-flight HTTP publication from the old native generation
+    // lands after Stop capture. Its transport cursor overtakes the report, but
+    // its native fence still describes exactly the generation that was stopped.
+    let mut late = f.snapshot.clone();
+    late.sequence = request.snapshot.sequence + 4;
+    late.native_observation_revision = Some(11);
+    late.position.as_mut().unwrap().event_sequence += 1;
+    late.position.as_mut().unwrap().position_ms += 100;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, late.clone())
+        .await?;
+    assert!(request.snapshot.sequence < late.sequence);
+    let late_projection = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let mut invalid = request.clone();
+    invalid.request_id = Uuid::now_v7();
+    assert!(matches!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                invalid
+            )
+            .await,
+        Err(CompanionError::Invalid("invalid_request"))
+    ));
+    let mut undrained = request.clone();
+    undrained.closed_executor.drained_through -= 1;
+    assert!(matches!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                undrained
+            )
+            .await,
+        Err(CompanionError::Conflict(
+            "positive_native_stop_closure_required"
+        ))
+    ));
+    // First factual submission was unavailable for two minutes. No command is
+    // reissued: the original observed Stop body is committed exactly once.
+    let authority = f
+        .repo
+        .stop_connected_receiver_playback(
+            f.receiver,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert_eq!(
+        authority.control_epoch,
+        stopped_snapshot.fence.control_epoch
+    );
+    assert!(authority.session.is_none());
+    let stopped = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert!(
+        stopped.observation.sequence > late_projection.observation.sequence
+    );
+    assert_eq!(
+        f.repo
+            .connected_receiver_enrollment(f.receiver, f.incarnation)
+            .await?
+            .snapshot_sequence,
+        Some(late.sequence),
+        "Stop does not consume the original HTTP publisher cursor"
+    );
+    assert_eq!(stopped.observation.fence, request.snapshot.fence);
+    assert_eq!(stopped.observation.state, RuntimeState::Idle);
+    assert_eq!(
+        stopped.observation.native_observation_revision,
+        request.snapshot.native_observation_revision
+    );
+    let mut newer = f.snapshot.clone();
+    newer.sequence = late.sequence + 1;
+    newer.fence.control_epoch = stopped_snapshot.fence.control_epoch;
+    newer.fence.local_generation = stopped_snapshot.fence.local_generation + 1;
+    newer.native_observation_revision = Some(1);
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, newer.clone())
+        .await?;
+    let current = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert!(current.session.is_some());
+    // The original success acknowledgement was lost. Its historical readback
+    // cannot delete the new active session or rewind observed generation.
+    assert_eq!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                request.clone()
+            )
+            .await?,
+        authority
+    );
+    let after = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(after.observation, current.observation);
+    assert_eq!(after.session, current.session);
+    assert_eq!(after.timeline, current.timeline);
+    let stored: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_native_closures WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(f.incarnation).fetch_one(&pool).await?;
+    assert_eq!(stored, serde_json::to_value(&request)?);
+    let mut changed = request;
+    changed.closed_executor.dispatch_barrier += 1;
+    changed.closed_executor.drained_through += 1;
+    assert!(matches!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                changed
+            )
+            .await,
+        Err(CompanionError::Conflict("native_closure_changed"))
+    ));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_native_stop_uncommitted_old_report_cannot_retire_newer_generation(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    executor(&f, f.receiver, f.incarnation).await?;
+    let mut stopped_snapshot = empty_after(&f.snapshot);
+    stopped_snapshot.fence.control_epoch += 1;
+    let issued_at = Utc::now() - Duration::seconds(120);
+    let request = StoppedReceiverPlayback {
+        version: 1,
+        request_id: Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            issued_at.timestamp() as u64,
+            issued_at.timestamp_subsec_nanos(),
+        )),
+        issued_at,
+        expected: f.snapshot.fence.clone(),
+        snapshot: stopped_snapshot.clone(),
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 7,
+            drained_through: 7,
+        },
+    };
+    // No Stop report has committed; another output is already authoritative.
+    f.snapshot.sequence = stopped_snapshot.sequence + 1;
+    f.snapshot.fence.local_generation =
+        stopped_snapshot.fence.local_generation + 1;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let before = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    assert!(matches!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                request
+            )
+            .await,
+        Err(CompanionError::Conflict(
+            "positive_native_stop_closure_required"
+        ))
+    ));
+    let after = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(after.observation, before.observation);
+    assert_eq!(after.session, before.session);
+    assert_eq!(after.output, before.output);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_native_closures WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
     Ok(())
 }

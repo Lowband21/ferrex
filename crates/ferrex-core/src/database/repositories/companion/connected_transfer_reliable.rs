@@ -269,7 +269,11 @@ impl PostgresCompanionRepository {
             return Ok(authority);
         }
         Self::prune_reliable_history(&mut tx, actor.owner_id).await?;
-        rules::boundary::fresh_id(
+        // This reports an already observed, drained native Stop. It retires
+        // authority without dispatching input; factual retries retain their
+        // original identity beyond command expiry. Exact fence checks below
+        // still prevent an old report from retiring newer output.
+        rules::boundary::validate_id_time(
             request.request_id,
             request.issued_at,
             Self::now(&mut tx).await?,
@@ -295,7 +299,8 @@ impl PostgresCompanionRepository {
                 <= request.expected.local_generation
             || request.snapshot.state != RuntimeState::Idle
             || request.snapshot.context.is_some()
-            || request.snapshot.sequence <= latest.sequence
+            || (!request.snapshot.uses_native_order_with(&latest)
+                && request.snapshot.sequence <= latest.sequence)
             || request.closed_executor.witness_id.get_version_num() != 7
             || request.closed_executor.executor_instance_id.is_nil()
             || request.closed_executor.dispatch_barrier > i64::MAX as u64

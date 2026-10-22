@@ -440,13 +440,15 @@ async fn selected_start_releases_original_once_and_authorizes_after_async_alloca
             .unwrap()
             .snapshot()
             .clone();
+        let mut expected = original.expected();
+        expected.snapshot_sequence = original.sequence + 10_000;
         let receipt = CommandReceipt {
             version: 1,
             operation_id: operation,
             sequence: 1,
             accepted_at: chrono::Utc::now(),
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(30),
-            expected: original.expected(),
+            expected,
             action: Action::PlaySelected {
                 target: StartTarget::OrdinaryMedia {
                     media_id: MediaID::Movie(MovieID::new_uuid()),

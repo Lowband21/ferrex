@@ -235,7 +235,7 @@ class CompanionCommandJournal(private val privateRoot: File) {
         require(original.expected.fence.incarnation.value == receiver.incarnation && connectedJson.decodeFromString<SubmitQueueBoundary>(body) == original)
         require(original.version == 1 && original.expectedQueueRevision >= 0)
         original.expected.fence.validate(); original.expected.context?.validate(); original.snapshot.validate()
-        require(original.snapshot.fence == original.expected.fence && original.snapshot.context == original.expected.context && original.snapshot.sequence >= original.expected.snapshotSequence)
+        require(original.snapshot.fence == original.expected.fence && original.snapshot.context == original.expected.context && original.snapshot.reachesExpectedCursor(original.expected.snapshotSequence))
         val issued = java.time.Instant.parse(original.issuedAt); val expires = java.time.Instant.parse(original.expiresAt)
         require(expires > issued)
         val file = path(authority, original.operationId)

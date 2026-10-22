@@ -446,7 +446,8 @@ impl PostgresCompanionRepository {
             // The single-use compensation authorizes this empty-generation to
             // prepared-context transition, just like the ordinary start path.
             if report.snapshot.fence != latest.fence
-                || report.snapshot.sequence <= latest.sequence
+                || (!report.snapshot.uses_native_order_with(&latest)
+                    && report.snapshot.sequence <= latest.sequence)
             {
                 return Err(CompanionError::Conflict("context_changed"));
             }
@@ -455,6 +456,12 @@ impl PostgresCompanionRepository {
                 .superseded_native_observation_by(&latest)
                 .map_err(admission)?
             {
+                if report.snapshot.uses_native_order_with(&latest) {
+                    report
+                        .snapshot
+                        .admit_native_order_after(&latest)
+                        .map_err(admission)?;
+                }
                 Self::write_connected_snapshot_on(
                     &mut tx,
                     actor.owner_id,

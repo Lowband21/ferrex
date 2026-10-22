@@ -440,7 +440,7 @@ impl ConnectedOperation {
                 && runtime.fence.control_epoch == source.fence.control_epoch
                 && runtime.fence.local_generation
                     > source.fence.local_generation
-                && runtime.sequence > source.sequence
+                && runtime.observed_after(source)
                 && runtime
                     .capabilities
                     .contexts

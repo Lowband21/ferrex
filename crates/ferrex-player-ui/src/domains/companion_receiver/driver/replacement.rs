@@ -118,8 +118,10 @@ impl Driver {
         )?;
         if projected.snapshot.state != RuntimeState::Paused
             || projected.snapshot.position.is_none()
-            || projected.snapshot.sequence
-                <= authorization.permit.expected.snapshot_sequence
+            || !advances_expected(
+                &projected.snapshot,
+                authorization.permit.expected.snapshot_sequence,
+            )
             || !compatible(&authorization.permit.expected, &projected.snapshot)
         {
             return Err(DriverError::Invalid);

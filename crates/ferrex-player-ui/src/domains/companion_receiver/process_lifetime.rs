@@ -7,7 +7,7 @@ use ferrex_core::api::types::companion::connected::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
@@ -22,6 +22,8 @@ pub struct RegisteredExecutor {
     pub origin: String,
     pub account_id: Uuid,
     pub client_device_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_session_id: Option<Uuid>,
     pub incarnation: Uuid,
     pub executor_instance_id: Uuid,
     pub expected: ReceiverFence,
@@ -179,6 +181,32 @@ fn predecessor_terminated(record: &ProcessRecord) -> bool {
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     }
 }
+fn closure_matches_enrollment(
+    record: &ProcessRecord,
+    attempt: &PendingProcessClosure,
+    successor: &RegisteredExecutor,
+) -> bool {
+    let endpoint_matches = |incarnation, executor| {
+        record.executors.iter().chain(&record.unretired).any(|e| {
+            e.incarnation == incarnation
+                && e.executor_instance_id == executor
+                && e.origin == successor.origin
+                && e.account_id == successor.account_id
+                && e.client_device_id == successor.client_device_id
+                && successor.device_session_id.is_some()
+                && e.device_session_id == successor.device_session_id
+        })
+    };
+    endpoint_matches(
+        attempt.current_incarnation,
+        attempt.request.executor_instance_id,
+    ) && attempt.replaces.as_ref().is_none_or(|original| {
+        endpoint_matches(
+            original.incarnation,
+            original.request.executor_instance_id,
+        )
+    })
+}
 impl ProcessLease {
     fn persist(&self) -> io::Result<()> {
         let record = self
@@ -203,7 +231,11 @@ impl ProcessLease {
                     && e.origin == executor.origin
                     && e.account_id == executor.account_id
             }) {
-                if old.executor_instance_id != executor.executor_instance_id {
+                if old.executor_instance_id != executor.executor_instance_id
+                    || old.device_session_id.is_some_and(|session| {
+                        Some(session) != executor.device_session_id
+                    })
+                {
                     return Err(io::Error::other(
                         "immutable process executor changed",
                     ));
@@ -268,6 +300,73 @@ impl ProcessLease {
             })
             .unwrap_or_default()
     }
+    pub fn needs_enrollment_binding(&self) -> bool {
+        self.current
+            .lock()
+            .map(|record| {
+                record
+                    .unretired
+                    .iter()
+                    .chain(&record.executors)
+                    .any(|e| e.device_session_id.is_none())
+            })
+            .unwrap_or(true)
+    }
+    pub fn bind_legacy_enrollments(
+        &self,
+        scopes: &[super::journal::Scope],
+    ) -> io::Result<()> {
+        {
+            let mut record = self
+                .current
+                .lock()
+                .map_err(|_| io::Error::other("process lease unavailable"))?;
+            let ProcessRecord {
+                unretired,
+                executors,
+                ..
+            } = &mut *record;
+            for executor in unretired.iter_mut().chain(executors) {
+                let mut sessions = scopes
+                    .iter()
+                    .filter(|scope| {
+                        scope.origin == executor.origin
+                            && scope.account_id == executor.account_id
+                            && scope.incarnation == Some(executor.incarnation)
+                    })
+                    .map(|scope| scope.device_session_id);
+                let Some(session) = sessions.next() else {
+                    continue;
+                };
+                if sessions.any(|other| other != session)
+                    || executor
+                        .device_session_id
+                        .is_some_and(|old| old != session)
+                {
+                    return Err(io::Error::other(
+                        "process enrollment provenance changed",
+                    ));
+                }
+                executor.device_session_id = Some(session);
+            }
+        }
+        self.persist()
+    }
+    /// Only proven matching enrollment may attempt closure. Foreign and
+    /// unscoped history remain retained, never represented as closed. Server
+    /// ownership/blockers still govern every new playback admission.
+    pub fn predecessors_for_enrollment(
+        &self,
+        origin: &str,
+        account: Uuid,
+        device: Uuid,
+        enrollment: Uuid,
+    ) -> Vec<RegisteredExecutor> {
+        self.predecessors(origin, account, device)
+            .into_iter()
+            .filter(|executor| executor.device_session_id == Some(enrollment))
+            .collect()
+    }
     pub fn prepare_closure(
         &self,
         current_incarnation: Uuid,
@@ -279,8 +378,14 @@ impl ProcessLease {
                 .current
                 .lock()
                 .map_err(|_| io::Error::other("process lease unavailable"))?;
+            let successor = record.executors.iter().find(|e|
+                e.incarnation == current_incarnation && e.origin == predecessor.origin
+                    && e.account_id == predecessor.account_id && e.client_device_id == predecessor.client_device_id
+                    && e.device_session_id.is_some() && e.device_session_id == predecessor.device_session_id)
+                .cloned().ok_or_else(|| io::Error::other("successor enrollment is not registered for this predecessor"))?;
             if let Some(saved) = record.pending_closures.iter().rev().find(|p| {
                 p.request.previous_incarnation == predecessor.incarnation
+                    && closure_matches_enrollment(&record, p, &successor)
                     && matches!(p.request.proof, ExecutorClosureProof::ExclusiveProcessLock { terminated_executor_instance_id: Some(id), .. } if id == predecessor.executor_instance_id) && !p.fenced
             }) {
                 return Ok(saved.clone());
@@ -303,6 +408,7 @@ impl ProcessLease {
                 .rev()
                 .find(|p| {
                     p.request.previous_incarnation == predecessor.incarnation
+                        && closure_matches_enrollment(&record, p, &successor)
                         && p.fenced
                 })
                 .cloned();
@@ -321,22 +427,7 @@ impl ProcessLease {
                 issued_at: chrono::Utc::now(),
                 previous_incarnation: predecessor.incarnation,
                 expected: predecessor.expected.clone(),
-                executor_instance_id: record
-                    .executors
-                    .iter()
-                    .find(|e| {
-                        e.incarnation == current_incarnation
-                            && e.origin == predecessor.origin
-                            && e.account_id == predecessor.account_id
-                            && e.client_device_id
-                                == predecessor.client_device_id
-                    })
-                    .ok_or_else(|| {
-                        io::Error::other(
-                            "successor process executor is not registered",
-                        )
-                    })?
-                    .executor_instance_id,
+                executor_instance_id: successor.executor_instance_id,
                 proof: ExecutorClosureProof::ExclusiveProcessLock {
                     witness_id,
                     exclusive_lock_id: self.lock_id,
@@ -367,16 +458,45 @@ impl ProcessLease {
         self.persist()?;
         Ok(pending)
     }
-    pub fn acknowledge_closure(&self, previous: Uuid) -> io::Result<()> {
+    pub fn acknowledge_closure(
+        &self,
+        previous: Uuid,
+        current_incarnation: Uuid,
+    ) -> io::Result<()> {
         {
             let mut record = self
                 .current
                 .lock()
                 .map_err(|_| io::Error::other("process lease unavailable"))?;
-            record.unretired.retain(|e| e.incarnation != previous);
+            let successor = record
+                .executors
+                .iter()
+                .find(|e| {
+                    e.incarnation == current_incarnation
+                        && e.device_session_id.is_some()
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    io::Error::other(
+                        "closure acknowledgement enrollment unavailable",
+                    )
+                })?;
+            let eligible: HashSet<_> = record
+                .pending_closures
+                .iter()
+                .filter(|p| {
+                    p.request.previous_incarnation == previous
+                        && closure_matches_enrollment(&record, p, &successor)
+                })
+                .map(|p| p.request.request_id)
+                .collect();
+            record.unretired.retain(|e| {
+                e.incarnation != previous
+                    || e.device_session_id != successor.device_session_id
+            });
             record
                 .pending_closures
-                .retain(|p| p.request.previous_incarnation != previous);
+                .retain(|p| !eligible.contains(&p.request.request_id));
         }
         self.persist()
     }
@@ -499,6 +619,7 @@ mod tests {
             origin: "http://fixture.invalid".into(),
             account_id: Uuid::from_u128(1),
             client_device_id: Uuid::from_u128(2),
+            device_session_id: Some(Uuid::from_u128(4)),
             incarnation: Uuid::from_u128(3),
             executor_instance_id: Uuid::from_u128(4),
             expected: ReceiverFence {
@@ -507,6 +628,260 @@ mod tests {
                 local_generation: 2,
             },
         }
+    }
+    #[test]
+    fn retained_closure_selection_requires_original_endpoint_enrollment_and_keeps_foreign_history()
+     {
+        let temporary = tempfile::tempdir().unwrap();
+        let lease = acquire(temporary.path().join("process")).unwrap();
+        let predecessor = executor();
+        let mut successor = executor();
+        successor.incarnation = Uuid::from_u128(9);
+        successor.expected.incarnation = successor.incarnation;
+        successor.executor_instance_id = Uuid::from_u128(90);
+        lease.register(successor.clone()).unwrap();
+        let mut old_endpoint = successor.clone();
+        old_endpoint.incarnation = Uuid::from_u128(6);
+        old_endpoint.executor_instance_id = Uuid::from_u128(60);
+        let mut foreign_endpoint = old_endpoint.clone();
+        foreign_endpoint.incarnation = Uuid::from_u128(7);
+        foreign_endpoint.executor_instance_id = Uuid::from_u128(70);
+        foreign_endpoint.device_session_id = Some(Uuid::from_u128(22));
+        let mut unknown_endpoint = foreign_endpoint.clone();
+        unknown_endpoint.incarnation = Uuid::from_u128(8);
+        unknown_endpoint.executor_instance_id = Uuid::from_u128(80);
+        unknown_endpoint.device_session_id = None;
+        lease.current.lock().unwrap().unretired = vec![
+            predecessor.clone(),
+            old_endpoint.clone(),
+            foreign_endpoint.clone(),
+            unknown_endpoint.clone(),
+        ];
+        // Policy fixture only: the process-exit proof itself stays covered by
+        // the real child-process tests below; no native/HTTP effect is executed.
+        let mut owned = lease
+            .prepare_closure(successor.incarnation, &predecessor)
+            .unwrap();
+        owned.current_incarnation = old_endpoint.incarnation;
+        owned.request.executor_instance_id = old_endpoint.executor_instance_id;
+        owned.bytes = serde_json::to_vec(&owned.request).unwrap();
+        let mut foreign = owned.clone();
+        foreign.current_incarnation = foreign_endpoint.incarnation;
+        foreign.request.request_id = Uuid::now_v7();
+        foreign.request.executor_instance_id =
+            foreign_endpoint.executor_instance_id;
+        foreign.bytes = serde_json::to_vec(&foreign.request).unwrap();
+        let mut unknown = foreign.clone();
+        unknown.current_incarnation = unknown_endpoint.incarnation;
+        unknown.request.request_id = Uuid::now_v7();
+        unknown.request.executor_instance_id =
+            unknown_endpoint.executor_instance_id;
+        unknown.bytes = serde_json::to_vec(&unknown.request).unwrap();
+        lease.current.lock().unwrap().pending_closures =
+            vec![foreign.clone(), unknown.clone()];
+        let fresh = lease
+            .prepare_closure(successor.incarnation, &predecessor)
+            .unwrap();
+        assert_eq!(fresh.current_incarnation, successor.incarnation);
+        assert_eq!(
+            fresh.request.executor_instance_id,
+            successor.executor_instance_id
+        );
+        assert!(
+            fresh.replaces.is_none(),
+            "fresh authorized-scope closure is not reconciliation/linking of foreign history"
+        );
+        assert_ne!(fresh.request.request_id, foreign.request.request_id);
+        let retry = lease
+            .prepare_closure(successor.incarnation, &predecessor)
+            .unwrap();
+        assert_eq!(
+            retry.bytes, fresh.bytes,
+            "failed/conflicting responses cannot churn authorized request identity"
+        );
+        assert_eq!(retry.request.request_id, fresh.request.request_id);
+        let saved: ProcessRecord = serde_json::from_slice(
+            &fs::read(lease.root.join("process.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.pending_closures[0].bytes, foreign.bytes);
+        assert_eq!(saved.pending_closures[1].bytes, unknown.bytes);
+        assert_eq!(saved.pending_closures[2].bytes, fresh.bytes);
+        lease.current.lock().unwrap().pending_closures =
+            vec![owned.clone(), foreign.clone(), unknown.clone()];
+        let selected = lease
+            .prepare_closure(successor.incarnation, &predecessor)
+            .unwrap();
+        assert_eq!(
+            selected.bytes, owned.bytes,
+            "newer foreign/unscoped attempts cannot replace original matching bytes"
+        );
+        assert_eq!(selected.current_incarnation, old_endpoint.incarnation);
+        {
+            let mut record = lease.current.lock().unwrap();
+            for attempt in &mut record.pending_closures {
+                attempt.fenced = true;
+            }
+        }
+        let replacement = lease
+            .prepare_closure(successor.incarnation, &predecessor)
+            .unwrap();
+        assert_eq!(
+            replacement.replaces.as_ref().unwrap().request,
+            owned.request,
+            "replacement links only a matching-enrollment original"
+        );
+        assert_ne!(replacement.request.request_id, owned.request.request_id);
+        lease
+            .acknowledge_closure(predecessor.incarnation, successor.incarnation)
+            .unwrap();
+        let saved: ProcessRecord = serde_json::from_slice(
+            &fs::read(lease.root.join("process.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.pending_closures.len(), 2);
+        assert_eq!(saved.pending_closures[0].bytes, foreign.bytes);
+        assert_eq!(saved.pending_closures[1].bytes, unknown.bytes);
+    }
+    #[tokio::test]
+    async fn enrollment_scoped_recovery_backfills_verified_legacy_history_without_erasing_it()
+     {
+        use sha2::{Digest, Sha256};
+        fn corrupt(root: &Path, scope: &super::super::journal::Scope) {
+            let key = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(scope).unwrap())
+            );
+            let path = root.join(key).join("state.json");
+            let mut envelope: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            envelope["checksum"] = serde_json::json!("damaged history");
+            fs::write(path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("journals");
+        let old_scope = super::super::journal::Scope {
+            origin: "http://fixture.invalid".into(),
+            server_id: Uuid::from_u128(8),
+            account_id: Uuid::from_u128(1),
+            auth_session_id: Uuid::from_u128(7),
+            device_session_id: Uuid::from_u128(22),
+            incarnation: Some(Uuid::from_u128(3)),
+        };
+        let (journal, _) = super::super::journal::Journal::open(
+            root.clone(),
+            old_scope.clone(),
+        )
+        .await
+        .unwrap();
+        journal.close().await.unwrap();
+        let mut unrelated_scope = old_scope.clone();
+        unrelated_scope.incarnation = Some(Uuid::from_u128(99));
+        let (unrelated, _) = super::super::journal::Journal::open(
+            root.clone(),
+            unrelated_scope.clone(),
+        )
+        .await
+        .unwrap();
+        unrelated.close().await.unwrap();
+        corrupt(&root, &unrelated_scope);
+        let mut current_scope = old_scope.clone();
+        current_scope.device_session_id = Uuid::from_u128(4);
+        current_scope.auth_session_id = Uuid::from_u128(9);
+        current_scope.incarnation = Some(Uuid::from_u128(6));
+        let (journal, _) = super::super::journal::Journal::open(
+            root.clone(),
+            current_scope.clone(),
+        )
+        .await
+        .unwrap();
+        let lease = acquire(temporary.path().join("process")).unwrap();
+        let mut legacy = serde_json::to_value(executor()).unwrap();
+        legacy.as_object_mut().unwrap().remove("device_session_id");
+        let legacy: RegisteredExecutor =
+            serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.device_session_id, None);
+        let mut same_enrollment = executor();
+        same_enrollment.incarnation = current_scope.incarnation.unwrap();
+        same_enrollment.expected.incarnation = same_enrollment.incarnation;
+        let mut unknown = executor();
+        unknown.incarnation = Uuid::from_u128(99);
+        unknown.expected.incarnation = unknown.incarnation;
+        unknown.device_session_id = None;
+        lease.current.lock().unwrap().unretired =
+            vec![legacy, same_enrollment, unknown];
+        let origin = &old_scope.origin;
+        let current = || {
+            lease.predecessors_for_enrollment(
+                origin,
+                old_scope.account_id,
+                Uuid::from_u128(2),
+                current_scope.device_session_id,
+            )
+        };
+        assert_eq!(
+            current().len(),
+            1,
+            "unscoped history is not a claim of matching enrollment or positive closure"
+        );
+        let scopes = journal.retained_scopes().await.unwrap();
+        assert!(scopes.contains(&old_scope));
+        assert!(scopes.contains(&current_scope));
+        assert!(
+            !scopes.contains(&unrelated_scope),
+            "corrupt unrelated history cannot classify enrollment or block validated current history"
+        );
+        lease.bind_legacy_enrollments(&scopes).unwrap();
+        assert_eq!(
+            current().len(),
+            1,
+            "new enrollment must not submit old enrollment closure"
+        );
+        let old = lease.predecessors_for_enrollment(
+            origin,
+            old_scope.account_id,
+            Uuid::from_u128(2),
+            old_scope.device_session_id,
+        );
+        assert_eq!(
+            old.len(),
+            1,
+            "same-enrollment unresolved executor still requires factual recovery"
+        );
+        assert_eq!(old[0].incarnation, old_scope.incarnation.unwrap());
+        assert_eq!(
+            lease
+                .predecessors(origin, old_scope.account_id, Uuid::from_u128(2))
+                .len(),
+            3,
+            "foreign and unknown history is retained without closure receipts"
+        );
+        let saved: ProcessRecord = serde_json::from_slice(
+            &fs::read(lease.root.join("process.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved.unretired[0].device_session_id,
+            Some(old_scope.device_session_id)
+        );
+        assert!(saved.unretired[2].device_session_id.is_none());
+        assert!(
+            saved.pending_closures.is_empty(),
+            "classification cannot invent or replace a closure operation"
+        );
+        let mut changed_scope = old_scope;
+        changed_scope.device_session_id = current_scope.device_session_id;
+        assert!(
+            lease.bind_legacy_enrollments(&[changed_scope]).is_err(),
+            "verified enrollment identity is immutable"
+        );
+        corrupt(&root, &current_scope);
+        assert_eq!(
+            journal.retained_scopes().await.unwrap_err(),
+            super::super::journal::JournalError::Corrupt,
+            "active journal validation remains strict"
+        );
+        journal.close().await.unwrap();
     }
     #[test]
     #[ignore = "child process of process_lifetime_proves_predecessor_exit_without_journal_assumptions"]
@@ -540,6 +915,11 @@ mod tests {
                 // Neither A's chain entry nor the original bytes are removed.
             }
             Ok("C") => {
+                let mut current = executor();
+                current.incarnation = Uuid::from_u128(9);
+                current.expected.incarnation = current.incarnation;
+                current.executor_instance_id = Uuid::from_u128(10);
+                lease.register(current).unwrap();
                 let prior = lease.predecessors(
                     "http://fixture.invalid",
                     Uuid::from_u128(1),
@@ -571,7 +951,9 @@ mod tests {
                     serde_json::to_vec(&pending.request).unwrap(),
                     pending.bytes
                 );
-                lease.acknowledge_closure(Uuid::from_u128(3)).unwrap();
+                lease
+                    .acknowledge_closure(Uuid::from_u128(3), Uuid::from_u128(9))
+                    .unwrap();
                 assert_eq!(
                     lease
                         .predecessors(

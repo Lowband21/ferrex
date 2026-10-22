@@ -144,7 +144,7 @@ internal class ReceiverNativeSnapshotOwner(
     fun beginPreparedStart(expected: ExpectedPlayback): Boolean {
         val current = snapshot() ?: return false
         if (current.context != null || current.state != RuntimeState.Idle || current.fence != expected.fence ||
-            current.sequence < expected.snapshotSequence || pendingStartedFence != null) return false
+            !current.reachesExpectedCursor(expected.snapshotSequence) || pendingStartedFence != null) return false
         pendingStartedFence = expected.fence
         return true
     }
@@ -152,7 +152,7 @@ internal class ReceiverNativeSnapshotOwner(
         if (pendingStartedFence != expected.fence || host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
             host.context?.toReceiverWireContext() != prepared || host.localMutationSequence != localMutationSequence) return null
         return capture(player, confirmed = true)?.takeIf { it.fence == expected.fence && it.context == prepared &&
-            it.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && it.sequence > expected.snapshotSequence }
+            it.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && it.advancesExpectedCursor(expected.snapshotSequence) }
     }
     /** Only an exact current server Observed reply opens passive publication; GET/recovered facts cannot call this. */
     fun confirmStarted(packet: ReceiverObservedPacket, receipt: CommandReceipt): Boolean {

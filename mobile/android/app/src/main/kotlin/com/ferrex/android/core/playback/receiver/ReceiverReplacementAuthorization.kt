@@ -42,10 +42,10 @@ internal data class ReceiverReplacementAuthorizationRequest(
         val request = request()
         require(permit.operationId == operationId && permit.executionId == sourceExecutionId && permit.ordinarySourceQuiesce())
         require(originalExpected.fence == permit.expected.fence && originalExpected.context == permit.expected.context &&
-            originalExpected.snapshotSequence in 1..permit.expected.snapshotSequence)
+            request.sourceSnapshot.reachesExpectedCursor(originalExpected.snapshotSequence, permit.expected.snapshotSequence))
         require(request.version == 1 && request.sourceExecutionId == sourceExecutionId && closure.source_execution_id == sourceExecutionId &&
             request.sourceSnapshot == closure.source_snapshot && request.sourceSnapshot.fence == permit.expected.fence &&
-            request.sourceSnapshot.context == permit.expected.context && request.sourceSnapshot.sequence > permit.expected.snapshotSequence &&
+            request.sourceSnapshot.context == permit.expected.context && request.sourceSnapshot.advancesExpectedCursor(permit.expected.snapshotSequence) &&
             request.sourceSnapshot.state in setOf(RuntimeState.Paused, RuntimeState.Ended))
         request.sourceSnapshot.validate(); request.runtime.validate()
         val sample = requireNotNull(request.sourceSnapshot.position)

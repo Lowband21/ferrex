@@ -1,5 +1,8 @@
 //! Bounded companion-only durable writer. No UI, HTTP, History or channel IO.
 use super::ReceiverIdentity;
+use super::observation_order::{
+    advances_expected, observed_after, reaches_expected,
+};
 use ferrex_core::api::types::companion::connected::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -347,6 +350,7 @@ pub struct Journal {
 }
 #[derive(Debug)]
 enum Message {
+    RetainedScopes(oneshot::Sender<Result<Vec<Scope>, JournalError>>),
     ReenrollmentScope {
         version: u64,
         scope: Scope,
@@ -390,6 +394,10 @@ impl Journal {
                 let mut close = None;
                 while let Ok(message) = receiver.recv() {
                     match message {
+                        Message::RetainedScopes(reply) => {
+                            let result = store.retained_scopes();
+                            let _ = reply.send(result);
+                        }
                         Message::Write {
                             version,
                             transition,
@@ -446,6 +454,20 @@ impl Journal {
         let snapshot =
             opened.await.map_err(|_| JournalError::Unavailable)??;
         Ok((Self { sender, revoked }, snapshot))
+    }
+    /// Read validated retained scopes on the existing journal owner. No history
+    /// or writer ownership changes while binding legacy process provenance.
+    pub(super) async fn retained_scopes(
+        &self,
+    ) -> Result<Vec<Scope>, JournalError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(JournalError::Revoked);
+        }
+        let (reply, done) = oneshot::channel();
+        self.sender
+            .try_send(Message::RetainedScopes(reply))
+            .map_err(|_| JournalError::Busy)?;
+        done.await.map_err(|_| JournalError::Unavailable)?
     }
     pub fn submit(
         &self,
@@ -543,6 +565,28 @@ struct Store {
     index: Vec<String>,
 }
 impl Store {
+    fn retained_scopes(&self) -> Result<Vec<Scope>, JournalError> {
+        let mut scopes = Vec::new();
+        for key in &self.index {
+            match indexed_snapshot(&self.root, key) {
+                Ok(snapshot) => scopes.push(snapshot.scope),
+                Err(error)
+                    if self.path == self.root.join(key).join("state.json") =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    // Historical corruption cannot classify an enrollment, but
+                    // cannot block unrelated current enrollment either. Preserve
+                    // its bytes and leave associated process provenance unscoped.
+                    log::warn!(
+                        "Retained receiver enrollment remains unscoped: {error:?}"
+                    );
+                }
+            }
+        }
+        Ok(scopes)
+    }
     fn open(root: &Path, scope: Scope) -> Result<Self, JournalError> {
         fs::create_dir_all(root).map_err(|_| JournalError::Unavailable)?;
         let lock = OpenOptions::new()

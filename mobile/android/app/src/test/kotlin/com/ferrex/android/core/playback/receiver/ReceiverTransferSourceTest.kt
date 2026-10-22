@@ -33,7 +33,8 @@ class ReceiverTransferSourceTest {
     @Test fun originalFreshTransferPausesAndHoldsOnlyItsSdkHeartbeatThenForcesItsOwnClosedExecutorProof() = exercise(false)
     @Test fun confirmedOwnershipMovesCloseTheOriginalHeldSourceWithoutStopOrReleasingAReplacement() = exercise(true)
     @Test fun sameEpochSourceSuccessorCarriesTheActualQuiescedProofBeforeOwnershipRelease() = exercise(true, true)
-    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false) = runTest {
+    @Test fun nativeSourcePauseRetainsOriginalProofWithIndependentCanonicalCursor() = exercise(false, modern = true)
+    private fun exercise(moveOwnership: Boolean, reenroll: Boolean = false, modern: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "eof-capture-")
         val queues = mutableListOf<ExoPlayer>()
@@ -95,7 +96,7 @@ class ReceiverTransferSourceTest {
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(scope.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId,
                 "Fixture", ReceiverPlatform.AndroidPhone, 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T12:00:00Z")
             val bound = ServiceReceiverSession(host, scope, facts, store, backgroundScope, { true }, { 100 }, ordinary, { route },
-                transferAvailable = { it is com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary })
+                transferAvailable = { it is com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary }, nativeObservationEnabled = { modern })
             session = bound; assertTrue(bound.executor.initialize()); runCurrent()
             var supervisor: ReceiverAuthoritySupervisor? = null
             var successor: ServiceReceiverSession? = null
@@ -110,10 +111,11 @@ class ReceiverTransferSourceTest {
             }
             assertNotNull(withContext(Dispatchers.Default) { withTimeout(5000) { bound.refreshPosition() } })
             val captured = bound.authorizationSnapshot()!!
+            val capturedExpected = captured.snapshot.expected().let { if (modern) it.copy(snapshotSequence = it.snapshotSequence + 10_000) else it }
             val operation = receiverUuidV7(Instant.parse("2026-10-14T12:00:00Z").toEpochMilli())
             val destinationExpected = ExpectedPlayback(ReceiverFence(rxId(21), 6, 3), 9, null)
             val original = SubmitTransfer(1, operation, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z",
-                TransferEndpoint(rxId(22), 2, captured.snapshot.expected(), 7), TransferEndpoint(rxId(23), 3, destinationExpected, 11),
+                TransferEndpoint(rxId(22), 2, capturedExpected, 7), TransferEndpoint(rxId(23), 3, destinationExpected, 11),
                 com.ferrex.android.core.companion.wire.Placement.Now)
             val receipt = TransferReceipt(1, operation, rxId(24), 2, original.issuedAt, original.expiresAt, scope.incarnation, rxId(21), 7, 11,
                 TransferState.SourcePauseAuthorized, false, false, rxId(25), null, null, null, null, null)
@@ -141,7 +143,7 @@ class ReceiverTransferSourceTest {
             val record = withContext(Dispatchers.Default) { withTimeout(5000) { running.await() } }!!
             assertEquals(ReceiverAuthorizationKind.TransferSource, record.authorizationKind)
             assertEquals(ReceiverExecutionStage.Observed, record.stage)
-            assertEquals(1, pauses); assertEquals(1, queues.size); assertEquals(1, loads); assertEquals(0, sdk)
+            assertEquals(0, pauses); assertEquals(1, queues.size); assertEquals(1, loads); assertEquals(0, sdk)
             assertEquals(body, record.authorizationJson); assertEquals(delivery.payloadDigest, record.payloadDigest)
             val closure = connectedJson.decodeFromString<ReceiverTransferSourceClosure>(record.sourceClosureJson!!)
             assertEquals(RuntimeState.Paused, closure.snapshot.state)
@@ -182,7 +184,7 @@ class ReceiverTransferSourceTest {
                 assertEquals(OrdinaryJournalPhase.Closed, watch.phase); assertNull(watch.pending); assertNull(watch.lastReceipt)
                 assertEquals(committed, watch.transferOwnershipFact!!.receipt)
                 assertEquals(original, watch.transferOwnershipFact!!.original)
-                assertEquals(1, pauses); assertEquals(1, loads); assertEquals(0, sdk); assertNull(host.context)
+                assertEquals(0, pauses); assertEquals(1, loads); assertEquals(0, sdk); assertNull(host.context)
                 assertTrue(ordinary.retryObservation(issued.operationId) is ApiResult.HttpError)
                 assertEquals(ReceiverExecutionStage.Observed, bound.executor.factualRecord(permit.executionId)!!.stage)
                 assertEquals(committed, bound.executor.factualRecord(permit.executionId)!!.transferFacts)

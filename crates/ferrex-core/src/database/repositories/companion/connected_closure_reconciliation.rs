@@ -59,7 +59,10 @@ impl PostgresCompanionRepository {
         }
         if saved_attempt.is_none() {
             Self::prune_reliable_history(&mut tx, actor.owner_id).await?;
-            rules::boundary::fresh_id(
+            // This retained request can only reconcile/fence a proven dead
+            // executor. It never dispatches playback; a command-window timeout
+            // must not make the original recovery identity permanently invalid.
+            rules::boundary::validate_id_time(
                 request.request_id,
                 request.issued_at,
                 Self::now(&mut tx).await?,

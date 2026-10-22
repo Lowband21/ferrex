@@ -15,7 +15,7 @@ import kotlinx.serialization.Serializable
         val delivery = delivery(); val expected = delivery.request.destination.expected
         delivery.validateFor(baseline.fence, true); baseline.validate()
         require(delivery.request.version == 2 && expected.context != null && baseline.fence == expected.fence &&
-            baseline.sequence >= expected.snapshotSequence && transferContextCompatible(expected.context, baseline.context) &&
+            baseline.reachesExpectedCursor(expected.snapshotSequence) && transferContextCompatible(expected.context, baseline.context) &&
             baseline.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && localMutationSequence >= 0 &&
             scope.incarnation == baseline.fence.incarnation && scope.controlEpoch == baseline.fence.controlEpoch)
         closure?.let { require(stage == TransferPreparationStage.Quiesced && it.executionId == preparationId &&

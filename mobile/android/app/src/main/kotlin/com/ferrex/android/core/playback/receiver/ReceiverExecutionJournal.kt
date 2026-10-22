@@ -91,10 +91,10 @@ internal data class ReceiverExecutionRecord(
         }
         val baseline = authorizationBaseline()
         baseline.validate()
-        require(baseline.fence == permit.expected.fence && baseline.context == permit.expected.context && baseline.sequence >= permit.expected.snapshotSequence)
+        require(baseline.fence == permit.expected.fence && baseline.context == permit.expected.context && baseline.reachesExpectedCursor(permit.expected.snapshotSequence))
         originalExpected?.let { original ->
             original.fence.validate(); original.context?.validate()
-            require(original.snapshotSequence > 0 && original.snapshotSequence <= permit.expected.snapshotSequence &&
+            require(baseline.reachesExpectedCursor(original.snapshotSequence, permit.expected.snapshotSequence) &&
                 original.fence.incarnation == permit.expected.fence.incarnation && original.fence.controlEpoch == permit.expected.fence.controlEpoch)
             if (permit.prepared != null) require(original.fence.localGeneration < permit.expected.fence.localGeneration &&
                 (original.context == null || authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement && original.context is PlaybackContext.Ordinary ||
@@ -206,6 +206,8 @@ internal data class ReceiverJournalSnapshot(
 }
 internal data class ReceiverJournalSeal(val snapshot: ReceiverJournalSnapshot, val sha256: String)
 internal interface ReceiverExecutionStore {
+    /** Validated historical enrollment evidence only; unknown/ambiguous provenance remains absent. */
+    suspend fun retainedEnrollments(endpoint: ReceiverEndpointIdentity): Map<WireUuid, WireUuid> = emptyMap()
     suspend fun read(scope: ReceiverExecutionScope): ReceiverJournalSnapshot
     suspend fun write(record: ReceiverExecutionRecord): ReceiverJournalSeal
     suspend fun completeChannelSourceCapture(completion: ReceiverChannelSourceCaptureCompletion): ReceiverJournalSeal =

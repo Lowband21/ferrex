@@ -125,6 +125,7 @@ class CompanionGatewayTest {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sourceGeneration = AtomicLong(4); val destinationStarted = AtomicBoolean()
+        val destinationReady = AtomicBoolean(true); val destinationSequence = AtomicLong(5)
         val sourceQueueAvailable = AtomicBoolean(true); val destinationQueueAvailable = AtomicBoolean(true)
         val sourceQueueRevision = AtomicLong(2); val movingQueueRead = AtomicBoolean(); val oneMovingQueueRead = AtomicBoolean()
         val now = AtomicLong(1000)
@@ -160,9 +161,9 @@ class CompanionGatewayTest {
                     "/api/v1/companion/connected/grants/${wireId(73).value}/state" -> if (destinationStarted.get() && followGets.incrementAndGet() == 1) {
                         firstFollowFailed.set(true); MockResponse().setResponseCode(503)
                     } else reply(snapshot().copy(fence = ReceiverFence(wireId(23), 3, if (destinationStarted.get()) 5 else 4),
-                        sequence = if (destinationStarted.get()) 7 else 5, context = if (destinationStarted.get()) transferred else null,
+                        sequence = if (destinationStarted.get()) 8 else destinationSequence.get(), context = if (destinationStarted.get()) transferred else null,
                         state = if (destinationStarted.get()) RuntimeState.Paused else RuntimeState.Idle, position = null,
-                        capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), allActions)))
+                        capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), if (destinationReady.get()) allActions else emptyList())))
                     "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> {
                         if (movingQueueRead.get() || oneMovingQueueRead.compareAndSet(true, false)) sourceGeneration.incrementAndGet()
                         if (sourceQueueAvailable.get()) reply(QueueSnapshot(1, sourceQueueRevision.get(), listOf(queued), emptyList(), ContextKind.FiniteChannel, false))
@@ -195,13 +196,20 @@ class CompanionGatewayTest {
             // revision or turn the neutral zero fallback into a reviewed transfer.
             sourceQueueAvailable.set(false)
             assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            assertTrue(actions.transferProblem.value!!.contains("source device could not be confirmed"))
             sourceQueueAvailable.set(true); sourceQueueRevision.set(0)
             assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
             sourceQueueRevision.set(2); destinationQueueAvailable.set(false)
             assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            assertTrue(actions.transferProblem.value!!.contains("destination could not be confirmed"))
             destinationQueueAvailable.set(true); movingQueueRead.set(true)
             assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
             movingQueueRead.set(false)
+            destinationReady.set(false); destinationSequence.incrementAndGet()
+            assertFalse(actions.stageTransfer(sourceKey, destinationKey))
+            assertTrue(actions.transferProblem.value!!.contains("destination is not ready to receive playback"))
+            assertFalse(actions.transferProblem.value!!.contains("Could not confirm both devices"))
+            destinationReady.set(true); destinationSequence.incrementAndGet()
             assertTrue(mutations.isEmpty()); assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
             oneMovingQueueRead.set(true)
             assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val old = actions.transferChoice.value!!
