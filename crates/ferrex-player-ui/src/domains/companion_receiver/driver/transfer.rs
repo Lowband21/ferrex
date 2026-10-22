@@ -26,6 +26,12 @@ pub struct TransferSourceAuthorization {
     epoch: u64,
     deadline: Instant,
 }
+impl TransferSourceAuthorization {
+    pub fn operation(&self) -> Uuid {
+        self.permit.operation_id
+    }
+}
+
 #[derive(Debug)]
 pub struct PendingTransferSource {
     authorization: TransferSourceAuthorization,
@@ -558,8 +564,14 @@ impl Driver {
         self.fence.check(run, epoch)?;
         self.write(Transition::Transfer(T::SourceDispatch(received.operation)))
             .await?;
-        self.current()?;
-        self.fence.check(run, epoch)?;
+        self.current().map_err(|error| {
+            log::warn!("[CompanionTransfer] source_pause_authorization_rejected operation={} stage=after_dispatch_intent reason={:?}",received.operation,error);
+            error
+        })?;
+        self.fence.check(run, epoch).map_err(|error| {
+            log::warn!("[CompanionTransfer] source_pause_authorization_rejected operation={} stage=local_gate reason={:?}",received.operation,error);
+            error
+        })?;
         self.active_transfer = Some(received.operation);
         Ok(TransferSourceDecision::Pause(TransferSourceAuthorization {
             permit,
@@ -587,6 +599,17 @@ impl Driver {
                 .binding
                 .admits_current(&current.native.binding)
         {
+            log::warn!(
+                "[CompanionTransfer] source_pause_admission_rejected operation={} active={} expired={} owner_current={} playback_current={} binding_current={}",
+                authorization.permit.operation_id,
+                self.active_transfer == Some(authorization.permit.operation_id),
+                Instant::now() >= authorization.deadline,
+                player.native_owner_identity() == Some(authorization.owner),
+                compatible(&authorization.permit.expected, &current.snapshot),
+                authorization
+                    .binding
+                    .admits_current(&current.native.binding)
+            );
             return Err(DriverError::Fenced);
         }
         let native = player
@@ -596,7 +619,10 @@ impl Driver {
                 NativeAction::Paused(true),
                 authorization.deadline,
             )
-            .map_err(|_| DriverError::Unknown)?;
+            .map_err(|reason| {
+                log::warn!("[CompanionTransfer] source_pause_native_submission_rejected operation={} reason={:?}",authorization.permit.operation_id,reason);
+                DriverError::Unknown
+            })?;
         let pending = PendingTransferSource {
             authorization,
             native,
@@ -608,6 +634,11 @@ impl Driver {
             pending.abandon(player);
             return Err(error);
         }
+        log::info!(
+            "[CompanionTransfer] source_pause_native_submitted operation={} execution={}",
+            pending.authorization.permit.operation_id,
+            pending.authorization.permit.execution_id
+        );
         Ok(pending)
     }
     pub fn observe_transfer_source(
@@ -637,6 +668,53 @@ impl Driver {
             NativeControlReadback::Confirmed(witness) => {
                 let projected =
                     projector.project_observation(&witness, context);
+                if let Err(error) = &projected {
+                    log::warn!(
+                        "[CompanionTransfer] source_pause_projection_rejected operation={} reason={:?}",
+                        operation,
+                        error
+                    );
+                } else if let Ok(projected) = &projected {
+                    if witness.effect != NativeEffect::Paused(true)
+                        || witness.correlation
+                            != pending.authorization.permit.execution_id
+                        || witness.observed_at >= pending.authorization.deadline
+                        || projected.snapshot.state != RuntimeState::Paused
+                        || projected.snapshot.position.is_none()
+                        || !compatible(
+                            &pending.authorization.permit.expected,
+                            &projected.snapshot,
+                        )
+                        || validate_native_snapshot(
+                            &self.identity,
+                            &projected.native,
+                            &projected.snapshot,
+                        )
+                        .is_err()
+                    {
+                        log::warn!(
+                            "[CompanionTransfer] source_pause_witness_rejected operation={} expected_effect={} correlation_current={} expired={} paused={} position_present={} playback_current={} native_current={}",
+                            operation,
+                            witness.effect == NativeEffect::Paused(true),
+                            witness.correlation
+                                == pending.authorization.permit.execution_id,
+                            witness.observed_at
+                                >= pending.authorization.deadline,
+                            projected.snapshot.state == RuntimeState::Paused,
+                            projected.snapshot.position.is_some(),
+                            compatible(
+                                &pending.authorization.permit.expected,
+                                &projected.snapshot
+                            ),
+                            validate_native_snapshot(
+                                &self.identity,
+                                &projected.native,
+                                &projected.snapshot
+                            )
+                            .is_ok()
+                        );
+                    }
+                }
                 match projected {
                     Ok(projected)
                         if witness.effect == NativeEffect::Paused(true)

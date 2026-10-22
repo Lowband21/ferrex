@@ -65,6 +65,7 @@ pub struct Runtime {
     transfer_checkpoint: Option<SourceObservationInput>,
     accepted_transfer_source: Option<transfer::AcceptedTransferSource>,
     transfer_source_idle: Option<transfer::TransferSourceIdle>,
+    transfer_destination_publication: Option<transfer::DestinationPublication>,
     next_transfer_read: Instant,
     next_recovery_read: Instant,
     recovery_read_cursor: usize,
@@ -308,6 +309,7 @@ impl Runtime {
             transfer_checkpoint: None,
             accepted_transfer_source: None,
             transfer_source_idle: None,
+            transfer_destination_publication: None,
             next_transfer_read: now,
             next_recovery_read: now,
             recovery_read_cursor: 0,
@@ -1385,6 +1387,9 @@ impl Runtime {
         self.transfer_admission = false;
         self.transfer_input_waiting = false;
         self.stopped_authority = Some(authority);
+        // Factual Stop retired the held allocation's authority; its historical
+        // preparation remains in the journal, never replayed by publication.
+        self.transfer_destination_publication = None;
         if applied {
             self.local_intent_pending = false;
             self.status = RuntimeStatus::Ready;

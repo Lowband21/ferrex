@@ -142,7 +142,64 @@ async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playi
         witness.snapshot().first_playing_position.is_none(),
         "paused handoff never reports a playing sample"
     );
+    let context = PlaybackContext::Ordinary {
+        binding: witness.binding().clone(),
+    };
     assert!(player.commit_companion_started(witness, 1));
+    // Return the actual paused incoming handoff immediately, with no local
+    // Resume/Pause setter or playing position event to refresh its native stamp.
+    let temporary = tempfile::tempdir().unwrap();
+    let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
+        .await
+        .unwrap();
+    let baseline = projector
+        .project(player.companion_readback().unwrap(), context.clone())
+        .unwrap();
+    assert_eq!(baseline.snapshot.state, RuntimeState::Paused);
+    let operation = Uuid::new_v4();
+    driver.active_transfer = Some(operation);
+    let authorization = TransferSourceAuthorization {
+        permit: TransferQuiescePermit {
+            operation_id: operation,
+            execution_id: Uuid::new_v4(),
+            expires_at: chrono::Utc::now() + chrono::Duration::seconds(10),
+            expected: baseline.snapshot.expected(),
+        },
+        binding: baseline.native.binding.clone(),
+        owner: player.native_owner_identity().unwrap(),
+        run: receiver.identity().run_id,
+        epoch: driver.fence.local_gate(),
+        deadline: Instant::now() + Duration::from_secs(10),
+    };
+    let mut pending = driver
+        .dispatch_transfer_source(
+            authorization,
+            &mut player,
+            &baseline,
+            &mut projector,
+        )
+        .unwrap();
+    let confirmed = loop {
+        match driver.observe_transfer_source(
+            pending,
+            &mut player,
+            &mut projector,
+            context.clone(),
+        ) {
+            TransferSourceReadback::Pending(next) => pending = next,
+            TransferSourceReadback::Paused(paused) => break paused,
+            TransferSourceReadback::Unknown { .. } => panic!(
+                "already-paused incoming handoff must return through correlated getters"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(confirmed.snapshot().state, RuntimeState::Paused);
+    assert_eq!(
+        confirmed.snapshot().position.as_ref().unwrap().position_ms,
+        baseline.snapshot.position.as_ref().unwrap().position_ms
+    );
+    driver.close().await.unwrap();
     let owner = player.native_owner_identity().unwrap();
     ferrex_player_playback::video::close_video(&mut player);
     let until = Instant::now() + Duration::from_secs(10);

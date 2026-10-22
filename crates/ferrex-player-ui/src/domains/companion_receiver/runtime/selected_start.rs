@@ -46,7 +46,8 @@ pub(super) fn authorization_committed_or_retired(
 }
 impl Runtime {
     pub fn native_publication_deferred(&self) -> bool {
-        self.selected_admission.is_some()
+        self.transfer_destination_publication.is_some()
+            || self.selected_admission.is_some()
             || self.selected_boundary.is_some()
             || self.selected_closing
             || self.selected_closed.is_some()

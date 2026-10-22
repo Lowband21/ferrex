@@ -515,3 +515,226 @@ async fn confirmed_stop_new_start_live_pause_resume_and_stale_input_remain_scope
         runtime.driver.take().unwrap().close().await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires linked libmpv; uses only disposable empty decoders"]
+async fn transfer_destination_private_generation_survives_unknown_prepare_and_exact_reconciliation()
+ {
+    use ferrex_player_playback::contract::{BackendRequest, PlaybackTarget};
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let ack = AcknowledgedEpoch {
+        run: receiver.identity().run_id,
+        incarnation: receiver.identity().incarnation,
+        epoch: 3,
+        local_gate: receiver.effect_fence().local_gate(),
+        snapshot_sequence: Some(848),
+    };
+    let temporary = tempfile::tempdir().unwrap();
+    let mut runtime =
+        Runtime::open(receiver, temporary.path().join("receiver"))
+            .await
+            .unwrap();
+    runtime.projector =
+        Some(SnapshotProjector::new(&runtime.receiver, &ack).unwrap());
+    runtime.native_observation_protocol(true);
+    let mut player = PlayerDomainState::default();
+    player.backend_request =
+        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    async fn allocate(
+        player: &mut PlayerDomainState,
+    ) -> AllocatedNativeRuntime {
+        let request = player.reserve_empty_companion_runtime().unwrap();
+        let prepared = tokio::task::spawn_blocking(move || request.build())
+            .await
+            .unwrap()
+            .unwrap();
+        player.install_empty_companion_runtime(prepared).unwrap()
+    }
+    let original = allocate(&mut player).await;
+    let original_owner = original.owner();
+    player.observe_companion_worker_join();
+    runtime.idle_capabilities = Some(vec![ContextKind::Ordinary]);
+    runtime.idle_allocation = Some(original);
+    let original = runtime.project_live_snapshot(&mut player, None).unwrap();
+    let operation = Uuid::new_v4();
+    assert!(runtime.hold_destination_publication(operation));
+    assert!(
+        runtime.native_publication_deferred(),
+        "hold begins before replacing the readiness owner"
+    );
+    ferrex_player_playback::video::close_video(&mut player);
+    let until = Instant::now() + Duration::from_secs(5);
+    while player.take_companion_worker_join(original_owner).is_none() {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let candidate = allocate(&mut player).await;
+    player.observe_companion_worker_join();
+    let next_owner = candidate.owner();
+    assert!(next_owner.generation() > original_owner.generation());
+    runtime.idle_allocation = None;
+    let prepared = runtime
+        .project_destination_candidate(
+            operation,
+            player.read_empty_companion_runtime(&candidate).unwrap(),
+            ContextKind::Ordinary,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.snapshot().fence.local_generation,
+        next_owner.generation().get()
+    );
+    assert_ne!(
+        prepared.snapshot().sequence,
+        848,
+        "local projection count is not the service cursor"
+    );
+    for _ in 0..3 {
+        assert!(
+            runtime.project_live_snapshot(&mut player, None).is_none(),
+            "WS may not publish the private preparation owner"
+        );
+        assert_eq!(
+            runtime.projector.as_ref().unwrap().latest(),
+            Some(&original),
+            "candidate must not mutate the HTTP/public projector"
+        );
+    }
+    let mut receipt = TransferReceipt {
+        version: 1,
+        operation_id: operation,
+        destination_operation_id: Uuid::new_v4(),
+        sequence: 4,
+        accepted_at: chrono::Utc::now(),
+        expires_at: chrono::Utc::now() + chrono::Duration::seconds(30),
+        source_incarnation: Uuid::new_v4(),
+        destination_incarnation: runtime.identity().incarnation,
+        source_queue_revision: 1,
+        destination_queue_revision: 0,
+        state: TransferState::SourcePausedObserved,
+        ownership_committed: false,
+        source_ownership_verified_at_close: true,
+        source_execution_id: Some(Uuid::new_v4()),
+        source_failed_before_effect: None,
+        destination_execution_id: None,
+        observed: None,
+        target_failed_before_effect: None,
+        reason: None,
+        reliable: None,
+    };
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert!(
+        runtime.native_publication_deferred(),
+        "source pause/unknown preparation does not acknowledge destination admission"
+    );
+    receipt.state = TransferState::DestinationStartAuthorized;
+    receipt.ownership_committed = true;
+    receipt.destination_execution_id = Some(Uuid::new_v4());
+    receipt.operation_id = Uuid::new_v4();
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert!(
+        runtime.native_publication_deferred(),
+        "another operation cannot unhide this candidate"
+    );
+    receipt.operation_id = operation;
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert!(!runtime.native_publication_deferred());
+    assert_eq!(
+        runtime
+            .projector
+            .as_ref()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .fence
+            .local_generation,
+        next_owner.generation().get()
+    );
+    runtime.idle_allocation = Some(candidate);
+    assert!(
+        runtime.project_live_snapshot(&mut player, None).is_some(),
+        "committed original admission releases its factual candidate"
+    );
+    // A later native owner at the same service epoch wins over this operation's
+    // historical candidate, even when its terminal receipt arrives last.
+    let historical = Uuid::new_v4();
+    runtime
+        .project_destination_candidate(
+            historical,
+            player
+                .read_empty_companion_runtime(
+                    runtime.idle_allocation.as_ref().unwrap(),
+                )
+                .unwrap(),
+            ContextKind::Ordinary,
+        )
+        .unwrap();
+    ferrex_player_playback::video::close_video(&mut player);
+    let until = Instant::now() + Duration::from_secs(5);
+    while player.take_companion_worker_join(next_owner).is_none() {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let newer = allocate(&mut player).await;
+    let next_owner = newer.owner();
+    player.observe_companion_worker_join();
+    let newest = runtime
+        .projector
+        .as_mut()
+        .unwrap()
+        .project_empty(
+            player.read_empty_companion_runtime(&newer).unwrap(),
+            &[ContextKind::Ordinary],
+        )
+        .unwrap()
+        .snapshot()
+        .clone();
+    assert_eq!(runtime.projector.as_ref().unwrap().control_epoch(), 3);
+    runtime.idle_allocation = Some(newer);
+    receipt.operation_id = historical;
+    receipt.state = TransferState::Superseded;
+    // An issued, uncertain destination is not retired by a label/deadline.
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert!(runtime.native_publication_deferred());
+    receipt.destination_execution_id = None;
+    receipt.ownership_committed = false;
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert_eq!(runtime.projector.as_ref().unwrap().latest(), Some(&newest));
+    assert!(!runtime.native_publication_deferred());
+    // Terminal reconciliation may retire uncertainty but cannot rewind authority
+    // that a newer local input already advanced.
+    let next = Uuid::new_v4();
+    runtime
+        .project_destination_candidate(
+            next,
+            player
+                .read_empty_companion_runtime(
+                    runtime.idle_allocation.as_ref().unwrap(),
+                )
+                .unwrap(),
+            ContextKind::Ordinary,
+        )
+        .unwrap();
+    runtime
+        .projector
+        .as_mut()
+        .unwrap()
+        .acknowledge_epoch(AcknowledgedEpoch { epoch: 4, ..ack })
+        .unwrap();
+    receipt.operation_id = next;
+    receipt.state = TransferState::Cancelled;
+    receipt.destination_execution_id = None;
+    receipt.ownership_committed = false;
+    runtime.reconcile_destination_publication(&receipt, &player);
+    assert!(!runtime.native_publication_deferred());
+    assert_eq!(runtime.projector.as_ref().unwrap().control_epoch(), 4);
+    ferrex_player_playback::video::close_video(&mut player);
+    let until = Instant::now() + Duration::from_secs(5);
+    while player.take_companion_worker_join(next_owner).is_none() {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    runtime.driver.take().unwrap().close().await.unwrap();
+}

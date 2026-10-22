@@ -14,6 +14,16 @@ pub struct TransferSourceIdle {
     pub idle_owner:
         ferrex_player_playback::companion_receiver::NativeOwnerIdentity,
 }
+/// A replacement decoder is a private destination candidate until the original
+/// preparation commits or its authority is conclusively retired.
+#[derive(Debug)]
+pub(super) struct DestinationPublication {
+    operation: Uuid,
+    candidate: Option<(
+        Box<SnapshotProjector>,
+        ferrex_player_playback::companion_receiver::NativeOwnerIdentity,
+    )>,
+}
 #[derive(Debug)]
 pub(super) enum TransferWork {
     ReplacementPending(PendingTransferReplacement),
@@ -239,6 +249,92 @@ impl Runtime {
             self.transfer_input_waiting = false;
         }
         active
+    }
+    pub(super) fn hold_destination_publication(
+        &mut self,
+        operation: Uuid,
+    ) -> bool {
+        if let Some(held) = &self.transfer_destination_publication {
+            return held.operation == operation;
+        }
+        self.transfer_destination_publication = Some(DestinationPublication {
+            operation,
+            candidate: None,
+        });
+        true
+    }
+    pub(super) fn project_destination_candidate(
+        &mut self,
+        operation: Uuid,
+        native:ferrex_player_playback::companion_receiver::EmptyRuntimeReadback,
+        kind: ContextKind,
+    ) -> Result<ProjectedEmptyRuntime, DriverError> {
+        if !self.hold_destination_publication(operation) {
+            return Err(DriverError::Fenced);
+        }
+        let public = self
+            .projector
+            .as_ref()
+            .ok_or(DriverError::Unavailable)?
+            .clone();
+        let owner = native.owner();
+        let (candidate, expected_owner) = self
+            .transfer_destination_publication
+            .as_mut()
+            .unwrap()
+            .candidate
+            .get_or_insert_with(|| (Box::new(public), owner));
+        if *expected_owner != owner {
+            return Err(DriverError::Fenced);
+        }
+        candidate.project_empty(native, &[kind])
+    }
+    pub(super) fn reconcile_destination_publication(
+        &mut self,
+        receipt: &TransferReceipt,
+        player: &PlayerDomainState,
+    ) {
+        if !self
+            .transfer_destination_publication
+            .as_ref()
+            .is_some_and(|held| held.operation == receipt.operation_id)
+        {
+            return;
+        }
+        let committed = receipt.ownership_committed
+            && receipt.destination_execution_id.is_some()
+            && matches!(
+                receipt.state,
+                TransferState::DestinationStartAuthorized
+                    | TransferState::DestinationStarted
+            );
+        // These terminal states release an unissued destination. A deadline
+        // after start authorization is DestinationStartUnknown, never expiry.
+        // Superseded can also preserve later uncertain compensation history;
+        // it is not enough to retire an already-issued destination permit here.
+        let retired = !receipt.ownership_committed
+            && receipt.destination_execution_id.is_none()
+            && matches!(
+                receipt.state,
+                TransferState::Cancelled
+                    | TransferState::Superseded
+                    | TransferState::Expired
+            );
+        if committed || retired {
+            let held = self.transfer_destination_publication.take().unwrap();
+            if let Some((candidate, owner)) = held.candidate {
+                // Never install a historical projector over a newer actual
+                // allocation, native revision or local authority epoch.
+                if player.native_owner_identity() == Some(owner)
+                    && self
+                        .projector
+                        .as_ref()
+                        .is_none_or(|current| candidate.can_replace(current))
+                {
+                    self.projector = Some(*candidate);
+                }
+            }
+        }
     }
     pub fn take_transfer_source_idle(&mut self) -> Option<TransferSourceIdle> {
         self.transfer_source_idle.take()
@@ -805,6 +901,10 @@ impl Runtime {
                                 Some(TransferWork::SourcePaused(source))
                         }
                         TransferSourceReadback::Unknown { operation } => {
+                            log::warn!(
+                                "[CompanionTransfer] source_pause_observation_unknown operation={}",
+                                operation
+                            );
                             return Ok(task(run, async move {
                                 let result = match driver
                                     .mark_transfer_unknown(operation)
@@ -1213,6 +1313,13 @@ impl Runtime {
                         return Err(driver);
                     }
                     let owner = allocation.owner();
+                    if !self.hold_destination_publication(received.operation())
+                    {
+                        self.transfer_work =
+                            Some(TransferWork::DestinationWaiting(received));
+                        self.status = RuntimeStatus::NeedsRecovery;
+                        return Err(driver);
+                    }
                     let replaced = driver
                         .transfer_record(received.operation())
                         .and_then(|r| r.destination_readiness.as_ref())
@@ -1335,15 +1442,14 @@ impl Runtime {
                         .map(PlaybackContext::kind);
                     let projected =
                         kind.ok_or(DriverError::Invalid).and_then(|kind| {
-                            player
+                            let native = player
                                 .read_empty_companion_runtime(&allocation)
-                                .map_err(|_| DriverError::Fenced)
-                                .and_then(|native| {
-                                    self.projector
-                                        .as_mut()
-                                        .ok_or(DriverError::Unavailable)?
-                                        .project_empty(native, &[kind])
-                                })
+                                .map_err(|_| DriverError::Fenced)?;
+                            self.project_destination_candidate(
+                                received.operation(),
+                                native,
+                                kind,
+                            )
                         });
                     let (projected, api) =
                         match (projected, self.source_api.clone()) {
@@ -1492,6 +1598,18 @@ impl Runtime {
             || self.status == RuntimeStatus::Revoked
             || self.receiver.check_current().is_err()
         {
+            if let TransferIo::SourceAuthorized(Ok(
+                TransferSourceDecision::Pause(authorization),
+            )) = &outcome
+            {
+                log::warn!(
+                    "[CompanionTransfer] source_pause_completion_abandoned operation={} stop_requested={} revoked={} receiver_current={}",
+                    authorization.operation(),
+                    self.transfer_stop_requested,
+                    self.status == RuntimeStatus::Revoked,
+                    self.receiver.check_current().is_ok()
+                );
+            }
             match outcome {
                 TransferIo::SourceClosed { result, .. }
                 | TransferIo::DestinationClosed { result, .. }
@@ -1728,10 +1846,17 @@ impl Runtime {
             TransferIo::SourceAuthorized(Ok(
                 TransferSourceDecision::Pause(authorization),
             )) => {
+                let operation = authorization.operation();
                 let current = player
                     .companion_readback()
-                    .map_err(|_| DriverError::Unavailable)
+                    .map_err(|reason| {
+                        log::warn!("[CompanionTransfer] source_pause_current_readback_rejected operation={} reason={:?}",operation,reason);
+                        DriverError::Unavailable
+                    })
                     .and_then(|native| {
+                        if self.projector.is_none() || context.is_none() {
+                            log::warn!("[CompanionTransfer] source_pause_current_projection_unavailable operation={} projector_present={} context_present={}",operation,self.projector.is_some(),context.is_some());
+                        }
                         self.projector
                             .as_mut()
                             .ok_or(DriverError::Unavailable)?
@@ -1754,7 +1879,14 @@ impl Runtime {
                         self.transfer_work =
                             Some(TransferWork::SourcePending(p))
                     }
-                    Err(_) => self.status = RuntimeStatus::NeedsRecovery,
+                    Err(error) => {
+                        log::warn!(
+                            "[CompanionTransfer] source_pause_dispatch_rejected operation={} reason={:?}",
+                            operation,
+                            error
+                        );
+                        self.status = RuntimeStatus::NeedsRecovery;
+                    }
                 }
             }
             TransferIo::SourceAuthorized(Ok(
@@ -1928,6 +2060,17 @@ impl Runtime {
                 }
             }
             TransferIo::DestinationPrepared { proof, result } => {
+                if let Some(operation) = self
+                    .transfer_destination_publication
+                    .as_ref()
+                    .map(|held| held.operation)
+                    && let Some(record) = driver.transfer_record(operation)
+                {
+                    self.reconcile_destination_publication(
+                        &record.receipt,
+                        player,
+                    );
+                }
                 if let Err(proof) = self.retain_closed_executor(proof) {
                     self.retired_executor = Some(proof);
                     self.retirement_hard_refusal = true;
@@ -2003,6 +2146,7 @@ impl Runtime {
                 self.status = RuntimeStatus::NeedsRecovery;
             }
             TransferIo::Facts(Ok(receipt)) => {
+                self.reconcile_destination_publication(&receipt, player);
                 if matches!(
                     self.transfer_work,
                     Some(

@@ -358,12 +358,25 @@ impl PlayerDomainState {
     ) -> NativePauseReadback {
         let current = self.companion_readback();
         let Ok(current) = current else {
+            log::warn!(
+                "[CompanionTransfer] native_pause_readback_unavailable execution={} reason={:?}",
+                pending.correlation,
+                current.err()
+            );
             self.discard_native_pause(&pending);
             return NativePauseReadback::Unknown;
         };
         if !pending.binding.admits(&current.binding)
             || Instant::now() >= pending.deadline
         {
+            log::warn!(
+                "[CompanionTransfer] native_pause_binding_rejected execution={} binding_current={} expired={} expected_stamp={:?} current_stamp={:?}",
+                pending.correlation,
+                pending.binding.admits(&current.binding),
+                Instant::now() >= pending.deadline,
+                pending.binding.local_control_stamp(),
+                current.binding.local_control_stamp()
+            );
             self.discard_native_pause(&pending);
             return NativePauseReadback::Unknown;
         }
@@ -386,7 +399,13 @@ impl PlayerDomainState {
                     observed_at: witness.observed_at,
                 })
             }
-            Some(Err(())) => NativePauseReadback::Unknown,
+            Some(Err(())) => {
+                log::warn!(
+                    "[CompanionTransfer] native_pause_getter_rejected execution={}",
+                    pending.correlation
+                );
+                NativePauseReadback::Unknown
+            }
             None => NativePauseReadback::Pending(pending),
         }
     }

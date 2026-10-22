@@ -70,6 +70,19 @@ impl SnapshotProjector {
     pub fn latest(&self) -> Option<&ReceiverSnapshot> {
         self.last.as_ref()
     }
+    pub(super) fn can_replace(&self, current: &Self) -> bool {
+        self.identity.run_id == current.identity.run_id
+            && self.identity.incarnation == current.identity.incarnation
+            && self.epoch >= current.epoch
+            && match (&self.last, &current.last) {
+                (Some(next), Some(old)) => {
+                    next == old
+                        || super::observation_order::observed_after(next, old)
+                }
+                (Some(_), None) => true,
+                _ => false,
+            }
+    }
     pub fn control_epoch(&self) -> u64 {
         self.epoch
     }
