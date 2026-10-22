@@ -23,6 +23,7 @@ enum Input {
     },
     Event(Event),
     RevokeAccount(Uuid),
+    OverflowAll,
 }
 #[derive(Debug)]
 struct Output {
@@ -77,8 +78,7 @@ impl RemoteHub {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(
                         _,
                     )) => {
-                        hub.shutdown();
-                        break;
+                        let _ = hub.tx.send(Input::OverflowAll).await;
                     }
                 }
             }
@@ -151,7 +151,7 @@ async fn run(
                 match input {
                     Some(Input::Attach { link, key, hello, output }) => {
                         // A link consumes a core device slot. Reject excess sockets without retaining them.
-                        if outputs.len() >= 64 {
+                        if outputs.len() >= 64 && !outputs.values().any(|old| old.key == key) {
                             output.terminal.send_replace(Some(ErrorCode::Overflow));
                             continue;
                         }
@@ -162,6 +162,7 @@ async fn run(
                         if let Event::Lost { link } = &event { outputs.remove(link); }
                         vec![event]
                     },
+                    Some(Input::OverflowAll) => outputs.keys().map(|link| Event::Overflow { link: *link }).collect(),
                     Some(Input::RevokeAccount(user)) => outputs.values().filter(|o| o.key.account_id == user).map(|o| Event::Revoke { key: o.key }).collect(),
                     None => break,
                 }

@@ -145,6 +145,8 @@ impl<'a> UserService<'a> {
         user_id: Uuid,
         params: UpdateUserParams,
     ) -> AppResult<User> {
+        let revokes_remote =
+            params.password_change.is_some() || params.is_active == Some(false);
         let command = UpdateUserCommand {
             display_name: params.display_name,
             email: params.email,
@@ -161,6 +163,9 @@ impl<'a> UserService<'a> {
             .await
             .map_err(map_admin_error)?;
 
+        if revokes_remote {
+            self.state.context().remote().revoke_account(user_id).await;
+        }
         info!(
             target: "user.service",
             user_id = %record.user.id,
@@ -182,7 +187,9 @@ impl<'a> UserService<'a> {
                 check_admin: true,
             })
             .await
-            .map_err(map_admin_error)
+            .map_err(map_admin_error)?;
+        self.state.context().remote().revoke_account(user_id).await;
+        Ok(())
     }
 
     pub async fn needs_setup(&self) -> AppResult<bool> {
