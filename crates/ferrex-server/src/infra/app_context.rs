@@ -67,7 +67,7 @@ impl AppContext {
         #[cfg(feature = "demo")] demo: Option<Arc<DemoCoordinator>>,
     ) -> Self {
         let remote = crate::infra::remote::RemoteHub::spawn();
-        remote.observe_revocations(auth_facade.revocations());
+        remote.observe_revocations(auth_facade.auth_service().revocations());
         Self {
             config,
             unit_of_work,

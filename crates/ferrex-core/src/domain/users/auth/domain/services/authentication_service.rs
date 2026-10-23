@@ -67,6 +67,7 @@ pub enum AuthenticationError {
 }
 
 pub struct AuthenticationService {
+    pub(crate) revocations: super::AuthRevocations,
     #[cfg(feature = "database")]
     transaction_pool: Option<sqlx::PgPool>,
     user_repo: Arc<dyn UserAuthenticationRepository>,
@@ -164,6 +165,7 @@ impl AuthenticationService {
         crypto: Arc<AuthCrypto>,
     ) -> Self {
         Self {
+            revocations: super::AuthRevocations::default(),
             #[cfg(feature = "database")]
             transaction_pool: None,
             user_repo,
@@ -174,6 +176,17 @@ impl AuthenticationService {
             event_repo: None,
             challenge_repo: None,
         }
+    }
+
+    pub fn with_revocations(
+        mut self,
+        revocations: super::AuthRevocations,
+    ) -> Self {
+        self.revocations = revocations;
+        self
+    }
+    pub fn revocations(&self) -> super::AuthRevocations {
+        self.revocations.clone()
     }
 
     pub fn with_event_repository(
@@ -1688,7 +1701,7 @@ impl AuthenticationService {
                 // Auth owns the user lock before channel mode; both changes
                 // commit together, including the fence against queued Start.
                 crate::database::repositories::channels::PostgresChannelRepository::new(pool.clone())
-                    .release_user_in_transaction(&mut tx, user_id)
+                    .release_user_in_transaction(tx.transaction_mut(), user_id)
                     .await
                     .map_err(anyhow::Error::from)?;
                 tx.commit().await.map_err(anyhow::Error::from)?;
@@ -1766,7 +1779,7 @@ impl AuthenticationService {
                 if let Some(client_device_id) = client_device_id {
                     channels
                         .release_device_in_transaction(
-                            &mut tx,
+                            tx.transaction_mut(),
                             user_id,
                             client_device_id,
                         )
@@ -1777,7 +1790,10 @@ impl AuthenticationService {
                     // pause/fence account channel mode without revoking another
                     // device's auth or deleting its saved cursor.
                     channels
-                        .release_user_in_transaction(&mut tx, user_id)
+                        .release_user_in_transaction(
+                            tx.transaction_mut(),
+                            user_id,
+                        )
                         .await
                         .map_err(anyhow::Error::from)?;
                 }

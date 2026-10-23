@@ -299,8 +299,11 @@ async fn build_test_app_internal<H: StartupHooks>(
     );
     let refresh_repo: Arc<dyn RefreshTokenRepository> =
         Arc::new(PostgresRefreshTokenRepository::new(pool.clone()));
-    let session_repo: Arc<dyn AuthSessionRepository> =
-        Arc::new(PostgresAuthSessionRepository::new(pool.clone()));
+    let auth_revocations = ferrex_core::domain::users::auth::domain::services::AuthRevocations::default();
+    let session_repo: Arc<dyn AuthSessionRepository> = Arc::new(
+        PostgresAuthSessionRepository::new(pool.clone())
+            .with_revocations(auth_revocations.clone()),
+    );
     let event_repo: Arc<dyn AuthEventRepository> =
         Arc::new(PostgresAuthEventRepository::new(pool.clone()));
 
@@ -315,6 +318,7 @@ async fn build_test_app_internal<H: StartupHooks>(
             session_repo.clone(),
             auth_crypto.clone(),
         )
+        .with_revocations(auth_revocations)
         .with_event_repository(event_repo.clone())
         .with_challenge_repository(challenge_repo.clone())
         .with_transaction_pool(pool.clone()),

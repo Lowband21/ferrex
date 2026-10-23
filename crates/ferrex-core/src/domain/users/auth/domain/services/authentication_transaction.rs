@@ -41,7 +41,7 @@ impl AuthenticationService {
         if user.is_none() {
             return Err(AuthenticationError::UserNotFound);
         }
-        let transaction = Arc::new(Mutex::new(Some(transaction)));
+        let transaction = Arc::new(Mutex::new(Some(crate::domain::users::auth::infrastructure::repositories::connection::CommittedAuthTransaction::new(transaction, self.revocations.clone()))));
         let service = self.in_transaction(transaction.clone());
         Ok((service, transaction))
     }
@@ -78,6 +78,7 @@ impl AuthenticationService {
                 PostgresDeviceChallengeRepository::with_connection(connection),
             ));
         }
+        service.revocations = self.revocations.clone();
         service
     }
 }

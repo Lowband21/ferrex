@@ -16,6 +16,7 @@ use crate::domain::users::auth::domain::value_objects::{
 
 pub struct PostgresAuthSessionRepository {
     pool: AuthConnection,
+    revocations: crate::domain::users::auth::domain::services::AuthRevocations,
 }
 
 impl fmt::Debug for PostgresAuthSessionRepository {
@@ -26,13 +27,61 @@ impl fmt::Debug for PostgresAuthSessionRepository {
 
 impl PostgresAuthSessionRepository {
     pub(crate) fn with_connection(pool: AuthConnection) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            revocations: Default::default(),
+        }
     }
 
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool: AuthConnection::Pool(pool),
+            revocations: Default::default(),
         }
+    }
+
+    pub fn with_revocations(
+        mut self,
+        revocations: crate::domain::users::auth::domain::services::AuthRevocations,
+    ) -> Self {
+        self.revocations = revocations;
+        self
+    }
+    async fn revoke(
+        &self,
+        predicate: &str,
+        uuid: Option<Uuid>,
+        hash: Option<&str>,
+        reason: RevocationReason,
+    ) -> Result<()> {
+        // SessionReplaced is also the ordinary refresh implementation detail;
+        // Rotation and replacement do not invalidate an authenticated live link.
+        let mut connection = self.pool.acquire().await?;
+        let sql = format!(
+            "WITH revoked AS (UPDATE auth_sessions SET revoked=TRUE, revoked_at=NOW(), revoked_reason=COALESCE(revoked_reason,$2) WHERE {predicate} AND revoked=FALSE RETURNING user_id, device_session_id) SELECT DISTINCT r.user_id, d.metadata->>'device_id' AS client FROM revoked r JOIN auth_device_sessions d ON d.id=r.device_session_id AND d.user_id=r.user_id"
+        );
+        let query = sqlx::query(&sql);
+        let query = if let Some(uuid) = uuid {
+            query.bind(uuid)
+        } else {
+            query.bind(hash.unwrap())
+        };
+        let rows = query
+            .bind(reason.as_str())
+            .fetch_all(&mut *connection)
+            .await?;
+        if !matches!(
+            reason,
+            RevocationReason::Rotation | RevocationReason::SessionReplaced
+        ) {
+            use sqlx::Row;
+            let notices=rows.into_iter().filter_map(|row| {
+                let client: Option<String>=row.try_get("client").ok()?;
+                Some(crate::domain::users::auth::domain::services::AuthDeviceRevocation { account: row.try_get("user_id").ok()?, client: Uuid::parse_str(client.as_deref()?).ok()? })
+            }).collect();
+            connection.committed_notices(notices, &self.revocations);
+        }
+        Ok(())
     }
 
     fn scope_from_str(&self, scope: &str) -> Result<SessionScope> {
@@ -188,22 +237,8 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         token_hash: &str,
         reason: RevocationReason,
     ) -> Result<()> {
-        sqlx::query!(
-            r#"
-            UPDATE auth_sessions
-            SET revoked = TRUE,
-                revoked_at = NOW(),
-                revoked_reason = COALESCE(revoked_reason, $2)
-            WHERE session_token_hash = $1
-              AND revoked = FALSE
-            "#,
-            token_hash,
-            reason.as_str()
-        )
-        .execute(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(())
+        self.revoke("session_token_hash=$1", None, Some(token_hash), reason)
+            .await
     }
 
     async fn find_by_hash(
@@ -320,22 +355,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         user_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        sqlx::query!(
-            r#"
-            UPDATE auth_sessions
-            SET revoked = TRUE,
-                revoked_at = NOW(),
-                revoked_reason = COALESCE(revoked_reason, $2)
-            WHERE user_id = $1
-              AND revoked = FALSE
-            "#,
-            user_id,
-            reason.as_str()
-        )
-        .execute(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(())
+        self.revoke("user_id=$1", Some(user_id), None, reason).await
     }
 
     async fn revoke_by_device(
@@ -343,33 +363,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         device_session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        if reason == RevocationReason::SessionReplaced {
-            sqlx::query!(
-                "UPDATE auth_sessions SET revoked = TRUE, revoked_at = NOW(), \
-                 revoked_reason = COALESCE(revoked_reason, $2) \
-                 WHERE device_session_id = $1 AND scope = 'full' AND revoked = FALSE",
-                device_session_id, reason.as_str(),
-            )
-            .execute(&mut *self.pool.acquire().await?)
-            .await?;
-            return Ok(());
-        }
-        sqlx::query!(
-            r#"
-            UPDATE auth_sessions
-            SET revoked = TRUE,
-                revoked_at = NOW(),
-                revoked_reason = COALESCE(revoked_reason, $2)
-            WHERE device_session_id = $1
-              AND revoked = FALSE
-            "#,
-            device_session_id,
-            reason.as_str()
-        )
-        .execute(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(())
+        self.revoke("device_session_id=$1 AND ($2 <> 'replaced_by_new_token' OR scope='full')", Some(device_session_id), None, reason).await
     }
 
     async fn revoke_by_id(
@@ -377,21 +371,6 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        sqlx::query!(
-            r#"
-            UPDATE auth_sessions
-            SET revoked = TRUE,
-                revoked_at = NOW(),
-                revoked_reason = COALESCE(revoked_reason, $2)
-            WHERE id = $1
-              AND revoked = FALSE
-            "#,
-            session_id,
-            reason.as_str()
-        )
-        .execute(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(())
+        self.revoke("id=$1", Some(session_id), None, reason).await
     }
 }

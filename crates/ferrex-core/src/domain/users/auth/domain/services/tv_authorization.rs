@@ -123,7 +123,7 @@ impl AuthenticationService {
             .ok_or(TvAuthError::Unavailable)
     }
     async fn tv_transaction(&self) -> Result<(TvRepository, AuthTransaction)> {
-        let tx = Arc::new(Mutex::new(Some(self.tv_pool()?.begin().await?)));
+        let tx = Arc::new(Mutex::new(Some(crate::domain::users::auth::infrastructure::repositories::connection::CommittedAuthTransaction::new(self.tv_pool()?.begin().await?, self.revocations.clone()))));
         Ok((TvRepository(AuthConnection::Transaction(tx.clone())), tx))
     }
     fn tv_hash(&self, domain: &str, value: &[u8]) -> String {
@@ -850,7 +850,7 @@ impl AuthenticationService {
         let mut transaction =
             tx.lock().await.take().ok_or(TvAuthError::Unavailable)?;
         if !active {
-            crate::database::repositories::channels::PostgresChannelRepository::new(self.tv_pool()?.clone()).release_device_in_transaction(&mut transaction,owner,device(&r)?.device_id).await.map_err(anyhow::Error::from)?;
+            crate::database::repositories::channels::PostgresChannelRepository::new(self.tv_pool()?.clone()).release_device_in_transaction(transaction.transaction_mut(),owner,device(&r)?.device_id).await.map_err(anyhow::Error::from)?;
         }
         transaction.commit().await?;
         status(&r)

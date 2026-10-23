@@ -93,7 +93,7 @@ impl UserAdministrationService {
                 return Err(UserAdminError::UserNotFound);
             }
         }
-        let tx = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let tx = Arc::new(tokio::sync::Mutex::new(Some(crate::domain::users::auth::infrastructure::repositories::connection::CommittedAuthTransaction::new(tx, self.auth.revocations()))));
         let connection = AuthConnection::Transaction(tx.clone());
         let mut service = self.clone();
         service.users = Arc::new(PostgresUsersRepository::with_connection(
@@ -140,7 +140,7 @@ impl UserAdministrationService {
         if deactivating {
             let mut guard = tx.lock().await;
             crate::database::repositories::channels::PostgresChannelRepository::new(self.pool.clone())
-                .release_user_in_transaction(guard.as_mut().expect("active account transaction"), user_id).await?;
+                .release_user_in_transaction(guard.as_mut().expect("active account transaction").transaction_mut(), user_id).await?;
         }
         Self::audit(&tx, Some(actor), user_id, "update").await?;
         Self::commit(tx).await?;

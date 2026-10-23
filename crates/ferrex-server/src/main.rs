@@ -602,8 +602,11 @@ async fn wire_app_resources(
         ));
     let refresh_tokens: Arc<dyn RefreshTokenRepository> =
         Arc::new(PostgresRefreshTokenRepository::new(postgres_pool.clone()));
-    let auth_sessions: Arc<dyn AuthSessionRepository> =
-        Arc::new(PostgresAuthSessionRepository::new(postgres_pool.clone()));
+    let auth_revocations = ferrex_core::domain::users::auth::domain::services::AuthRevocations::default();
+    let auth_sessions: Arc<dyn AuthSessionRepository> = Arc::new(
+        PostgresAuthSessionRepository::new(postgres_pool.clone())
+            .with_revocations(auth_revocations.clone()),
+    );
     let auth_event_repo: Arc<dyn AuthEventRepository> =
         Arc::new(PostgresAuthEventRepository::new(postgres_pool.clone()));
     let device_challenges: Arc<dyn DeviceChallengeRepository> = Arc::new(
@@ -618,6 +621,7 @@ async fn wire_app_resources(
             auth_sessions.clone(),
             auth_crypto.clone(),
         )
+        .with_revocations(auth_revocations)
         .with_event_repository(auth_event_repo.clone())
         .with_challenge_repository(device_challenges.clone())
         .with_transaction_pool(postgres_pool.clone()),
