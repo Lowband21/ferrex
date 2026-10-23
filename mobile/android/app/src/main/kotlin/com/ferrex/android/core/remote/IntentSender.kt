@@ -33,13 +33,14 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
     fun status(id: Id, status: Status) {
         val wait=waits[id] ?: return // A late frame cannot revise a consumed terminal.
         if (expired(wait)) { finish(wait,Status.Failed(Failed(FailedReason.Timeout))); return }
-        if (status==Status.Done || status is Status.Failed) finish(wait,status) else _view.value=IntentView(id,wait.intent,status)
+        if (status==Status.Done || status is Status.Failed) finish(wait,status) else if(_view.value?.id==id) _view.value=IntentView(id,wait.intent,status)
     }
     private fun finish(wait: Wait,status: Status) {
         waits.remove(wait.id)
         val outcome=if(status==Status.Done) IntentOutcome.Done else IntentOutcome.Failed((status as Status.Failed).value)
-        consumed(wait.id,outcome); _view.value=IntentView(wait.id,wait.intent,status)
-        if (status==Status.Done) when(val intent=wait.intent) { is Intent.Move -> followed=intent.value.session; else -> {} }
+        consumed(wait.id,outcome)
+        if (_view.value?.id==wait.id) _view.value=IntentView(wait.id,wait.intent,status)
+        // Following changes with the submitted interaction, never an older terminal callback.
     }
     private fun expired(w: Wait): Boolean = now()-w.submitted>=when {
         w.intent is Intent.Control || w.intent is Intent.Volume -> 5_000L

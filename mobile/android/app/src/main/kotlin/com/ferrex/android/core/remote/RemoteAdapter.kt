@@ -11,7 +11,8 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val clock: RemoteClock,private val boot: () -> Id,private val nowUs: () -> Long,
     private val route: suspend (Item) -> PlaybackRouteContract?,private val output: (DeviceState) -> Unit,
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
-    private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() }) {
+    private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
+    private val overflow: () -> Unit = {}) {
     private data class Pending(val command: CommandPayload,val applied: Long,val alignment: NativeAlignment=NativeAlignment(),
         var scheduled: Timeline?=null,var prepared: Boolean=false)
     var state=initial
@@ -71,7 +72,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
         val immediate=command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
-        if(pending!=null && !immediate) { if(queue.size<64) queue.addLast(command); return }
+        if(pending!=null && !immediate) {
+            if(queue.size<64) queue.addLast(command)
+            else { cancelUnpromoted(); overflow() }
+            return
+        }
         when(val body=command.body) {
             is CommandBody.Load -> {
                 val value=body.value

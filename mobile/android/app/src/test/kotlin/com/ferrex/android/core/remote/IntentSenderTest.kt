@@ -68,4 +68,24 @@ class IntentSenderTest {
         sender.status(play,Status.Done);assertNull(sender.followed)
     }
 
+    @Test fun olderControlCompletionCannotReplaceCurrentMoveConfirmation() {
+        val sent=mutableListOf<ClientFrame>()
+        val outcomes=linkedMapOf<Id,IntentOutcome>()
+        val sender=IntentSender({0L},{sent+=it;true}) { id,outcome -> outcomes[id]=outcome }
+        val session=id()
+        val control=sender.submit(Intent.Control(Control(session,Action.Pause)))!!
+        val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
+        val confirm=Status.Confirm(Confirm(id()))
+        sender.status(move,confirm)
+        sender.status(control,Status.Done)
+        assertEquals("an older control result cannot hide the current busy question",move,sender.view.value?.id)
+        assertEquals(confirm,sender.view.value?.status)
+        sender.confirm()
+        val replacement=(sent.last() as ClientFrame.Intent).value
+        assertEquals(move,replacement.id)
+        assertTrue((replacement.intent as Intent.Move).value.replace)
+        sender.status(move,Status.Done)
+        assertEquals(setOf(control,move),outcomes.keys)
+    }
+
 }

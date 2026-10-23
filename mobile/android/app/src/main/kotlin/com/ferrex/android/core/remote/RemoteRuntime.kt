@@ -49,7 +49,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,route,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
-        initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null))
+        initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null),overflow={ lost() })
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch { if(!link.connected) retryAt=0L } } }
     init {

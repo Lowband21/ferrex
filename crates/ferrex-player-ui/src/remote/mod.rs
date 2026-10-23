@@ -1412,4 +1412,49 @@ mod tests {
         drop(tick(&mut app));
         assert!(app.remote.pending.is_none());
     }
+    #[tokio::test]
+    async fn buffering_adopt_observation_expires_then_queued_load_runs() {
+        let mut app = State::new("http://127.0.0.1:9/remote-regression".into());
+        app.remote.linked = true;
+        let mut current = session();
+        current.rendering = Rendering::Buffering;
+        app.remote.template = Some(current.clone());
+        app.remote.state.session = Some(current.clone());
+        let adopt = command(CommandBody::Adopt {
+            session: current.id,
+            item: current.item.clone(),
+            owner_rev: serde_json::from_str("2").unwrap(),
+        });
+        app.remote.arrivals.insert(
+            adopt.id,
+            (Instant::now() - Duration::from_secs(21), false),
+        );
+        drop(execute(&mut app, adopt));
+        assert!(app.remote.pending.is_some());
+        let next = command(CommandBody::Load {
+            session: SessionId(Uuid::new_v4()),
+            owner_rev: OwnerRev::LOCAL,
+            item: Item {
+                id: Uuid::new_v4(),
+                kind: Kind::Video,
+            },
+            from: From::Start,
+            start: Start::Playing,
+            queue: Limited::default(),
+            role: Role::Leader,
+            leader: None,
+            timeline: None,
+        });
+        app.remote.arrivals.insert(next.id, (Instant::now(), false));
+        app.remote.queue.push_back(next.clone());
+        drop(tick(&mut app));
+        assert_eq!(app.remote.pending.as_ref().unwrap().command.id, next.id);
+        assert_eq!(
+            app.remote.template.as_ref().unwrap().item,
+            match next.body {
+                CommandBody::Load { item, .. } => item,
+                _ => unreachable!(),
+            }
+        );
+    }
 }

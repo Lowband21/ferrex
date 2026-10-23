@@ -202,6 +202,51 @@ class RemoteAdapterCancellationTest {
         assertEquals(Role.Leader,adapter.state.session?.role);assertEquals(OwnerRev(2u),adapter.state.session?.owner_rev)
         assertNotNull(host.activeRoute)
     }
+    @Test fun approvedTieAdoptRaisesExistingLeaderWithoutReload()=runTest(dispatcher) {
+        val host=host(backgroundScope)
+        val session=id(); val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also { it.observe(boot,0,0,0,0) }
+        var at=0L
+        val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},
+            DeviceState("fixture",true,false,1_000_000u,null), sampleFacts={
+                OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,true,false,false,true,1f,1f,null)
+            })
+        adapter.command(load(session,item,Role.Leader))
+        runCurrent(); at=1; adapter.sample(null)
+        assertEquals(Rendering.Playing,adapter.state.session?.rendering)
+        assertEquals(Role.Leader,adapter.state.session?.role)
+        val launch=host.launchId
+        val adopt=CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item)))
+        // The hub chose this already-rendering leader to resolve equal-revision ownership.
+        adapter.command(adopt)
+        at=2; adapter.sample(null)
+        assertEquals("approved tie recovery must raise the current leader",OwnerRev(2u),adapter.state.session?.owner_rev)
+        assertEquals(Role.Leader,adapter.state.session?.role)
+        assertEquals(launch,host.launchId)
+        assertEquals(1,made.single().preparations)
+        assertTrue(results.any { it.first==adopt && it.second==CommandResult.Ok })
+    }
+    @Test fun bufferingAdoptObservationExpiresWithoutBlockingReplacementLoad()=runTest(dispatcher) {
+        val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val next=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var playing=true
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts=facts@{val active=host.activeRoute ?: return@facts null;OrdinaryPlaybackFacts(host.launchId,active.logicalMediaId,at,at,0,0,playing,false,false,true,1f,1f,null)})
+        adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
+        adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item))))
+        playing=false;at=2;adapter.sample(null);assertEquals(Rendering.Buffering,adapter.state.session?.rendering)
+        adapter.command(load(id(),next,Role.Leader));runCurrent();assertEquals(item.id.value,host.activeRoute?.logicalMediaId)
+        at=21_000_000;adapter.sample(null);runCurrent()
+        assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
+    }
+    @Test fun fullAdapterQueueRetiresOnlyItsLinkInsteadOfDroppingTheCommand()=runTest(dispatcher) {
+        val host=host(backgroundScope);val gate=CompletableDeferred<Unit>();var overflows=0
+        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{0L},{gate.await();route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),overflow={overflows++})
+        adapter.command(load(id(),Item(id(),Kind.Video),Role.Follower));runCurrent()
+        repeat(65) {adapter.command(load(id(),Item(id(),Kind.Video),Role.Leader))}
+        assertEquals(1,overflows);assertNull(host.activeRoute)
+        gate.complete(Unit);runCurrent();assertNull(host.activeRoute)
+    }
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
