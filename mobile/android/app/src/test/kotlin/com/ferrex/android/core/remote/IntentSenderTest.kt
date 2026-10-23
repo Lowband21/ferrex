@@ -87,5 +87,17 @@ class IntentSenderTest {
         sender.status(move,Status.Done)
         assertEquals(setOf(control,move),outcomes.keys)
     }
+    @Test fun olderFailuresAreConsumedOnceWithoutReplacingOrCancellingTheCurrentMoveQuestion() {
+        val sent=mutableListOf<ClientFrame>();val consumed=mutableListOf<Id>()
+        val sender=IntentSender({0L},{sent+=it;true}) { id,_->consumed+=id }
+        val session=id();val control=sender.submit(Intent.Control(Control(session,Action.Pause)))!!
+        val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
+        val question=Status.Confirm(Confirm(id()));sender.status(move,question)
+        sender.status(control,Status.Accepted);sender.status(control,Status.Failed(Failed(FailedReason.Timeout)));sender.status(control,Status.Done)
+        assertEquals(question,sender.view.value?.status);assertEquals(move,sender.view.value?.id)
+        sender.cancel();sender.confirm();assertEquals(listOf(control,move),consumed)
+        assertEquals(2,sent.size);assertEquals(move,sender.view.value?.id)
+        assertEquals(Status.Failed(Failed(FailedReason.Superseded)),sender.view.value?.status)
+    }
 
 }

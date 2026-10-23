@@ -107,6 +107,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 adapter.availability(device!=null && visible,!visible)
                 if(welcomed && now-lastPing>=if(visible) 5000L else 15_000L) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong()))) }
                 intents.tick(roster.roster.value)
+                adapter.tick()
                 delay(10) // Main-looper work: a frozen application cannot renew presence.
             }
         }

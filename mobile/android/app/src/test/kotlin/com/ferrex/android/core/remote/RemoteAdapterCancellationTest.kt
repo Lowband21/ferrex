@@ -235,7 +235,7 @@ class RemoteAdapterCancellationTest {
         adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
         adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item))))
         playing=false;at=2;adapter.sample(null);assertEquals(Rendering.Buffering,adapter.state.session?.rendering)
-        adapter.command(load(id(),next,Role.Leader));runCurrent();assertEquals(item.id.value,host.activeRoute?.logicalMediaId)
+        at=19_000_000;adapter.command(load(id(),next,Role.Leader));runCurrent();assertEquals(item.id.value,host.activeRoute?.logicalMediaId)
         at=21_000_000;adapter.sample(null);runCurrent()
         assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
     }
@@ -246,6 +246,18 @@ class RemoteAdapterCancellationTest {
         repeat(65) {adapter.command(load(id(),Item(id(),Kind.Video),Role.Leader))}
         assertEquals(1,overflows);assertNull(host.activeRoute)
         gate.complete(Unit);runCurrent();assertNull(host.activeRoute)
+    }
+    @Test fun mainLoopDeadlineStillRunsWhileNativeObservationIsSuspended()=runTest(dispatcher) {
+        val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val next=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var blocked=false;val gate=CompletableDeferred<Unit>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts=facts@{if(blocked) {gate.await();return@facts null};OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,true,false,false,true,1f,1f,null)})
+        adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
+        adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item))))
+        blocked=true;val sampling=backgroundScope.launch {adapter.sample(null)};runCurrent()
+        at=19_000_000;adapter.command(load(id(),next,Role.Leader));at=21_000_000;adapter.tick();runCurrent()
+        assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
+        gate.complete(Unit);sampling.join();assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
     }
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(

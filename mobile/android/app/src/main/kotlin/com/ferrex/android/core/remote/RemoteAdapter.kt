@@ -132,11 +132,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.QueueNext -> { template=template?.copy(queue=(template!!.queue+body.value.item).take(64)); complete(command,CommandResult.Ok) }
         }
     }
-    suspend fun sample(roster: RosterPayload?) {
+    /** Main-loop deadlines remain live while a native queue observation is suspended. */
+    fun tick() {
         pending?.takeIf { expired(it.command) }?.let { old ->
             if(old.command.body is CommandBody.Load) stop() else pending=null
             reject(old.command,"Playback request timed out.")
         }
+        if(pending==null && queue.isNotEmpty()) command(queue.removeFirst())
+    }
+    suspend fun sample(roster: RosterPayload?) {
+        tick()
         val native=sampleFacts()
         val active=host.activeRoute
         if(active!=null && launched!=host.launchId) {
@@ -178,7 +183,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         } else if(active==null && load?.isActive!=true) { this.template=null; launched=null; if(state.session!=null) { state=state.copy(session=null); publish() } }
         val failure=(host.state.value as? PlaybackPlayerState.Error)?.failure?.message
         if(failure!=null) pending?.let { pending=null; reject(it.command,failure) }
-        if(pending==null && queue.isNotEmpty()) command(queue.removeFirst())
+        tick()
     }
     private fun follow(p: Pending,leader: Timeline,actual: Session,native: OrdinaryPlaybackFacts): Boolean {
         if(p.scheduled==null) p.scheduled=clock.future(leader,nowUs())
