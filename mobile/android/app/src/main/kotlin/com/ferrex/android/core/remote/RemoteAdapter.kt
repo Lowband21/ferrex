@@ -177,7 +177,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs)
             this.template=actual
             shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
-            if(shared && com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs} rendering=$rendering rate_ppm=$rate position_present=${native.positionUs!=null}")
+            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs} rendering=$rendering rate_ppm=$rate position_present=${native.positionUs!=null}")
             state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
             val changed=discontinuityAt?.let { native.requestedUs>=it }==true
             if(changed) discontinuityAt=null

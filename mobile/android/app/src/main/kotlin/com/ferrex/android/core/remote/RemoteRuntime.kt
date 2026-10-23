@@ -34,6 +34,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private var controller: DeviceKey?=null
     private var boot=Id(UUID(0,0).toString())
     private val run=Id(UUID.randomUUID().toString())
+    var qaNativeSampling=false
     var visible=false
     private var lastActive=0L
     private var retryAt=0L
@@ -94,7 +95,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 delay(10) // Main-looper work: a frozen application cannot renew presence.
             }
         }
-        scope.launch { while(isActive) { adapter.sample(roster.roster.value); delay(if(adapter.shared) 10 else 250) } }
+        scope.launch { while(isActive) { adapter.sample(roster.roster.value); delay(if(adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling)) 10 else 250) } }
     }
     /** The single main-loop entry for already-decoded pushed server facts. */
     internal fun onFrame(frame: ServerFrame,receivedUs: Long) {

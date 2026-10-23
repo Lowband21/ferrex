@@ -203,6 +203,28 @@ class RemoteAdapterCancellationTest {
             assertTrue(firstCompleted)
         }
     }
+    @Test fun delayedNativeStartInsideRateBandDoesNotSeekAgain()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)}
+        var at=0L;var position=0L;var playing=false
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},
+            DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={
+                OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,
+                    sampledUs=at,requestedUs=at,uncertaintyUs=0,positionUs=position,
+                    playing=playing,paused=!playing,loading=false,rendered=true,rate=1f,volume=1f,failure=null)
+            })
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+        adapter.command(CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,
+            Timeline(boot,0u,0u,1_000_000)))))
+        at=2;adapter.sample(null);at=3;adapter.sample(null)
+        val player=made.last()
+        assertTrue("ordinary Play must be applied before the delayed progress report",player.nativeCalls.contains("playing:true"))
+        val seeks=player.seekPositions.size
+        // The first actual progressing report arrives 40ms later, 20ms behind
+        // the leader. This belongs to the approved rate band, not a new seek.
+        at=40_000;position=20_000;playing=true;adapter.sample(null)
+        assertEquals("20ms actual start lag must use bounded rate correction, not a hard seek",seeks,player.seekPositions.size)
+    }
     @Test fun readyPlayingWithoutProgressCannotTriggerAnotherSeek()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var playing=false

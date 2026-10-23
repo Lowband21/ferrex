@@ -42,6 +42,26 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("ferrex.remote.qa.keep_screen_on", false)) window.addFlags(flag)
         else window.clearFlags(flag)
     }
+    /** Explicit debug diagnostics use the existing ordinary control owner. No load/runtime is created. */
+    private fun applyNativeQaControl(intent: android.content.Intent) {
+        if(!BuildConfig.DEBUG) return
+        val root=playbackRoot ?: return
+        if(intent.hasExtra("ferrex.remote.qa.fast_samples")) root.remote.qaNativeSampling=intent.getBooleanExtra("ferrex.remote.qa.fast_samples",false)
+        val host=root.host
+        if(host.activeRoute==null) return
+        val control=when {
+            intent.hasExtra("ferrex.remote.qa.rate_ppm") -> {
+                val ppm=intent.getIntExtra("ferrex.remote.qa.rate_ppm",1_000_000)
+                if(ppm !in setOf(970_000,1_000_000,1_030_000)) return
+                com.ferrex.android.core.playback.PlaybackControl.Parameters(androidx.media3.common.PlaybackParameters(ppm/1_000_000f))
+            }
+            intent.hasExtra("ferrex.remote.qa.seek_ms") -> com.ferrex.android.core.playback.PlaybackControl.Seek(intent.getLongExtra("ferrex.remote.qa.seek_ms",-1))
+            intent.hasExtra("ferrex.remote.qa.playing") -> com.ferrex.android.core.playback.PlaybackControl.SetPlaying(intent.getBooleanExtra("ferrex.remote.qa.playing",false))
+            else -> return
+        }
+        val accepted=host.dispatchControl(control,origin=com.ferrex.android.core.playback.PlaybackInputOrigin.Local)
+        android.util.Log.d("FerrexRemote","ordinary_qa_control control=$control accepted=$accepted local_us=${android.os.SystemClock.elapsedRealtimeNanos()/1000}")
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyNativeQaWindow(intent)
@@ -104,6 +124,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyNativeQaWindow(intent)
+        applyNativeQaControl(intent)
         dependencies.tvAuthorization.acceptLink(intent.dataString)
     }
 }
