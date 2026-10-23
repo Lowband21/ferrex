@@ -1,4 +1,4 @@
-use super::RemoteHub;
+use super::{RemoteHub, actor::Registration};
 use crate::{
     handlers::users::auth::middleware::ValidatedAuthSessionContext,
     infra::app_state::AppState,
@@ -27,8 +27,11 @@ pub async fn upgrade(
 ) -> Result<Response, StatusCode> {
     // Identity and eligibility are checked once, against the validated device login.
     // No row lock and no store handle enter the actor or per-frame path.
-    let row = sqlx::query("SELECT d.metadata FROM auth_sessions s JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())")
-        .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    // Discover only the stable natural key first. Register its committed-revocation
+    // observation before the final auth eligibility read so neither side of that
+    // read, the HTTP upgrade, nor a delayed Hello can lose a revocation.
+    let row=sqlx::query("SELECT d.metadata FROM auth_sessions s JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2")
+        .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
     let metadata: serde_json::Value = row
         .try_get("metadata")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -43,10 +46,25 @@ pub async fn upgrade(
         client_device_id,
     };
     let hub = state.context().remote();
+    let registration = hub.register(key);
+    let row = sqlx::query("SELECT d.metadata FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())")
+        .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    if row
+        .try_get::<serde_json::Value, _>("metadata")
+        .ok()
+        .and_then(|m| {
+            m.get("device_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        != Some(client_device_id)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     Ok(ws
         .max_message_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
         .max_frame_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve(socket, hub, key)))
+        .on_upgrade(move |socket| serve_registered(socket, hub, registration)))
 }
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> bool {
     // Serialization of a legal full roster is CPU work. Keep it cancellable at
@@ -76,11 +94,26 @@ async fn finish(socket: &mut WebSocket, code: ErrorCode) {
     })
     .await;
 }
-async fn serve(mut socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
+#[cfg(test)]
+async fn serve(socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
+    let registration = hub.register(key);
+    serve_registered(socket, hub, registration).await
+}
+async fn serve_registered(
+    mut socket: WebSocket,
+    hub: RemoteHub,
+    registration: Registration,
+) {
     let mut attached = None;
+    let mut terminal = registration.observed.clone();
+    if let Some(code) = *terminal.borrow() {
+        finish(&mut socket, code).await;
+        return;
+    }
     let code = tokio::select! {
         biased;
         _ = hub.cancelled() => ErrorCode::ServerRestarting,
+        _ = terminal.changed() => (*terminal.borrow()).unwrap_or(ErrorCode::ServerRestarting),
         code = async {
             // A newly upgraded foreground link has the existing 15s presence
             // budget to deliver its first application frame, including Hello.
@@ -93,9 +126,9 @@ async fn serve(mut socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
                 Err(_) => return ErrorCode::PingTimeout,
                 _ => return ErrorCode::InvalidData,
             };
-            let link = LinkId(Uuid::new_v4());
+            let link = registration.link;
             attached = Some(link);
-            let Some(mut incoming) = hub.attach(link, key, hello).await else { return ErrorCode::ServerRestarting; };
+            let Some(mut incoming) = hub.attach(&registration, hello).await else { return ErrorCode::ServerRestarting; };
             let mut terminal = incoming.terminal.clone();
             if let Some(code) = *terminal.borrow() { return code; }
             tokio::select! {

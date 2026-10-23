@@ -37,6 +37,19 @@ struct Output {
     roster: watch::Sender<Option<Roster>>,
     terminal: watch::Sender<Option<ErrorCode>>,
 }
+/// Owns the bounded auth observation from before final eligibility through socket close.
+pub(super) struct Registration {
+    pub link: LinkId,
+    pub key: DeviceKey,
+    pub terminal: watch::Sender<Option<ErrorCode>>,
+    pub observed: watch::Receiver<Option<ErrorCode>>,
+    security: SecurityLinks,
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.security.lock().unwrap().remove(&self.link);
+    }
+}
 pub struct Incoming {
     pub commands: mpsc::Receiver<ServerFrame>,
     pub roster: watch::Receiver<Option<Roster>>,
@@ -88,12 +101,17 @@ impl RemoteHub {
         &self,
         events: ferrex_core::domain::users::auth::domain::services::AuthRevocations,
     ) {
-        let security = self.security.clone();
-        let revoked = self.revoked.clone();
+        let security = Arc::downgrade(&self.security);
+        let revoked = Arc::downgrade(&self.revoked);
         // A committed event synchronously marks each matching link's existing
         // terminal watch. Notify coalesces wakeups; the marks cannot be dropped
         // or overwritten by a saturated ordinary queue, and storage is link-bounded.
         events.observe(Arc::new(move |event| {
+            let (Some(security), Some(revoked)) =
+                (security.upgrade(), revoked.upgrade())
+            else {
+                return;
+            };
             for (key, terminal) in security.lock().unwrap().values() {
                 if key.account_id == event.account
                     && key.client_device_id == event.client
@@ -125,26 +143,40 @@ impl RemoteHub {
         }
         self.revoked.notify_one();
     }
-    pub async fn attach(
+    pub(super) fn register(&self, key: DeviceKey) -> Registration {
+        let link = LinkId(Uuid::new_v4());
+        let (terminal, observed) = watch::channel(None);
+        let mut links = self.security.lock().unwrap();
+        if links.len() >= 65 {
+            terminal.send_replace(Some(ErrorCode::Overflow));
+        } else {
+            links.insert(link, (key, terminal.clone()));
+        }
+        Registration {
+            link,
+            key,
+            terminal,
+            observed,
+            security: self.security.clone(),
+        }
+    }
+    pub(super) async fn attach(
         &self,
-        link: LinkId,
-        key: DeviceKey,
+        registration: &Registration,
         hello: Hello,
     ) -> Option<Incoming> {
+        let link = registration.link;
+        let key = registration.key;
         let (commands, rx) = mpsc::channel(64);
         let (roster, roster_rx) = watch::channel(None);
-        let (terminal, terminal_rx) = watch::channel(None);
-        {
-            let mut links = self.security.lock().unwrap();
-            if links.len() >= 65 {
-                terminal.send_replace(Some(ErrorCode::Overflow));
-                return Some(Incoming {
-                    commands: rx,
-                    roster: roster_rx,
-                    terminal: terminal_rx,
-                });
-            }
-            links.insert(link, (key, terminal.clone()));
+        let terminal = registration.terminal.clone();
+        let terminal_rx = registration.observed.clone();
+        if terminal.borrow().is_some() {
+            return Some(Incoming {
+                commands: rx,
+                roster: roster_rx,
+                terminal: terminal_rx,
+            });
         }
         #[cfg(test)]
         if let Some(entered) = &self.attach_entered {

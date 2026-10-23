@@ -8,18 +8,19 @@ pub struct AuthDeviceRevocation {
 }
 type Observer = Arc<dyn Fn(AuthDeviceRevocation) + Send + Sync>;
 #[derive(Clone, Default)]
-pub struct AuthRevocations(Arc<Mutex<Vec<Observer>>>);
+pub struct AuthRevocations(Arc<Mutex<Option<Observer>>>);
 impl AuthRevocations {
     pub fn observe(&self, observer: Observer) {
-        self.0.lock().unwrap().push(observer);
+        // One application-owned observer, replaced atomically with its owner.
+        *self.0.lock().unwrap() = Some(observer);
     }
     pub(crate) fn publish(
         &self,
         events: impl IntoIterator<Item = AuthDeviceRevocation>,
     ) {
-        let observers = self.0.lock().unwrap().clone();
+        let observer = self.0.lock().unwrap().clone();
         for event in events {
-            for observer in &observers {
+            if let Some(observer) = &observer {
                 observer(event);
             }
         }

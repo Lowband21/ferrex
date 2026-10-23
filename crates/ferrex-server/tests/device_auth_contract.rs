@@ -1224,10 +1224,55 @@ async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_
     let fixtures: Vec<ClientFrame> = serde_json::from_str(include_str!(
         "../../../fixtures/remote/client-v1.json"
     ))?;
-    let hello = fixtures
+    let mut hello = fixtures
         .into_iter()
         .find(|frame| matches!(frame, ClientFrame::Hello(_)))
         .unwrap();
+    let key = DeviceKey {
+        account_id: user,
+        client_device_id: client,
+    };
+    if let ClientFrame::Hello(hello) = &mut hello {
+        if let Some(session) = &mut hello.state.session {
+            session.outputs = Limited::new(
+                session
+                    .outputs
+                    .iter()
+                    .cloned()
+                    .map(|mut output| {
+                        output.device = key;
+                        output
+                    })
+                    .collect(),
+            )
+            .unwrap();
+            session.members = Limited::new(
+                session
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(|mut member| {
+                        member.user = user;
+                        member
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        }
+        hello.state.last_intents = Limited::new(
+            hello
+                .state
+                .last_intents
+                .iter()
+                .cloned()
+                .map(|mut receipt| {
+                    receipt.intent.controller = key;
+                    receipt
+                })
+                .collect(),
+        )
+        .unwrap();
+    }
     socket
         .send(Message::Text(serde_json::to_string(&hello)?.into()))
         .await?;
@@ -1239,11 +1284,17 @@ async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_
         matches!(serde_json::from_str::<ServerFrame>(&text)?,ServerFrame::Welcome {you,..} if you==DeviceKey {account_id:user,client_device_id:client})
     );
     socket.next().await.unwrap()?; // Initial roster.
-    server
+    let refreshed = server
         .post(v1::auth::REFRESH)
         .json(&json!({"refresh_token":pin["refresh_token"]}))
-        .await
-        .assert_status_ok();
+        .await;
+    refreshed.assert_status_ok();
+    let refreshed: Value = refreshed.json();
+    // An authenticated upgrade is already observed, even before its Hello.
+    let (mut before_hello, _) = connect_async(request(
+        refreshed["data"]["access_token"].as_str().unwrap(),
+    ))
+    .await?;
     socket
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Ping { c0: 123 })?.into(),
@@ -1274,5 +1325,31 @@ async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_
             code: ErrorCode::Revoked
         }
     );
+    let Message::Text(text) =
+        tokio::time::timeout(Duration::from_millis(500), before_hello.next())
+            .await?
+            .unwrap()?
+    else {
+        panic!("pre-Hello Revoked JSON")
+    };
+    assert_eq!(
+        serde_json::from_str::<ServerFrame>(&text)?,
+        ServerFrame::Error {
+            code: ErrorCode::Revoked
+        }
+    );
+    // A delayed Hello cannot resurrect the authenticated-but-revoked socket.
+    let _ = before_hello
+        .send(Message::Text(serde_json::to_string(&hello)?.into()))
+        .await;
+    if let Some(Ok(Message::Text(text))) =
+        tokio::time::timeout(Duration::from_millis(500), before_hello.next())
+            .await?
+    {
+        assert!(!matches!(
+            serde_json::from_str::<ServerFrame>(&text)?,
+            ServerFrame::Welcome { .. }
+        ));
+    }
     Ok(())
 }
