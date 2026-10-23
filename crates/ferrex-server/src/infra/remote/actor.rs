@@ -1,15 +1,20 @@
 use ferrex_remote_core::{Effect, Event, HubCore, LinkId, Now, wire::*};
+use std::sync::{Arc, Mutex};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
+type SecurityLinks =
+    Arc<Mutex<BTreeMap<LinkId, (DeviceKey, watch::Sender<Option<ErrorCode>>)>>>;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct RemoteHub {
     tx: mpsc::Sender<Input>,
+    security: SecurityLinks,
+    revoked: Arc<Notify>,
     shutdown: CancellationToken,
     clock: Instant,
 }
@@ -22,8 +27,6 @@ enum Input {
         output: Output,
     },
     Event(Event),
-    RevokeAccount(Uuid),
-    OverflowAll,
 }
 #[derive(Debug)]
 struct Output {
@@ -42,50 +45,64 @@ impl RemoteHub {
         let (tx, rx) = mpsc::channel(256);
         let shutdown = CancellationToken::new();
         let clock = Instant::now();
-        tokio::spawn(run(rx, shutdown.clone(), clock));
+        let security = SecurityLinks::default();
+        let revoked = Arc::new(Notify::new());
+        tokio::spawn(run(
+            rx,
+            security.clone(),
+            revoked.clone(),
+            shutdown.clone(),
+            clock,
+        ));
         Self {
             tx,
+            security,
+            revoked,
             shutdown,
             clock,
         }
     }
+    #[cfg(test)]
+    pub(super) fn congested_for_test() -> (Self, impl Send) {
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(Input::Event(Event::Tick)).unwrap();
+        (
+            Self {
+                tx,
+                security: SecurityLinks::default(),
+                revoked: Arc::new(Notify::new()),
+                shutdown: CancellationToken::new(),
+                clock: Instant::now(),
+            },
+            rx,
+        )
+    }
     pub fn observe_revocations(
         &self,
-        mut events: tokio::sync::broadcast::Receiver<
-            crate::application::auth::AuthRevocation,
-        >,
+        events: ferrex_core::domain::users::auth::domain::services::AuthRevocations,
     ) {
-        let hub = self.clone();
-        tokio::spawn(async move {
-            use crate::application::auth::AuthRevocation;
-            loop {
-                match events.recv().await {
-                    Ok(AuthRevocation::Account(user)) => {
-                        hub.revoke_account(user).await
-                    }
-                    Ok(AuthRevocation::Device { account, client }) => {
-                        hub.event(Event::Revoke {
-                            key: DeviceKey {
-                                account_id: account,
-                                client_device_id: client,
-                            },
-                        })
-                        .await;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        break;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(
-                        _,
-                    )) => {
-                        let _ = hub.tx.send(Input::OverflowAll).await;
-                    }
+        let security = self.security.clone();
+        let revoked = self.revoked.clone();
+        // A committed event synchronously marks each matching link's existing
+        // terminal watch. Notify coalesces wakeups; the marks cannot be dropped
+        // or overwritten by a saturated ordinary queue, and storage is link-bounded.
+        events.observe(Arc::new(move |event| {
+            for (key, terminal) in security.lock().unwrap().values() {
+                if key.account_id == event.account
+                    && key.client_device_id == event.client
+                {
+                    terminal.send_replace(Some(ErrorCode::Revoked));
                 }
             }
-        });
+            revoked.notify_one();
+        }));
     }
+
     pub fn now_us(&self) -> u64 {
         self.clock.elapsed().as_micros() as u64
+    }
+    pub async fn cancelled(&self) {
+        self.shutdown.cancelled().await
     }
     pub fn shutdown(&self) {
         self.shutdown.cancel();
@@ -94,7 +111,12 @@ impl RemoteHub {
         self.tx.send(Input::Event(event)).await.is_ok()
     }
     pub async fn revoke_account(&self, user: Uuid) {
-        let _ = self.tx.send(Input::RevokeAccount(user)).await;
+        for (key, terminal) in self.security.lock().unwrap().values() {
+            if key.account_id == user {
+                terminal.send_replace(Some(ErrorCode::Revoked));
+            }
+        }
+        self.revoked.notify_one();
     }
     pub async fn attach(
         &self,
@@ -105,6 +127,18 @@ impl RemoteHub {
         let (commands, rx) = mpsc::channel(64);
         let (roster, roster_rx) = watch::channel(None);
         let (terminal, terminal_rx) = watch::channel(None);
+        {
+            let mut links = self.security.lock().unwrap();
+            if links.len() >= 65 {
+                terminal.send_replace(Some(ErrorCode::Overflow));
+                return Some(Incoming {
+                    commands: rx,
+                    roster: roster_rx,
+                    terminal: terminal_rx,
+                });
+            }
+            links.insert(link, (key, terminal.clone()));
+        }
         self.tx
             .send(Input::Attach {
                 link,
@@ -128,6 +162,8 @@ impl RemoteHub {
 }
 async fn run(
     mut rx: mpsc::Receiver<Input>,
+    security: SecurityLinks,
+    revoked: Arc<Notify>,
     shutdown: CancellationToken,
     clock: Instant,
 ) {
@@ -136,34 +172,31 @@ async fn run(
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         let stopping;
-        let now = Now {
-            us: clock.elapsed().as_micros() as u64,
-            unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-        };
         let events = tokio::select! {
             biased;
             _ = shutdown.cancelled() => { stopping = true; vec![Event::Shutdown] }
+            _ = revoked.notified() => {
+                stopping=false;
+                outputs.values().filter(|out| *out.terminal.borrow()==Some(ErrorCode::Revoked)).map(|out| Event::Revoke {key:out.key}).collect()
+            }
             input = rx.recv() => {
                 stopping = false;
                 match input {
                     Some(Input::Attach { link, key, hello, output }) => {
+                        if *output.terminal.borrow()==Some(ErrorCode::Revoked) { security.lock().unwrap().remove(&link); continue; }
                         // A link consumes a core device slot. Reject excess sockets without retaining them.
                         if outputs.len() >= 64 && !outputs.values().any(|old| old.key == key) {
                             output.terminal.send_replace(Some(ErrorCode::Overflow));
+                            security.lock().unwrap().remove(&link);
                             continue;
                         }
                         outputs.insert(link, output);
                         vec![Event::Connect { key, link, hello }]
                     }
                     Some(Input::Event(event)) => {
-                        if let Event::Lost { link } = &event { outputs.remove(link); }
+                        if let Event::Lost { link } = &event { outputs.remove(link); security.lock().unwrap().remove(link); }
                         vec![event]
                     },
-                    Some(Input::OverflowAll) => outputs.keys().map(|link| Event::Overflow { link: *link }).collect(),
-                    Some(Input::RevokeAccount(user)) => outputs.values().filter(|o| o.key.account_id == user).map(|o| Event::Revoke { key: o.key }).collect(),
                     None => break,
                 }
             }
@@ -174,7 +207,10 @@ async fn run(
             // Read time after waiting, so deadlines and Ping presence use receipt time.
             let now = Now {
                 us: clock.elapsed().as_micros() as u64,
-                ..now
+                unix_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
             };
             for effect in core.step(event, now) {
                 match effect {
@@ -206,6 +242,7 @@ async fn run(
                     }
                     Effect::Close { link } => {
                         outputs.remove(&link);
+                        security.lock().unwrap().remove(&link);
                     }
                 }
             }

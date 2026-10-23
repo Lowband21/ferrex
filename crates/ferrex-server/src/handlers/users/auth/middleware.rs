@@ -23,6 +23,59 @@ pub struct ValidatedAuthSessionContext {
     pub session_id: uuid::Uuid,
 }
 
+/// Remote presence authenticates a device login without reading content or RBAC.
+pub async fn remote_auth_middleware(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let token = extract_bearer_token(&request)?;
+
+    let session = state
+        .auth_service()
+        .validate_session_token(&token)
+        .await
+        .map_err(map_authentication_error_to_status)?;
+
+    // PIN bearer access requires server-recorded proof and an explicit viewing
+    // route. URL tickets and legacy unmarked playback sessions stay stream-only.
+    if session.scope != SessionScope::Full {
+        let permitted = session.pin_authenticated
+            && request
+                .extensions()
+                .get::<MatchedPath>()
+                .is_some_and(|route| {
+                    super::pin_session_policy::permits(
+                        request.method(),
+                        route.as_str(),
+                    )
+                });
+        if !permitted {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    let user = state
+        .unit_of_work()
+        .users
+        .get_user_by_id(session.user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    if !user.is_active {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    request
+        .extensions_mut()
+        .insert(ValidatedAuthSessionContext {
+            session_id: session.session_id,
+        });
+    request.extensions_mut().insert(user);
+    Ok(next.run(request).await)
+}
+
 pub async fn auth_middleware(
     State(state): State<AppState>,
     mut request: Request,

@@ -44,8 +44,8 @@ pub async fn upgrade(
     };
     let hub = state.context().remote();
     Ok(ws
-        .max_message_size(64 * 1024)
-        .max_frame_size(64 * 1024)
+        .max_message_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
+        .max_frame_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| serve(socket, hub, key)))
 }
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> bool {
@@ -60,74 +60,83 @@ async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> bool {
     .is_ok_and(|r| r.is_ok())
 }
 async fn finish(socket: &mut WebSocket, code: ErrorCode) {
-    send(socket, &ServerFrame::Error { code }).await;
-    let _ =
-        tokio::time::timeout(Duration::from_millis(100), socket.close()).await;
+    // One absolute lifecycle budget, including Error and close. Any prior blocked
+    // write/enqueue was cancelled by the outer lifecycle select before entering.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let frame = serde_json::to_string(&ServerFrame::Error { code }).unwrap();
+    let _ = tokio::time::timeout_at(deadline, async {
+        let _ = socket.send(Message::Text(frame.into())).await;
+        let _ = socket.close().await;
+    })
+    .await;
 }
 async fn serve(mut socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
-    let first =
-        tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
-    let hello = match first {
-        Ok(Some(Ok(Message::Text(text)))) => {
-            match serde_json::from_str::<ClientFrame>(&text) {
-                Ok(ClientFrame::Hello(hello)) => hello,
-                _ => {
-                    finish(&mut socket, ErrorCode::InvalidData).await;
-                    return;
-                }
-            }
-        }
-        _ => {
-            finish(&mut socket, ErrorCode::InvalidData).await;
-            return;
-        }
-    };
-    let link = LinkId(Uuid::new_v4());
-    let Some(mut incoming) = hub.attach(link, key, hello).await else {
-        finish(&mut socket, ErrorCode::ServerRestarting).await;
-        return;
-    };
-    let mut welcomed = false;
-    loop {
-        tokio::select! {
-            biased;
-            _ = incoming.terminal.changed() => {
-                let code = (*incoming.terminal.borrow()).unwrap_or(ErrorCode::ServerRestarting);
-                finish(&mut socket, code).await;
-                break;
-            }
-            frame = incoming.commands.recv() => {
-                let Some(frame) = frame else { finish(&mut socket, ErrorCode::ServerRestarting).await; break; };
-                welcomed |= matches!(frame, ServerFrame::Welcome { .. });
-                if !send(&mut socket, &frame).await { break; }
-            }
-            changed = incoming.roster.changed(), if welcomed => {
-                if changed.is_err() { break; }
-                let roster = incoming.roster.borrow_and_update().clone();
-                if let Some(roster) = roster { if !send(&mut socket, &ServerFrame::Roster(roster)).await { break; } }
-            }
-            message = socket.next() => {
-                match message {
-                    Some(Ok(Message::Text(text))) => {
-                        let s1 = hub.now_us();
-                        match serde_json::from_str::<ClientFrame>(&text) {
-                            Ok(frame) => {
-                                if let ClientFrame::Ping { c0 } = frame {
-                                    if !send(&mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { break; }
-                                }
-                                if !hub.event(Event::Frame { link, frame }).await { break; }
+    let mut attached = None;
+    let code = tokio::select! {
+        biased;
+        _ = hub.cancelled() => ErrorCode::ServerRestarting,
+        code = async {
+            // A newly upgraded foreground link has the existing 15s presence
+            // budget to deliver its first application frame, including Hello.
+            let first = tokio::time::timeout(Duration::from_secs(15), socket.next()).await;
+            let hello = match first {
+                Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<ClientFrame>(&text) {
+                    Ok(ClientFrame::Hello(hello)) => hello,
+                    _ => return ErrorCode::InvalidData,
+                },
+                Err(_) => return ErrorCode::PingTimeout,
+                _ => return ErrorCode::InvalidData,
+            };
+            let link = LinkId(Uuid::new_v4());
+            attached = Some(link);
+            let Some(mut incoming) = hub.attach(link, key, hello).await else { return ErrorCode::ServerRestarting; };
+            let mut terminal = incoming.terminal.clone();
+            if let Some(code) = *terminal.borrow() { return code; }
+            tokio::select! {
+                biased;
+                _ = terminal.changed() => (*terminal.borrow()).unwrap_or(ErrorCode::ServerRestarting),
+                code = async {
+                    let mut welcomed = false;
+                    loop {
+                        tokio::select! {
+                            biased;
+                            frame = incoming.commands.recv() => {
+                                let Some(frame) = frame else { return ErrorCode::ServerRestarting; };
+                                welcomed |= matches!(frame, ServerFrame::Welcome { .. });
+                                if !send(&mut socket, &frame).await { return ErrorCode::Overflow; }
                             }
-                            Err(_) => { hub.event(Event::Invalid { link }).await; }
+                            changed = incoming.roster.changed(), if welcomed => {
+                                if changed.is_err() { return ErrorCode::ServerRestarting; }
+                                let roster = incoming.roster.borrow_and_update().clone();
+                                if let Some(roster) = roster { if !send(&mut socket, &ServerFrame::Roster(roster)).await { return ErrorCode::Overflow; } }
+                            }
+                            message = socket.next() => match message {
+                                Some(Ok(Message::Text(text))) => {
+                                    let s1 = hub.now_us();
+                                    match serde_json::from_str::<ClientFrame>(&text) {
+                                        Ok(frame) => {
+                                            if let ClientFrame::Ping { c0 } = frame {
+                                                if !send(&mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { return ErrorCode::Overflow; }
+                                            }
+                                            if !hub.event(Event::Frame { link, frame }).await { return ErrorCode::ServerRestarting; }
+                                        }
+                                        Err(_) => return ErrorCode::InvalidData,
+                                    }
+                                }
+                                Some(Ok(Message::Ping(bytes))) => { if socket.send(Message::Pong(bytes)).await.is_err() { return ErrorCode::Overflow; } }
+                                Some(Ok(Message::Pong(_))) => {},
+                                _ => return ErrorCode::InvalidData,
+                            }
                         }
                     }
-                    Some(Ok(Message::Ping(bytes))) => { if !tokio::time::timeout(Duration::from_millis(350), socket.send(Message::Pong(bytes))).await.is_ok_and(|r| r.is_ok()) { break; } }
-                    Some(Ok(Message::Pong(_))) => {},
-                    _ => break,
-                }
+                } => code,
             }
-        }
+        } => code,
+    };
+    finish(&mut socket, code).await;
+    if let Some(link) = attached {
+        tokio::select! { _ = hub.cancelled() => {}, _ = hub.event(Event::Lost { link }) => {} }
     }
-    hub.event(Event::Lost { link }).await;
 }
 
 #[cfg(test)]
@@ -210,6 +219,156 @@ mod tests {
             account_id: Uuid::new_v4(),
             client_device_id: Uuid::new_v4(),
         }
+    }
+    #[tokio::test]
+    async fn legal_maximal_roster_crosses_socket_without_frame_limit_disconnect()
+     {
+        let fixtures: Vec<ServerFrame> = serde_json::from_str(include_str!(
+            "../../../../../fixtures/remote/server-v1.json"
+        ))
+        .unwrap();
+        let mut roster = fixtures
+            .into_iter()
+            .find_map(|frame| {
+                if let ServerFrame::Roster(r) = frame {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let mut device = roster.devices[0].clone();
+        device.state.name = Text::new("\u{0001}".repeat(1024)).unwrap();
+        device.state.last_intents = Limited::new(
+            (0..64)
+                .map(|_| Remembered {
+                    intent: IntentKey {
+                        controller: device.key,
+                        id: Uuid::new_v4(),
+                    },
+                    outcome: IntentOutcome::Failed {
+                        reason: FailedReason::LoadFailed {
+                            detail: Text::new("\u{0001}".repeat(1024)).unwrap(),
+                        },
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        let session = device.state.session.as_mut().unwrap();
+        session.queue = Limited::new(vec![session.item.clone(); 64]).unwrap();
+        roster.devices = Limited::new(vec![device; 64]).unwrap();
+        let frame = ServerFrame::Roster(roster);
+        let length = serde_json::to_vec(&frame).unwrap().len();
+        assert!(length > 64 * 1024);
+        assert!(length < MAX_MESSAGE_BYTES);
+        let expected = frame.clone();
+        let app = Router::new().route(
+            "/",
+            get(move |ws: WebSocketUpgrade| {
+                let frame = frame.clone();
+                async move {
+                    ws.max_message_size(MAX_MESSAGE_BYTES)
+                        .max_frame_size(MAX_MESSAGE_BYTES)
+                        .on_upgrade(move |mut socket| async move {
+                            assert!(send(&mut socket, &frame).await);
+                            assert!(
+                                send(
+                                    &mut socket,
+                                    &ServerFrame::Pong {
+                                        c0: 1,
+                                        s1: 2,
+                                        s2: 3
+                                    }
+                                )
+                                .await
+                            );
+                        })
+                }
+            }),
+        );
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server =
+            tokio::spawn(
+                async move { axum::serve(listener, app).await.unwrap() },
+            );
+        let mut config =
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default(
+            );
+        config.max_message_size = Some(MAX_MESSAGE_BYTES);
+        config.max_frame_size = Some(MAX_MESSAGE_BYTES);
+        let (mut client, _) = tokio_tungstenite::connect_async_with_config(
+            url,
+            Some(config),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&mut client).await, expected);
+        assert_eq!(
+            read(&mut client).await,
+            ServerFrame::Pong {
+                c0: 1,
+                s1: 2,
+                s2: 3
+            }
+        );
+        server.abort();
+    }
+    #[tokio::test]
+    async fn shutdown_cancels_an_already_blocked_actor_enqueue() {
+        let (hub, _congested) = RemoteHub::congested_for_test();
+        let key = key();
+        let served = hub.clone();
+        let app =
+            Router::new().route(
+                "/",
+                get(move |ws: WebSocketUpgrade| {
+                    let hub = served.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| serve(socket, hub, key))
+                    }
+                }),
+            );
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server =
+            tokio::spawn(
+                async move { axum::serve(listener, app).await.unwrap() },
+            );
+        let (mut client, _) = connect_async(url).await.unwrap();
+        write(&mut client, hello("blocked-attach")).await;
+        // Let the connected task enter the bounded enqueue, without a time sleep.
+        tokio::task::yield_now().await;
+        let start = std::time::Instant::now();
+        hub.shutdown();
+        assert_eq!(
+            read(&mut client).await,
+            ServerFrame::Error {
+                code: ErrorCode::ServerRestarting
+            }
+        );
+        assert!(start.elapsed() < Duration::from_millis(500));
+        server.abort();
+    }
+    #[tokio::test]
+    async fn pre_hello_socket_observes_shutdown_inside_existing_lifecycle_budget()
+     {
+        let (hub, url, server) = start(key()).await;
+        let (mut client, _) = connect_async(&url).await.unwrap();
+        let start = std::time::Instant::now();
+        hub.shutdown();
+        assert_eq!(
+            read(&mut client).await,
+            ServerFrame::Error {
+                code: ErrorCode::ServerRestarting
+            }
+        );
+        assert!(start.elapsed() < Duration::from_millis(500));
+        server.abort();
     }
     #[tokio::test]
     async fn socket_welcome_roster_ping_replacement_and_revocation_are_ordered()

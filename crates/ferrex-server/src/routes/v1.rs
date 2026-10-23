@@ -110,6 +110,14 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .merge(create_scan_routes(state.clone()))
         .merge(create_image_routes(state.clone()))
         // Merge protected routes
+        .merge(
+            Router::new()
+                .route("/api/v1/remote", get(crate::infra::remote::upgrade))
+                .route_layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth::middleware::remote_auth_middleware,
+                )),
+        )
         .merge(create_protected_routes(state.clone()))
         // Merge admin routes
         .merge(create_admin_routes(state.clone()))
@@ -120,7 +128,6 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
 /// Create protected routes that require authentication
 fn create_protected_routes(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/api/v1/remote", get(crate::infra::remote::upgrade))
         .merge(crate::handlers::companion::routes(state.clone()))
         .merge(auth::tv_authorization::protected_routes())
         // Auth endpoints

@@ -1163,3 +1163,116 @@ async fn enrollment_attempt_lockout_and_possession_guards(
     assert_eq!(success["remaining_attempts"], max);
     Ok(())
 }
+
+/// Staging-only disposable PostgreSQL test: real PIN sign-in and the mounted
+/// auth-only upgrade; no personal catalog or deployed server is involved.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_service_revoke(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_remote_core::wire::*;
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let (server, state, _tempdir) = spawn(pool).await?;
+    let user = create_user(&state, "remote_pin_user", "Secret#123").await?;
+    let signing = signing_key();
+    let public = public_key_b64(&signing);
+    let client = Uuid::now_v7();
+    let login = device_login(
+        &server,
+        "remote_pin_user",
+        "Secret#123",
+        test_device_info(client, "remote-fixture"),
+        Some(&public),
+        true,
+    )
+    .await;
+    let device = serde_json::from_value(login["device_session_id"].clone())?;
+    set_pin(
+        &server,
+        login["access_token"].as_str().unwrap(),
+        &signing,
+        user,
+        device,
+    )
+    .await?;
+    let pin = login_with_pin(&server, &signing, user, device).await?;
+    let mut url = server.server_address().unwrap();
+    url.set_scheme("ws").unwrap();
+    url.set_path("/api/v1/remote");
+    let request = |token: &str| {
+        let mut request = url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", bearer(token).parse().unwrap());
+        request
+    };
+    let ticket = state
+        .auth_service()
+        .issue_playback_session(user, Some(device), chrono::Duration::hours(1))
+        .await?;
+    let error = connect_async(request(ticket.as_str())).await.unwrap_err();
+    assert!(
+        matches!(error,tokio_tungstenite::tungstenite::Error::Http(response) if response.status()==StatusCode::FORBIDDEN)
+    );
+    let (mut socket, _) =
+        connect_async(request(pin["access_token"].as_str().unwrap())).await?;
+    let fixtures: Vec<ClientFrame> = serde_json::from_str(include_str!(
+        "../../../fixtures/remote/client-v1.json"
+    ))?;
+    let hello = fixtures
+        .into_iter()
+        .find(|frame| matches!(frame, ClientFrame::Hello(_)))
+        .unwrap();
+    socket
+        .send(Message::Text(serde_json::to_string(&hello)?.into()))
+        .await?;
+    let welcome = socket.next().await.unwrap()?;
+    let Message::Text(text) = welcome else {
+        panic!("Welcome JSON")
+    };
+    assert!(
+        matches!(serde_json::from_str::<ServerFrame>(&text)?,ServerFrame::Welcome {you,..} if you==DeviceKey {account_id:user,client_device_id:client})
+    );
+    socket.next().await.unwrap()?; // Initial roster.
+    server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token":pin["refresh_token"]}))
+        .await
+        .assert_status_ok();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Ping { c0: 123 })?.into(),
+        ))
+        .await?;
+    let Message::Text(text) = socket.next().await.unwrap()? else {
+        panic!("Pong JSON")
+    };
+    assert!(matches!(
+        serde_json::from_str::<ServerFrame>(&text)?,
+        ServerFrame::Pong { c0: 123, .. }
+    ));
+    // Bypass the HTTP facade deliberately: the real committed auth service owns notification.
+    state
+        .auth_service()
+        .revoke_sessions_for_device(user, device)
+        .await?;
+    let Message::Text(text) =
+        tokio::time::timeout(Duration::from_millis(500), socket.next())
+            .await?
+            .unwrap()?
+    else {
+        panic!("Revoked JSON")
+    };
+    assert_eq!(
+        serde_json::from_str::<ServerFrame>(&text)?,
+        ServerFrame::Error {
+            code: ErrorCode::Revoked
+        }
+    );
+    Ok(())
+}
