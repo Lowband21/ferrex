@@ -108,7 +108,11 @@
                   ];
               });
 
-              gst-libav = gstPrev.gst-libav.overrideAttrs (_old: {
+              # GStreamer 1.28 uses codec APIs removed in FFmpeg 9. Keep its
+              # reviewed major while allowing the host libc/graphics stack.
+              gst-libav = (gstPrev.gst-libav.override {
+                ffmpeg-headless = prev.ffmpeg_8-headless;
+              }).overrideAttrs (_old: {
                 inherit version;
                 src = prev.fetchurl {
                   url = "https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-${version}.tar.xz";
@@ -128,7 +132,7 @@
       mpvOverlay_0_41_0_lgpl =
         final: prev:
         let
-          ffmpegLgpl = prev.ffmpeg-headless.override {
+          ffmpegLgpl = prev.ffmpeg_8-headless.override {
             withGPL = false;
             withVersion3 = false;
             withUnfree = false;
@@ -350,7 +354,7 @@
           gst = pkgsPlayer.gst_1_28_4;
           ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
           ffmpegPkgPlayer =
-            if pkgsPlayer ? ffmpeg-full then pkgsPlayer.ffmpeg-full else pkgsPlayer.ffmpeg;
+            pkgsPlayer.ffmpeg_8-full;
           libclang = pkgs.llvmPackages.libclang;
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
 
@@ -907,7 +911,7 @@
 
           ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
           ffmpegPkgPlayer =
-            if pkgsPlayer ? ffmpeg-full then pkgsPlayer.ffmpeg-full else pkgsPlayer.ffmpeg;
+            pkgsPlayer.ffmpeg_8-full;
           libclang = pkgs.llvmPackages.libclang;
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
           postgresqlWithPgUuidv7 = pkgs.postgresql.withPackages (ps: [ ps.pg_uuidv7 ]);
