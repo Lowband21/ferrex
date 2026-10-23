@@ -12,7 +12,7 @@ class AcquisitionParityTest {
     private fun timeline(json: JsonElement) = LeaderTimeline(Id(json.jsonObject.getValue("clock_id").jsonPrimitive.content),
         json.long("anchor_us"), json.long("position_us"), json.long("rate_ppm").toInt())
 
-    private fun lead(json: JsonElement) = Lead(json.long("start_us"), json.long("seek_us"), json.long("rate_lag_us"),
+    private fun lead(json: JsonElement) = Lead(json.long("start_us"), json.long("seek_us"), json.long("settle_us"),
         json.long("rate_gain_ppm"), json.bool("start_measured"), json.bool("seek_measured"), json.bool("rate_measured"))
 
     private fun encode(act: FollowAct): JsonElement = when (act) {

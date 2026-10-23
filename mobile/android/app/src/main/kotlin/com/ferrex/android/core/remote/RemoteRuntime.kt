@@ -1,6 +1,9 @@
 package com.ferrex.android.core.remote
 
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
@@ -51,16 +54,28 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome)) }
         trace("intent_consumed","id" to id.value,"outcome" to if(outcome==IntentOutcome.Done) "Done" else "Failed")
     }
+    private val audio=context.getSystemService(AudioManager::class.java)
+    /** A wireless audio route reports its latency only approximately: alignment there is best effort. */
+    @Volatile private var wirelessOutput=false
+    private val outputs=object:AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { refreshOutputs() }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { refreshOutputs() }
+    }
+    private fun refreshOutputs() {
+        wirelessOutput=runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in WIRELESS_OUTPUTS } }.getOrDefault(false)
+    }
     private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,route,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
-        initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null),overflow={ lost() })
+        initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null),overflow={ lost() },
+        outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 })
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch { if(!link.connected) retryAt=0L } } }
     init {
         host.onOrdinarySourceSelection=adapter::localSelection
         host.onOrdinaryDiscontinuity=adapter::discontinuity
         runCatching { connectivity.registerDefaultNetworkCallback(network) }
+        runCatching { audio.registerAudioDeviceCallback(outputs,null) }
         scope.launch {
             for(envelope in link.events) {
                 if(!link.current(envelope)) continue
@@ -204,5 +219,11 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
         android.util.Log.d("FerrexRemote",value.toString())
     }
-    override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; link.close(); adapter.cancelUnpromoted(); runCatching { connectivity.unregisterNetworkCallback(network) }; scope.cancel() }
+    override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; link.close(); adapter.cancelUnpromoted(); runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
 }
+
+/** Connected outputs that take media audio by default and report latency approximately. */
+private val WIRELESS_OUTPUTS=setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,AudioDeviceInfo.TYPE_BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLE_SPEAKER,AudioDeviceInfo.TYPE_BLE_BROADCAST,AudioDeviceInfo.TYPE_HEARING_AID)
+/** Above SYNC_US: a follower on such a route completes at best alignment rather than claim proof. */
+private const val WIRELESS_OUTPUT_UNCERTAINTY_US=25_000L

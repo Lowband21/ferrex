@@ -19,6 +19,15 @@ struct Native {
     withdraw_lag: u64,
     noise: u64,
     uncertainty: u64,
+    /// Reported position is the presented frame's timestamp (mpv), at or behind truth.
+    frame: u64,
+    /// Reported position runs ahead after a start or seek by .0, ramping back to
+    /// the truth over .1 (Media3's mode-switch smoothing).
+    start_report: ((u64, u64), u64),
+    /// Each rate change resets Media3's timestamp poller: the report jumps ahead
+    /// by .0, holds there (playhead mode) for up to `rate_hold`, then ramps back over .1.
+    rate_report: ((u64, u64), u64),
+    rate_hold: (u64, u64),
 }
 
 const DESKTOP: Native = Native {
@@ -29,15 +38,30 @@ const DESKTOP: Native = Native {
     withdraw_lag: 0,
     noise: 300,
     uncertainty: 100,
+    frame: 16_667,
+    start_report: ((0, 0), 0),
+    rate_report: ((0, 0), 0),
+    rate_hold: (0, 0),
+};
+/// 24 fps media on the desktop: coarser presented-frame timestamps.
+const DESKTOP_24: Native = Native {
+    frame: 41_667,
+    ..DESKTOP
 };
 const PHONE: Native = Native {
-    seek: (150 * MS, 450 * MS),
-    start: (100 * MS, 300 * MS),
+    // Measured on the phone: a start lands 446-478 ms after the request.
+    seek: (250 * MS, 300 * MS),
+    start: (270 * MS, 300 * MS),
     plateau: Some((120 * MS, 180 * MS)),
-    rate_lag: 900 * MS,
-    withdraw_lag: 900 * MS,
+    // AudioTrack playback params apply to queued audio: a short, symmetric lag.
+    rate_lag: 80 * MS,
+    withdraw_lag: 80 * MS,
     noise: 2 * MS,
     uncertainty: 5 * MS,
+    frame: 1_000,
+    start_report: ((100 * MS, 160 * MS), SECOND),
+    rate_report: ((20 * MS, 80 * MS), SECOND),
+    rate_hold: (0, 500 * MS),
 };
 
 struct Player {
@@ -52,6 +76,10 @@ struct Player {
     rate_changes: Vec<(u64, f64)>,
     seeking: bool,
     muted: bool,
+    /// Reported minus true position, and how fast reporting converges (per us).
+    report_offset: f64,
+    report_decay: f64,
+    report_hold_until: u64,
 }
 impl Player {
     fn new(model: Native, seed: u64, position: u64) -> Self {
@@ -67,7 +95,15 @@ impl Player {
             rate_changes: Vec::new(),
             seeking: false,
             muted: false,
+            report_offset: 0.0,
+            report_decay: 0.0,
+            report_hold_until: 0,
         }
+    }
+    fn report(&mut self, (range, ramp): ((u64, u64), u64), add: bool) {
+        let jump = if range.1 == 0 { 0.0 } else { self.random(range) as f64 };
+        self.report_offset = if add { self.report_offset + jump } else { jump };
+        self.report_decay = if ramp == 0 { 0.0 } else { self.report_offset.abs() / ramp as f64 };
     }
     fn random(&mut self, (low, high): (u64, u64)) -> u64 {
         self.rng ^= self.rng << 13;
@@ -99,6 +135,16 @@ impl Player {
             }
         }
         self.position += dt as f64 * self.rate_eff;
+        let step = if now < self.report_hold_until {
+            0.0
+        } else {
+            self.report_decay * dt as f64
+        };
+        self.report_offset = if self.report_offset > 0.0 {
+            (self.report_offset - step).max(0.0)
+        } else {
+            (self.report_offset + step).min(0.0)
+        };
     }
     fn apply(&mut self, now: u64, act: Act) {
         match act {
@@ -109,12 +155,19 @@ impl Player {
                 self.seeking = true;
                 self.ready_at = now + self.random(self.model.seek);
                 self.started_at = self.playing.then_some(self.ready_at);
+                // A paused seek reports exactly; a seek while playing ramps.
+                if self.playing {
+                    self.report(self.model.start_report, false);
+                } else {
+                    self.report(((0, 0), 0), false);
+                }
             }
             Act::Play if !self.playing => {
                 self.playing = true;
                 self.ready_at =
                     self.ready_at.max(now + self.random(self.model.start));
                 self.started_at = Some(self.ready_at);
+                self.report(self.model.start_report, false);
             }
             Act::Play => {}
             Act::Pause => self.playing = false,
@@ -126,6 +179,12 @@ impl Player {
                     self.model.rate_lag
                 };
                 self.rate_changes.push((now + lag, ppm as f64 / 1e6));
+                self.report(self.model.rate_report, true);
+                self.report_hold_until = if self.model.rate_hold.1 == 0 {
+                    0
+                } else {
+                    now + self.random(self.model.rate_hold)
+                };
             }
             Act::Done { .. } => {}
         }
@@ -144,7 +203,10 @@ impl Player {
         Sample {
             requested_us: now,
             server_us: now,
-            position_us: (self.position + noise).max(0.0) as u64,
+            position_us: {
+                let reported = (self.position + self.report_offset + noise).max(0.0) as u64;
+                reported - reported % self.model.frame
+            },
             rendering,
             rate_ppm: self.rate_cmd,
             uncertainty_us: self.model.uncertainty,
@@ -231,12 +293,17 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
     let mut times: Vec<_> = outcomes.iter().map(|o| o.done_at / MS).collect();
     times.sort_unstable();
     let proven = outcomes.iter().filter(|o| o.proven).count();
+    let mut errors: Vec<_> = outcomes.iter().map(|o| o.error / MS).collect();
+    errors.sort_unstable();
     let summary = format!(
-        "done ms p50={} p90={} max={}; proven {proven}/{}",
+        "done ms p50={} p90={} max={}; proven {proven}/{}; error ms p50={} p90={} max={}",
         times[times.len() / 2],
         times[times.len() * 9 / 10],
         times[times.len() - 1],
-        times.len()
+        times.len(),
+        errors[errors.len() / 2],
+        errors[errors.len() * 9 / 10],
+        errors[errors.len() - 1]
     );
     eprintln!("{summary}");
     assert!(times[times.len() * 9 / 10] * MS <= budget.0, "{summary}");
@@ -259,9 +326,14 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
 fn desktop_like_output_proves_alignment_quickly() {
     let outcomes = sweep(DESKTOP, Lead::default(), (2_500 * MS, 2_500 * MS));
     assert!(outcomes.iter().all(|o| o.proven));
-    // Seeded with the platform's typical latency, the first move is quicker still.
-    let seeded = sweep(DESKTOP, Lead::seed(40 * MS, 40 * MS, 0), (1_500 * MS, 1_500 * MS));
+    // Seeded with the platform's typical latency, the first move is quicker
+    // still; seek jitter leaves some needing one short burst.
+    let seeded = sweep(DESKTOP, Lead::seed(40 * MS, 40 * MS), (1_700 * MS, 1_700 * MS));
     assert!(seeded.iter().all(|o| o.proven));
+    // Film frame rates step the reported position by 42 ms, well above SYNC_US;
+    // resolving the frame phase takes wider windows.
+    let film = sweep(DESKTOP_24, Lead::seed(40 * MS, 40 * MS), (2_200 * MS, 2_500 * MS));
+    assert!(film.iter().all(|o| o.proven));
 }
 
 #[test]
@@ -269,8 +341,22 @@ fn phone_like_output_converges_within_the_move_budget() {
     let outcomes = sweep(PHONE, Lead::default(), (5_500 * MS, 6 * SECOND));
     let proven = outcomes.iter().filter(|o| o.proven).count();
     assert!(proven * 4 >= outcomes.len() * 3, "only {proven}/40 proven");
-    let seeded = sweep(PHONE, Lead::seed(500 * MS, 300 * MS, 900 * MS), (5 * SECOND, 6 * SECOND));
-    assert!(seeded.iter().filter(|o| o.proven).count() * 4 >= seeded.len() * 3);
+    // With its latency known, a small residual is corrected by one burst that
+    // completes the handoff rather than spending Media3's settle time proving it.
+    let seeded = sweep(PHONE, Lead::seed(460 * MS, 460 * MS), (4_500 * MS, 5 * SECOND));
+    let mut times: Vec<_> = seeded.iter().map(|o| o.done_at).collect();
+    times.sort_unstable();
+    assert!(times[times.len() / 2] <= 3 * SECOND, "{times:?}");
+    // Measured start jitter on the phone (438-482 ms, with outliers) leaves most
+    // first settles 15-50 ms out: one burst finishes them, unproven but close.
+    let jittery = Native {
+        start: (250 * MS, 330 * MS),
+        ..PHONE
+    };
+    let outcomes = sweep(jittery, Lead::seed(460 * MS, 460 * MS), (3_000 * MS, 5 * SECOND));
+    let mut errors: Vec<_> = outcomes.iter().map(|o| o.error).collect();
+    errors.sort_unstable();
+    assert!(errors[errors.len() * 9 / 10] <= 2 * SYNC_US, "{errors:?}");
 }
 
 #[test]
@@ -281,7 +367,7 @@ fn learned_lead_speeds_up_the_next_move_on_the_same_output() {
     for seed in 12..22 {
         total += run(PHONE, seed, &mut lead, leader(1_000_000), None, None).done_at;
     }
-    assert!(lead.seek_us > 200 * MS, "lead {lead:?}");
+    assert!(lead.start_us > 400 * MS && lead.settle_us > SECOND, "lead {lead:?}");
     assert!(total / 10 <= first.done_at.max(3 * SECOND), "mean {}", total / 10);
 }
 
@@ -294,7 +380,7 @@ fn partial_rate_delivery_is_learned_across_moves() {
         withdraw_lag: 140 * MS,
         ..PHONE
     };
-    let mut lead = Lead::seed(500 * MS, 300 * MS, 600 * MS);
+    let mut lead = Lead::seed(500 * MS, 300 * MS);
     let mut later = Vec::new();
     for seed in 1..=12u64 {
         let outcome = run(asymmetric, seed * 31, &mut lead, leader(1_000_000), None, None);
@@ -317,7 +403,7 @@ fn latency_that_changes_during_acquisition_still_converges() {
     };
     for seed in 1..=20 {
         // Seeded from a slower medium: the lead must adapt downwards.
-        let mut lead = Lead::seed(900 * MS, 600 * MS, 900 * MS);
+        let mut lead = Lead::seed(900 * MS, 600 * MS);
         let outcome = run(
             PHONE,
             seed * 104_729,
@@ -326,7 +412,8 @@ fn latency_that_changes_during_acquisition_still_converges() {
             None,
             Some((SECOND, faster)),
         );
-        assert!(outcome.done_at <= 6 * SECOND, "seed {seed}: {}", outcome.done_at);
+        // Two wrong latencies cost an extra correction cycle each on a smoothing player.
+        assert!(outcome.done_at <= 8 * SECOND, "seed {seed}: {}", outcome.done_at);
         assert!(outcome.error <= BEST_EFFORT_US + 2 * PHONE.noise);
     }
 }
@@ -337,9 +424,10 @@ fn imprecise_clock_completes_at_best_alignment_without_proof() {
         uncertainty: 35 * MS,
         ..PHONE
     };
-    for outcome in sweep(cellular, Lead::default(), (5_500 * MS, 6 * SECOND)) {
+    // Waiting cannot earn proof: best alignment completes as soon as it is
+    // measured, and `sweep` bounds each unproven outcome by BEST_EFFORT_US.
+    for outcome in sweep(cellular, Lead::seed(460 * MS, 460 * MS), (3 * SECOND, 5 * SECOND)) {
         assert!(!outcome.proven);
-        assert!(outcome.done_at >= 4 * SECOND);
     }
 }
 
@@ -410,13 +498,21 @@ fn equivalent_refresh_keeps_a_finished_acquisition() {
     assert_eq!(acquisition.step(now, None, &mut lead)[0], Act::Mute);
 }
 
+/// `ACQ_TRACE=1 ACQ_MODEL=desktop|film|phone ACQ_SEED=n cargo test ... trace -- --ignored`
 #[test]
 #[ignore]
-fn trace_phone() {
+fn trace() {
+    let model = match std::env::var("ACQ_MODEL").as_deref() {
+        Ok("desktop") => DESKTOP,
+        Ok("film") => DESKTOP_24,
+        _ => PHONE,
+    };
+    let seed: u64 = std::env::var("ACQ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
     let mut lead = Lead::default();
-    run(PHONE, 3 * 7919, &mut lead, leader(1_000_000), None, None);
-    eprintln!("--- second move, learned {lead:?}");
-    run(PHONE, 4 * 7919, &mut lead, leader(1_000_000), None, None);
+    for n in 0..3 {
+        let outcome = run(model, (seed + n) * 7919, &mut lead, leader(1_000_000), None, None);
+        eprintln!("--- done at {}ms proven {} error {}us; learned {lead:?}", outcome.done_at / MS, outcome.proven, outcome.error);
+    }
 }
 
 /// Records every controller input and output for the Kotlin port's parity test.
@@ -429,8 +525,8 @@ fn recorded(
 ) -> serde_json::Value {
     use serde_json::json;
     let lead_json = |l: &Lead| {
-        json!({"start_us": l.start_us, "seek_us": l.seek_us, "rate_lag_us": l.rate_lag_us,
-            "rate_gain_ppm": l.rate_gain_ppm, "start_measured": l.start_measured,
+        json!({"start_us": l.start_us, "seek_us": l.seek_us,
+            "settle_us": l.settle_us, "rate_gain_ppm": l.rate_gain_ppm, "start_measured": l.start_measured,
             "seek_measured": l.seek_measured, "rate_measured": l.rate_measured})
     };
     let initial = lead_json(&lead);
@@ -510,9 +606,11 @@ fn kotlin_parity_fixture_is_current() {
         "version": 1,
         "scenarios": {
             "desktop_default": recorded(DESKTOP, 7919, Lead::default(), leader(1_000_000), None),
-            "phone_seeded": recorded(PHONE, 15_838, Lead::seed(500 * MS, 300 * MS, 900 * MS), leader(1_000_000), None),
+            "phone_seeded": recorded(PHONE, 15_838, Lead::seed(500 * MS, 300 * MS), leader(1_000_000), None),
             "cellular_best_effort": recorded(cellular, 23_757, Lead::default(), leader(1_000_000), None),
+            "cellular_seeded": recorded(cellular, 23_757, Lead::seed(460 * MS, 460 * MS), leader(1_000_000), None),
             "paused_retarget": recorded(PHONE, 3, Lead::default(), leader(1_000_000), Some((700 * MS, paused))),
+            "phone_last_burst": recorded(Native { start: (250 * MS, 330 * MS), ..PHONE }, 37, Lead::seed(460 * MS, 460 * MS), leader(1_000_000), None),
         }
     });
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/remote/acquisition-v1.json");
@@ -526,3 +624,24 @@ fn kotlin_parity_fixture_is_current() {
         "regenerate with REMOTE_FIXTURES_WRITE=1"
     );
 }
+
+#[test]
+fn envelope_removes_frame_steps_and_resets_on_seek() {
+    use ferrex_remote_core::timeline::Envelope;
+    let mut envelope = Envelope::default();
+    let frame = 41_667;
+    let mut worst = 0;
+    for step in 0..60u64 {
+        let now = step * 10 * MS;
+        let truth = 30 * SECOND + now;
+        let presented = truth - truth % frame;
+        let estimate = envelope.observe(now, presented, 1_000_000);
+        if now >= 200 * MS {
+            worst = worst.max(truth.abs_diff(estimate));
+        }
+    }
+    assert!(worst <= 10 * MS, "a published position lags by {worst}us");
+    // A seek back is followed at once, not held at the old envelope.
+    assert_eq!(envelope.observe(610 * MS, 10 * SECOND, 1_000_000), 10 * SECOND);
+}
+

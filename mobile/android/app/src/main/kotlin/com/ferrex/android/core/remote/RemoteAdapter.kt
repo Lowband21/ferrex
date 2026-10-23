@@ -11,11 +11,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val route: suspend (Item) -> PlaybackRouteContract?,private val output: (DeviceState) -> Unit,
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
-    private val overflow: () -> Unit = {}) {
+    private val overflow: () -> Unit = {},
+    /** How uncertain the current audio route's own latency reporting is (e.g. Bluetooth). */
+    private val outputUncertaintyUs: () -> Long = { 0 }) {
     /** Follow only: muted acquisition against the leader's timeline. */
     private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null)
-    /** Native latency learned on this output across moves; Media3 seeds, replaced by measurement. */
-    private val lead=Lead(550_000,300_000,400_000)
+    /** Native latency learned on this output across moves. Seeded from a current phone,
+     *  where a Media3 start lands 446-478 ms after the request; measurement replaces it. */
+    private val lead=Lead(460_000,460_000)
     private var fadeStart: Long?=null
     /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
     private var aligned: Pair<Follow,Acquisition>?=null
@@ -189,7 +192,9 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
             val changed=discontinuityAt?.let { native.requestedUs>=it }==true
             if(changed) discontinuityAt=null
-            if(changed || (rendering==Rendering.Loading && pending!=null) || publicationChanged(lastPublished,state,server,shared)) publish()
+            // A shared leader republishes small drift for its followers; a follower
+            // publishes its measured timeline when acquisition completes.
+            if(changed || (rendering==Rendering.Loading && pending!=null) || publicationChanged(lastPublished,state,server,shared && actual.role==Role.Leader)) publish()
             val p=pending
             if(rendering==Rendering.Loading && p!=null) loading.add(p.command.id)
             if(p!=null && native.requestedUs>p.applied) {
@@ -213,13 +218,20 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         val now=clock.server(nowUs()) ?: return false
         val acquisition=p.acquisition ?: Acquisition(LeaderTimeline.of(leader),now).also { p.acquisition=it }
         val sample=native.positionUs?.let { position ->
+            val uncertainty=listOf(clock.uncertainty(),native.uncertaintyUs,outputUncertaintyUs())
+                .fold(0L) { sum,it -> if(it>Long.MAX_VALUE-sum) Long.MAX_VALUE else sum+it }
             FollowSample(clock.server(native.requestedUs) ?: 0,server,position,rendering,
-                kotlin.math.round(native.rate*1_000_000).toInt(),clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs })
+                kotlin.math.round(native.rate*1_000_000).toInt(),uncertainty)
         }
         return apply(acquisition.step(now,sample,lead))
     }
     private fun finishFollow(p: Pending,acquisition: Acquisition) {
-        (p.command.body as? CommandBody.Follow)?.let { aligned=it.value to acquisition }
+        (p.command.body as? CommandBody.Follow)?.let { follow ->
+            aligned=follow.value to acquisition
+            val measured=clock.server(nowUs())?.let(acquisition::measuredTimeline)
+            val session=state.session?.takeIf { it.id==follow.value.session }
+            if(measured!=null && session!=null) { state=state.copy(session=session.copy(timeline=measured)); publish() }
+        }
         pending=null; complete(p.command,CommandResult.Ok)
     }
     /** Executes acquisition actions through the host's ordinary entry points; true when done. */

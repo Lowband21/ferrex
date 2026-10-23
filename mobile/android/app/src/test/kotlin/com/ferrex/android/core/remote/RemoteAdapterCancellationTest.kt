@@ -228,6 +228,8 @@ class RemoteAdapterCancellationTest {
         at=400_000;requested=400_000;adapter.sample(null)
         assertTrue("one fresh stationary sample is not yet proof",events.none { it.first=="Result" })
         at=600_000;requested=600_000;adapter.sample(null)
+        assertTrue("stationary samples must span two settle windows",events.none { it.first=="Result" })
+        at=750_000;requested=750_000;adapter.sample(null)
         assertEquals(listOf("State","Result"),events.takeLast(2).map {it.first})
         assertEquals(adapter.state,events[events.lastIndex-1].second)
         assertEquals(follow to CommandResult.Ok,events.last().second)

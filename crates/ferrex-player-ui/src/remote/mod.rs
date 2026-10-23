@@ -47,7 +47,7 @@ pub enum Message {
 }
 /// mpv applies seeks and rate changes within tens of milliseconds; measurement
 /// replaces these seeds on the first move.
-const DESKTOP_LEAD: Lead = Lead::seed(80_000, 60_000, 100_000);
+const DESKTOP_LEAD: Lead = Lead::seed(80_000, 60_000);
 struct Pending {
     command: Command,
     applied: Instant,
@@ -67,6 +67,10 @@ pub struct Owner {
     you: Option<DeviceKey>,
     roster: Option<Roster>,
     state: DeviceState,
+    /// The state last sent; republication is judged against it.
+    published: Option<DeviceState>,
+    /// Published positions come from the envelope of recent samples.
+    envelope: timeline::Envelope,
     template: Option<Session>,
     pending: Option<Pending>,
     queue: VecDeque<Command>,
@@ -113,6 +117,8 @@ impl Default for Owner {
                 session: None,
                 last_intents: Limited::default(),
             },
+            published: None,
+            envelope: timeline::Envelope::default(),
             template: None,
             pending: None,
             queue: VecDeque::new(),
@@ -161,6 +167,7 @@ impl Owner {
         }
     }
     fn publish(&mut self) {
+        self.published = Some(self.state.clone());
         self.send(ClientFrame::State(self.state.clone()));
     }
     fn finish(&mut self, command: Command, result: CommandResult) {
@@ -219,6 +226,7 @@ pub fn observe_input(state: &mut State, input: &PlayerMessage) {
             | PlayerMessage::SetPlaybackSpeed(_)
     ) {
         state.remote.discontinuity_at = Some(Instant::now());
+        state.remote.envelope.reset();
     }
 }
 
@@ -250,6 +258,17 @@ fn finish_follow(state: &mut State, mut p: Pending) {
     if let (CommandBody::Follow { session, item, .. }, Some(acquisition)) =
         (&p.command.body, p.acquisition.take())
     {
+        let measured =
+            server_now(state).and_then(|now| acquisition.measured_timeline(now));
+        if let (Some(timeline), Some(native)) =
+            (measured, state.remote.state.session.as_mut())
+            && native.id == *session
+        {
+            native.timeline = timeline;
+            if state.remote.you.is_some() {
+                state.remote.publish();
+            }
+        }
         state.remote.aligned = Some((*session, item.clone(), acquisition));
     }
     state.remote.finish(p.command, CommandResult::Ok);
@@ -345,6 +364,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 },
                 state: state.remote.state.clone(),
             };
+            state.remote.published = Some(state.remote.state.clone());
             state.remote.send(ClientFrame::Hello(hello));
             task
         }
@@ -1133,7 +1153,11 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 native.timeline = PlaybackTimeline {
                     clock_id: state.remote.boot,
                     anchor_us: server_us,
-                    position_us: sample.position.as_micros() as u64,
+                    position_us: state.remote.envelope.observe(
+                        server_us,
+                        sample.position.as_micros() as u64,
+                        rate_ppm,
+                    ),
                     rate_ppm,
                 };
                 if let Some(roster) = &state.remote.roster {
@@ -1156,7 +1180,11 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     )
                     .unwrap();
                 }
-                let previous = state.remote.state.clone();
+                let previous = state
+                    .remote
+                    .published
+                    .clone()
+                    .unwrap_or_else(|| state.remote.state.clone());
                 state.remote.state.volume_ppm =
                     (snapshot.volume.clamp(0.0, 1.0) * 1_000_000.0) as u32;
                 state.remote.state.session = Some(native.clone());
@@ -1168,8 +1196,11 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 if discontinuity {
                     state.remote.discontinuity_at = None;
                 }
+                // A shared session's leader republishes small drift, as its
+                // followers track it; a follower publishes its measured timeline
+                // when acquisition completes.
                 let publish = discontinuity
-                    || if shared {
+                    || if shared && native.role == Role::Leader {
                         previous.session.as_ref().is_none_or(|p| {
                             timeline::shared_needs_state(
                                 p, &native, server_us, false,

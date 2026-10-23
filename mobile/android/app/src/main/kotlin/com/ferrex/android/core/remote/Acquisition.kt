@@ -11,25 +11,26 @@ internal object FollowPolicy {
     const val BEST_EFFORT_AFTER_US = 4_000_000L
     const val FADE_US = 300_000L
     const val RATE_RANGE_US = 300_000L
-    const val RESEEK_US = 60_000L
     const val BURST_US = 400_000L
     const val MIN_OFFSET_PPM = 50_000L
     const val MAX_OFFSET_PPM = 250_000L
     const val STALL_US = 3_000_000L
     const val RETRY_PLAY_US = 500_000L
     const val SETTLE_WINDOW_US = 150_000L
-    const val SETTLE_PERCENT = 3L
-    const val SETTLE_FLOOR_US = 4_000L
+    const val SETTLE_FRAMES = 6L
+    const val MAX_SETTLE_WINDOW_US = 300_000L
+    const val SETTLE_TOLERANCE_US = 2_000L
+    const val UNCERTAINTY_SLACK_US = 2_000L
+    const val MAX_SAMPLES = 256
     const val MAX_LEAD_US = 3_000_000L
-    const val MAX_RATE_LAG_US = 2_000_000L
     const val MIN_RATE_GAIN_PPM = 400_000L
     const val MAX_RATE_GAIN_PPM = 1_600_000L
 }
 
 /** Native latency learned on this output; it outlives individual moves. */
-internal data class Lead(var startUs: Long, var seekUs: Long, var rateLagUs: Long, var rateGainPpm: Long = 1_000_000,
+internal data class Lead(var startUs: Long, var seekUs: Long, var settleUs: Long = 1_000_000, var rateGainPpm: Long = 1_000_000,
     var startMeasured: Boolean = false, var seekMeasured: Boolean = false, var rateMeasured: Boolean = false) {
-    companion object { fun default() = Lead(300_000, 200_000, 1_000_000) }
+    companion object { fun default() = Lead(300_000, 200_000) }
 }
 
 internal data class FollowSample(val requestedUs: Long, val serverUs: Long, val positionUs: Long,
@@ -54,12 +55,73 @@ internal data class LeaderTimeline(val clock: Id, val anchorUs: Long, val positi
     }
 }
 
+/** Fresh samples since the last action, up to two maximal settle windows. */
+private class FollowWindow {
+    private class Point(val serverUs: Long, val positionUs: Long, val uncertaintyUs: Long)
+    private val points = ArrayDeque<Point>()
+    private var steadySince: Long? = null
+
+    fun push(s: FollowSample) {
+        if (points.lastOrNull()?.let { s.serverUs <= it.serverUs } == true) return
+        points.addLast(Point(s.serverUs, s.positionUs, s.uncertaintyUs))
+        val horizon = maxOf(s.serverUs - 2 * FollowPolicy.MAX_SETTLE_WINDOW_US, 0)
+        while (points.size > FollowPolicy.MAX_SAMPLES || points.first().serverUs < horizon) points.removeFirst()
+    }
+
+    private fun newest() = points.lastOrNull()?.serverUs ?: 0
+
+    fun uncertainty(): Long = points.minOfOrNull { it.uncertaintyUs } ?: Long.MAX_VALUE
+
+    private fun usable(afterUs: Long): List<Point> {
+        val limit = uncertainty().let { if (it > Long.MAX_VALUE - FollowPolicy.UNCERTAINTY_SLACK_US) Long.MAX_VALUE else it + FollowPolicy.UNCERTAINTY_SLACK_US }
+        return points.filter { it.serverUs > afterUs && it.uncertaintyUs <= limit }
+    }
+
+    private fun residual(p: Point, ratePpm: Int): Long {
+        val base = points.firstOrNull()?.serverUs ?: 0
+        return p.positionUs - (p.serverUs - base) * ratePpm / 1_000_000
+    }
+
+    /** Residuals of a frame-stepped position span about one frame. */
+    private fun half(ratePpm: Int): Long {
+        val recent = usable(maxOf(newest() - FollowPolicy.MAX_SETTLE_WINDOW_US, 0)).map { residual(it, ratePpm) }
+        val step = if (recent.isEmpty()) 0 else recent.max() - recent.min()
+        return (step * FollowPolicy.SETTLE_FRAMES).coerceIn(FollowPolicy.SETTLE_WINDOW_US, FollowPolicy.MAX_SETTLE_WINDOW_US)
+    }
+
+    private fun progression(ratePpm: Int): Long? {
+        val half = half(ratePpm)
+        val newest = newest()
+        val oldest = points.firstOrNull()?.serverUs ?: return null
+        if (newest - oldest < 2 * half) return null
+        val split = newest - half
+        var older: Long? = null
+        var newer: Long? = null
+        for (p in usable(newest - 2 * half)) {
+            val r = residual(p, ratePpm)
+            if (p.serverUs > split) newer = maxOf(newer ?: r, r) else older = maxOf(older ?: r, r)
+        }
+        return (newer ?: return null) - (older ?: return null)
+    }
+
+    /** How long progression at `ratePpm` has been continuously steady. */
+    fun steady(ratePpm: Int): Long? {
+        val steady = progression(ratePpm)?.let { kotlin.math.abs(it) <= FollowPolicy.SETTLE_TOLERANCE_US } == true
+        if (!steady) { steadySince = null; return null }
+        val newest = newest()
+        return newest - (steadySince ?: newest.also { steadySince = it })
+    }
+
+    /** Positive when the follower is behind: reported positions are at or behind the true one. */
+    fun error(leader: LeaderTimeline): Long? =
+        usable(maxOf(newest() - 2 * half(leader.ratePpm), 0)).minOfOrNull { leader.positionAt(it.serverUs) - it.positionUs }
+}
+
 internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
     private sealed interface Phase {
         data object Start : Phase
-        data class Seeking(val appliedUs: Long, val fromPause: Boolean) : Phase
-        data class Correcting(val appliedUs: Long, val untilUs: Long, val ppm: Int, val seenUs: Long?, val fromError: Long) : Phase
-        data class Draining(val appliedUs: Long, val withdrawnUs: Long, val ppm: Int, val seenUs: Long?, val fromError: Long) : Phase
+        data class Seeking(val fromPause: Boolean, val aheadUs: Long) : Phase
+        data class Correcting(val untilUs: Long, val fromError: Long, val last: Boolean) : Phase
         data class Verify(val burst: Long?) : Phase
         data class Fading(val untilUs: Long, val proven: Boolean) : Phase
         data object Done : Phase
@@ -70,36 +132,29 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
     private var phase: Phase = Phase.Start
     private var muted = false
     private var lastActionUs = 0L
-    private var previous: FollowSample? = null
-    private var steady = 0
-    private var good = 0
+    private var window = FollowWindow()
+    private var trusted = true
+    private var expected: Long? = null
 
     val isDone get() = phase == Phase.Done
 
+    /** This output's timeline as acquisition measured it: the leader's, offset by the windowed error. */
+    fun measuredTimeline(nowUs: Long): Timeline? {
+        val error = window.error(leader) ?: expected ?: return null
+        return Timeline(leader.clock, nowUs.toULong(), (leader.positionAt(nowUs) - error).coerceAtLeast(0).toULong(), leader.ratePpm)
+    }
+
     fun retarget(next: LeaderTimeline, nowUs: Long) {
-        val discontinuous = next.clock != leader.clock || next.ratePpm != leader.ratePpm ||
-            kotlin.math.abs(next.positionAt(nowUs) - leader.positionAt(nowUs)) >= FollowPolicy.SYNC_US
+        val moved = kotlin.math.abs(next.positionAt(nowUs) - leader.positionAt(nowUs))
+        val restart = next.clock != leader.clock || next.ratePpm != leader.ratePpm || moved >= FollowPolicy.RATE_RANGE_US ||
+            ((phase == Phase.Done || phase is Phase.Fading) && moved > FollowPolicy.BEST_EFFORT_US)
         leader = next
-        if (discontinuous) { phase = Phase.Start; resetObservation() }
+        if (restart) { phase = Phase.Start; window = FollowWindow() }
+        else if (moved >= FollowPolicy.SYNC_US) trusted = false
     }
 
     fun step(nowUs: Long, sample: FollowSample?, lead: Lead): List<FollowAct> {
         val acts = mutableListOf<FollowAct>()
-        val correcting = phase
-        if (correcting is Phase.Correcting && nowUs >= correcting.untilUs) {
-            act(nowUs, acts, FollowAct.Rate(leader.ratePpm))
-            phase = Phase.Draining(correcting.appliedUs, nowUs, correcting.ppm, correcting.seenUs, correcting.fromError)
-            return acts
-        }
-        val draining = phase
-        if (draining is Phase.Draining) {
-            val lag = draining.seenUs?.let { (it - draining.appliedUs).coerceAtLeast(0) } ?: lead.rateLagUs
-            if (nowUs >= draining.withdrawnUs + lag) {
-                draining.seenUs?.let { lead.rateLagUs = (it - draining.appliedUs).coerceAtLeast(0).coerceAtMost(FollowPolicy.MAX_RATE_LAG_US) }
-                phase = Phase.Verify(draining.fromError)
-                resetObservation()
-            }
-        }
         when (val current = phase) {
             Phase.Done -> return acts
             is Phase.Fading -> {
@@ -107,17 +162,24 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
                 return acts
             }
             Phase.Start -> { start(nowUs, lead, acts); return acts }
-            else -> Unit
+            is Phase.Correcting -> {
+                if (nowUs >= current.untilUs) {
+                    val keep = trusted
+                    act(nowUs, acts, FollowAct.Rate(leader.ratePpm))
+                    trusted = keep
+                    if (current.last) complete(nowUs, false, acts) else phase = Phase.Verify(current.fromError)
+                }
+                return acts
+            }
+            is Phase.Seeking, is Phase.Verify -> Unit
         }
         val s = sample?.takeIf { it.requestedUs >= lastActionUs } ?: return acts
         if (leader.ratePpm == 0) pausedStep(nowUs, s, acts) else playingStep(nowUs, s, lead, acts)
         return acts
     }
 
-    private fun resetObservation() { previous = null; steady = 0; good = 0 }
-
     private fun act(nowUs: Long, acts: MutableList<FollowAct>, act: FollowAct) {
-        lastActionUs = nowUs; resetObservation(); acts += act
+        lastActionUs = nowUs; window = FollowWindow(); trusted = true; acts += act
     }
 
     private fun start(nowUs: Long, lead: Lead, acts: MutableList<FollowAct>) {
@@ -125,7 +187,7 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
             if (muted) { muted = false; acts += FollowAct.Unmute }
             act(nowUs, acts, FollowAct.Pause)
             acts += FollowAct.Seek(leader.positionUs)
-            phase = Phase.Seeking(nowUs, fromPause = false)
+            phase = Phase.Seeking(fromPause = false, aheadUs = 0)
         } else {
             if (!muted) { muted = true; acts += FollowAct.Mute }
             seek(nowUs, lead, fromPause = true, acts)
@@ -134,137 +196,110 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
     }
 
     private fun seek(nowUs: Long, lead: Lead, fromPause: Boolean, acts: MutableList<FollowAct>) {
-        val ahead = if (fromPause) lead.startUs else lead.seekUs
+        val ownMeasured = if (fromPause) lead.startMeasured else lead.seekMeasured
+        val otherMeasured = if (fromPause) lead.seekMeasured else lead.startMeasured
+        val own = if (fromPause) lead.startUs else lead.seekUs
+        val other = if (fromPause) lead.seekUs else lead.startUs
+        val ahead = if (!ownMeasured && otherMeasured) other else own
         act(nowUs, acts, FollowAct.Seek(leader.positionAt(nowUs + ahead)))
-        phase = Phase.Seeking(nowUs, fromPause)
-    }
-
-    /** Positive when the follower is behind the leader. */
-    private fun error(s: FollowSample): Long = leader.positionAt(s.serverUs) - s.positionUs
-
-    private fun settled(s: FollowSample, ratePpm: Int): Boolean? {
-        val p = previous
-        if (p == null) { previous = s; return null }
-        if (s.serverUs - p.serverUs < FollowPolicy.SETTLE_WINDOW_US) return null
-        previous = s
-        val elapsed = s.serverUs - p.serverUs
-        val moved = s.positionUs - p.positionUs
-        val expected = elapsed * ratePpm / 1_000_000
-        val tolerance = maxOf(elapsed * FollowPolicy.SETTLE_PERCENT / 100, FollowPolicy.SETTLE_FLOOR_US)
-        val ok = p.rendering == s.rendering && kotlin.math.abs(moved - expected) <= tolerance
-        steady = if (ok) steady + 1 else 0
-        return ok
+        phase = Phase.Seeking(fromPause, ahead)
     }
 
     private fun bestEffort(nowUs: Long) = nowUs - startedUs >= FollowPolicy.BEST_EFFORT_AFTER_US
 
     private fun pausedStep(nowUs: Long, s: FollowSample, acts: MutableList<FollowAct>) {
-        if (s.rendering != Rendering.Paused || settled(s, 0) != true) return
-        val error = kotlin.math.abs(error(s))
+        if (s.rendering != Rendering.Paused) { window = FollowWindow(); return }
+        window.push(s)
+        if (window.steady(0) == null) return
+        val error = kotlin.math.abs(window.error(leader) ?: return)
         val bound = if (bestEffort(nowUs)) FollowPolicy.BEST_EFFORT_US else FollowPolicy.SYNC_US
         if (error < bound) {
             phase = Phase.Done
             acts += FollowAct.Done(error < FollowPolicy.SYNC_US)
         } else {
             act(nowUs, acts, FollowAct.Seek(leader.positionUs))
-            phase = Phase.Seeking(nowUs, fromPause = false)
+            phase = Phase.Seeking(fromPause = false, aheadUs = 0)
         }
     }
 
     private fun playingStep(nowUs: Long, s: FollowSample, lead: Lead, acts: MutableList<FollowAct>) {
         val nominal = leader.ratePpm
         if (s.rendering != Rendering.Playing) {
-            resetObservation()
+            window = FollowWindow()
             if (s.rendering == Rendering.Paused && nowUs - lastActionUs >= FollowPolicy.RETRY_PLAY_US) act(nowUs, acts, FollowAct.Play)
             return
         }
-        when (val current = phase) {
-            is Phase.Seeking -> {
-                settled(s, nominal)
-                if (steady < 2) {
-                    if (nowUs - current.appliedUs >= FollowPolicy.STALL_US) seek(nowUs, lead, fromPause = false, acts)
-                    return
-                }
-                val error = error(s)
-                val correction = error * 1_000_000 / nominal
-                val informed: Boolean
-                if (current.fromPause) {
-                    lead.startUs = (lead.startUs + correction / (if (lead.startMeasured) 2 else 1)).coerceIn(0, FollowPolicy.MAX_LEAD_US)
-                    informed = lead.startMeasured; lead.startMeasured = true
-                } else {
-                    lead.seekUs = (lead.seekUs + correction / (if (lead.seekMeasured) 2 else 1)).coerceIn(0, FollowPolicy.MAX_LEAD_US)
-                    informed = lead.seekMeasured; lead.seekMeasured = true
-                }
-                evaluate(nowUs, s, error, !informed, lead, acts)
-            }
-            is Phase.Correcting, is Phase.Draining -> {
-                val (ppm, seen) = when (current) {
-                    is Phase.Correcting -> current.ppm to current.seenUs
-                    is Phase.Draining -> current.ppm to current.seenUs
-                    else -> return
-                }
-                if (seen != null) return
-                val windowStart = previous?.serverUs
-                if (settled(s, ppm) == true && windowStart != null) {
-                    phase = when (current) {
-                        is Phase.Correcting -> current.copy(seenUs = windowStart)
-                        is Phase.Draining -> current.copy(seenUs = windowStart)
-                        else -> current
-                    }
-                }
-            }
-            is Phase.Verify -> {
-                if (s.ratePpm != nominal) return
-                when (settled(s, nominal)) {
-                    true -> Unit
-                    false -> { good = 0; return }
-                    null -> return
-                }
-                if (current.burst != null && steady < 2) return
-                val error = error(s)
-                current.burst?.let { from ->
-                    val achieved = (from - error) * java.lang.Long.signum(from)
-                    val share = (achieved * 1_000_000 / maxOf(kotlin.math.abs(from), 1L))
-                        .coerceIn(FollowPolicy.MIN_RATE_GAIN_PPM, FollowPolicy.MAX_RATE_GAIN_PPM)
-                    lead.rateGainPpm = (lead.rateGainPpm + share) / 2
-                    lead.rateMeasured = true
-                    phase = Phase.Verify(null)
-                }
-                evaluate(nowUs, s, error, false, lead, acts)
-            }
-            else -> Unit
-        }
-    }
-
-    private fun evaluate(nowUs: Long, s: FollowSample, error: Long, uninformedSeek: Boolean, lead: Lead, acts: MutableList<FollowAct>) {
-        val magnitude = kotlin.math.abs(error)
-        val proven = magnitude < FollowPolicy.SYNC_US && s.uncertaintyUs <= FollowPolicy.SYNC_US
-        val accepted = bestEffort(nowUs) && magnitude <= FollowPolicy.BEST_EFFORT_US
-        if (proven || accepted) {
-            phase = Phase.Verify(null)
-            good += 1
-            if (good >= 2) {
-                muted = false
-                acts += FollowAct.Unmute
-                phase = Phase.Fading(nowUs + FollowPolicy.FADE_US, proven)
+        if (s.ratePpm != nominal) return
+        window.push(s)
+        val steadyFor = window.steady(nominal)
+        if (steadyFor == null || steadyFor < FollowPolicy.SETTLE_WINDOW_US) {
+            if (nowUs - lastActionUs >= FollowPolicy.STALL_US) {
+                val error = window.error(leader)
+                if (bestEffort(nowUs) && error != null && kotlin.math.abs(error) <= FollowPolicy.BEST_EFFORT_US) complete(nowUs, false, acts)
+                else seek(nowUs, lead, fromPause = false, acts)
             }
             return
         }
-        good = 0
-        if (magnitude < FollowPolicy.SYNC_US) {
-            phase = Phase.Verify(null)
-        } else if (magnitude > FollowPolicy.RATE_RANGE_US || (uninformedSeek && magnitude > FollowPolicy.RESEEK_US)) {
+        // A rate change can leave the report flat at a wrong offset before it converges.
+        if ((phase as? Phase.Verify)?.burst != null && nowUs - lastActionUs < lead.settleUs) return
+        val error = window.error(leader) ?: return
+        when (val current = phase) {
+            is Phase.Seeking -> if (trusted) {
+                val first = !lead.startMeasured && !lead.seekMeasured
+                val latency = (current.aheadUs + error * 1_000_000 / nominal).coerceIn(0, FollowPolicy.MAX_LEAD_US)
+                if (current.fromPause) {
+                    lead.startUs = if (lead.startMeasured) (lead.startUs + latency) / 2 else latency
+                    lead.startMeasured = true
+                } else {
+                    lead.seekUs = if (lead.seekMeasured) (lead.seekUs + latency) / 2 else latency
+                    lead.seekMeasured = true
+                }
+                val settle = (nowUs - lastActionUs).coerceAtLeast(0)
+                lead.settleUs = if (first) settle else (lead.settleUs + settle) / 2
+            }
+            is Phase.Verify -> if (trusted) current.burst?.let { from ->
+                val achieved = (from - error) * java.lang.Long.signum(from)
+                val share = (achieved * 1_000_000 / maxOf(kotlin.math.abs(from), 1L))
+                    .coerceIn(FollowPolicy.MIN_RATE_GAIN_PPM, FollowPolicy.MAX_RATE_GAIN_PPM)
+                lead.rateGainPpm = (lead.rateGainPpm + share) / 2
+                lead.rateMeasured = true
+            }
+            else -> Unit
+        }
+        phase = Phase.Verify(null)
+        evaluate(nowUs, error, lead, acts)
+    }
+
+    private fun complete(nowUs: Long, proven: Boolean, acts: MutableList<FollowAct>) {
+        muted = false
+        acts += FollowAct.Unmute
+        phase = Phase.Fading(nowUs + FollowPolicy.FADE_US, proven)
+    }
+
+    private fun evaluate(nowUs: Long, error: Long, lead: Lead, acts: MutableList<FollowAct>) {
+        val magnitude = kotlin.math.abs(error)
+        expected = error
+        // Where proof is out of reach (clock or output uncertainty), best alignment completes at once.
+        val provable = window.uncertainty() <= FollowPolicy.SYNC_US
+        val proven = provable && magnitude < FollowPolicy.SYNC_US
+        if (proven || ((!provable || bestEffort(nowUs)) && magnitude <= FollowPolicy.BEST_EFFORT_US)) {
+            complete(nowUs, proven, acts)
+        } else if (magnitude > FollowPolicy.RATE_RANGE_US) {
             seek(nowUs, lead, fromPause = false, acts)
         } else {
             val nominal = leader.ratePpm.toLong()
             val offset = (magnitude * 1_000_000 / FollowPolicy.BURST_US).coerceIn(FollowPolicy.MIN_OFFSET_PPM, FollowPolicy.MAX_OFFSET_PPM)
             val ppm = (nominal + kotlin.math.abs(nominal) * offset / 1_000_000 * java.lang.Long.signum(error))
                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-            val duration = java.math.BigInteger.valueOf(magnitude).multiply(java.math.BigInteger.valueOf(1_000_000_000_000))
-                .divide(java.math.BigInteger.valueOf(offset).multiply(java.math.BigInteger.valueOf(maxOf(lead.rateGainPpm, 1))))
-                .min(java.math.BigInteger.valueOf(FollowPolicy.STALL_US)).toLong()
+            // magnitude <= RATE_RANGE_US keeps this within Long.
+            val duration = minOf(magnitude * 1_000_000 * 1_000_000 / (offset * maxOf(lead.rateGainPpm, 1)), FollowPolicy.STALL_US)
+            if (lead.settleUs < duration) { seek(nowUs, lead, fromPause = false, acts); return }
+            // Within the best-effort bound, a burst whose proof would outlast the deadline completes the handoff.
+            val until = nowUs + duration
+            val last = magnitude <= FollowPolicy.BEST_EFFORT_US && until + lead.settleUs > startedUs + FollowPolicy.BEST_EFFORT_AFTER_US
             act(nowUs, acts, FollowAct.Rate(ppm))
-            phase = Phase.Correcting(nowUs, nowUs + duration, ppm, null, error)
+            if (last) expected = 0
+            phase = Phase.Correcting(until, error, last)
         }
     }
 }
