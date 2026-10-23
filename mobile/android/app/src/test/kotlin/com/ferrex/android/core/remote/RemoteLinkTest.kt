@@ -45,6 +45,11 @@ class RemoteLinkTest {
             }))
             link.connect(server.url("/").toString(),"synthetic")
             withTimeout(5000) { link.terminal.first { it } };assertFalse(link.connected)
+            server.enqueue(MockResponse().withWebSocketUpgrade(object: WebSocketListener() {
+                override fun onOpen(socket: WebSocket,response: Response) { socket.send(okio.ByteString.of(1,2,3)) }
+            }))
+            link.connect(server.url("/").toString(),"synthetic")
+            withTimeout(5000) { link.terminal.first { it } };assertFalse(link.connected)
         } finally { link.close(); server.shutdown(); http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll() }
     }    @Test fun legalSixDeviceFullHistoryRosterKeepsProductionLinkUsable()=runBlocking {
         val server=MockWebServer();val http=OkHttpClient();val link=RemoteLink(http,{0L})

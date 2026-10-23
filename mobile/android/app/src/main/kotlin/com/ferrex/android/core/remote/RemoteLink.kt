@@ -40,6 +40,7 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
                 if(frame==null) { terminate(webSocket); return }
                 deliver(webSocket,Event.Frame(frame,nowUs()))
             }
+            override fun onMessage(webSocket: WebSocket,bytes: okio.ByteString) { terminate(webSocket) }
             override fun onClosing(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket) }
             override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket); deliver(webSocket,Event.Lost) }
             override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { terminate(webSocket); deliver(webSocket,Event.Lost) }

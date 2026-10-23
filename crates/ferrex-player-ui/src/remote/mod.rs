@@ -151,6 +151,12 @@ impl Owner {
         self.send(ClientFrame::State(self.state.clone()));
     }
     fn finish(&mut self, command: Command, result: CommandResult) {
+        log::debug!(
+            "remote_result command={} ok={} local_us={}",
+            command.id,
+            result == CommandResult::Ok,
+            self.us(Instant::now())
+        );
         if !matches!(
             command.body,
             CommandBody::Release { .. } | CommandBody::Discard { .. }
@@ -865,11 +871,14 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 members: Limited::default(),
             });
         }
-        if let Some(sample) = snapshot
-            .native_sample
-            .as_ref()
-            .filter(|s| state.remote.last_sample != Some(s.sampled_at) && state.remote.template.as_ref().is_some_and(|template| template.item.id==id))
-        {
+        if let Some(sample) = snapshot.native_sample.as_ref().filter(|s| {
+            state.remote.last_sample != Some(s.sampled_at)
+                && state
+                    .remote
+                    .template
+                    .as_ref()
+                    .is_some_and(|template| template.item.id == id)
+        }) {
             state.remote.last_sample = Some(sample.sampled_at);
             if let Some(server_us) = state
                 .remote
@@ -889,6 +898,18 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     0
                 };
                 let mut native = state.remote.template.clone().unwrap();
+                if shared {
+                    log::debug!(
+                        "remote_native session={} role={:?} server_us={} position_us={} requested_us={} sampled_us={} uncertainty_us={}",
+                        native.id.0,
+                        native.role,
+                        server_us,
+                        sample.position.as_micros(),
+                        state.remote.us(sample.requested_at),
+                        state.remote.us(sample.sampled_at),
+                        sample.uncertainty.as_micros()
+                    );
+                }
                 native.rendering = rendering;
                 native.timeline = PlaybackTimeline {
                     clock_id: state.remote.boot,

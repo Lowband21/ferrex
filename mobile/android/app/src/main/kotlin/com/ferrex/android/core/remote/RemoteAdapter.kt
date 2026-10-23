@@ -45,6 +45,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun identityChanged() { cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
     fun reset() { cancelUnpromoted(); receipts.clear() }
     private fun complete(command: CommandPayload,value: CommandResult) {
+        if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","result command=${command.id.value} ok=${value==CommandResult.Ok} local_us=${nowUs()}")
         val body=command.body
         val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
             (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
@@ -147,6 +148,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs)
             this.template=actual
             shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
+            if(shared && com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs}")
             state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
             val changed=discontinuityAt?.let { native.requestedUs>=it }==true
             if(changed) discontinuityAt=null
