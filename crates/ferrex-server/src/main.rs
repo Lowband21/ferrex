@@ -898,13 +898,13 @@ fn resolve_tls_paths(args: &ServeArgs) -> ResolvedTlsPaths {
 }
 
 fn determine_server_mode(
-    port: u16,
+    addr: SocketAddr,
     tls: &ResolvedTlsPaths,
     args: &ServeArgs,
 ) -> ServerMode {
     match (&tls.cert, &tls.key) {
         (Some(cert_path), Some(key_path)) => ServerMode::Https {
-            addr: SocketAddr::from(([0, 0, 0, 0], port)),
+            addr,
             tls: TlsCertConfig {
                 cert_path: cert_path.clone(),
                 key_path: key_path.clone(),
@@ -921,9 +921,7 @@ fn determine_server_mode(
                 ..Default::default()
             },
         },
-        _ => ServerMode::Http {
-            addr: SocketAddr::from(([0, 0, 0, 0], port)),
-        },
+        _ => ServerMode::Http { addr },
     }
 }
 
@@ -943,16 +941,24 @@ struct ServerSetup {
     mode: ServerMode,
 }
 
-fn build_server_setup(
+async fn build_server_setup(
     state: AppState,
     config: Arc<Config>,
     args: &ServeArgs,
-) -> ServerSetup {
+) -> anyhow::Result<ServerSetup> {
+    let addr = tokio::net::lookup_host((
+        config.server.host.as_str(),
+        config.server.port,
+    ))
+    .await
+    .context("failed to resolve configured server host")?
+    .next()
+    .context("configured server host has no socket address")?;
     let tls = resolve_tls_paths(args);
     let router = create_app(state, tls.terminates_here());
-    let mode = determine_server_mode(config.server.port, &tls, args);
+    let mode = determine_server_mode(addr, &tls, args);
 
-    ServerSetup { router, mode }
+    Ok(ServerSetup { router, mode })
 }
 
 async fn run_server(args: ServeArgs) -> anyhow::Result<()> {
@@ -1045,7 +1051,7 @@ where
         signal_token.cancel();
     });
     let ServerSetup { router, mode } =
-        build_server_setup(state, Arc::clone(&config), &args);
+        build_server_setup(state, Arc::clone(&config), &args).await?;
     let result: anyhow::Result<()> = async {
         let handle = axum_server::Handle::new();
         let make_service =
@@ -1666,7 +1672,7 @@ mod tests {
         };
 
         match determine_server_mode(
-            9443,
+            "[::1]:9443".parse().unwrap(),
             &tls,
             &ServeArgs {
                 cert: None,
@@ -1681,7 +1687,7 @@ mod tests {
             },
         ) {
             ServerMode::Https { addr, tls } => {
-                assert_eq!(addr.port(), 9443);
+                assert_eq!(addr, "[::1]:9443".parse().unwrap());
                 assert_eq!(tls.cert_path, PathBuf::from("cert.pem"));
                 assert_eq!(tls.key_path, PathBuf::from("key.pem"));
             }
@@ -1697,7 +1703,7 @@ mod tests {
         };
 
         match determine_server_mode(
-            8080,
+            "127.0.0.1:8080".parse().unwrap(),
             &tls,
             &ServeArgs {
                 cert: None,
@@ -1711,7 +1717,9 @@ mod tests {
                 demo: false,
             },
         ) {
-            ServerMode::Http { addr } => assert_eq!(addr.port(), 8080),
+            ServerMode::Http { addr } => {
+                assert_eq!(addr, "127.0.0.1:8080".parse().unwrap())
+            }
             other => panic!("expected HTTP mode, got {other:?}"),
         }
     }
