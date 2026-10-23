@@ -33,6 +33,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Observe the real remote socket using the typed QA virtual controller.
+    Remote {
+        /// Built ferrex-server remote-probe example (no server runtime is started).
+        #[arg(long, default_value = "ferrex-remote-probe")]
+        driver: PathBuf,
+        /// Arguments passed directly to the probe, after --. Use token files.
+        #[arg(last = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Generate or refresh .env
     Init {
         #[arg(long, default_value = ".env")]
@@ -428,6 +437,15 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::Remote { driver, args } => {
+            let status =
+                std::process::Command::new(driver).args(args).status()?;
+            if !status.success() {
+                anyhow::bail!(
+                    "remote observations missing or assertion failed ({status})"
+                );
+            }
+        }
         Command::Init {
             env_file,
             non_interactive,

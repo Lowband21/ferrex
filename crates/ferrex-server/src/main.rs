@@ -1672,7 +1672,7 @@ mod tests {
         };
 
         match determine_server_mode(
-            "[::1]:9443".parse().unwrap(),
+            "[::1]:9443".parse::<std::net::SocketAddr>().unwrap(),
             &tls,
             &ServeArgs {
                 cert: None,
@@ -1687,7 +1687,10 @@ mod tests {
             },
         ) {
             ServerMode::Https { addr, tls } => {
-                assert_eq!(addr, "[::1]:9443".parse().unwrap());
+                assert_eq!(
+                    addr,
+                    "[::1]:9443".parse::<std::net::SocketAddr>().unwrap()
+                );
                 assert_eq!(tls.cert_path, PathBuf::from("cert.pem"));
                 assert_eq!(tls.key_path, PathBuf::from("key.pem"));
             }
@@ -1703,7 +1706,7 @@ mod tests {
         };
 
         match determine_server_mode(
-            "127.0.0.1:8080".parse().unwrap(),
+            "127.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap(),
             &tls,
             &ServeArgs {
                 cert: None,
@@ -1718,7 +1721,10 @@ mod tests {
             },
         ) {
             ServerMode::Http { addr } => {
-                assert_eq!(addr, "127.0.0.1:8080".parse().unwrap())
+                assert_eq!(
+                    addr,
+                    "127.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap()
+                )
             }
             other => panic!("expected HTTP mode, got {other:?}"),
         }
