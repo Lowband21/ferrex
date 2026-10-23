@@ -1,0 +1,389 @@
+//! Acquisition against simulated native players with variable latency.
+use ferrex_remote_core::follow::{
+    Acquisition, Act, BEST_EFFORT_US, Lead, SYNC_US, Sample,
+};
+use ferrex_remote_core::wire::{PlaybackTimeline, Rendering};
+use uuid::Uuid;
+
+const MS: u64 = 1_000;
+const SECOND: u64 = 1_000_000;
+
+#[derive(Clone, Copy)]
+struct Native {
+    seek: (u64, u64),
+    start: (u64, u64),
+    /// After a start: advance for .0, then freeze for .1 (Media3 start plateau).
+    plateau: Option<(u64, u64)>,
+    rate_lag: u64,
+    noise: u64,
+    uncertainty: u64,
+}
+
+const DESKTOP: Native = Native {
+    seek: (20 * MS, 60 * MS),
+    start: (10 * MS, 30 * MS),
+    plateau: None,
+    rate_lag: 0,
+    noise: 300,
+    uncertainty: 100,
+};
+const PHONE: Native = Native {
+    seek: (150 * MS, 450 * MS),
+    start: (100 * MS, 300 * MS),
+    plateau: Some((120 * MS, 180 * MS)),
+    rate_lag: 900 * MS,
+    noise: 2 * MS,
+    uncertainty: 5 * MS,
+};
+
+struct Player {
+    model: Native,
+    rng: u64,
+    position: f64,
+    playing: bool,
+    ready_at: u64,
+    started_at: Option<u64>,
+    rate_cmd: i32,
+    rate_eff: f64,
+    rate_changes: Vec<(u64, f64)>,
+    seeking: bool,
+    muted: bool,
+}
+impl Player {
+    fn new(model: Native, seed: u64, position: u64) -> Self {
+        Self {
+            model,
+            rng: seed | 1,
+            position: position as f64,
+            playing: false,
+            ready_at: 0,
+            started_at: None,
+            rate_cmd: 1_000_000,
+            rate_eff: 1.0,
+            rate_changes: Vec::new(),
+            seeking: false,
+            muted: false,
+        }
+    }
+    fn random(&mut self, (low, high): (u64, u64)) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        low + self.rng % (high - low + 1)
+    }
+    fn advance(&mut self, now: u64, dt: u64) {
+        self.rate_changes.retain(|&(at, rate)| {
+            if at <= now {
+                self.rate_eff = rate;
+                false
+            } else {
+                true
+            }
+        });
+        if now >= self.ready_at {
+            self.seeking = false;
+        }
+        if !self.playing || now < self.ready_at {
+            return;
+        }
+        if let (Some(started), Some((run, freeze))) =
+            (self.started_at, self.model.plateau)
+        {
+            let since = now.saturating_sub(started);
+            if since >= run && since < run + freeze {
+                return;
+            }
+        }
+        self.position += dt as f64 * self.rate_eff;
+    }
+    fn apply(&mut self, now: u64, act: Act) {
+        match act {
+            Act::Mute => self.muted = true,
+            Act::Unmute => self.muted = false,
+            Act::Seek { position_us } => {
+                self.position = position_us as f64;
+                self.seeking = true;
+                self.ready_at = now + self.random(self.model.seek);
+                self.started_at = self.playing.then_some(self.ready_at);
+            }
+            Act::Play if !self.playing => {
+                self.playing = true;
+                self.ready_at =
+                    self.ready_at.max(now + self.random(self.model.start));
+                self.started_at = Some(self.ready_at);
+            }
+            Act::Play => {}
+            Act::Pause => self.playing = false,
+            Act::Rate { ppm } => {
+                self.rate_cmd = ppm;
+                self.rate_changes
+                    .push((now + self.model.rate_lag, ppm as f64 / 1e6));
+            }
+            Act::Done { .. } => {}
+        }
+    }
+    fn sample(&mut self, now: u64) -> Sample {
+        let noise = self.random((0, 2 * self.model.noise)) as f64
+            - self.model.noise as f64;
+        // A seek buffers; a start from pause reports Playing before it advances.
+        let rendering = if !self.playing {
+            Rendering::Paused
+        } else if self.seeking && now < self.ready_at {
+            Rendering::Buffering
+        } else {
+            Rendering::Playing
+        };
+        Sample {
+            requested_us: now,
+            server_us: now,
+            position_us: (self.position + noise).max(0.0) as u64,
+            rendering,
+            rate_ppm: self.rate_cmd,
+            uncertainty_us: self.model.uncertainty,
+        }
+    }
+}
+
+struct Outcome {
+    done_at: u64,
+    proven: bool,
+    error: u64,
+}
+
+fn leader(rate_ppm: i32) -> PlaybackTimeline {
+    PlaybackTimeline {
+        clock_id: Uuid::nil(),
+        anchor_us: 0,
+        position_us: 30 * SECOND,
+        rate_ppm,
+    }
+}
+
+/// Runs one acquisition; asserts the destination is only ever corrected while muted.
+fn run(
+    model: Native,
+    seed: u64,
+    lead: &mut Lead,
+    mut timeline: PlaybackTimeline,
+    retarget: Option<(u64, PlaybackTimeline)>,
+    drift: Option<(u64, Native)>,
+) -> Outcome {
+    let mut player = Player::new(model, seed, 29 * SECOND);
+    let mut acquisition = Acquisition::new(timeline, 0);
+    let mut now = 0;
+    while now < 20 * SECOND {
+        if let Some((at, next)) = drift
+            && now == at
+        {
+            player.model = next;
+        }
+        if let Some((at, next)) = retarget
+            && now == at
+        {
+            timeline = next;
+            acquisition.retarget(next, now);
+        }
+        player.advance(now, 10 * MS);
+        let sample = player.sample(now);
+        for act in acquisition.step(now, Some(sample), lead) {
+            if std::env::var_os("ACQ_TRACE").is_some() {
+                eprintln!("{:>6}ms act {act:?} err={}us pos={} rendering={:?} lead={lead:?}", now / MS,
+                    timeline.position_at(now) as i64 - player.position as i64, sample.position_us, sample.rendering);
+            }
+            if timeline.rate_ppm != 0
+                && matches!(act, Act::Seek { .. } | Act::Rate { .. })
+            {
+                assert!(player.muted, "audible correction {act:?} at {now}");
+            }
+            if let Act::Done { proven } = act {
+                assert!(!player.muted || timeline.rate_ppm == 0);
+                let error = (timeline.position_at(now) as f64 - player.position)
+                    .abs() as u64;
+                return Outcome {
+                    done_at: now,
+                    proven,
+                    error,
+                };
+            }
+            player.apply(now, act);
+        }
+        now += 10 * MS;
+    }
+    panic!("acquisition did not finish (seed {seed})");
+}
+
+/// `budget`: (p90, max) completion time over 40 seeded runs.
+fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
+    let outcomes: Vec<_> = (1..=40)
+        .map(|seed| {
+            let mut lead = seed_lead;
+            run(model, seed * 7919, &mut lead, leader(1_000_000), None, None)
+        })
+        .collect();
+    let mut times: Vec<_> = outcomes.iter().map(|o| o.done_at / MS).collect();
+    times.sort_unstable();
+    let proven = outcomes.iter().filter(|o| o.proven).count();
+    let summary = format!(
+        "done ms p50={} p90={} max={}; proven {proven}/{}",
+        times[times.len() / 2],
+        times[times.len() * 9 / 10],
+        times[times.len() - 1],
+        times.len()
+    );
+    eprintln!("{summary}");
+    assert!(times[times.len() * 9 / 10] * MS <= budget.0, "{summary}");
+    for (index, outcome) in outcomes.iter().enumerate() {
+        assert!(outcome.done_at <= budget.1, "seed {}: {summary}", index + 1);
+        let bound = if outcome.proven { SYNC_US } else { BEST_EFFORT_US };
+        // Proof is judged on noisy samples; allow the sampling noise on top.
+        assert!(
+            outcome.error <= bound + 2 * model.noise,
+            "seed {}: actual error {}us (proven {})",
+            index + 1,
+            outcome.error,
+            outcome.proven
+        );
+    }
+    outcomes
+}
+
+#[test]
+fn desktop_like_output_proves_alignment_quickly() {
+    let outcomes = sweep(DESKTOP, Lead::default(), (2_500 * MS, 2_500 * MS));
+    assert!(outcomes.iter().all(|o| o.proven));
+    // Seeded with the platform's typical latency, the first move is quicker still.
+    let seeded = sweep(DESKTOP, Lead::seed(40 * MS, 40 * MS, 0), (1_500 * MS, 1_500 * MS));
+    assert!(seeded.iter().all(|o| o.proven));
+}
+
+#[test]
+fn phone_like_output_converges_within_the_move_budget() {
+    let outcomes = sweep(PHONE, Lead::default(), (5_500 * MS, 6 * SECOND));
+    let proven = outcomes.iter().filter(|o| o.proven).count();
+    assert!(proven * 4 >= outcomes.len() * 3, "only {proven}/40 proven");
+    let seeded = sweep(PHONE, Lead::seed(500 * MS, 300 * MS, 900 * MS), (5 * SECOND, 6 * SECOND));
+    assert!(seeded.iter().filter(|o| o.proven).count() * 4 >= seeded.len() * 3);
+}
+
+#[test]
+fn learned_lead_speeds_up_the_next_move_on_the_same_output() {
+    let mut lead = Lead::default();
+    let first = run(PHONE, 11, &mut lead, leader(1_000_000), None, None);
+    let mut total = 0;
+    for seed in 12..22 {
+        total += run(PHONE, seed, &mut lead, leader(1_000_000), None, None).done_at;
+    }
+    assert!(lead.seek_us > 200 * MS, "lead {lead:?}");
+    assert!(total / 10 <= first.done_at.max(3 * SECOND), "mean {}", total / 10);
+}
+
+#[test]
+fn latency_that_changes_during_acquisition_still_converges() {
+    let faster = Native {
+        seek: (80 * MS, 140 * MS),
+        start: (40 * MS, 80 * MS),
+        ..PHONE
+    };
+    for seed in 1..=20 {
+        // Seeded from a slower medium: the lead must adapt downwards.
+        let mut lead = Lead::seed(900 * MS, 600 * MS, 900 * MS);
+        let outcome = run(
+            PHONE,
+            seed * 104_729,
+            &mut lead,
+            leader(1_000_000),
+            None,
+            Some((SECOND, faster)),
+        );
+        assert!(outcome.done_at <= 6 * SECOND, "seed {seed}: {}", outcome.done_at);
+        assert!(outcome.error <= BEST_EFFORT_US + 2 * PHONE.noise);
+    }
+}
+
+#[test]
+fn imprecise_clock_completes_at_best_alignment_without_proof() {
+    let cellular = Native {
+        uncertainty: 35 * MS,
+        ..PHONE
+    };
+    for outcome in sweep(cellular, Lead::default(), (5_500 * MS, 6 * SECOND)) {
+        assert!(!outcome.proven);
+        assert!(outcome.done_at >= 4 * SECOND);
+    }
+}
+
+#[test]
+fn paused_leader_is_matched_exactly_without_muting() {
+    for seed in 1..=20 {
+        let mut lead = Lead::default();
+        let outcome = run(PHONE, seed, &mut lead, leader(0), None, None);
+        assert!(outcome.proven && outcome.error <= SYNC_US + 2 * PHONE.noise);
+        assert!(outcome.done_at <= 2 * SECOND);
+    }
+}
+
+#[test]
+fn leader_pausing_mid_acquisition_restarts_and_restores_audio() {
+    let mut lead = Lead::default();
+    let paused = PlaybackTimeline {
+        anchor_us: 700 * MS,
+        position_us: leader(1_000_000).position_at(700 * MS),
+        rate_ppm: 0,
+        ..leader(1_000_000)
+    };
+    let outcome = run(
+        PHONE,
+        3,
+        &mut lead,
+        leader(1_000_000),
+        Some((700 * MS, paused)),
+        None,
+    );
+    assert!(outcome.proven);
+}
+
+#[test]
+fn equivalent_refresh_keeps_a_finished_acquisition() {
+    let timeline = leader(1_000_000);
+    let mut lead = Lead::default();
+    let mut acquisition = Acquisition::new(timeline, 0);
+    let mut player = Player::new(DESKTOP, 5, 29 * SECOND);
+    let mut now = 0;
+    while !acquisition.is_done() {
+        player.advance(now, 10 * MS);
+        let sample = player.sample(now);
+        for act in acquisition.step(now, Some(sample), &mut lead) {
+            player.apply(now, act);
+        }
+        now += 10 * MS;
+    }
+    // The leader re-anchors the same timeline: no restart, no new Mute.
+    acquisition.retarget(
+        PlaybackTimeline {
+            anchor_us: now,
+            position_us: timeline.position_at(now),
+            ..timeline
+        },
+        now,
+    );
+    assert!(acquisition.is_done());
+    acquisition.retarget(
+        PlaybackTimeline {
+            anchor_us: now,
+            position_us: timeline.position_at(now) + 400 * MS,
+            ..timeline
+        },
+        now,
+    );
+    assert!(!acquisition.is_done());
+    assert_eq!(acquisition.step(now, None, &mut lead)[0], Act::Mute);
+}
+
+#[test]
+#[ignore]
+fn trace_phone() {
+    let mut lead = Lead::default();
+    run(PHONE, 3 * 7919, &mut lead, leader(1_000_000), None, None);
+    eprintln!("--- second move, learned {lead:?}");
+    run(PHONE, 4 * 7919, &mut lead, leader(1_000_000), None, None);
+}

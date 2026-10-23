@@ -1,6 +1,7 @@
 //! Deterministic remote coordination. The caller supplies authenticated identity,
 //! link identity, boot identity and time; this crate has no transport or store.
 pub mod controller;
+pub mod follow;
 pub mod hub;
 pub mod timeline;
 pub mod wire;

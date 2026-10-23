@@ -440,43 +440,15 @@ fn clock_reset_minimum_rtt_future_anchors_and_drift_policy_are_executable() {
         scheduled.position_at(scheduled.anchor_us),
         leader.timeline.position_at(scheduled.anchor_us)
     );
-    for (offset, expected) in
-        [(14_999, 0), (15_000, 1), (300_000, 1), (300_001, 2)]
-    {
-        let mut follower = leader.timeline;
-        follower.position_us += offset;
-        match (expected, correction(leader.timeline, follower, 0).unwrap()) {
-            (0, Correction::None) => {}
-            (1, Correction::Rate { ppm }) => {
-                assert!((970_000..=995_000).contains(&ppm))
-            }
-            (2, Correction::Seek { us }) => {
-                assert_eq!(us, leader.timeline.position_us)
-            }
-            _ => panic!(),
-        }
-    }
     clock.reset(uuid(998));
     assert!(clock.server_us(10).is_none());
     assert!(clock.future(leader.timeline, 10).is_none());
     assert!(!clock.observe(uuid(998), 10, 30, 20, 40));
 }
 #[test]
-fn fresh_native_observations_for_playing_and_paused_are_required_not_ready_metadata()
- {
+fn shared_outputs_publish_discontinuities_and_fifteen_ms_drift() {
     for rendering in [Rendering::Playing, Rendering::Paused] {
         let leader = session(700, rendering);
-        let mut native = leader.clone();
-        native.role = Role::Follower;
-        let mut alignment = Alignment::default();
-        assert!(!alignment.observe(&leader, &native, 0));
-        assert!(!alignment.observe(&leader, &native, 0));
-        native.timeline.anchor_us = 1000;
-        native.timeline.position_us = leader.timeline.position_at(1000);
-        assert!(alignment.observe(&leader, &native, 0));
-        native.timeline.anchor_us = 2000;
-        native.timeline.position_us = leader.timeline.position_at(2000);
-        assert!(!alignment.observe(&leader, &native, 15_000));
         assert!(!shared_needs_state(&leader, &leader, 30_000_000, false));
         assert!(shared_needs_state(&leader, &leader, 1, true));
         let mut drift = leader.clone();

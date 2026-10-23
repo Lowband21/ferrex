@@ -884,10 +884,12 @@ impl HubCore {
                     )
                     && s.rendering == leader.rendering
                     && s.timeline.rate_ppm == leader.timeline.rate_ppm
+                    // The follower proves (or, after its window, bounds) alignment
+                    // against fresh native samples; this only rejects a stale report.
                     && s.timeline
                         .position_at(now.us)
                         .abs_diff(leader.timeline.position_at(now.us))
-                        < 15_000
+                        <= crate::follow::BEST_EFFORT_US
             })
     }
     fn follow(
