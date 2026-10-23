@@ -37,7 +37,8 @@ pub async fn connect(api: &ApiClient) -> Result<(Sender, Receiver), ()> {
     config.max_message_size = Some(ferrex_remote_core::wire::MAX_MESSAGE_BYTES);
     config.max_frame_size = Some(ferrex_remote_core::wire::MAX_MESSAGE_BYTES);
     let (socket, _) = tokio::time::timeout(
-        Duration::from_secs(10),
+        // The existing foreground application-presence bound also bounds an upgrade.
+        Duration::from_secs(15),
         tokio_tungstenite::connect_async_with_config(
             request,
             Some(config),
