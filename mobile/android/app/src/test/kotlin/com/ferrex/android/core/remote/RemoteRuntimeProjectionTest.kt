@@ -176,4 +176,21 @@ class RemoteRuntimeProjectionTest {
         }
     }
 
+    @Test fun visibleIdleControllerFollowsTheNewestSessionPlayingElsewhere()=runTest(dispatcher) {
+        fixture().use { f ->
+            val r=f.runtime;val you=DeviceKey(id(),id());val a=DeviceKey(you.account_id,id());val b=DeviceKey(you.account_id,id());val boot=id()
+            val older=session(Item(id(),Kind.Video));val newer=session(Item(id(),Kind.Video)).copy(owner_rev=OwnerRev(5u))
+            val roster=RosterPayload(boot,1u,listOf(device(a,older),device(b,newer)))
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)))
+            r.frame(ServerFrame.Roster(roster));assertNull("a hidden controller does not adopt sessions",r.followed.value)
+            r.visible=true
+            assertTrue(r.play(Item(id(),Kind.Video)))
+            r.frame(ServerFrame.Roster(roster.copy(rev=2u)));assertNull("a pending Play decides what is followed",r.followed.value)
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(r.intents.view.value!!.id,Status.Failed(Failed(FailedReason.Timeout)))))
+            assertEquals(newer.id,r.followed.value)
+            // The adopted session ends: the bar moves on to what still plays.
+            r.frame(ServerFrame.Roster(roster.copy(rev=3u,devices=listOf(device(a,older)))))
+            assertEquals(older.id,r.followed.value)
+        }
+    }
 }

@@ -22,11 +22,13 @@ internal object FollowPolicy {
     const val SETTLE_FLOOR_US = 4_000L
     const val MAX_LEAD_US = 3_000_000L
     const val MAX_RATE_LAG_US = 2_000_000L
+    const val MIN_RATE_GAIN_PPM = 400_000L
+    const val MAX_RATE_GAIN_PPM = 1_600_000L
 }
 
 /** Native latency learned on this output; it outlives individual moves. */
-internal data class Lead(var startUs: Long, var seekUs: Long, var rateLagUs: Long,
-    var startMeasured: Boolean = false, var seekMeasured: Boolean = false) {
+internal data class Lead(var startUs: Long, var seekUs: Long, var rateLagUs: Long, var rateGainPpm: Long = 1_000_000,
+    var startMeasured: Boolean = false, var seekMeasured: Boolean = false, var rateMeasured: Boolean = false) {
     companion object { fun default() = Lead(300_000, 200_000, 1_000_000) }
 }
 
@@ -56,9 +58,9 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
     private sealed interface Phase {
         data object Start : Phase
         data class Seeking(val appliedUs: Long, val fromPause: Boolean) : Phase
-        data class Correcting(val appliedUs: Long, val untilUs: Long, val ppm: Int, val seenUs: Long?) : Phase
-        data class Draining(val appliedUs: Long, val withdrawnUs: Long, val ppm: Int, val seenUs: Long?) : Phase
-        data object Verify : Phase
+        data class Correcting(val appliedUs: Long, val untilUs: Long, val ppm: Int, val seenUs: Long?, val fromError: Long) : Phase
+        data class Draining(val appliedUs: Long, val withdrawnUs: Long, val ppm: Int, val seenUs: Long?, val fromError: Long) : Phase
+        data class Verify(val burst: Long?) : Phase
         data class Fading(val untilUs: Long, val proven: Boolean) : Phase
         data object Done : Phase
     }
@@ -86,7 +88,7 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
         val correcting = phase
         if (correcting is Phase.Correcting && nowUs >= correcting.untilUs) {
             act(nowUs, acts, FollowAct.Rate(leader.ratePpm))
-            phase = Phase.Draining(correcting.appliedUs, nowUs, correcting.ppm, correcting.seenUs)
+            phase = Phase.Draining(correcting.appliedUs, nowUs, correcting.ppm, correcting.seenUs, correcting.fromError)
             return acts
         }
         val draining = phase
@@ -94,7 +96,7 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
             val lag = draining.seenUs?.let { (it - draining.appliedUs).coerceAtLeast(0) } ?: lead.rateLagUs
             if (nowUs >= draining.withdrawnUs + lag) {
                 draining.seenUs?.let { lead.rateLagUs = (it - draining.appliedUs).coerceAtLeast(0).coerceAtMost(FollowPolicy.MAX_RATE_LAG_US) }
-                phase = Phase.Verify
+                phase = Phase.Verify(draining.fromError)
                 resetObservation()
             }
         }
@@ -211,14 +213,24 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
                     }
                 }
             }
-            Phase.Verify -> {
+            is Phase.Verify -> {
                 if (s.ratePpm != nominal) return
                 when (settled(s, nominal)) {
                     true -> Unit
                     false -> { good = 0; return }
                     null -> return
                 }
-                evaluate(nowUs, s, error(s), false, lead, acts)
+                if (current.burst != null && steady < 2) return
+                val error = error(s)
+                current.burst?.let { from ->
+                    val achieved = (from - error) * java.lang.Long.signum(from)
+                    val share = (achieved * 1_000_000 / maxOf(kotlin.math.abs(from), 1L))
+                        .coerceIn(FollowPolicy.MIN_RATE_GAIN_PPM, FollowPolicy.MAX_RATE_GAIN_PPM)
+                    lead.rateGainPpm = (lead.rateGainPpm + share) / 2
+                    lead.rateMeasured = true
+                    phase = Phase.Verify(null)
+                }
+                evaluate(nowUs, s, error, false, lead, acts)
             }
             else -> Unit
         }
@@ -229,7 +241,7 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
         val proven = magnitude < FollowPolicy.SYNC_US && s.uncertaintyUs <= FollowPolicy.SYNC_US
         val accepted = bestEffort(nowUs) && magnitude <= FollowPolicy.BEST_EFFORT_US
         if (proven || accepted) {
-            phase = Phase.Verify
+            phase = Phase.Verify(null)
             good += 1
             if (good >= 2) {
                 muted = false
@@ -240,7 +252,7 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
         }
         good = 0
         if (magnitude < FollowPolicy.SYNC_US) {
-            phase = Phase.Verify
+            phase = Phase.Verify(null)
         } else if (magnitude > FollowPolicy.RATE_RANGE_US || (uninformedSeek && magnitude > FollowPolicy.RESEEK_US)) {
             seek(nowUs, lead, fromPause = false, acts)
         } else {
@@ -248,9 +260,11 @@ internal class Acquisition(leader: LeaderTimeline, nowUs: Long) {
             val offset = (magnitude * 1_000_000 / FollowPolicy.BURST_US).coerceIn(FollowPolicy.MIN_OFFSET_PPM, FollowPolicy.MAX_OFFSET_PPM)
             val ppm = (nominal + kotlin.math.abs(nominal) * offset / 1_000_000 * java.lang.Long.signum(error))
                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-            val duration = magnitude * 1_000_000 / offset
+            val duration = java.math.BigInteger.valueOf(magnitude).multiply(java.math.BigInteger.valueOf(1_000_000_000_000))
+                .divide(java.math.BigInteger.valueOf(offset).multiply(java.math.BigInteger.valueOf(maxOf(lead.rateGainPpm, 1))))
+                .min(java.math.BigInteger.valueOf(FollowPolicy.STALL_US)).toLong()
             act(nowUs, acts, FollowAct.Rate(ppm))
-            phase = Phase.Correcting(nowUs, nowUs + duration, ppm, null)
+            phase = Phase.Correcting(nowUs, nowUs + duration, ppm, null, error)
         }
     }
 }

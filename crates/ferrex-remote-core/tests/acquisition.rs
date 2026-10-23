@@ -15,6 +15,8 @@ struct Native {
     /// After a start: advance for .0, then freeze for .1 (Media3 start plateau).
     plateau: Option<(u64, u64)>,
     rate_lag: u64,
+    /// Lag before returning to the nominal rate takes effect (asymmetric players).
+    withdraw_lag: u64,
     noise: u64,
     uncertainty: u64,
 }
@@ -24,6 +26,7 @@ const DESKTOP: Native = Native {
     start: (10 * MS, 30 * MS),
     plateau: None,
     rate_lag: 0,
+    withdraw_lag: 0,
     noise: 300,
     uncertainty: 100,
 };
@@ -32,6 +35,7 @@ const PHONE: Native = Native {
     start: (100 * MS, 300 * MS),
     plateau: Some((120 * MS, 180 * MS)),
     rate_lag: 900 * MS,
+    withdraw_lag: 900 * MS,
     noise: 2 * MS,
     uncertainty: 5 * MS,
 };
@@ -116,8 +120,12 @@ impl Player {
             Act::Pause => self.playing = false,
             Act::Rate { ppm } => {
                 self.rate_cmd = ppm;
-                self.rate_changes
-                    .push((now + self.model.rate_lag, ppm as f64 / 1e6));
+                let lag = if ppm == 1_000_000 {
+                    self.model.withdraw_lag
+                } else {
+                    self.model.rate_lag
+                };
+                self.rate_changes.push((now + lag, ppm as f64 / 1e6));
             }
             Act::Done { .. } => {}
         }
@@ -278,6 +286,29 @@ fn learned_lead_speeds_up_the_next_move_on_the_same_output() {
 }
 
 #[test]
+fn partial_rate_delivery_is_learned_across_moves() {
+    // Observed on the phone: a rate change lands ~400 ms late but is withdrawn
+    // ~140 ms late, so a timed burst delivers well under its plan.
+    let asymmetric = Native {
+        rate_lag: 400 * MS,
+        withdraw_lag: 140 * MS,
+        ..PHONE
+    };
+    let mut lead = Lead::seed(500 * MS, 300 * MS, 600 * MS);
+    let mut later = Vec::new();
+    for seed in 1..=12u64 {
+        let outcome = run(asymmetric, seed * 31, &mut lead, leader(1_000_000), None, None);
+        assert!(outcome.error <= BEST_EFFORT_US + 2 * PHONE.noise);
+        if seed > 2 {
+            later.push(outcome.done_at);
+        }
+    }
+    assert!(lead.rate_measured && lead.rate_gain_ppm < 900_000, "{lead:?}");
+    later.sort_unstable();
+    assert!(later[later.len() * 9 / 10] <= 5 * SECOND, "later moves {later:?}");
+}
+
+#[test]
 fn latency_that_changes_during_acquisition_still_converges() {
     let faster = Native {
         seek: (80 * MS, 140 * MS),
@@ -399,7 +430,8 @@ fn recorded(
     use serde_json::json;
     let lead_json = |l: &Lead| {
         json!({"start_us": l.start_us, "seek_us": l.seek_us, "rate_lag_us": l.rate_lag_us,
-            "start_measured": l.start_measured, "seek_measured": l.seek_measured})
+            "rate_gain_ppm": l.rate_gain_ppm, "start_measured": l.start_measured,
+            "seek_measured": l.seek_measured, "rate_measured": l.rate_measured})
     };
     let initial = lead_json(&lead);
     let mut player = Player::new(model, seed, 29 * SECOND);

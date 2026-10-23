@@ -15,7 +15,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     /** Follow only: muted acquisition against the leader's timeline. */
     private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null)
     /** Native latency learned on this output across moves; Media3 seeds, replaced by measurement. */
-    private val lead=Lead(450_000,300_000,600_000)
+    private val lead=Lead(550_000,300_000,400_000)
     private var fadeStart: Long?=null
     /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
     private var aligned: Pair<Follow,Acquisition>?=null

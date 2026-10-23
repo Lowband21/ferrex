@@ -6,8 +6,11 @@
 //! `offset x duration` corrects that amount even when the native player applies
 //! rate changes late, as long as it withdraws them equally late. The controller
 //! watches for the burst's effect to appear in native progression, which
-//! measures that lag, and verifies only after the effect has ended; any residual
-//! is measured and corrected again. It fades in only once aligned.
+//! measures that lag, and verifies only after the effect has ended. Some players
+//! deliver only part of a burst (smoothed position reporting, buffered audio at
+//! the old rate); the achieved share is learned and later bursts are lengthened
+//! to match. Any residual is measured and corrected again. It fades in only once
+//! aligned.
 //!
 //! The controller is pure. Adapters feed fresh native samples (in server time)
 //! and execute the returned actions. `Lead` belongs to the output and survives
@@ -45,19 +48,25 @@ const SETTLE_PERCENT: i128 = 3;
 const SETTLE_FLOOR_US: i128 = 4_000;
 const MAX_LEAD_US: u64 = 3_000_000;
 const MAX_RATE_LAG_US: u64 = 2_000_000;
+/// Learned share of a burst that a player actually delivers (ppm), bounded.
+const MIN_RATE_GAIN_PPM: u64 = 400_000;
+const MAX_RATE_GAIN_PPM: u64 = 1_600_000;
 
 /// Native latency learned per output: from a seek-then-play while paused
 /// (`start_us`) and from a seek while playing (`seek_us`) until nominal
-/// progression from the requested target, and from a rate request until it
-/// shows in progression (`rate_lag_us`).
+/// progression from the requested target, from a rate request until it shows
+/// in progression (`rate_lag_us`), and the share of a rate burst the player
+/// actually delivers (`rate_gain_ppm`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lead {
     pub start_us: u64,
     pub seek_us: u64,
     pub rate_lag_us: u64,
-    /// Whether `start_us` / `seek_us` have been measured on this output yet.
+    pub rate_gain_ppm: u64,
+    /// Whether `start_us` / `seek_us` / `rate_gain_ppm` have been measured yet.
     pub start_measured: bool,
     pub seek_measured: bool,
+    pub rate_measured: bool,
 }
 impl Lead {
     /// Seeds for an output whose latency has not been measured yet. Adapters
@@ -67,8 +76,10 @@ impl Lead {
             start_us,
             seek_us,
             rate_lag_us,
+            rate_gain_ppm: 1_000_000,
             start_measured: false,
             seek_measured: false,
+            rate_measured: false,
         }
     }
 }
@@ -112,11 +123,13 @@ enum Phase {
     /// `from_pause`: a seek-then-play, which learns `Lead::start_us`.
     Seeking { applied_us: u64, from_pause: bool },
     /// A muted rate burst until `until_us`; `seen_us` once it shows in progression.
+    /// `from_error`: the error the burst set out to remove.
     Correcting {
         applied_us: u64,
         until_us: u64,
         ppm: i32,
         seen_us: Option<u64>,
+        from_error: i64,
     },
     /// Withdrawn burst: wait until its (possibly late) effect has ended.
     Draining {
@@ -124,8 +137,10 @@ enum Phase {
         withdrawn_us: u64,
         ppm: i32,
         seen_us: Option<u64>,
+        from_error: i64,
     },
-    Verify,
+    /// `burst`: the error a just-finished burst set out to remove, to learn its gain.
+    Verify { burst: Option<i64> },
     Fading { until_us: u64, proven: bool },
     Done,
 }
@@ -194,6 +209,7 @@ impl Acquisition {
             until_us,
             ppm,
             seen_us,
+            from_error,
         } = self.phase
             && now_us >= until_us
         {
@@ -203,6 +219,7 @@ impl Acquisition {
                 withdrawn_us: now_us,
                 ppm,
                 seen_us,
+                from_error,
             };
             return acts;
         }
@@ -210,6 +227,7 @@ impl Acquisition {
             applied_us,
             withdrawn_us,
             seen_us,
+            from_error,
             ..
         } = self.phase
         {
@@ -221,7 +239,9 @@ impl Acquisition {
                 if let Some(seen) = seen_us {
                     lead.rate_lag_us = (seen.saturating_sub(applied_us)).min(MAX_RATE_LAG_US);
                 }
-                self.phase = Phase::Verify;
+                self.phase = Phase::Verify {
+                    burst: Some(from_error),
+                };
                 self.reset_observation();
             }
         }
@@ -448,7 +468,7 @@ impl Acquisition {
                     }
                 }
             }
-            Phase::Verify => {
+            Phase::Verify { burst } => {
                 if s.rate_ppm != nominal {
                     return;
                 }
@@ -460,7 +480,24 @@ impl Acquisition {
                     }
                     None => return,
                 }
+                // After a burst, the player's position reporting may still be
+                // settling (smoothing); measure only once it is steadily nominal.
+                if burst.is_some() && self.steady < 2 {
+                    return;
+                }
                 let error = self.error(&s);
+                if let Some(from) = burst {
+                    // Achieved share of the planned correction (it planned to remove `from`).
+                    let achieved = (i128::from(from) - i128::from(error))
+                        * i128::from(from.signum());
+                    let share = (achieved * 1_000_000 / i128::from(from.unsigned_abs().max(1)))
+                        .clamp(i128::from(MIN_RATE_GAIN_PPM), i128::from(MAX_RATE_GAIN_PPM))
+                        as u64;
+                    // Blended, never replaced: one noisy burst cannot swing the next.
+                    lead.rate_gain_ppm = (lead.rate_gain_ppm + share) / 2;
+                    lead.rate_measured = true;
+                    self.phase = Phase::Verify { burst: None };
+                }
                 self.evaluate(now_us, s, error, false, lead, acts);
             }
             _ => {}
@@ -480,7 +517,7 @@ impl Acquisition {
         let proven = magnitude < SYNC_US && s.uncertainty_us <= SYNC_US;
         let accepted = self.best_effort(now_us) && magnitude <= BEST_EFFORT_US;
         if proven || accepted {
-            self.phase = Phase::Verify;
+            self.phase = Phase::Verify { burst: None };
             self.good += 1;
             if self.good >= 2 {
                 self.muted = false;
@@ -495,7 +532,7 @@ impl Acquisition {
         self.good = 0;
         if magnitude < SYNC_US {
             // Aligned but not provable yet (clock uncertainty); keep observing.
-            self.phase = Phase::Verify;
+            self.phase = Phase::Verify { burst: None };
         } else if magnitude > RATE_RANGE_US
             || (uninformed_seek && magnitude > RESEEK_US)
         {
@@ -511,14 +548,18 @@ impl Acquisition {
                     * i128::from(error.signum()))
             .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
                 as i32;
-            // Removes offset * duration of error; native lag delays but does not change it.
-            let duration = magnitude * 1_000_000 / offset_ppm;
+            // Removes offset * duration of error (lag delays but does not change
+            // it), scaled by the share of a burst this output actually delivers.
+            let duration = (u128::from(magnitude) * 1_000_000 * 1_000_000
+                / (u128::from(offset_ppm) * u128::from(lead.rate_gain_ppm.max(1))))
+                .min(u128::from(STALL_US)) as u64;
             self.act(now_us, acts, Act::Rate { ppm });
             self.phase = Phase::Correcting {
                 applied_us: now_us,
                 until_us: now_us.saturating_add(duration),
                 ppm,
                 seen_us: None,
+                from_error: error,
             };
         }
     }

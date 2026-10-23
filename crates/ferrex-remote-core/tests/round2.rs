@@ -67,7 +67,9 @@ fn equal_revision_adopts_deterministically_in_both_hello_orders_before_any_relea
                     CommandBody::Release { .. }
                 ))
             );
-            let retry = commands(&s.step(Event::Tick));
+            // Delivered once per link; a lost Adopt is redelivered after the resend interval.
+            assert!(commands(&s.step(Event::Tick)).is_empty());
+            let retry = commands(&s.advance(1_000_000));
             assert_eq!(retry.len(), 1);
             assert_eq!(retry[0].1, adopts[0].1);
             s.drain();

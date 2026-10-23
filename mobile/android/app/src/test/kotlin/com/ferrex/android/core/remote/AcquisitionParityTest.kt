@@ -13,7 +13,7 @@ class AcquisitionParityTest {
         json.long("anchor_us"), json.long("position_us"), json.long("rate_ppm").toInt())
 
     private fun lead(json: JsonElement) = Lead(json.long("start_us"), json.long("seek_us"), json.long("rate_lag_us"),
-        json.bool("start_measured"), json.bool("seek_measured"))
+        json.long("rate_gain_ppm"), json.bool("start_measured"), json.bool("seek_measured"), json.bool("rate_measured"))
 
     private fun encode(act: FollowAct): JsonElement = when (act) {
         FollowAct.Mute -> JsonPrimitive("Mute")

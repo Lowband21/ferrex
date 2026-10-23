@@ -42,6 +42,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private var welcomed=false
     private var identity: Triple<String,String,String>?=null
     private var lastPing=0L
+    /** A session the visible bar adopted on its own; it never holds the link open. */
+    private var adopted: Id?=null
     private fun now()=SystemClock.elapsedRealtime()
     private fun nowUs()=SystemClock.elapsedRealtimeNanos()/1000
     private fun send(frame: ClientFrame): Boolean = welcomed && link.send(frame)
@@ -82,7 +84,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val now=now()
                 if(link.terminated) lost()
                 val foreground=PlaybackServiceConnection.isForeground
-                val active=device!=null && (visible || foreground || intents.followed!=null)
+                if(!visible && adopted!=null) { if(intents.followed==adopted) intents.followed=null; adopted=null }
+                val active=device!=null && (visible || foreground || (intents.followed!=null && intents.followed!=adopted))
                 if(active) lastActive=now
                 val retained=device!=null && (active || now-lastActive<30_000)
                 if(retained && !connecting && !link.connected && now>=retryAt) {
@@ -144,15 +147,26 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         reconcileFollow()
     }
     private fun reconcileFollow() {
+        // An adopted session that ended makes room for whatever plays next.
+        if(adopted!=null && intents.followed==adopted && roster.roster.value?.followedLeader(adopted)==null) { intents.followed=null; adopted=null }
         if(intents.followed!=null) return
-        val current=intents.view.value ?: return
-        val play=current.intent as? Intent.Play ?: return
-        if(play.value.mode!=Mode.Now) return
-        if(current.status!=Status.Done) return
-        // Follow only the hub-assigned natural session. The latest-value roster
-        // may already describe a later local start of the exact same item.
         val you=_you.value ?: return
-        intents.followed=assignedPlaySession(you,current.id)
+        val current=intents.view.value
+        if((current?.intent as? Intent.Play)?.value?.mode==Mode.Now) when(current.status) {
+            // Follow only the hub-assigned natural session. The latest-value roster
+            // may already describe a later local start of the exact same item.
+            Status.Done -> { intents.followed=assignedPlaySession(you,current.id); return }
+            is Status.Failed -> Unit
+            else -> return
+        }
+        // Otherwise the visible bar shows what the account plays elsewhere, including
+        // a session another controller moved off this phone.
+        if(!visible || adapter.state.session!=null) return
+        val newest=roster.roster.value?.devices.orEmpty()
+            .filter { it.key!=you && it.presence!=Presence.Offline }
+            .mapNotNull { device -> device.state.session?.takeIf { it.role==Role.Leader } }
+            .maxByOrNull { it.owner_rev.value }?.id ?: return
+        adopted=newest; intents.followed=newest
     }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
     fun select(device: DeviceKey) {

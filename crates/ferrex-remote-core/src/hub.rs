@@ -8,6 +8,10 @@ pub const MAX_PENDING: usize = 128;
 pub const MAX_RESULTS: usize = 256;
 pub const LINK_QUEUE: usize = 64;
 const SECOND: u64 = 1_000_000;
+/// A command already delivered on the current link is re-sent only this often;
+/// a new link (Hello) re-sends everything still pending.
+const RESEND_US: u64 = SECOND;
+const SENT_MEMO: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LinkId(pub Uuid);
@@ -67,6 +71,8 @@ struct LiveDevice {
     state: DeviceState,
     // One existing ownership correction per live device; no additional ordering fact.
     tie_adopt: Option<Command>,
+    /// Commands delivered on `link` (id, when), bounded.
+    sent: VecDeque<(Uuid, u64)>,
 }
 impl LiveDevice {
     fn presence(&self, now: Now) -> Presence {
@@ -246,9 +252,25 @@ impl HubCore {
         }
     }
     fn send_to(&mut self, key: DeviceKey, frame: ServerFrame, now: Now) {
-        if let Some(link) = self.devices.get(&key).and_then(|d| d.link) {
-            self.send(link, frame, now);
+        let Some(device) = self.devices.get_mut(&key) else {
+            return;
+        };
+        let Some(link) = device.link else {
+            return;
+        };
+        if let ServerFrame::Command(command) = &frame {
+            if device.sent.iter().any(|&(id, at)| {
+                id == command.id && now.us < at.saturating_add(RESEND_US)
+            }) {
+                return;
+            }
+            device.sent.retain(|&(id, _)| id != command.id);
+            if device.sent.len() == SENT_MEMO {
+                device.sent.pop_front();
+            }
+            device.sent.push_back((command.id, now.us));
         }
+        self.send(link, frame, now);
     }
     fn status(&mut self, key: IntentKey, status: Status, now: Now) {
         self.send_to(
@@ -357,6 +379,7 @@ impl HubCore {
                 caps: hello.caps,
                 state: hello.state,
                 tie_adopt: None,
+                sent: VecDeque::new(),
             },
         );
         self.send(

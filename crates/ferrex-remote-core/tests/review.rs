@@ -405,7 +405,11 @@ fn dropped_release_seed11_regression_reconciles_again_without_a_new_state_report
     s.traffic.clear(); // drop the entire first correction batch
     assert!(s.players[&link(2)].state.session.is_some());
     assert!(s.players[&link(3)].state.session.is_some());
+    // A delivered command is not re-sent on every step of the same link...
     let e = s.step(Event::Tick);
+    assert!(!commands(&e).iter().any(|(_, c)| c.id == release.id));
+    // ...but a lost one is redelivered within the resend interval.
+    let e = s.advance(1_000_000);
     assert!(commands(&e).iter().any(|(_, c)| c.id == release.id));
     s.drain();
     assert!(s.players[&link(2)].state.session.is_none());
