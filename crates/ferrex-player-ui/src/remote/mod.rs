@@ -37,7 +37,6 @@ pub enum Message {
     },
     Hydrated {
         command: Uuid,
-        attempt: u64,
         response: Result<
             ferrex_player_api::media_references::ReferenceHydrationResponse,
             String,
@@ -414,20 +413,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             ServerFrame::IntentStatus { .. } => Task::none(),
         },
-        Message::Hydrated {
-            command,
-            attempt,
-            response,
-        } => {
-            if state.domains.player.state.playback_attempt != attempt {
-                log::debug!(
-                    "remote_hydration_stale command={} attempt={} current={}",
-                    command,
-                    attempt,
-                    state.domains.player.state.playback_attempt
-                );
-                return Task::none();
-            }
+        Message::Hydrated { command, response } => {
             if !state
                 .remote
                 .pending
@@ -527,7 +513,15 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
     };
     let start_paused = *start != Start::Playing;
     // This is dispatch to the same ordinary entry, not native readiness.
-    state.remote.pending.as_mut().unwrap().prepared = true;
+    let previous_native = state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .map(|s| s.generation);
+    let pending = state.remote.pending.as_mut().unwrap();
+    pending.previous_native = previous_native;
+    pending.prepared = true;
     let result = crate::domains::ui::playback_ui::update::update_playback_ui(
         state,
         PlaybackMessage::PlayMediaWithOptions {
@@ -565,19 +559,13 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             // Hydrate first. The ordinary start entry owns cancellation and
             // replacement; a remote-only Stop here races its deferred reset.
             let id = item.id;
-            let previous_native = state
-                .domains
-                .player
-                .state
-                .playback_snapshot()
-                .map(|s| s.generation);
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
                 alignment: Alignment::default(),
                 scheduled: None,
                 prepared: false,
-                previous_native,
+                previous_native: None,
             });
             let ids =
                 [MediaID::Movie(MovieID(id)), MediaID::Episode(EpisodeID(id))];
@@ -596,7 +584,6 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             let read =
                 state.api_service.hydrate_media_references(request.clone());
             let command = state.remote.pending.as_ref().unwrap().command.id;
-            let attempt = state.domains.player.state.playback_attempt;
             let run = state.remote.run;
             Task::perform(
                 async move {
@@ -611,7 +598,6 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                         run,
                         message: Box::new(Message::Hydrated {
                             command,
-                            attempt,
                             response,
                         }),
                     })
@@ -1289,7 +1275,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn session() -> Session {
+    pub(super) fn session() -> Session {
         let frames: Vec<ServerFrame> = serde_json::from_str(include_str!(
             "../../../../fixtures/remote/server-v1.json"
         ))
@@ -1305,7 +1291,7 @@ mod tests {
             })
             .unwrap()
     }
-    fn command(body: CommandBody) -> Command {
+    pub(super) fn command(body: CommandBody) -> Command {
         Command {
             id: Uuid::new_v4(),
             intent: None,
@@ -1609,3 +1595,7 @@ mod tests {
         assert!(app.remote.template.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "load_lifecycle_tests.rs"]
+mod load_lifecycle_tests;
