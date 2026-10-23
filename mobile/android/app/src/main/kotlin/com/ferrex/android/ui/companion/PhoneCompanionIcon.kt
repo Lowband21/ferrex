@@ -33,6 +33,8 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
         "check" -> "m4 12 5 5L20 6"
         "close" -> "m5 5 14 14M19 5 5 19"
         "transfer" -> "M3 7h17l-4-4M21 17H4l4 4"
+        "back" -> "M11 6 5 12l6 6M19 6l-6 6 6 6"
+        "forward" -> "m13 6 6 6-6 6M5 6l6 6-6 6"
         else -> "M4 4h16v16H4ZM8 16l3-4 3 2 2-3"
     }
     val path = remember(data) { androidx.core.graphics.PathParser.createPathFromPathData(data)!!.asComposePath() }

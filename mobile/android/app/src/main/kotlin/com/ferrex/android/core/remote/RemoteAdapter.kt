@@ -182,7 +182,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val outputs=roster?.devices.orEmpty().mapNotNull { d -> d.state.session?.takeIf { it.id==template.id }?.let { Output(d.key,it.role) } }.take(2)
             val timeline=if(rendering==Rendering.Loading && lastPublished.session?.let { it.id==template.id && it.item==template.item && it.rendering==Rendering.Loading }==true)
                 lastPublished.session!!.timeline else Timeline(boot(),server.toULong(),position.toULong(),rate)
-            val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs)
+            val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs,duration_us=native.durationUs?.toULong() ?: template.duration_us)
             this.template=actual
             shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
             if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs} rendering=$rendering rate_ppm=$rate position_present=${native.positionUs!=null}")

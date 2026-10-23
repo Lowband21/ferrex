@@ -34,6 +34,7 @@ pub fn needs_state(previous: &Session, current: &Session, now_us: u64) -> bool {
         || previous.queue != current.queue
         || previous.outputs != current.outputs
         || previous.members != current.members
+        || previous.duration_us != current.duration_us
         || previous.timeline.clock_id != current.timeline.clock_id
         || previous.timeline.rate_ppm != current.timeline.rate_ppm
         || previous

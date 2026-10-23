@@ -351,14 +351,8 @@ internal fun PhoneHomeScreen(
     }
     if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
         // Catalog admission has no authority over the already authenticated live remote link.
-        androidx.compose.foundation.layout.Column {
-            companionRoot.strip?.invoke()
-            if(companionRoot.nowPlaying) companionRoot.content(androidx.compose.foundation.layout.PaddingValues())
-            else {
-                androidx.compose.material3.TextButton(onClick={companionRoot.openNowPlaying?.invoke()}) { androidx.compose.material3.Text("Now Playing") }
-                PhoneLoadingScreen()
-            }
-        }
+        com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip, companionRoot.nowPlaying,
+            { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) { PhoneLoadingScreen() }
         companionRoot.sheets()
         return
     }
@@ -1492,19 +1486,17 @@ internal fun PhoneHomeScreen(
             .testTag(FerrexQaTags.Phone.Shell),
         color = MaterialTheme.colorScheme.background,
     ) {
+        // One persistent remote player for every surface; the phone's own player hides it.
+        com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip.takeIf { activePlaybackContract == null },
+            companionRoot.nowPlaying && activePlaybackContract == null,
+            { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) {
         SelectedBackgroundHost(
             enabled = activePlaybackContract == null && selectedDetailRoute == null &&
                 (collectionState.inspection != null || selectedDestination in setOf(
                     PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)),
         ) {
         val playbackContract = activePlaybackContract
-        if (companionRoot.nowPlaying) {
-            AuthenticatedPhoneShell(selectedDestination, ::selectRoot,
-                nowPlayingSelected = true, onOpenNowPlaying = companionRoot.openNowPlaying,
-                onNowPlayingBack = companionRoot.back, companionStrip = companionRoot.strip,
-                modalVisible = companionRoot.modalVisible, onOpenDiagnostics = onOpenDiagnostics,
-                content = companionRoot.content)
-        } else if (
+        if (
             playbackContract != null && playbackSession != null &&
             playbackTicketTransport != null &&
             playbackStreamUrlFactory != null &&
@@ -1608,7 +1600,7 @@ internal fun PhoneHomeScreen(
                 onOpenLibraryChooser = { libraryChooserRequested = true },
                 connectionLabel = state.connectionHealth.name,
                 modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null || companionRoot.modalVisible,
-                onOpenNowPlaying = companionRoot.openNowPlaying, companionStrip = companionRoot.strip,
+                onOpenNowPlaying = companionRoot.openNowPlaying,
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },
                 onManageHome = homeController?.let { { approvedAuthoring.openHome(false) } },
                 onSaveBrowse = browseQuery.admittedOrder?.let { { approvedAuthoring.createBrowse() } },
@@ -1893,6 +1885,7 @@ internal fun PhoneHomeScreen(
             CollectionSaveDialog(collectionState, collectionSaveController) { operation ->
                 inspectCollection(operation.destination.identity.id, operation.destination.title)
             }
+        }
         }
         }
     }

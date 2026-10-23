@@ -26,8 +26,10 @@ object RemoteWire {
 @Serializable data class Timeline(val clock_id: Id, val anchor_us: ULong, val position_us: ULong, val rate_ppm: Int)
 @Serializable data class Output(val device: DeviceKey, val role: Role)
 @Serializable data class Member(val user: Id, val role: Role)
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable data class Session(val id: Id, val owner_rev: OwnerRev, val item: Item, val rendering: Rendering,
-    val timeline: Timeline, val role: Role = Role.Leader, val queue: List<Item> = emptyList(), val outputs: List<Output> = emptyList(), val members: List<Member> = emptyList()) {
+    val timeline: Timeline, val role: Role = Role.Leader, val queue: List<Item> = emptyList(), val outputs: List<Output> = emptyList(), val members: List<Member> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val duration_us: ULong? = null) {
     init { require(queue.size <= 64 && outputs.size <= 2 && members.size <= 1) }
 }
 @Serializable data class IntentKey(val controller: DeviceKey, val id: Id)

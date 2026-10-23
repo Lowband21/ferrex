@@ -10,7 +10,8 @@ import com.ferrex.android.core.playback.receiver.Media3NativeQueue
 /** One fresh native query; requested positions and retained receiver snapshots are excluded. */
 internal data class OrdinaryPlaybackFacts(val launch: Long, val logicalId: String, val sampledUs: Long,val requestedUs: Long,
     val uncertaintyUs: Long, val positionUs: Long?, val playing: Boolean, val paused: Boolean,
-    val loading: Boolean, val rendered: Boolean, val rate: Float, val volume: Float, val failure: String?)
+    val loading: Boolean, val rendered: Boolean, val rate: Float, val volume: Float, val failure: String?,
+    val durationUs: Long? = null)
 
 internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlaybackFacts? {
     val route=activeRoute ?: return null
@@ -33,7 +34,8 @@ internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlayb
     return OrdinaryPlaybackFacts(launch,route.logicalMediaId,sent+(sampled-sent)/2,sent,(sampled-sent+1)/2,
         (actual.currentPosition.coerceAtLeast(0)*1000).takeIf { ready },
         actual.isPlaying,ready && !actual.playWhenReady,!ready && !ordinaryRenderingObserved,ordinaryRenderingObserved,
-        actual.playbackParameters.speed,reportedVolume(actual.volume),(state.value as? PlaybackPlayerState.Error)?.failure?.message)
+        actual.playbackParameters.speed,reportedVolume(actual.volume),(state.value as? PlaybackPlayerState.Error)?.failure?.message,
+        actual.duration.takeIf { ready && it != androidx.media3.common.C.TIME_UNSET && it > 0 }?.times(1000))
 }
 internal fun PlaybackSessionHost.setOrdinaryRate(rate: Float): Boolean = dispatchControl(
     PlaybackControl.Parameters(PlaybackParameters(rate)),origin=PlaybackInputOrigin.Receiver)

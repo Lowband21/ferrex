@@ -52,6 +52,7 @@ pub fn session(n: u128, rendering: Rendering) -> Session {
         queue: Limited::default(),
         outputs: Limited::default(),
         members: Limited::default(),
+        duration_us: None,
     }
 }
 pub fn hello(state: DeviceState) -> Hello {
@@ -661,6 +662,7 @@ impl Sim {
                                 Limited::default()
                             },
                             members: Limited::default(),
+        duration_us: None,
                         });
                     }
                     CommandBody::Release { session, below_rev } => {

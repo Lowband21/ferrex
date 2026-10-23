@@ -569,6 +569,7 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         queue: queue.clone(),
         outputs: Limited::default(),
         members: Limited::default(),
+                duration_us: None,
     })
 }
 fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
@@ -1082,6 +1083,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 queue: Limited::default(),
                 outputs: Limited::default(),
                 members: Limited::default(),
+                duration_us: None,
             });
         }
         if let Some(sample) = snapshot.native_sample.as_ref().filter(|s| {
@@ -1126,6 +1128,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     );
                 }
                 native.rendering = rendering;
+                native.duration_us =
+                    snapshot.duration.map(|d| d.as_micros() as u64);
                 native.timeline = PlaybackTimeline {
                     clock_id: state.remote.boot,
                     anchor_us: server_us,
