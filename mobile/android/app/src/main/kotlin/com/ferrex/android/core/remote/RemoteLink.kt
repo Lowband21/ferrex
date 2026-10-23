@@ -6,7 +6,7 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 /** One FIFO socket, credentials captured once at upgrade. Main-loop owner sends every Ping. */
-internal class RemoteLink(private val http: OkHttpClient) {
+internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos()/1000 }) {
     sealed interface Event {
         data object Open : Event
         data class Frame(val frame: ServerFrame,val receivedUs: Long) : Event
@@ -18,31 +18,39 @@ internal class RemoteLink(private val http: OkHttpClient) {
     @Volatile private var socket: WebSocket?=null
     @Volatile var connected=false
         private set
+    val terminal=kotlinx.coroutines.flow.MutableStateFlow(false)
+    val terminated get()=terminal.value
+    private fun terminate(webSocket: WebSocket) {
+        if(socket!==webSocket) return
+        terminal.value=true; connected=false; webSocket.cancel()
+    }
     fun connect(origin: String,bearer: String) {
         close()
+        terminal.value=false
         val url=origin.toHttpUrl().newBuilder().encodedPath("/api/v1/remote").query(null).fragment(null).build().toString()
         socket=http.newWebSocket(Request.Builder().url(url).header("Authorization","Bearer $bearer").build(),object:WebSocketListener() {
             private fun deliver(webSocket: WebSocket,event: Event) {
                 if (socket !== webSocket) return
-                if (!events.trySend(Envelope(webSocket,event)).isSuccess) webSocket.cancel()
+                if (!events.trySend(Envelope(webSocket,event)).isSuccess) terminate(webSocket)
             }
             override fun onOpen(webSocket: WebSocket,response: Response) { deliver(webSocket,Event.Open) }
             override fun onMessage(webSocket: WebSocket,text: String) {
-                if (text.toByteArray().size>64*1024) { webSocket.close(1009,"frame limit"); return }
+                if (text.toByteArray().size>RemoteWire.MAX_MESSAGE_BYTES) { terminate(webSocket); return }
                 val frame=runCatching { RemoteWire.json.decodeFromString<ServerFrame>(text) }.getOrNull()
-                if(frame==null) { webSocket.close(1002,"invalid remote data"); return }
-                deliver(webSocket,Event.Frame(frame,android.os.SystemClock.elapsedRealtimeNanos()/1000))
+                if(frame==null) { terminate(webSocket); return }
+                deliver(webSocket,Event.Frame(frame,nowUs()))
             }
-            override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { if(socket===webSocket) connected=false; deliver(webSocket,Event.Lost) }
-            override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { if(socket===webSocket) connected=false; deliver(webSocket,Event.Lost) }
+            override fun onClosing(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket) }
+            override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket); deliver(webSocket,Event.Lost) }
+            override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { terminate(webSocket); deliver(webSocket,Event.Lost) }
         })
     }
-    fun opened() { connected=true }
+    fun opened() { if(!terminated) connected=true }
     fun send(frame: ClientFrame): Boolean {
         val current=socket ?: return false
         val text=RemoteWire.json.encodeToString(frame)
-        if(text.toByteArray().size>64*1024 || current.queueSize()>64*64*1024) { connected=false; current.cancel(); return false }
-        return current.send(text).also { if(!it) connected=false }
+        if(text.toByteArray().size>RemoteWire.MAX_MESSAGE_BYTES || current.queueSize()>2L*RemoteWire.MAX_MESSAGE_BYTES) { terminate(current); return false }
+        return current.send(text).also { if(!it) terminate(current) }
     }
-    fun close() { connected=false; socket?.cancel(); socket=null; while(events.tryReceive().isSuccess) {} }
+    fun close() { connected=false; val old=socket; socket=null; terminal.value=false; old?.cancel(); while(events.tryReceive().isSuccess) {} }
 }

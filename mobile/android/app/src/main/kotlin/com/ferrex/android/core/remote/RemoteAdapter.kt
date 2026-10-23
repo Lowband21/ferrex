@@ -46,7 +46,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun reset() { cancelUnpromoted(); receipts.clear() }
     private fun complete(command: CommandPayload,value: CommandResult) {
         val body=command.body
-        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
+        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
             (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
         command.intent?.takeIf { final && state.last_intents.none { old -> old.intent==it } }?.let {
             val outcome=if(value==CommandResult.Ok) IntentOutcome.Done else IntentOutcome.Failed(Failed(FailedReason.LoadFailed((value as CommandResult.Err).value)))
@@ -58,6 +58,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     }
     private fun reject(command: CommandPayload,message: String) = complete(command,CommandResult.Err(Detail(message.take(256))))
     private fun expired(command: CommandPayload): Boolean {
+        if(command.body is CommandBody.Release || command.body is CommandBody.Discard) return false
         val elapsed=nowUs()-(arrivals[command.id] ?: nowUs())
         val bound=when(command.body) { is CommandBody.Control,is CommandBody.Volume -> 5_000_000L; else -> if(command.id in loading) 45_000_000L else 20_000_000L }
         return elapsed>=bound

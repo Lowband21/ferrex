@@ -34,8 +34,8 @@ pub async fn connect(api: &ApiClient) -> Result<(Sender, Receiver), ()> {
     );
     let mut config =
         tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    config.max_message_size = Some(64 * 1024);
-    config.max_frame_size = Some(64 * 1024);
+    config.max_message_size = Some(ferrex_remote_core::wire::MAX_MESSAGE_BYTES);
+    config.max_frame_size = Some(ferrex_remote_core::wire::MAX_MESSAGE_BYTES);
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(10),
         tokio_tungstenite::connect_async_with_config(
@@ -53,7 +53,7 @@ pub async fn connect(api: &ApiClient) -> Result<(Sender, Receiver), ()> {
 impl Sender {
     pub async fn send(&mut self, frame: &ClientFrame) -> Result<(), ()> {
         let text = serde_json::to_string(frame).map_err(|_| ())?;
-        if text.len() > 64 * 1024 {
+        if text.len() > ferrex_remote_core::wire::MAX_MESSAGE_BYTES {
             return Err(());
         }
         tokio::time::timeout(

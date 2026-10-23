@@ -19,7 +19,7 @@ sourceSets {
     test {
         kotlin.srcDir(repository.resolve("mobile/android/app/src/test/kotlin/com/ferrex/android/core/remote"))
         kotlin.srcDir(repository.resolve("scripts/remote"))
-        kotlin.exclude("kotlin-gate/**", "RemoteAdapterCancellationTest.kt")
+        kotlin.exclude("kotlin-gate/**", "RemoteAdapterCancellationTest.kt", "RemoteLinkTest.kt")
         resources.srcDir(repository.resolve("fixtures"))
     }
 }

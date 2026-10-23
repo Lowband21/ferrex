@@ -96,7 +96,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     link.close(); welcomed=false; connecting=false; adapter.identityChanged(); roster.replace(null); _you.value=null; controller=null; _selected.value=null; _followed.value=null; intents.clear(); identity=next; retryAt=0L
                 }
                 val now=now()
-                if(welcomed && !link.connected) lost()
+                if(link.terminated) lost()
                 val foreground=PlaybackServiceConnection.isForeground
                 val active=device!=null && (visible || foreground || _followed.value!=null)
                 if(active) lastActive=now
@@ -116,14 +116,18 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     fun select(device: DeviceKey) {
         _selected.value=device
         preferences.edit().putString("selected:${device.account_id.value}",RemoteWire.json.encodeToString(device)).apply()
-        _followed.value=roster.roster.value?.devices?.firstOrNull { it.key==device }?.state?.session?.id
+
     }
     fun follow(session: Id) { _followed.value=session }
     fun play(item: Item,from: From=From.Start): Boolean {
         val target=_selected.value ?: _you.value ?: return false
         return intents.submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))!=null
     }
-    fun move(session: Id,to: DeviceKey): Boolean = intents.submit(Intent.Move(MoveIntent(session,to,false)))!=null
+    fun move(session: Id,to: DeviceKey): Boolean {
+        val submitted=intents.submit(Intent.Move(MoveIntent(session,to,false)))!=null
+        if(submitted) _followed.value=session
+        return submitted
+    }
     fun seekBy(session: Session,deltaUs: Long) {
         val server=clock.server(nowUs()) ?: return
         control(session.id,Action.Seek(Seek(session.item.id,(session.timeline.positionAt(server)+deltaUs).coerceAtLeast(0).toULong())))

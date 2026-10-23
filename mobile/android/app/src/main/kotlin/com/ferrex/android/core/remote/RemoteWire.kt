@@ -7,7 +7,9 @@ import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
 /** Production wire model used directly by the fixture suites and future adapters. */
-object RemoteWire { val json = Json { ignoreUnknownKeys = true; encodeDefaults = true } }
+object RemoteWire {
+    const val MAX_MESSAGE_BYTES = 4096 + 64 * (32768 + 64 * 8192)
+ val json = Json { ignoreUnknownKeys = true; encodeDefaults = true } }
 @Serializable @JvmInline value class Id(val value: String) { init { UUID.fromString(value) } }
 @Serializable @JvmInline value class OwnerRev(val value: ULong)
 @Serializable data class DeviceKey(val account_id: Id, val client_device_id: Id)

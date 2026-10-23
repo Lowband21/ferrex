@@ -51,5 +51,21 @@ class IntentSenderTest {
         assertFalse(alignment.observe(leader,Rendering.Paused,sample,0))
         assertTrue(alignment.observe(leader,Rendering.Paused,sample.copy(timeline=leader.copy(anchor_us=200u)),0))
         assertFalse(alignment.observe(leader,Rendering.Paused,sample.copy(timeline=leader.copy(anchor_us=300u)),15_000))
+    }    @Test fun moveFollowSurvivesConfirmFailureReconnectAndNewPlayClearsIt() {
+        var now=0L
+        val sender=IntentSender({now},{true}) { _,_-> }
+        val session=id()
+        val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
+        assertEquals(session,sender.followed)
+        sender.status(move,Status.Confirm(Confirm(id())))
+        sender.reconnect();assertEquals(session,sender.followed)
+        sender.status(move,Status.Failed(Failed(FailedReason.Timeout)))
+        assertEquals(session,sender.followed)
+        val play=sender.submit(play())!!
+        assertNull(sender.followed)
+        sender.status(move,Status.Done) // Late stale status never restores Move's session.
+        assertNull(sender.followed)
+        sender.status(play,Status.Done);assertNull(sender.followed)
     }
+
 }

@@ -117,6 +117,7 @@ impl Default for Owner {
 }
 impl Owner {
     fn expired(&self, command: &Command, now: Instant) -> bool {
+        if matches!(command.body, CommandBody::Release { .. } | CommandBody::Discard { .. }) { return false; }
         let seconds = match command.body { CommandBody::Control { .. } | CommandBody::Volume { .. } => 5, _ => if self.loading_commands.contains(&command.id) { 45 } else { 20 } };
         self.arrivals.get(&command.id).is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(seconds))
     }
@@ -134,7 +135,7 @@ impl Owner {
         self.send(ClientFrame::State(self.state.clone()));
     }
     fn finish(&mut self, command: Command, result: CommandResult) {
-        remember_execution(&mut self.state, &command, &result);
+        if !matches!(command.body, CommandBody::Release { .. } | CommandBody::Discard { .. }) { remember_execution(&mut self.state, &command, &result); }
         self.publish(); // Always precedes Result on this one FIFO link.
         self.send(ClientFrame::Result {
             command: command.id,
@@ -1078,6 +1079,7 @@ mod tests {
         let release=command(CommandBody::Release { session:s.id,below_rev:serde_json::from_str("2").unwrap() });
         drop(execute(&mut app,release.clone()));
         app.remote.template=Some(s.clone());app.remote.state.session=Some(s.clone());
+        app.remote.arrivals.insert(release.id,Instant::now()-Duration::from_secs(60));
         drop(update(&mut app,Message::Wire { frame:ServerFrame::Command(release),received:Instant::now() }));
         assert!(app.remote.template.is_none());
         let mut newer=s.clone(); newer.owner_rev=serde_json::from_str("10").unwrap();

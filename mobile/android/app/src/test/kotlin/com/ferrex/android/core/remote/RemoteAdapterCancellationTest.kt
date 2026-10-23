@@ -83,7 +83,7 @@ class RemoteAdapterCancellationTest {
     }
     @Test fun releasePreviouslyWithoutRendererAppliesAfterLateLoad()=runTest(dispatcher) {
         val host=host(backgroundScope)
-        val adapter=adapter(host,backgroundScope) { route(it) }
+        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{testScheduler.currentTime*1000},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null))
         val session=id()
         val release=CommandPayload(id(),null,CommandBody.Release(Release(session,OwnerRev(2u))))
         adapter.command(release)
@@ -91,6 +91,7 @@ class RemoteAdapterCancellationTest {
         adapter.command(load(session,Item(id(),Kind.Video),Role.Leader))
         runCurrent()
         assertNotNull(host.activeRoute)
+        advanceTimeBy(60_000)
         adapter.command(release)
         assertNull("an absolute Release must apply to a later matching renderer",host.activeRoute)
     }

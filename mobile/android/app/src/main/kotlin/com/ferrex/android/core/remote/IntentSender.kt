@@ -16,6 +16,8 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
     var followed: Id? = null
     fun submit(intent: Intent): Id? {
         if (waits.size>=64) return null
+        if(intent is Intent.Play) followed=null
+        if(intent is Intent.Move) followed=intent.value.session
         val id=Id(UUID.randomUUID().toString()); val wait=Wait(id,intent,now()); waits[id]=wait
         _view.value=IntentView(id,intent,Status.Accepted); tick(null); return id
     }
