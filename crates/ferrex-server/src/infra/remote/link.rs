@@ -49,7 +49,13 @@ pub async fn upgrade(
         .on_upgrade(move |socket| serve(socket, hub, key)))
 }
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> bool {
-    let Ok(text) = serde_json::to_string(frame) else {
+    // Serialization of a legal full roster is CPU work. Keep it cancellable at
+    // the socket lifecycle boundary instead of blocking that task's next poll.
+    let frame = frame.clone();
+    let Ok(Ok(text)) =
+        tokio::task::spawn_blocking(move || serde_json::to_string(&frame))
+            .await
+    else {
         return false;
     };
     tokio::time::timeout(
