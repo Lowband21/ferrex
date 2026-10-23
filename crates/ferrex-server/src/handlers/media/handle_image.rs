@@ -30,7 +30,7 @@ use rkyv::util::AlignedVec;
 use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};
 use std::{convert::Infallible, time::Duration};
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
-use tokio_util::io::ReaderStream;
+
 use tracing::{error, warn};
 use uuid::Uuid;
 
@@ -432,7 +432,10 @@ pub async fn get_image_blob_handler(
         Ok(f) => f,
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
-    let stream = ReaderStream::new(file);
+    let body = crate::infra::lifecycle::stream_body(
+        file,
+        state.context().shutdown_token(),
+    );
 
     Response::builder()
         .status(StatusCode::OK)
@@ -441,7 +444,7 @@ pub async fn get_image_blob_handler(
         .header(header::ETAG, etag)
         .header(header::LAST_MODIFIED, last_modified)
         .header(header::CACHE_CONTROL, BLOB_CACHE_CONTROL)
-        .body(Body::from_stream(stream))
+        .body(body)
         .unwrap()
 }
 
@@ -483,7 +486,8 @@ pub async fn image_events_sse_handler(
         }
     };
 
-    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
+    let stream =
+        futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))

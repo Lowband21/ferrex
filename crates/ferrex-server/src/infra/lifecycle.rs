@@ -65,3 +65,81 @@ pub async fn serve_with_shutdown(
     tracing::info!(phase = "http", "server shutdown phase finished");
     result
 }
+
+/// The ordinary streaming response owns its reader for the application lifetime.
+pub(crate) fn stream_body<R>(
+    reader: R,
+    shutdown: CancellationToken,
+) -> axum::body::Body
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let stream = futures::StreamExt::take_until(
+        tokio_util::io::ReaderStream::new(reader),
+        shutdown.cancelled_owned(),
+    );
+    axum::body::Body::from_stream(stream)
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    #[tokio::test]
+    async fn shutdown_releases_backpressured_real_http_media_response() {
+        let shutdown = CancellationToken::new();
+        let reader_shutdown = shutdown.clone();
+        let router = axum::Router::new().route(
+            "/synthetic",
+            axum::routing::get(move || {
+                let shutdown = reader_shutdown.clone();
+                async move {
+                    axum::response::Response::builder()
+                        .header("content-length", 128_u64 * 1024 * 1024)
+                        .body(stream_body(
+                            tokio::io::repeat(0).take(128 * 1024 * 1024),
+                            shutdown,
+                        ))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = axum_server::Handle::new();
+        let server = axum_server::from_tcp(listener)
+            .unwrap()
+            .handle(handle.clone())
+            .serve(router.into_make_service());
+        let mut serving = tokio::spawn(serve_with_shutdown(
+            server,
+            handle.clone(),
+            shutdown.clone(),
+            Duration::from_secs(5),
+        ));
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}/synthetic"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        // An idle real client leaves a body larger than TCP/HTTP buffering.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let start = std::time::Instant::now();
+        shutdown.cancel();
+        let result =
+            tokio::time::timeout(Duration::from_millis(500), &mut serving)
+                .await;
+        if result.is_err() {
+            handle.shutdown();
+            let _ = serving.await;
+        }
+        drop(response);
+        assert!(
+            result.is_ok(),
+            "backpressured media response retained real HTTP drain: {:?}",
+            start.elapsed()
+        );
+    }
+}

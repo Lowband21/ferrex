@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::io::ErrorKind;
 
-use tokio_util::io::ReaderStream;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -291,7 +290,10 @@ pub async fn stream_with_progress_handler(
         );
 
         let limited_file = file.take(content_length);
-        let stream = ReaderStream::new(limited_file);
+        let body = crate::infra::lifecycle::stream_body(
+            limited_file,
+            state.context().shutdown_token(),
+        );
 
         return Ok(Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
@@ -304,7 +306,7 @@ pub async fn stream_with_progress_handler(
             .header(header::ACCEPT_RANGES, "bytes")
             .header("Cache-Control", "private, no-store")
             .header("Connection", "keep-alive")
-            .body(axum::body::Body::from_stream(stream))
+            .body(body)
             .expect("failed to build PARTIAL_CONTENT response"));
     }
 
@@ -313,7 +315,10 @@ pub async fn stream_with_progress_handler(
         media_file.filename, file_size
     );
 
-    let stream = ReaderStream::new(file);
+    let body = crate::infra::lifecycle::stream_body(
+        file,
+        state.context().shutdown_token(),
+    );
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
@@ -321,7 +326,7 @@ pub async fn stream_with_progress_handler(
         .header(header::ACCEPT_RANGES, "bytes")
         .header("Cache-Control", "private, no-store")
         .header("Connection", "keep-alive")
-        .body(axum::body::Body::from_stream(stream))
+        .body(body)
         .expect("failed to build OK response"))
 }
 
