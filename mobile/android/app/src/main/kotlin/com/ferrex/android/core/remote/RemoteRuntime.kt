@@ -28,8 +28,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     val you=_you.asStateFlow()
     private val _selected=MutableStateFlow<DeviceKey?>(null)
     val selected=_selected.asStateFlow()
-    private val _followed=MutableStateFlow<Id?>(null)
-    val followed=_followed.asStateFlow()
+    val followed get() = intents.followedState
     private val _state=MutableStateFlow<DeviceState?>(null)
     val state=_state.asStateFlow()
     private var controller: DeviceKey?=null
@@ -65,26 +64,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     link.send(ClientFrame.Hello(HelloPayload(1u,run,listOf(LinkRole.Controller,LinkRole.Output),"android",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
-                is RemoteLink.Event.Frame -> when(val frame=event.frame) {
-                    is ServerFrame.Welcome -> {
-                        adapter.reset(); welcomed=true; controller=frame.value.you; _you.value=frame.value.you; boot=frame.value.boot_id; clock.reset(boot); roster.replace(null); intents.reconnect()
-                        if(_selected.value==null) _selected.value=preferences.getString("selected:${frame.value.you.account_id.value}",null)?.let { runCatching { RemoteWire.json.decodeFromString<DeviceKey>(it) }.getOrNull() } ?: frame.value.you
-                        lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong())))
-                    }
-                    is ServerFrame.Roster -> {
-                        roster.replace(frame.value); intents.tick(frame.value)
-                        val view=intents.view.value
-                        if(view?.status==Status.Done && view.intent is Intent.Play) {
-                            val target=view.intent.value.to
-                            frame.value.devices.firstOrNull { it.key==target }?.state?.session?.let { _followed.value=it.id }
-                        }
-                        if(_followed.value==null) frame.value.devices.firstOrNull { it.key==_selected.value }?.state?.session?.let { _followed.value=it.id }
-                    }
-                    is ServerFrame.Command -> adapter.command(frame.value)
-                    is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),event.receivedUs) }
-                    is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status)
-                    is ServerFrame.Error -> lost()
-                }
+                is RemoteLink.Event.Frame -> onFrame(event.frame,event.receivedUs)
             }
         }
         }
@@ -93,12 +73,12 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val device=auth.authenticatedDeviceIdentity()
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
                 if(identity!=next) {
-                    link.close(); welcomed=false; connecting=false; adapter.identityChanged(); roster.replace(null); _you.value=null; controller=null; _selected.value=null; _followed.value=null; intents.clear(); identity=next; retryAt=0L
+                    link.close(); welcomed=false; connecting=false; adapter.identityChanged(); roster.replace(null); _you.value=null; controller=null; _selected.value=null; intents.clear(); identity=next; retryAt=0L
                 }
                 val now=now()
                 if(link.terminated) lost()
                 val foreground=PlaybackServiceConnection.isForeground
-                val active=device!=null && (visible || foreground || _followed.value!=null)
+                val active=device!=null && (visible || foreground || intents.followed!=null)
                 if(active) lastActive=now
                 val retained=device!=null && (active || now-lastActive<30_000)
                 if(retained && !connecting && !link.connected && now>=retryAt) {
@@ -113,20 +93,54 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         }
         scope.launch { while(isActive) { adapter.sample(roster.roster.value); delay(if(adapter.shared) 10 else 250) } }
     }
+    /** The single main-loop entry for already-decoded pushed server facts. */
+    internal fun onFrame(frame: ServerFrame,receivedUs: Long) {
+        when(frame) {
+            is ServerFrame.Welcome -> {
+                adapter.reset(); welcomed=true; controller=frame.value.you; _you.value=frame.value.you; boot=frame.value.boot_id; clock.reset(boot); roster.replace(null); intents.reconnect()
+                if(_selected.value==null) _selected.value=preferences.getString("selected:${frame.value.you.account_id.value}",null)?.let { runCatching { RemoteWire.json.decodeFromString<DeviceKey>(it) }.getOrNull() } ?: frame.value.you
+                lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong())))
+            }
+            is ServerFrame.Roster -> {
+                roster.replace(frame.value)
+                intents.tick(frame.value)
+            }
+            is ServerFrame.Command -> adapter.command(frame.value)
+            is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),receivedUs) }
+            is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status)
+            is ServerFrame.Error -> lost()
+        }
+        reconcileFollow()
+    }
+    private fun reconcileFollow() {
+        if(intents.followed!=null) return
+        val current=intents.view.value ?: return
+        val play=current.intent as? Intent.Play ?: return
+        if(current.status!=Status.Done) return
+        val you=_you.value ?: return
+        val device=roster.roster.value?.devices?.firstOrNull { it.key==play.value.to } ?: return
+        val session=device.state.session ?: return
+        // Associate the current Play with its factual execution receipt, including
+        // Status-before-Roster and Roster-before-Status delivery. Never pick an
+        // unrelated pre-existing session merely because the target was selected.
+        if(session.item==play.value.item && session.role==Role.Leader &&
+            device.state.last_intents.any { it.intent==IntentKey(you,current.id) && it.outcome==IntentOutcome.Done }) {
+            intents.followed=session.id
+        }
+    }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
     fun select(device: DeviceKey) {
         _selected.value=device
         preferences.edit().putString("selected:${device.account_id.value}",RemoteWire.json.encodeToString(device)).apply()
 
     }
-    fun follow(session: Id) { _followed.value=session;intents.followed=session }
+    fun follow(session: Id) { intents.followed=session }
     fun play(item: Item,from: From=From.Start): Boolean {
         val target=_selected.value ?: _you.value ?: return false
         return intents.submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))!=null
     }
     fun move(session: Id,to: DeviceKey): Boolean {
         val submitted=intents.submit(Intent.Move(MoveIntent(session,to,false)))!=null
-        if(submitted) _followed.value=session
         return submitted
     }
     fun positionUs(session: Session): Long? = clock.server(nowUs())?.let { session.timeline.positionAt(it) }

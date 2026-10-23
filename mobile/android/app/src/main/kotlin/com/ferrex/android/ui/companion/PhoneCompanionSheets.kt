@@ -190,7 +190,8 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
     selected: com.ferrex.android.core.remote.DeviceKey?,moving: Boolean,
     eligible: (com.ferrex.android.core.remote.Device) -> Boolean,
     onChoose: (com.ferrex.android.core.remote.DeviceKey) -> Unit,
-    onMove: (com.ferrex.android.core.remote.DeviceKey) -> Unit,onDismiss: () -> Unit) {
+    onMove: (com.ferrex.android.core.remote.DeviceKey) -> Unit,
+    onFollow: (com.ferrex.android.core.remote.Id) -> Unit,onDismiss: () -> Unit) {
     CompanionSheet("Devices",onDismiss) {
         Text(if(moving) "Move playback to" else "Play next on",color=T.Muted)
         if(devices.isEmpty()) Text("No running devices available",color=T.Muted)
@@ -201,6 +202,9 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
                 }
                 if(device.presence!=com.ferrex.android.core.remote.Presence.Online) Text("Offline",color=T.Muted)
                 else if(!device.state.accepts_remote_start) Text("Open Ferrex to play here",color=T.Muted)
+                device.state.session?.takeIf { it.role==com.ferrex.android.core.remote.Role.Leader }?.let { session ->
+                    TextButton({onFollow(session.id)},modifier=Modifier.fillMaxWidth()) { Text("Show playback") }
+                }
                 if(moving && eligible(device)) OutlinedButton({onMove(device.key)},modifier=Modifier.fillMaxWidth()) { Text("Move here") }
             }
         }

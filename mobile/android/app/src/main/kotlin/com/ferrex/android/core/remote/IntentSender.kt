@@ -13,7 +13,11 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
     private val waits = linkedMapOf<Id,Wait>()
     private val _view = MutableStateFlow<IntentView?>(null)
     val view = _view.asStateFlow()
-    var followed: Id? = null
+    private val _followed = MutableStateFlow<Id?>(null)
+    val followedState = _followed.asStateFlow()
+    var followed: Id?
+        get() = _followed.value
+        set(value) { _followed.value = value }
     fun submit(intent: Intent): Id? {
         if (waits.size>=64) return null
         if(intent is Intent.Play) followed=null

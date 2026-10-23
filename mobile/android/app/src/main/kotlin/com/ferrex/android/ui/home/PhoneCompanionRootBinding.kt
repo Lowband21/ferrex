@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.di.AndroidConnectedPlaybackRoot
+import com.ferrex.android.core.remote.followedLeader
 import com.ferrex.android.ui.companion.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -66,8 +67,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         if(!nativeLoaded && (intent?.status==com.ferrex.android.core.remote.Status.Done || intent?.status is com.ferrex.android.core.remote.Status.Failed)) nowPlaying=true
     }
     var dismissedFailure by remember(runtime) { mutableStateOf<com.ferrex.android.core.remote.Id?>(null) }
-    val device=roster?.devices?.firstOrNull { it.key==(selected ?: you) }
-    val session=roster?.devices?.mapNotNull { it.state.session }?.filter { it.id==followed && it.role==com.ferrex.android.core.remote.Role.Leader }?.maxByOrNull { it.owner_rev.value }
+    val targetDevice=roster?.devices?.firstOrNull { it.key==(selected ?: you) }
+    val leader=roster?.followedLeader(followed)
+    val session=leader?.state?.session
     val local=selected==null || selected==you
     val destination=PhonePlaybackDestination.capture(CompanionState(),local)
     fun target(target: CompanionStartTarget): com.ferrex.android.core.remote.Item? = when(target) {
@@ -75,14 +77,14 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         is CompanionStartTarget.Episode -> com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(target.mediaId),com.ferrex.android.core.remote.Kind.Video)
         else -> null
     }
-    fun canPlay(target: CompanionStartTarget)=originCurrent() && runtime!=null && device!=null && target(target)!=null && runtime.roster.eligible(device!!,com.ferrex.android.core.remote.Kind.Video)
+    fun canPlay(target: CompanionStartTarget)=originCurrent() && runtime!=null && targetDevice!=null && target(target)!=null && runtime.roster.eligible(targetDevice!!,com.ferrex.android.core.remote.Kind.Video)
     fun play(target: CompanionStartTarget): Boolean {
         if(!canPlay(target)) return false
         return runtime!!.play(target(target) ?: return false).also { if(it) nowPlaying=true }
     }
     val confirm=intent?.takeIf { it.status is com.ferrex.android.core.remote.Status.Confirm }
     val strip: @Composable ()->Unit = {
-        androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text(device?.state?.name ?: "Devices") }
+        androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices") }
     }
     return PhoneCompanionRootBinding(nowPlaying,chooser || confirm!=null,{
         if(nativeLoaded) {
@@ -105,12 +107,12 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 is com.ferrex.android.core.remote.Status.Failed -> remoteFailure(status.value.reason)
             } }
             PhoneRemoteNowPlaying(display?.title ?: if(session==null) "Nothing playing" else "Video",display?.subtitle,
-                device?.state?.name ?: "Select a device",session?.let { it.rendering==com.ferrex.android.core.remote.Rendering.Playing },
-                position,device?.state?.volume_ppm?.toFloat()?.div(1_000_000),session?.queue?.isNotEmpty()==true,notice,
+                leader?.state?.name ?: "No followed playback",session?.let { it.rendering==com.ferrex.android.core.remote.Rendering.Playing },
+                position,leader?.state?.volume_ppm?.toFloat()?.div(1_000_000),session?.queue?.isNotEmpty()==true,notice,
                 onToggle={session?.let { runtime?.control(it.id,if(it.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }},
                 onBack={session?.let {runtime?.seekBy(it,-10_000_000)}},
                 onNext={session?.let {runtime?.control(it.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(it.item.id)))}},
-                onVolume={level ->device?.let {runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(it.key,(level*1_000_000).toUInt()))) }},
+                onVolume={level ->leader?.let {runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(it.key,(level*1_000_000).toUInt()))) }},
                 onDevices={chooser=true},modifier=Modifier.padding(padding))
         },
         sheets={
@@ -118,6 +120,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 eligible={ d -> session?.let { runtime?.roster?.eligible(d,it.item.kind) }==true },
                 onChoose={runtime?.select(it);chooser=false},
                 onMove={ target -> session?.let { runtime?.move(it.id,target);runtime?.select(target);if(!nativeLoaded) nowPlaying=true };chooser=false },
+                onFollow={ sessionId -> runtime?.follow(sessionId);nowPlaying=true;chooser=false },
                 onDismiss={chooser=false})
             val failed=intent?.takeIf { nativeLoaded && it.id!=dismissedFailure && it.status is com.ferrex.android.core.remote.Status.Failed }
             if(failed!=null) androidx.compose.material3.AlertDialog(onDismissRequest={dismissedFailure=failed.id},title={androidx.compose.material3.Text("Playback request failed")},
@@ -127,10 +130,10 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
                 confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.confirm()}) { androidx.compose.material3.Text("Replace") }})
         },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) },
-        acceptsPlay=runtime!=null && device!=null && runtime.roster.eligible(device!!,com.ferrex.android.core.remote.Kind.Video),
+        acceptsPlay=runtime!=null && targetDevice!=null && runtime.roster.eligible(targetDevice!!,com.ferrex.android.core.remote.Kind.Video),
         stageRoute={ route ->
             val item=com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(route.logicalMediaId),com.ferrex.android.core.remote.Kind.Video)
             val from=if(route.startOver) com.ferrex.android.core.remote.From.Start else com.ferrex.android.core.remote.From.At(com.ferrex.android.core.remote.At((route.initialStartPositionMs*1000).toULong()))
-            (originCurrent() && runtime!=null && device!=null && runtime.roster.eligible(device!!,item.kind) && runtime.play(item,from)).also { if(it) nowPlaying=true }
+            (originCurrent() && runtime!=null && targetDevice!=null && runtime.roster.eligible(targetDevice!!,item.kind) && runtime.play(item,from)).also { if(it) nowPlaying=true }
         })
 }
