@@ -295,3 +295,28 @@ async fn run(
         }
     }
 }
+
+#[cfg(test)]
+mod registration_tests {
+    use super::*;
+    #[tokio::test]
+    async fn pre_hello_observation_storage_is_bounded_and_released_by_its_owner()
+     {
+        let hub = RemoteHub::spawn();
+        let key = DeviceKey {
+            account_id: Uuid::new_v4(),
+            client_device_id: Uuid::new_v4(),
+        };
+        let registrations: Vec<_> =
+            (0..65).map(|_| hub.register(key)).collect();
+        assert_eq!(hub.security.lock().unwrap().len(), 65);
+        let excess = hub.register(key);
+        assert_eq!(*excess.observed.borrow(), Some(ErrorCode::Overflow));
+        assert_eq!(hub.security.lock().unwrap().len(), 65);
+        drop(registrations);
+        assert!(hub.security.lock().unwrap().is_empty());
+        drop(excess);
+        assert!(hub.security.lock().unwrap().is_empty());
+        hub.shutdown();
+    }
+}

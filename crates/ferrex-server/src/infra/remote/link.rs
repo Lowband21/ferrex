@@ -13,7 +13,7 @@ use axum::{
     response::Response,
 };
 use ferrex_core::domain::users::user::User;
-use ferrex_remote_core::{Event, LinkId, wire::*};
+use ferrex_remote_core::{Event, wire::*};
 use futures_util::{SinkExt, StreamExt};
 use sqlx::Row;
 use std::time::Duration;
@@ -106,7 +106,8 @@ async fn serve_registered(
 ) {
     let mut attached = None;
     let mut terminal = registration.observed.clone();
-    if let Some(code) = *terminal.borrow() {
+    let early_terminal = *terminal.borrow();
+    if let Some(code) = early_terminal {
         finish(&mut socket, code).await;
         return;
     }
@@ -391,6 +392,40 @@ mod tests {
             }
         );
         assert!(start.elapsed() < Duration::from_millis(500));
+        server.abort();
+    }
+    #[tokio::test]
+    async fn committed_account_revocation_cancels_a_queued_attach() {
+        let (hub, _congested, entered) = RemoteHub::congested_for_test();
+        let key = key();
+        let served = hub.clone();
+        let app =
+            Router::new().route(
+                "/",
+                get(move |ws: WebSocketUpgrade| {
+                    let hub = served.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| serve(socket, hub, key))
+                    }
+                }),
+            );
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server =
+            tokio::spawn(
+                async move { axum::serve(listener, app).await.unwrap() },
+            );
+        let (mut client, _) = connect_async(url).await.unwrap();
+        write(&mut client, hello("queued-revocation")).await;
+        entered.notified().await;
+        hub.revoke_account(key.account_id).await;
+        assert_eq!(
+            read(&mut client).await,
+            ServerFrame::Error {
+                code: ErrorCode::Revoked
+            }
+        );
         server.abort();
     }
     #[tokio::test]
