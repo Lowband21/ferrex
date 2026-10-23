@@ -25,15 +25,14 @@ let
       path = ../../../spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch;
       sha256 = "90be51037ba4993ad62194732b646cd65a24717ebaf98009f0fd4f5c13df72e0";
     }
+    {
+      name = "independent-vulkan-instance-device-versions";
+      path = ../../../spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch;
+      sha256 = "addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b";
+    }
   ];
 
-  publicPatchSeries = map (patch: {
-    inherit (patch)
-      commit
-      name
-      sha256
-      ;
-  }) patchSeries;
+  publicPatchSeries = map (patch: builtins.removeAttrs patch [ "path" ]) patchSeries;
 
   libplaceboApi362 = libplacebo.overrideAttrs (_old: {
     pname = "ferrex-libplacebo-scrgb-prototype";
@@ -43,7 +42,7 @@ let
 
   # Start from Ferrex's reviewed LGPL-only mpv/FFmpeg dependency profile, but
   # replace the release source with the exact official master commit on which
-  # the two upstream-candidate patches were authored.
+  # the upstream-candidate patches were authored, followed by local fixes.
   mpvUpstreamBase = ferrexMpv_0_41_0.override {
     libplacebo = libplaceboApi362;
   };
@@ -92,6 +91,8 @@ mpvUpstreamBase.overrideAttrs (old: {
     mpv.patch.1.sha256=${(builtins.elemAt patchSeries 0).sha256}
     mpv.patch.2.commit=${(builtins.elemAt patchSeries 1).commit}
     mpv.patch.2.sha256=${(builtins.elemAt patchSeries 1).sha256}
+    mpv.patch.3.name=${(builtins.elemAt patchSeries 2).name}
+    mpv.patch.3.sha256=${(builtins.elemAt patchSeries 2).sha256}
     libplacebo.api=${toString sources.pins.libplacebo.api}
     libplacebo.commit=${sources.pins.libplacebo.commit}
     EOF
@@ -116,6 +117,8 @@ mpvUpstreamBase.overrideAttrs (old: {
     grep -Fxq 'mpv.patch.1.sha256=${(builtins.elemAt patchSeries 0).sha256}' "$provenance"
     grep -Fxq 'mpv.patch.2.commit=${(builtins.elemAt patchSeries 1).commit}' "$provenance"
     grep -Fxq 'mpv.patch.2.sha256=${(builtins.elemAt patchSeries 1).sha256}' "$provenance"
+    grep -Fxq 'mpv.patch.3.name=${(builtins.elemAt patchSeries 2).name}' "$provenance"
+    grep -Fxq 'mpv.patch.3.sha256=${(builtins.elemAt patchSeries 2).sha256}' "$provenance"
     grep -Fxq 'libplacebo.api=362' "$provenance"
     grep -Fxq 'libplacebo.commit=${sources.pins.libplacebo.commit}' "$provenance"
 
@@ -197,6 +200,7 @@ mpvUpstreamBase.overrideAttrs (old: {
     ferrexPatchHashes = {
       sharedGpuNextRenderer = (builtins.elemAt patchSeries 0).sha256;
       vulkanLibmpvRenderBackend = (builtins.elemAt patchSeries 1).sha256;
+      independentVulkanVersions = (builtins.elemAt patchSeries 2).sha256;
     };
     ferrexPatchSeries = publicPatchSeries;
     ferrexStableFallback = ferrexMpv_0_41_0;

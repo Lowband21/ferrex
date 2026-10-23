@@ -1,0 +1,29 @@
+--- a/video/out/gpu_next/libmpv_vk.c
++++ b/video/out/gpu_next/libmpv_vk.c
+@@ -363,9 +363,9 @@
+ 
+     VkPhysicalDeviceProperties properties;
+     get_properties(params->physical_device, &properties);
+-    if (properties.apiVersion < params->api_version) {
+-        MP_ERR(ctx, "The physical device does not support the host Vulkan "
+-                    "instance API version.\n");
++    if (properties.apiVersion < MPV_VULKAN_MIN_API_VERSION) {
++        MP_ERR(ctx, "The physical device does not support the minimum "
++                    "Vulkan API version.\n");
+         return MPV_ERROR_UNSUPPORTED;
+     }
+ 
+--- a/include/mpv/render_vk.h
++++ b/include/mpv/render_vk.h
+@@ -62,7 +62,10 @@
+  *
+  * api_version must be the exact VkApplicationInfo::apiVersion used to create
+  * instance and must be at least MPV_VULKAN_MIN_API_VERSION. The physical device
+- * must support that version. The logical device must enable the Vulkan 1.2
++ * must support at least MPV_VULKAN_MIN_API_VERSION; its API version may be
++ * lower than the instance version. The render backend caps device-level functionality
++ * to the lower of the instance and physical-device versions. The logical
++ * device must enable the Vulkan 1.2
+  * hostQueryReset and timelineSemaphore features. enabled_features describes
+  * the subset of enabled logical-device features that mpv may use. Every set
+  * bit must have been enabled by vkCreateDevice(), but features not exposed to

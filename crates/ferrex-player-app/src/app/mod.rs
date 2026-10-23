@@ -254,6 +254,12 @@ impl IcedProgram for CompositedProgram {
                 iced::time::every(native_service_qa::TICK_INTERVAL)
                     .map(|_| DomainMessage::Tick),
             ])
+        } else if self.smoke_harness.is_some() {
+            iced::Subscription::batch([
+                normal,
+                iced::time::every(smoke_harness::TICK_INTERVAL)
+                    .map(|_| DomainMessage::Tick),
+            ])
         } else {
             normal
         }
