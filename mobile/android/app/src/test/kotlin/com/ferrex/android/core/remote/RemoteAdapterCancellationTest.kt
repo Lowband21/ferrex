@@ -120,6 +120,12 @@ class RemoteAdapterCancellationTest {
         adapter.command(CommandPayload(id(),null,CommandBody.Discard(Discard(session,item))))
         adapter.cancelUnpromoted() // Failed/lost shared handoff cannot stop a source Leader.
         assertEquals(launch,host.launchId);assertNotNull(host.activeRoute)
+        adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(8u),item))))
+        at=4;adapter.sample(null);assertEquals(OwnerRev(8u),adapter.state.session?.owner_rev)
+        val prepare=load(session,item,Role.Follower)
+        adapter.command(prepare.copy(body=CommandBody.Load((prepare.body as CommandBody.Load).value.copy(owner_rev=OwnerRev(8u)))))
+        at=5;adapter.sample(null)
+        assertEquals(Role.Leader,adapter.state.session?.role);assertEquals(launch,host.launchId)
     }
     @Test fun unobservedControlAndQueuedTimeCannotBlockReplacementOrRestartBound()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
@@ -137,6 +143,7 @@ class RemoteAdapterCancellationTest {
         assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(true)))
         val next=Item(id(),Kind.Video);val replacement=load(id(),next,Role.Leader)
         at=2;adapter.command(replacement)
+        repeat(300) {adapter.command(CommandPayload(id(),null,CommandBody.Discard(Discard(id(),item))))}
         at=4_999_999;adapter.command(control) // duplicate cannot restart first arrival
         at=5_000_002;adapter.sample(null);runCurrent()
         assertTrue(results.any { it.first.id==control.id && it.second is CommandResult.Err })
@@ -164,6 +171,36 @@ class RemoteAdapterCancellationTest {
         assertEquals(listOf("State","Result"),events.takeLast(2).map {it.first})
         assertEquals(adapter.state,events[events.lastIndex-1].second)
         assertEquals(follow to CommandResult.Ok,events.last().second)
+    }
+    @Test fun nextKeepsFiveSecondControlBoundWhileOrdinaryReplacementMetadataIsPending()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val old=Item(id(),Kind.Video);val next=Item(id(),Kind.Video);val replacement=Item(id(),Kind.Video)
+        val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;val gate=CompletableDeferred<Unit>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{item -> if(item==next) withContext(NonCancellable) {gate.await()};route(item)}, {},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts=facts@{ val active=host.activeRoute ?: return@facts null;OrdinaryPlaybackFacts(host.launchId,active.logicalMediaId,at,at,0,0,true,false,false,true,1f,1f,null) })
+        val initial=load(session,old,Role.Leader)
+        adapter.command(initial.copy(body=CommandBody.Load((initial.body as CommandBody.Load).value.copy(queue=listOf(next)))))
+        runCurrent();at=1;adapter.sample(null)
+        adapter.command(CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Next(Next(old.id))))));runCurrent()
+        at=6_000_001;adapter.sample(null)
+        adapter.command(load(id(),replacement,Role.Leader));runCurrent()
+        assertEquals(replacement.id.value,host.activeRoute?.logicalMediaId)
+        gate.complete(Unit);runCurrent()
+        assertEquals(replacement.id.value,host.activeRoute?.logicalMediaId)
+    }
+    @Test fun prematureAdoptDoesNotCancelOrdinaryLoadAndLateRepeatCorrectsTheRenderedOwner()=runTest(dispatcher) {
+        val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val gate=CompletableDeferred<Unit>()
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{gate.await();route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts=facts@{if(host.activeRoute==null)return@facts null;OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,false,true,false,true,1f,1f,null)})
+        val adopt=CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item)))
+        adapter.command(load(session,item,Role.Follower));runCurrent()
+        adapter.command(adopt)
+        gate.complete(Unit);runCurrent();assertNotNull(host.activeRoute)
+        at=1;adapter.sample(null)
+        assertEquals(Role.Follower,adapter.state.session?.role)
+        at=60_000_000;adapter.command(adopt);adapter.sample(null)
+        assertEquals(Role.Leader,adapter.state.session?.role);assertEquals(OwnerRev(2u),adapter.state.session?.owner_rev)
+        assertNotNull(host.activeRoute)
     }
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(

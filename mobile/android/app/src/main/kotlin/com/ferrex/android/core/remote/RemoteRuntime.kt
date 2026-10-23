@@ -82,7 +82,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     }
                     is ServerFrame.Command -> adapter.command(frame.value)
                     is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),event.receivedUs) }
-                    is ServerFrame.IntentStatus -> { intents.status(frame.value.id,frame.value.status); if(intents.followed!=null) _followed.value=intents.followed }
+                    is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status)
                     is ServerFrame.Error -> lost()
                 }
             }
@@ -118,7 +118,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         preferences.edit().putString("selected:${device.account_id.value}",RemoteWire.json.encodeToString(device)).apply()
 
     }
-    fun follow(session: Id) { _followed.value=session }
+    fun follow(session: Id) { _followed.value=session;intents.followed=session }
     fun play(item: Item,from: From=From.Start): Boolean {
         val target=_selected.value ?: _you.value ?: return false
         return intents.submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))!=null

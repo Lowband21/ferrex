@@ -66,7 +66,7 @@ pub struct Owner {
     pending: Option<Pending>,
     queue: VecDeque<Command>,
     completed: VecDeque<(Command, CommandResult)>,
-    arrivals: BTreeMap<Uuid, Instant>,
+    arrivals: BTreeMap<Uuid, (Instant, bool)>,
     loading_commands: BTreeSet<Uuid>,
     last_ping: Option<Instant>,
     last_sample_request: Option<Instant>,
@@ -123,17 +123,14 @@ impl Owner {
         ) {
             return false;
         }
-        let seconds = match command.body {
-            CommandBody::Control { .. } | CommandBody::Volume { .. } => 5,
-            _ => {
-                if self.loading_commands.contains(&command.id) {
-                    45
-                } else {
-                    20
-                }
-            }
-        };
-        self.arrivals.get(&command.id).is_some_and(|at| {
+        self.arrivals.get(&command.id).is_some_and(|(at, control)| {
+            let seconds = if *control {
+                5
+            } else if self.loading_commands.contains(&command.id) {
+                45
+            } else {
+                20
+            };
             now.saturating_duration_since(*at) >= Duration::from_secs(seconds)
         })
     }
@@ -319,16 +316,40 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                             .remote
                             .arrivals
                             .iter()
-                            .min_by_key(|(_, at)| **at)
+                            .filter(|(id, _)| {
+                                state
+                                    .remote
+                                    .pending
+                                    .as_ref()
+                                    .is_none_or(|p| p.command.id != **id)
+                                    && !state
+                                        .remote
+                                        .queue
+                                        .iter()
+                                        .any(|c| c.id == **id)
+                            })
+                            .min_by_key(|(_, at)| at.0)
                             .map(|(key, _)| *key)
                         {
                             state.remote.arrivals.remove(&key);
                             state.remote.loading_commands.remove(&key);
                         }
                     }
-                    state.remote.arrivals.insert(command.id, Instant::now());
+                    state.remote.arrivals.insert(
+                        command.id,
+                        (
+                            Instant::now(),
+                            matches!(
+                                command.body,
+                                CommandBody::Control { .. }
+                                    | CommandBody::Volume { .. }
+                            ),
+                        ),
+                    );
                 }
-                if state.remote.expired(&command, Instant::now()) {
+                if state.remote.expired(&command, Instant::now())
+                    && !matches!(command.body, CommandBody::Adopt { .. })
+                {
                     state.remote.finish(
                         command,
                         CommandResult::Err {
@@ -479,12 +500,15 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             from,
             role,
             queue,
+            start,
             ..
         } => {
             if state.remote.template.as_ref().is_some_and(|s| {
                 s.id == *session
                     && s.role == Role::Leader
-                    && s.owner_rev > *owner_rev
+                    && (s.owner_rev > *owner_rev
+                        || (*start == Start::Prepare
+                            && s.owner_rev >= *owner_rev))
             }) {
                 state.remote.finish(
                     command,
@@ -591,11 +615,34 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             owner_rev,
             item,
         } => {
+            if !state
+                .remote
+                .state
+                .session
+                .as_ref()
+                .is_some_and(|s| s.id == *session && s.item == *item)
+                || (state.remote.pending.as_ref().is_some_and(|p| {
+                    matches!(p.command.body, CommandBody::Load { .. })
+                }) && state.remote.state.session.as_ref().is_none_or(|s| {
+                    !matches!(
+                        s.rendering,
+                        Rendering::Playing | Rendering::Paused
+                    )
+                }))
+            {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new(
+                            "Ordinary preparation is not ready for promotion.",
+                        )
+                        .unwrap(),
+                    },
+                );
+                return Task::none();
+            }
             if let Some(s) = state.remote.template.as_mut().filter(|s| {
-                s.id == *session
-                    && s.item == *item
-                    && s.owner_rev <= *owner_rev
-                    && (s.role == Role::Follower || s.owner_rev == *owner_rev)
+                s.id == *session && s.item == *item && s.owner_rev <= *owner_rev
             }) {
                 s.owner_rev = *owner_rev;
                 s.role = Role::Leader;
@@ -1211,9 +1258,10 @@ mod tests {
         drop(execute(&mut app, release.clone()));
         app.remote.template = Some(s.clone());
         app.remote.state.session = Some(s.clone());
-        app.remote
-            .arrivals
-            .insert(release.id, Instant::now() - Duration::from_secs(60));
+        app.remote.arrivals.insert(
+            release.id,
+            (Instant::now() - Duration::from_secs(60), false),
+        );
         drop(update(
             &mut app,
             Message::Wire {
@@ -1239,6 +1287,30 @@ mod tests {
             newer.owner_rev
         );
         assert!(app.remote.pending.is_none());
+        drop(execute(
+            &mut app,
+            command(CommandBody::Adopt {
+                session: s.id,
+                item: s.item.clone(),
+                owner_rev: serde_json::from_str("12").unwrap(),
+            }),
+        ));
+        assert_eq!(app.remote.template.as_ref().unwrap().owner_rev.get(), 12);
+        drop(execute(
+            &mut app,
+            command(CommandBody::Load {
+                session: s.id,
+                owner_rev: serde_json::from_str("12").unwrap(),
+                item: s.item,
+                from: From::Start,
+                start: Start::Prepare,
+                queue: Limited::default(),
+                role: Role::Follower,
+                leader: None,
+                timeline: None,
+            }),
+        ));
+        assert_eq!(app.remote.template.as_ref().unwrap().role, Role::Leader);
     }
     #[tokio::test]
     async fn native_wait_and_superseded_control_expire_from_first_arrival_including_queue_time()
@@ -1251,9 +1323,10 @@ mod tests {
             session: s.id,
             action: Action::Pause,
         });
-        app.remote
-            .arrivals
-            .insert(control.id, Instant::now() - Duration::from_secs(6));
+        app.remote.arrivals.insert(
+            control.id,
+            (Instant::now() - Duration::from_secs(6), true),
+        );
         app.remote.pending = Some(Pending {
             command: control.clone(),
             applied: Instant::now(),
@@ -1261,6 +1334,20 @@ mod tests {
             scheduled: None,
             prepared: false,
         });
+        for _ in 0..300 {
+            drop(update(
+                &mut app,
+                Message::Wire {
+                    frame: ServerFrame::Command(command(
+                        CommandBody::Discard {
+                            session: SessionId(Uuid::new_v4()),
+                            item: s.item.clone(),
+                        },
+                    )),
+                    received: Instant::now(),
+                },
+            ));
+        }
         drop(tick(&mut app));
         assert!(app.remote.pending.is_none());
         drop(update(
@@ -1284,7 +1371,7 @@ mod tests {
         });
         app.remote
             .arrivals
-            .insert(load.id, Instant::now() - Duration::from_secs(46));
+            .insert(load.id, (Instant::now() - Duration::from_secs(46), false));
         app.remote.loading_commands.insert(load.id);
         app.remote.pending = Some(Pending {
             command: load,
@@ -1297,5 +1384,32 @@ mod tests {
         drop(tick(&mut app));
         assert!(app.remote.pending.is_none());
         assert!(app.remote.template.is_none());
+        let transformed_next = command(CommandBody::Load {
+            session: s.id,
+            owner_rev: s.owner_rev,
+            item: Item {
+                id: Uuid::new_v4(),
+                kind: Kind::Video,
+            },
+            from: From::Start,
+            start: Start::Playing,
+            queue: Limited::default(),
+            role: Role::Leader,
+            leader: None,
+            timeline: None,
+        });
+        app.remote.arrivals.insert(
+            transformed_next.id,
+            (Instant::now() - Duration::from_secs(6), true),
+        );
+        app.remote.pending = Some(Pending {
+            command: transformed_next,
+            applied: Instant::now(),
+            alignment: Alignment::default(),
+            scheduled: None,
+            prepared: false,
+        });
+        drop(tick(&mut app));
+        assert!(app.remote.pending.is_none());
     }
 }

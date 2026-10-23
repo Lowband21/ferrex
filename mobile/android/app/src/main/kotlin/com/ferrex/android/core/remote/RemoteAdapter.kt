@@ -22,7 +22,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var launched: Long?=null
     private var receipts=ArrayDeque<Pair<CommandPayload,CommandResult>>()
     private val queue=ArrayDeque<CommandPayload>()
-    private val arrivals=linkedMapOf<Id,Long>()
+    private val arrivals=linkedMapOf<Id,Pair<Long,Boolean>>()
     private val loading=mutableSetOf<Id>()
     private var lastSample: Long?=null
     private var discontinuityAt: Long?=null
@@ -60,13 +60,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private fun reject(command: CommandPayload,message: String) = complete(command,CommandResult.Err(Detail(message.take(256))))
     private fun expired(command: CommandPayload): Boolean {
         if(command.body is CommandBody.Release || command.body is CommandBody.Discard) return false
-        val elapsed=nowUs()-(arrivals[command.id] ?: nowUs())
-        val bound=when(command.body) { is CommandBody.Control,is CommandBody.Volume -> 5_000_000L; else -> if(command.id in loading) 45_000_000L else 20_000_000L }
+        val arrival=arrivals[command.id] ?: (nowUs() to (command.body is CommandBody.Control || command.body is CommandBody.Volume))
+        val elapsed=nowUs()-arrival.first
+        val bound=if(arrival.second) 5_000_000L else if(command.id in loading) 45_000_000L else 20_000_000L
         return elapsed>=bound
     }
     fun command(command: CommandPayload) {
-        if(command.id !in arrivals) { if(arrivals.size>=256) arrivals.remove(arrivals.keys.first()); arrivals[command.id]=nowUs() }
-        if(expired(command)) { reject(command,"Playback request timed out."); return }
+        if(command.id !in arrivals) { if(arrivals.size>=256) { val oldest=arrivals.keys.first { id -> id!=pending?.command?.id && queue.none { it.id==id } };arrivals.remove(oldest);loading.remove(oldest) }; arrivals[command.id]=nowUs() to (command.body is CommandBody.Control || command.body is CommandBody.Volume) }
+        if(expired(command) && command.body !is CommandBody.Adopt) { reject(command,"Playback request timed out."); return }
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
         val immediate=command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
@@ -74,7 +75,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         when(val body=command.body) {
             is CommandBody.Load -> {
                 val value=body.value
-                if(template?.let { it.id==value.session && it.role==Role.Leader && it.owner_rev.value>value.owner_rev.value }==true) { reject(command,"Playback changed"); return }
+                if(template?.let { it.id==value.session && it.role==Role.Leader && (it.owner_rev.value>value.owner_rev.value || (value.start==Start.Prepare && it.owner_rev.value>=value.owner_rev.value)) }==true) { reject(command,"Playback changed"); return }
                 stop()
                 template=Session(value.session,value.owner_rev,value.item,Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),value.role,value.queue)
                 pending=Pending(command,nowUs())
@@ -93,7 +94,9 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.Release -> { val value=body.value; if(template?.let { it.id==value.session && it.owner_rev.value<value.below_rev.value }==true) stop(); complete(command,CommandResult.Ok) }
             is CommandBody.Adopt -> {
                 val value=body.value
-                if(template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value && (it.role==Role.Follower || it.owner_rev==value.owner_rev) }!=true) { reject(command,"Playback changed"); return }
+                if(state.session?.let { it.id==value.session && it.item==value.item }!=true ||
+                    (pending?.command?.body is CommandBody.Load && state.session?.rendering !in setOf(Rendering.Playing,Rendering.Paused)) ||
+                    template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value }!=true) { reject(command,"Playback changed"); return }
                 template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
                 pending=Pending(command,nowUs())
             }
