@@ -29,7 +29,7 @@ new file mode 100644
 index 0000000000..d0f00bf38f
 --- /dev/null
 +++ b/video/out/gpu_next/video.c
-@@ -0,0 +1,2774 @@
+@@ -0,0 +1,2778 @@
 +/*
 + * Copyright (C) 2021 Niklas Haas
 + *
@@ -1087,8 +1087,12 @@ index 0000000000..d0f00bf38f
 +static void update_options(struct gpu_next_renderer *p)
 +{
 +    pl_options pars = p->pars;
++    float old_white = ((struct gl_video_opts *) p->opts_cache->opts)->hdr_reference_white;
 +    bool changed = m_config_cache_update(p->opts_cache);
 +    changed = m_config_cache_update(p->next_opts_cache) || changed;
++    // map_frame stores SDR reference white in each queued frame. Re-map even
++    // the retained paused frame when its output reference white changes.
++    p->want_reset |= old_white != ((struct gl_video_opts *) p->opts_cache->opts)->hdr_reference_white;
 +    if (changed)
 +        update_render_options(p);
 +

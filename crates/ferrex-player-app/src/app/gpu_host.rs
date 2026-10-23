@@ -19,13 +19,15 @@ use ash::vk::Handle as _;
 use ash::{ext, khr, vk};
 use ferrex_player_mpv::MpvVulkanRenderStartup;
 use ferrex_player_mpv::render::{
-    MpvDrmDisplayParamsV2, MpvRenderApi, MpvVulkanInitParams, MpvVulkanQueue,
+    MpvDrmDisplayParamsV2, MpvRenderApi, MpvVulkanInitParams,
+    MpvVulkanOutputMode, MpvVulkanOutputProfile, MpvVulkanQueue,
     MpvVulkanTarget,
 };
 use ferrex_player_playback::vulkan_compositor::{
     MpvVulkanCompositorBroker, MpvVulkanCompositorDevice,
     MpvVulkanCompositorError, MpvVulkanDeviceLease, MpvVulkanFrameTicket,
-    MpvVulkanSdrFallbackReason, MpvVulkanSurfaceColorProfile,
+    MpvVulkanOutputPreparation, MpvVulkanSdrFallbackReason,
+    MpvVulkanSurfaceColorProfile,
 };
 use iced_wgpu::core::Color;
 use iced_wgpu::graphics::{self, Shell, Viewport, color, compositor, error};
@@ -42,8 +44,8 @@ use iced_wgpu::{Engine, Renderer};
 use super::hdr_overlay::{HDR_TARGET_FORMAT, HdrOverlaySurface, SDR_UI_FORMAT};
 
 use super::wayland_color::{
-    WaylandColorSelection, WaylandColorSession, WaylandSdrFallbackReason,
-    WaylandSurfaceColorDecision,
+    OutputColorTarget, WaylandColorSelection, WaylandColorSession,
+    WaylandSdrFallbackReason, WaylandSurfaceColorDecision,
 };
 
 const REQUIRED_VULKAN_VERSION: u32 = vk::API_VERSION_1_3;
@@ -415,8 +417,8 @@ pub enum GpuHostFrameComposition {
     /// Render Iced directly into the acquired surface texture.
     #[default]
     Direct,
-    /// Render SDR UI into an sRGB intermediate and composite it into an HDR
-    /// `Rgba16Float` surface using the 203 nit / 80 nit reference-white scale.
+    /// Render UI into a stable sRGB intermediate, then composite it using
+    /// the current output transfer function and reference white.
     SdrOverlay,
 }
 
@@ -438,7 +440,7 @@ impl GpuHostFramePlan {
         }
     }
 
-    /// Creates an SDR-over-HDR composition frame plan.
+    /// Creates an output-adaptive UI composition frame plan.
     pub const fn sdr_overlay(load_op: GpuHostLoadOp) -> Self {
         Self {
             load_op,
@@ -501,6 +503,10 @@ pub(crate) struct PrimarySurfaceTelemetry {
     pub(crate) extent: [u32; 2],
     pub(crate) distinct_images: usize,
     pub(crate) presented_frames: u64,
+    pub(crate) color_generation: u64,
+    pub(crate) hdr: bool,
+    pub(crate) reference_white_nits: u32,
+    pub(crate) peak_nits: u32,
 }
 
 static PRIMARY_SURFACE_TELEMETRY: Mutex<Option<PrimarySurfaceTelemetry>> =
@@ -515,9 +521,57 @@ pub(crate) fn primary_surface_telemetry() -> Option<PrimarySurfaceTelemetry> {
 fn replace_primary_surface_telemetry(
     telemetry: Option<PrimarySurfaceTelemetry>,
 ) {
-    *PRIMARY_SURFACE_TELEMETRY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = telemetry;
+    let previous = {
+        let mut current = PRIMARY_SURFACE_TELEMETRY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *current, telemetry)
+    };
+    // The private smoke receipt is written by presentation itself. It lets
+    // acceptance observe a paused output transition with every app timer and
+    // subscription disabled, so the harness cannot accidentally cause redraws.
+    if let Some(value) = telemetry
+        && value.presented_frames > 0
+        && (super::smoke_harness::SmokeHarness::quiet_requested()
+            || previous.is_none_or(|old| {
+                old.generation != value.generation
+                    || old.color_generation != value.color_generation
+                    || old.presented_frames == 0
+            }))
+        && let Some(directory) =
+            std::env::var_os("FERREX_MPV_VULKAN_SMOKE_HDR_CONTROL_DIR")
+    {
+        let directory = std::path::PathBuf::from(directory);
+        if directory.is_absolute() && directory.is_dir() {
+            let receipt = serde_json::json!({
+                "version": 1,
+                "pid": std::process::id(),
+                "surface": {
+                "generation": value.generation,
+                "color_generation": value.color_generation,
+                "hdr": value.hdr,
+                "reference_white_nits": value.reference_white_nits,
+                "peak_nits": value.peak_nits,
+                "extent": value.extent,
+                "presented_frames": value.presented_frames,
+                "distinct_images": value.distinct_images,
+                },
+            });
+            let temporary = directory.join("color-state.json.tmp");
+            if let Err(error) = std::fs::write(&temporary, receipt.to_string())
+                .and_then(|()| {
+                    std::fs::rename(
+                        &temporary,
+                        directory.join("color-state.json"),
+                    )
+                })
+            {
+                log::error!(
+                    "Could not write HDR smoke presentation receipt: {error}"
+                );
+            }
+        }
+    }
 }
 
 /// Creates the broker shared by playback state and the explicit compositor.
@@ -533,6 +587,7 @@ struct VulkanHostFactory {
 
 struct PendingSurfaceColor {
     profile: MpvVulkanSurfaceColorProfile,
+    target: OutputColorTarget,
     wayland_session: Option<WaylandColorSession>,
 }
 
@@ -579,16 +634,31 @@ impl VulkanHostFactory {
         let profile = playback_surface_color_profile(color_selection.decision);
         let use_sc_rgb = color_selection.decision.uses_sc_rgb();
 
-        if !use_sc_rgb
-            && !request
-                .adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+        if !request
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
         {
             return decline(
                 "the composited SDR surface path requires SURFACE_VIEW_FORMATS adapter support",
             );
+        }
+
+        // Live HDR always needs a usable SDR destination on the same device.
+        // Validate it before accepting the host, including HDR-first startup.
+        let Some(sdr_policy) =
+            select_advertised_surface_policy(request.capabilities, false)
+        else {
+            return decline(
+                "the composited output requires an advertised SDR fallback",
+            );
+        };
+        if let Err(error) = sdr_policy.validate(
+            request.capabilities,
+            &request.adapter.get_downlevel_capabilities(),
+        ) {
+            return decline(error);
         }
 
         let Some(policy) =
@@ -605,6 +675,10 @@ impl VulkanHostFactory {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(PendingSurfaceColor {
                 profile,
+                target: effective_output_target(
+                    color_selection.target,
+                    use_sc_rgb,
+                ),
                 wayland_session: color_selection.session,
             });
 
@@ -634,7 +708,7 @@ impl VulkanHostFactory {
         // destroys the guest objects immediately instead of retaining them
         // past the borrowed window lifetime. A later downlevel retry keeps the
         // immutable profile but may proceed without optional feedback telemetry.
-        let (surface_color_profile, wayland_color) = {
+        let (surface_color_profile, color_target, _initial_feedback) = {
             let mut pending = self
                 .pending_surface_color
                 .lock()
@@ -644,7 +718,11 @@ impl VulkanHostFactory {
                     "no compatible GPU-host surface policy was selected",
                 );
             };
-            (selection.profile, selection.wayland_session.take())
+            (
+                selection.profile,
+                selection.target,
+                selection.wayland_session.take(),
+            )
         };
         let adapter_info = match inspect_vulkan_host_support(
             request.instance,
@@ -735,6 +813,7 @@ impl VulkanHostFactory {
             request.surface_format,
             &created_queue_counts,
             surface_color_profile,
+            output_profile(color_target),
         )?);
         let device_lease = self
             .broker
@@ -783,7 +862,7 @@ impl VulkanHostFactory {
                 next_surface_generation: 0,
                 queue_locked_for_iced: false,
                 logged_first_frame: false,
-                wayland_color,
+                native_output_ready: false,
             },
         )))
     }
@@ -804,6 +883,9 @@ pub(super) struct Compositor {
 }
 
 pub(super) struct Surface {
+    // Destroy the foreign feedback objects before the native surface/window.
+    color: Option<SurfaceColor>,
+    smoke_readback_generation: Option<u64>,
     host: Option<Arc<SharedGpuHost>>,
     raw: wgpu::Surface<'static>,
     configuration: Option<wgpu::SurfaceConfiguration>,
@@ -815,8 +897,11 @@ impl Surface {
     fn new(
         raw: wgpu::Surface<'static>,
         host: Option<Arc<SharedGpuHost>>,
+        selection: Option<WaylandColorSelection>,
     ) -> Self {
         Self {
+            color: selection.map(SurfaceColor::new),
+            smoke_readback_generation: None,
             host,
             raw,
             configuration: None,
@@ -830,11 +915,139 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        self.color.take();
         if let Some(host) = self.host.as_ref() {
             host.lock().surface_dropped(GpuHostSurfaceDrop {
                 surface_id: self.id,
             });
         }
+    }
+}
+
+struct SurfaceColor {
+    feedback: Option<WaylandColorSession>,
+    observed: OutputColorTarget,
+    target: OutputColorTarget,
+    decision: WaylandSurfaceColorDecision,
+    applied: Option<(MpvVulkanOutputProfile, u64)>,
+    dirty: bool,
+}
+
+impl SurfaceColor {
+    fn new(selection: WaylandColorSelection) -> Self {
+        Self {
+            feedback: selection.session,
+            observed: selection.target,
+            target: effective_output_target(
+                selection.target,
+                selection.decision.uses_sc_rgb(),
+            ),
+            decision: selection.decision,
+            applied: None,
+            dirty: true,
+        }
+    }
+
+    fn pump(&mut self) -> bool {
+        if let Some(feedback) = self.feedback.as_mut() {
+            match feedback.pump_guest_queue() {
+                Ok(Some(target)) => {
+                    self.observed = target;
+                    self.target = target;
+                    self.decision = if target.hdr {
+                        WaylandSurfaceColorDecision::WaylandScRgb
+                    } else {
+                        WaylandSurfaceColorDecision::SdrFallback(
+                            if target.known {
+                                WaylandSdrFallbackReason::OutputSdr
+                            } else {
+                                WaylandSdrFallbackReason::OutputUnknown
+                            },
+                        )
+                    };
+                    self.dirty = true;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::error!(
+                        "Wayland output feedback failed; switching to SDR: {error}"
+                    );
+                    self.target.hdr = false;
+                    self.target.known = false;
+                    self.target.reference_white_nits = 80.0;
+                    self.target.peak_nits = 80.0;
+                    self.observed = self.target;
+                    self.decision = WaylandSurfaceColorDecision::SdrFallback(
+                        WaylandSdrFallbackReason::ProtocolSetupFailed,
+                    );
+                    self.feedback.take();
+                    self.dirty = true;
+                }
+            }
+        }
+        self.dirty
+    }
+}
+
+fn effective_output_target(
+    mut observed: OutputColorTarget,
+    hdr_transport: bool,
+) -> OutputColorTarget {
+    if !observed.hdr || !hdr_transport {
+        // An sRGB surface has no HDR headroom. Monitor metadata can still
+        // advertise a wide gamut or a high physical peak in SDR mode.
+        observed.hdr = false;
+        observed.reference_white_nits = 80.0;
+        observed.peak_nits = 80.0;
+        observed.headroom = 1.0;
+    }
+    observed
+}
+
+fn output_profile(target: OutputColorTarget) -> MpvVulkanOutputProfile {
+    MpvVulkanOutputProfile {
+        mode: if target.hdr {
+            MpvVulkanOutputMode::ScRgb
+        } else {
+            MpvVulkanOutputMode::SdrSrgb
+        },
+        reference_white_nits: target
+            .reference_white_nits
+            .round()
+            .clamp(1.0, 10_000.0) as u32,
+        target_peak_nits: target.peak_nits.round().clamp(1.0, 10_000.0) as u32,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PreparedSurfaceOutput {
+    generation: u64,
+    native_ready: bool,
+}
+
+fn prepared_surface_output(
+    preparation: MpvVulkanOutputPreparation,
+    previous: Option<(MpvVulkanOutputProfile, u64)>,
+    profile: MpvVulkanOutputProfile,
+) -> PreparedSurfaceOutput {
+    // This is the presentation generation, including UI-only output changes.
+    // A fenced native renderer has no acknowledged generation for the new
+    // profile; do not expose its old generation as that acknowledgment.
+    let local = previous.map_or(1, |(old, generation)| {
+        generation.saturating_add(u64::from(old != profile))
+    });
+    let (generation, native_ready) = match preparation {
+        MpvVulkanOutputPreparation::Ready { color_generation } => {
+            (local.max(color_generation), true)
+        }
+        MpvVulkanOutputPreparation::Inactive { color_generation } => {
+            (local.max(color_generation), false)
+        }
+        MpvVulkanOutputPreparation::Fenced => (local, false),
+    };
+    PreparedSurfaceOutput {
+        generation,
+        native_ready,
     }
 }
 
@@ -866,6 +1079,108 @@ impl From<CompositorError> for graphics::Error {
 }
 
 impl Compositor {
+    fn prepare_output(
+        &mut self,
+        surface: &mut Surface,
+    ) -> Result<(), GpuHostError> {
+        let Some(color) = surface.color.as_mut() else {
+            return Ok(());
+        };
+        color.pump();
+        let hdr_transport = surface
+            .raw
+            .get_capabilities(&self.adapter)
+            .formats
+            .contains(&HDR_TARGET_FORMAT);
+        color.target = effective_output_target(color.observed, hdr_transport);
+        if color.observed.hdr {
+            color.decision = if hdr_transport {
+                // A new frame may observe restored transport capabilities
+                // without another preferred-description event.
+                if color.decision == WaylandSurfaceColorDecision::GamescopeHdr {
+                    WaylandSurfaceColorDecision::GamescopeHdr
+                } else {
+                    WaylandSurfaceColorDecision::WaylandScRgb
+                }
+            } else {
+                WaylandSurfaceColorDecision::SdrFallback(
+                    WaylandSdrFallbackReason::Rgba16FloatUnavailable,
+                )
+            };
+        }
+        let target = color.target;
+        let profile = output_profile(target);
+        let presentation = playback_surface_color_profile(color.decision);
+        let previous = color.applied;
+        let policy = self.policy_for_surface(surface)?;
+        let shared = surface.host.as_ref().expect("hosted color state").clone();
+        let generation = {
+            let mut host = shared.lock();
+            host.unlock_queue_for_iced();
+            if host.primary_surface == Some(surface.id.get()) {
+                if previous.is_none_or(|(old, _)| old != profile) {
+                    // Every previous acquired image was presented. Finish its
+                    // GPU work before changing native render options.
+                    host.graph.wait_idle_impl().map_err(|error| {
+                        GpuHostError::new(error.to_string())
+                    })?;
+                }
+                let preparation =
+                    host.broker.prepare_output_profile(profile).map_err(
+                        |error| GpuHostError::new(error.to_string()),
+                    )?;
+                let prepared =
+                    prepared_surface_output(preparation, previous, profile);
+                host.native_output_ready = prepared.native_ready;
+                *host
+                    .graph
+                    .color_profile
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    (presentation, profile);
+                prepared.generation
+            } else {
+                // Secondary surfaces have independent UI/output state; they
+                // must not change the primary playback render contract.
+                previous.map_or(1, |(old, generation)| {
+                    generation + u64::from(old != profile)
+                })
+            }
+        };
+        if let Some(config) = surface.configuration.as_ref()
+            && config.format != policy.format
+        {
+            let (width, height) = (config.width, config.height);
+            self.configure_with_policy(surface, policy, width, height);
+        }
+        if previous != Some((profile, generation)) {
+            log::info!(
+                "FERREX_COLOR event=applied surface={} color_generation={} hdr={} reference_white_nits={} peak_nits={} format={:?} target_identity={:?} target_generation={} native_output_ready={}",
+                surface.id.get(),
+                generation,
+                target.hdr,
+                profile.reference_white_nits,
+                profile.target_peak_nits,
+                policy.format,
+                target.identity,
+                target.generation,
+                shared.lock().native_output_ready,
+            );
+        }
+        let mut host = shared.lock();
+        if let Some(state) = host.surfaces.get_mut(&surface.id.get()) {
+            if state.color != Some((profile, generation)) {
+                state.presented_frames = 0;
+            }
+            state.color = Some((profile, generation));
+        }
+        host.publish_primary_surface_telemetry(surface.id.get());
+        let color = surface.color.as_mut().expect("hosted color state");
+        color.applied = Some((profile, generation));
+        color.dirty = false;
+        Ok(())
+    }
+
     pub(super) async fn request<W>(
         graphics_settings: graphics::Settings,
         window: W,
@@ -914,8 +1229,7 @@ impl Compositor {
             })?;
         let capabilities = compatible_surface.get_capabilities(&adapter);
         let default_policy =
-            default_surface_policy(&capabilities, settings.present_mode)
-                .ok_or(CompositorError::IncompatibleSurface)?;
+            default_surface_policy(&capabilities, settings.present_mode);
         let factory = VulkanHostFactory {
             broker,
             pending_surface_color: Mutex::new(None),
@@ -939,7 +1253,8 @@ impl Compositor {
                     .map_err(CompositorError::InvalidSurfacePolicy)
             })
             .transpose()?
-            .unwrap_or(default_policy);
+            .or(default_policy)
+            .ok_or(CompositorError::IncompatibleSurface)?;
 
         #[cfg(target_arch = "wasm32")]
         let limits = [wgpu::Limits::downlevel_webgl2_defaults()
@@ -982,14 +1297,9 @@ impl Compositor {
                             device.clone(),
                             queue.clone(),
                         ));
-                        let render_format =
-                            if surface_policy.format == HDR_TARGET_FORMAT {
-                                SDR_UI_FORMAT
-                            } else {
-                                surface_policy
-                                    .view_format
-                                    .unwrap_or(surface_policy.format)
-                            };
+                        // Iced pipelines retain their creation format. A stable
+                        // UI intermediate lets each output change independently.
+                        let render_format = SDR_UI_FORMAT;
                         let engine = Engine::new(
                             &adapter,
                             device.clone(),
@@ -1018,6 +1328,11 @@ impl Compositor {
                 }
             }
 
+            // A validated hosted policy can use an UNORM base with an sRGB
+            // view even when the ordinary renderer has no compatible format.
+            // Require its fallback only if we actually take the ordinary path.
+            let default_policy =
+                default_policy.ok_or(CompositorError::IncompatibleSurface)?;
             match adapter.request_device(&descriptor).await {
                 Ok((device, queue)) => {
                     let engine = Engine::new(
@@ -1096,12 +1411,26 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let mut surface = Surface::new(
-            self.instance
-                .create_surface(window)
-                .expect("create Ferrex presentation surface"),
-            self.host.clone(),
-        );
+        let native = GpuHostWindowHandle::from_window(&window);
+        let raw = self
+            .instance
+            .create_surface(window)
+            .expect("create Ferrex presentation surface");
+        let selection = self.host.as_ref().map(|_| match native {
+            Some(GpuHostWindowHandle::Wayland(window)) => {
+                WaylandColorSelection::discover(
+                    window,
+                    raw.get_capabilities(&self.adapter)
+                        .formats
+                        .contains(&HDR_TARGET_FORMAT),
+                )
+            }
+            Some(GpuHostWindowHandle::Unsupported) => {
+                WaylandColorSelection::unsupported_window_system()
+            }
+            None => WaylandColorSelection::missing_window(),
+        });
+        let mut surface = Surface::new(raw, self.host.clone(), selection);
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
         }
@@ -1114,19 +1443,14 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
-        let configuration =
-            surface_configuration(self.surface_policy, width, height);
-        if let Some(host) = surface.host.as_ref() {
-            host.lock()
-                .before_surface_reconfigure(GpuHostSurfaceReconfigure {
-                    surface_id: surface.id,
-                    previous: surface.configuration.as_ref(),
-                    next: &configuration,
-                });
-        }
-        surface.hdr_overlay.reset_target();
-        surface.raw.configure(&self.device, &configuration);
-        surface.configuration = Some(configuration);
+        let policy = self
+            .policy_for_surface(surface)
+            .expect("compatible presentation policy");
+        self.configure_with_policy(surface, policy, width, height);
+    }
+
+    fn poll_surface(&mut self, surface: &mut Self::Surface) -> bool {
+        surface.color.as_mut().is_some_and(SurfaceColor::pump)
     }
 
     fn information(&self) -> compositor::Information {
@@ -1141,6 +1465,81 @@ impl graphics::Compositor for Compositor {
         &mut self,
         renderer: &mut Self::Renderer,
         surface: &mut Self::Surface,
+        viewport: &Viewport,
+        background_color: Color,
+        on_pre_present: impl FnOnce(),
+    ) -> Result<(), compositor::SurfaceError> {
+        self.prepare_output(surface).map_err(|error| {
+            log::error!("Output color transition failed: {error}");
+            compositor::SurfaceError::Other
+        })?;
+        self.present_prepared(
+            renderer,
+            surface,
+            viewport,
+            background_color,
+            on_pre_present,
+        )
+    }
+
+    fn screenshot(
+        &mut self,
+        renderer: &mut Self::Renderer,
+        viewport: &Viewport,
+        background_color: Color,
+    ) -> Vec<u8> {
+        renderer.screenshot(viewport, background_color)
+    }
+}
+
+impl Compositor {
+    fn policy_for_surface(
+        &self,
+        surface: &Surface,
+    ) -> Result<GpuHostSurfacePolicy, GpuHostError> {
+        let Some(color) = surface.color.as_ref() else {
+            return Ok(self.surface_policy);
+        };
+        let capabilities = surface.raw.get_capabilities(&self.adapter);
+        let target = effective_output_target(
+            color.observed,
+            capabilities.formats.contains(&HDR_TARGET_FORMAT),
+        );
+        select_advertised_surface_policy(&capabilities, target.hdr)
+            .ok_or_else(|| {
+                GpuHostError::new(
+                    "output has no compatible SDR/HDR surface format",
+                )
+            })?
+            .validate(&capabilities, &self.adapter.get_downlevel_capabilities())
+            .map_err(|error| GpuHostError::new(error.to_string()))
+    }
+
+    fn configure_with_policy(
+        &mut self,
+        surface: &mut Surface,
+        policy: GpuHostSurfacePolicy,
+        width: u32,
+        height: u32,
+    ) {
+        let configuration = surface_configuration(policy, width, height);
+        if let Some(host) = surface.host.as_ref() {
+            host.lock()
+                .before_surface_reconfigure(GpuHostSurfaceReconfigure {
+                    surface_id: surface.id,
+                    previous: surface.configuration.as_ref(),
+                    next: &configuration,
+                });
+        }
+        surface.hdr_overlay.reset_target();
+        surface.raw.configure(&self.device, &configuration);
+        surface.configuration = Some(configuration);
+    }
+
+    fn present_prepared(
+        &mut self,
+        renderer: &mut Renderer,
+        surface: &mut Surface,
         viewport: &Viewport,
         background_color: Color,
         on_pre_present: impl FnOnce(),
@@ -1167,6 +1566,7 @@ impl graphics::Compositor for Compositor {
             viewport,
         };
 
+        let mut video_rendered = false;
         let _submission = if let Some(host) = surface.host.as_ref() {
             let mut host = host.lock();
             let plan = host.before_iced(frame_context).map_err(|error| {
@@ -1175,6 +1575,7 @@ impl graphics::Compositor for Compositor {
                 );
                 compositor::SurfaceError::Other
             })?;
+            video_rendered = matches!(plan.load_op, GpuHostLoadOp::Load);
             let submission = match plan.composition {
                 GpuHostFrameComposition::Direct => renderer.present(
                     direct_clear_color(plan.load_op, background_color),
@@ -1183,9 +1584,18 @@ impl graphics::Compositor for Compositor {
                     viewport,
                 ),
                 GpuHostFrameComposition::SdrOverlay => {
-                    surface
-                        .hdr_overlay
-                        .ensure(&self.device, frame.texture.size());
+                    surface.hdr_overlay.ensure(
+                        &self.device,
+                        frame.texture.size(),
+                        render_format,
+                        surface.color.as_ref().map_or(1.0, |color| {
+                            if color.target.hdr {
+                                color.target.reference_white_nits / 80.0
+                            } else {
+                                1.0
+                            }
+                        }),
+                    );
                     let _iced_submission = renderer.present(
                         Some(overlay_clear_color(
                             plan.load_op,
@@ -1218,6 +1628,28 @@ impl graphics::Compositor for Compositor {
             )
         };
 
+        if let Some((_, generation)) =
+            surface.color.as_ref().and_then(|color| color.applied)
+            && video_rendered
+            && surface.smoke_readback_generation != Some(generation)
+            && let Some(directory) =
+                std::env::var_os("FERREX_MPV_VULKAN_SMOKE_HDR_CONTROL_DIR")
+        {
+            let captured = super::hdr_smoke_readback::capture_row(
+                &self.device,
+                &self.queue,
+                &frame.texture,
+                generation,
+                std::path::Path::new(&directory),
+            )
+            .map_err(|error| {
+                log::error!("HDR smoke target readback failed: {error}");
+                compositor::SurfaceError::Other
+            })?;
+            if captured {
+                surface.smoke_readback_generation = Some(generation);
+            }
+        }
         on_pre_present();
         frame.present();
         if let Some(host) = surface.host.as_ref() {
@@ -1227,31 +1659,26 @@ impl graphics::Compositor for Compositor {
         }
         Ok(())
     }
-
-    fn screenshot(
-        &mut self,
-        renderer: &mut Self::Renderer,
-        viewport: &Viewport,
-        background_color: Color,
-    ) -> Vec<u8> {
-        renderer.screenshot(viewport, background_color)
-    }
 }
 
 fn default_surface_policy(
     capabilities: &wgpu::SurfaceCapabilities,
     present_mode: wgpu::PresentMode,
 ) -> Option<GpuHostSurfacePolicy> {
-    let mut formats =
-        capabilities.formats.iter().copied().filter(|format| {
-            format.required_features() == wgpu::Features::empty()
-        });
+    let mut formats = capabilities.formats.iter().copied().filter(|format| {
+        matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm
+                | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Rgba8UnormSrgb
+        )
+    });
     let format = if color::GAMMA_CORRECTION {
         formats.find(wgpu::TextureFormat::is_srgb)
     } else {
         formats.find(|format| !wgpu::TextureFormat::is_srgb(format))
-    }
-    .or_else(|| capabilities.formats.first().copied())?;
+    }?;
     let alpha_mode = if capabilities
         .alpha_modes
         .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
@@ -1343,7 +1770,7 @@ struct VulkanCompositingHost {
     next_surface_generation: u64,
     queue_locked_for_iced: bool,
     logged_first_frame: bool,
-    wayland_color: Option<WaylandColorSession>,
+    native_output_ready: bool,
 }
 
 struct SurfaceGeneration {
@@ -1351,6 +1778,7 @@ struct SurfaceGeneration {
     extent: [u32; 2],
     bridge_commands: HashMap<u64, vk::CommandBuffer>,
     presented_frames: u64,
+    color: Option<(MpvVulkanOutputProfile, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1397,18 +1825,26 @@ impl VulkanCompositingHost {
             extent: surface.extent,
             distinct_images: surface.bridge_commands.len(),
             presented_frames: surface.presented_frames,
+            color_generation: surface
+                .color
+                .map_or(0, |(_, generation)| generation),
+            hdr: surface.color.is_some_and(|(profile, _)| {
+                profile.mode == MpvVulkanOutputMode::ScRgb
+            }),
+            reference_white_nits: surface
+                .color
+                .map_or(80, |(profile, _)| profile.reference_white_nits),
+            peak_nits: surface
+                .color
+                .map_or(80, |(profile, _)| profile.target_peak_nits),
         }));
     }
 
     fn frame_plan(
-        format: wgpu::TextureFormat,
+        _format: wgpu::TextureFormat,
         load_op: GpuHostLoadOp,
     ) -> GpuHostFramePlan {
-        if format == wgpu::TextureFormat::Rgba16Float {
-            GpuHostFramePlan::sdr_overlay(load_op)
-        } else {
-            GpuHostFramePlan::direct(load_op)
-        }
+        GpuHostFramePlan::sdr_overlay(load_op)
     }
 
     fn lock_queue_for_iced(&mut self) {
@@ -1624,6 +2060,7 @@ impl VulkanCompositingHost {
                 extent: [surface.next.width, surface.next.height],
                 bridge_commands: HashMap::new(),
                 presented_frames: 0,
+                color: None,
             },
         );
         self.publish_primary_surface_telemetry(surface_id);
@@ -1639,35 +2076,17 @@ impl VulkanCompositingHost {
         ) {
             PrimarySurfaceDropOutcome::Unchanged => {}
             PrimarySurfaceDropOutcome::Cleared => {
-                // Destroy the color feedback and description probes while Iced
-                // still owns a live wl_surface; HostedSurface drops the native
-                // surface only after this callback returns.
-                self.wayland_color.take();
                 replace_primary_surface_telemetry(None);
             }
             PrimarySurfaceDropOutcome::Promoted(replacement) => {
-                // The feedback session is tied to the exact old wl_surface and
-                // cannot follow the replacement. Vulkan WSI owns scRGB source
-                // tagging independently for every configured surface, so the
-                // promoted target remains correctly tagged; preferred image
-                // description changes are no longer available as telemetry
-                // until the GPU host is recreated for a new primary window.
-                let discarded_wayland_feedback =
-                    self.wayland_color.take().is_some();
+                // Each surviving surface retains its own feedback and policy.
                 replace_primary_surface_telemetry(None);
                 self.publish_primary_surface_telemetry(replacement);
+                self.graph._shell.request_redraw();
                 log::info!(
                     "Ferrex Vulkan GPU host promoted configured surface \
                      {replacement} after primary surface {surface_id} was dropped"
                 );
-                if discarded_wayland_feedback {
-                    log::warn!(
-                        "Wayland preferred-image-description telemetry remained \
-                         bound to dropped surface {surface_id}; promoted surface \
-                         {replacement} retains WSI-owned source tagging but has \
-                         no preferred-description feedback until GPU-host recreation"
-                    );
-                }
             }
         }
     }
@@ -1676,20 +2095,11 @@ impl VulkanCompositingHost {
         &mut self,
         frame: GpuHostFrame<'_>,
     ) -> Result<GpuHostFramePlan, GpuHostError> {
-        if let Some(wayland_color) = self.wayland_color.as_mut()
-            && let Err(error) = wayland_color.pump_guest_queue()
-        {
-            // Do not restart playback or change libmpv's output mode after a
-            // capable regular-Wayland path has started. The surface remains
-            // scRGB; this error is protocol telemetry for the live session.
-            log::warn!(
-                "Wayland color-management event handling failed: {error}"
-            );
-        }
         self.unlock_queue_for_iced();
         let surface_id = frame.surface_id.get();
         let surface_format = frame.texture.format();
-        if self.primary_surface != Some(surface_id) {
+        if self.primary_surface != Some(surface_id) || !self.native_output_ready
+        {
             self.lock_queue_for_iced();
             return Ok(Self::frame_plan(surface_format, GpuHostLoadOp::Clear));
         }
@@ -1751,25 +2161,24 @@ impl VulkanCompositingHost {
                 ));
                 return;
             }
-
-            if let Some(surface) = self.surfaces.get_mut(&surface_id) {
-                surface.presented_frames =
-                    surface.presented_frames.saturating_add(1);
-                if surface.presented_frames == 1
-                    || surface.presented_frames.is_multiple_of(120)
-                {
-                    log::info!(
-                        "Ferrex Vulkan composited presentation progress: \
+        }
+        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+            surface.presented_frames =
+                surface.presented_frames.saturating_add(1);
+            if surface.presented_frames == 1
+                || surface.presented_frames.is_multiple_of(120)
+            {
+                log::info!(
+                    "Ferrex Vulkan composited presentation progress: \
                          surface={surface_id}, generation={}, presented_frames={}, \
                          distinct_images={}",
-                        surface.id,
-                        surface.presented_frames,
-                        surface.bridge_commands.len(),
-                    );
-                }
+                    surface.id,
+                    surface.presented_frames,
+                    surface.bridge_commands.len(),
+                );
             }
-            self.publish_primary_surface_telemetry(surface_id);
         }
+        self.publish_primary_surface_telemetry(surface_id);
     }
 
     fn shutdown(&mut self) {
@@ -1783,7 +2192,6 @@ impl VulkanCompositingHost {
                 "could not idle hosted Vulkan device during shutdown: {error}"
             ));
         }
-        self.wayland_color.take();
         self.primary_surface = None;
         replace_primary_surface_telemetry(None);
         self.device_lease.take();
@@ -1794,14 +2202,14 @@ impl Drop for VulkanCompositingHost {
     fn drop(&mut self) {
         // `SharedGpuHost::drop` normally calls shutdown first. This is a final
         // ownership backstop for partial compositor construction/teardown.
-        self.wayland_color.take();
         replace_primary_surface_telemetry(None);
     }
 }
 
 struct OwnedVulkanGraph {
     raw: RawVulkanGraph,
-    surface_color_profile: MpvVulkanSurfaceColorProfile,
+    color_profile:
+        Mutex<(MpvVulkanSurfaceColorProfile, MpvVulkanOutputProfile)>,
     queue_gate: QueueGate,
     extension_pointers: ExtensionPointerStorage,
     feature_chain: MpvFeatureChain,
@@ -1825,6 +2233,7 @@ impl OwnedVulkanGraph {
         surface_format: wgpu::TextureFormat,
         created_queue_counts: &[(u32, u32)],
         surface_color_profile: MpvVulkanSurfaceColorProfile,
+        output_profile: MpvVulkanOutputProfile,
     ) -> Result<Self, GpuHostError> {
         // SAFETY: all public handles belong to the adopted Vulkan ownership
         // graph. Guards remain local, and only copyable native handles and
@@ -1909,7 +2318,7 @@ impl OwnedVulkanGraph {
 
         Ok(Self {
             raw,
-            surface_color_profile,
+            color_profile: Mutex::new((surface_color_profile, output_profile)),
             queue_gate: QueueGate::default(),
             extension_pointers,
             feature_chain,
@@ -2347,7 +2756,17 @@ struct DrmRenderNode {
 
 impl MpvVulkanCompositorDevice for OwnedVulkanGraph {
     fn surface_color_profile(&self) -> MpvVulkanSurfaceColorProfile {
-        self.surface_color_profile
+        self.color_profile
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+    }
+
+    fn output_profile(&self) -> MpvVulkanOutputProfile {
+        self.color_profile
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     fn render_startup(
@@ -2502,26 +2921,6 @@ fn texture_format_to_vulkan(
         unsupported => Err(MpvVulkanCompositorError::device(format!(
             "surface format {unsupported:?} has no reviewed libmpv Vulkan mapping"
         ))),
-    }
-}
-
-#[cfg(test)]
-fn output_mode_for_surface_format(
-    format: wgpu::TextureFormat,
-) -> ferrex_player_mpv::render::MpvVulkanOutputMode {
-    use ferrex_player_mpv::render::MpvVulkanOutputMode;
-    match format {
-        wgpu::TextureFormat::Rgba16Float => MpvVulkanOutputMode::ScRgb,
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm => {
-            MpvVulkanOutputMode::SdrSrgb
-        }
-        unsupported => {
-            debug_assert!(
-                false,
-                "unsupported hosted surface format reached output policy: {unsupported:?}"
-            );
-            MpvVulkanOutputMode::SdrSrgb
-        }
     }
 }
 
@@ -2699,8 +3098,11 @@ fn select_advertised_surface_policy(
     // destination blits. `pl_vulkan_wrap` derives `renderable` from
     // COLOR_ATTACHMENT and `blit_dst` from TRANSFER_DST, so selecting a
     // render-only swapchain would pass an unusable target to libmpv.
-    let usage =
+    let mut usage =
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
+    if std::env::var_os("FERREX_MPV_VULKAN_SMOKE_HDR_CONTROL_DIR").is_some() {
+        usage |= wgpu::TextureUsages::COPY_SRC;
+    }
     if !capabilities.usages.contains(usage) {
         return None;
     }
@@ -2795,6 +3197,12 @@ fn playback_surface_color_profile(
                 WaylandSdrFallbackReason::ProtocolSetupFailed => {
                     MpvVulkanSdrFallbackReason::ProtocolSetupFailed
                 }
+                WaylandSdrFallbackReason::OutputSdr => {
+                    MpvVulkanSdrFallbackReason::OutputSdr
+                }
+                WaylandSdrFallbackReason::OutputUnknown => {
+                    MpvVulkanSdrFallbackReason::OutputUnknown
+                }
             })
         }
     }
@@ -2826,6 +3234,57 @@ fn host_error(context: &str, error: impl fmt::Debug) -> GpuHostError {
 mod tests {
     use super::*;
     use ferrex_player_mpv::render::MpvVulkanOutputMode;
+
+    #[test]
+    fn fenced_native_profile_keeps_current_output_ui_presentable() {
+        let hdr = MpvVulkanOutputProfile {
+            mode: MpvVulkanOutputMode::ScRgb,
+            reference_white_nits: 203,
+            target_peak_nits: 800,
+        };
+        let sdr =
+            MpvVulkanOutputProfile::for_mode(MpvVulkanOutputMode::SdrSrgb);
+        let prepared = prepared_surface_output(
+            MpvVulkanOutputPreparation::Fenced,
+            Some((hdr, 9)),
+            sdr,
+        );
+        assert!(!prepared.native_ready);
+        assert_eq!(prepared.generation, 10);
+        let policy = select_advertised_surface_policy(
+            &capabilities(vec![wgpu::TextureFormat::Bgra8Unorm]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            policy.view_format,
+            Some(wgpu::TextureFormat::Bgra8UnormSrgb)
+        );
+        let plan = VulkanCompositingHost::frame_plan(
+            policy.format,
+            GpuHostLoadOp::Clear,
+        );
+        assert_eq!(plan.load_op, GpuHostLoadOp::Clear);
+        assert_eq!(plan.composition, GpuHostFrameComposition::SdrOverlay);
+        assert_eq!(
+            prepared_surface_output(
+                MpvVulkanOutputPreparation::Fenced,
+                Some((sdr, prepared.generation)),
+                sdr,
+            ),
+            prepared,
+            "a retained failed lease must not create perpetual color changes"
+        );
+        let recovered = prepared_surface_output(
+            MpvVulkanOutputPreparation::Ready {
+                color_generation: 5,
+            },
+            Some((sdr, prepared.generation)),
+            sdr,
+        );
+        assert!(recovered.native_ready);
+        assert_eq!(recovered.generation, prepared.generation);
+    }
 
     fn radv_adapter_info() -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
@@ -2872,6 +3331,7 @@ mod tests {
             extent,
             bridge_commands: HashMap::new(),
             presented_frames: 0,
+            color: None,
         }
     }
 
@@ -3093,6 +3553,7 @@ mod tests {
                 profile: MpvVulkanSurfaceColorProfile::SdrFallback(
                     MpvVulkanSdrFallbackReason::MissingWaylandHandle,
                 ),
+                target: OutputColorTarget::unknown(),
                 wayland_session: None,
             })),
         };
@@ -3105,6 +3566,59 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn hdr_metadata_cannot_leak_into_an_sdr_render_contract() {
+        let hdr = OutputColorTarget {
+            hdr: true,
+            known: true,
+            reference_white_nits: 203.0,
+            peak_nits: 4000.0,
+            headroom: 4000.0 / 203.0,
+            ..OutputColorTarget::unknown()
+        };
+        assert_eq!(
+            output_profile(effective_output_target(hdr, true)).target_peak_nits,
+            4000
+        );
+        let sdr =
+            MpvVulkanOutputProfile::for_mode(MpvVulkanOutputMode::SdrSrgb);
+        assert_eq!(output_profile(effective_output_target(hdr, false)), sdr);
+        assert_eq!(
+            output_profile(effective_output_target(
+                OutputColorTarget { hdr: false, ..hdr },
+                true
+            )),
+            sdr
+        );
+    }
+
+    #[test]
+    fn default_renderer_never_accidentally_selects_hdr_storage() {
+        let hdr_only = capabilities(vec![
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureFormat::Rgb10a2Unorm,
+        ]);
+        assert!(
+            default_surface_policy(&hdr_only, wgpu::PresentMode::Fifo)
+                .is_none()
+        );
+        let with_sdr = capabilities(vec![
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Bgra8Unorm,
+        ]);
+        let selected =
+            default_surface_policy(&with_sdr, wgpu::PresentMode::Fifo).unwrap();
+        assert_eq!(
+            selected.format,
+            if color::GAMMA_CORRECTION {
+                wgpu::TextureFormat::Bgra8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Bgra8Unorm
+            }
         );
     }
 
@@ -3122,7 +3636,7 @@ mod tests {
                 wgpu::TextureFormat::Bgra8Unorm,
                 GpuHostLoadOp::Load,
             ),
-            GpuHostFramePlan::direct(GpuHostLoadOp::Load)
+            GpuHostFramePlan::sdr_overlay(GpuHostLoadOp::Load)
         );
         assert_eq!(
             texture_format_to_vulkan(wgpu::TextureFormat::Rgba16Float),
@@ -3135,14 +3649,6 @@ mod tests {
         assert_eq!(
             texture_format_to_vulkan(wgpu::TextureFormat::Rgba8Unorm),
             Ok(vk::Format::R8G8B8A8_UNORM)
-        );
-        assert_eq!(
-            output_mode_for_surface_format(wgpu::TextureFormat::Rgba16Float),
-            MpvVulkanOutputMode::ScRgb
-        );
-        assert_eq!(
-            output_mode_for_surface_format(wgpu::TextureFormat::Bgra8Unorm),
-            MpvVulkanOutputMode::SdrSrgb
         );
         assert!(
             texture_format_to_vulkan(wgpu::TextureFormat::Bgra8UnormSrgb)

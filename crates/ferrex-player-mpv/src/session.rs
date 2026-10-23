@@ -36,8 +36,8 @@ use crate::{
 #[cfg(feature = "vulkan-render")]
 use crate::{
     render::{
-        MpvRenderUpdateSignal, MpvVulkanOutputMode, MpvVulkanRenderContext,
-        MpvVulkanRenderError,
+        MpvRenderUpdateSignal, MpvVulkanOutputMode, MpvVulkanOutputProfile,
+        MpvVulkanRenderContext, MpvVulkanRenderError,
     },
     render_owner::MpvVulkanRenderCreateRequest,
 };
@@ -274,6 +274,11 @@ impl MpvOption {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    #[cfg(feature = "vulkan-render")]
+    pub(crate) fn value(&self) -> &str {
+        &self.value
+    }
 }
 
 impl std::fmt::Debug for MpvOption {
@@ -394,6 +399,14 @@ impl MpvSessionConfig {
     /// presenting a native window while Ferrex owns the swapchain.
     #[cfg(feature = "vulkan-render")]
     pub fn vulkan_composited(output_mode: MpvVulkanOutputMode) -> Self {
+        Self::vulkan_composited_profile(MpvVulkanOutputProfile::for_mode(
+            output_mode,
+        ))
+    }
+
+    /// Configure a composited session from the current display target.
+    #[cfg(feature = "vulkan-render")]
+    pub fn vulkan_composited_profile(profile: MpvVulkanOutputProfile) -> Self {
         let mut options = vec![
             MpvOption::new("config", "no"),
             MpvOption::new("load-scripts", "no"),
@@ -407,28 +420,7 @@ impl MpvSessionConfig {
             MpvOption::new("hwdec", "auto-safe"),
         ];
 
-        options.extend(match output_mode {
-            MpvVulkanOutputMode::ScRgb => vec![
-                MpvOption::new("target-trc", "scrgb"),
-                MpvOption::new("target-prim", "bt.709"),
-                MpvOption::new("target-peak", "1000"),
-                MpvOption::new("target-colorspace-hint", "no"),
-                MpvOption::new("dither-depth", "no"),
-                MpvOption::new("hdr-compute-peak", "no"),
-                MpvOption::new("tone-mapping", "clip"),
-                MpvOption::new("gamut-mapping-mode", "clip"),
-            ],
-            MpvVulkanOutputMode::SdrSrgb => vec![
-                MpvOption::new("target-trc", "srgb"),
-                MpvOption::new("target-prim", "bt.709"),
-                MpvOption::new("target-peak", "203"),
-                MpvOption::new("target-colorspace-hint", "no"),
-                MpvOption::new("dither-depth", "8"),
-                MpvOption::new("hdr-compute-peak", "no"),
-                MpvOption::new("tone-mapping", "auto"),
-                MpvOption::new("gamut-mapping-mode", "auto"),
-            ],
-        });
+        options.extend(profile.options());
 
         #[cfg(target_os = "linux")]
         options.push(MpvOption::new("gpu-hwdec-interop", "vaapi"));
@@ -2451,12 +2443,12 @@ mod tests {
         assert_eq!(value("gpu-api"), Some("vulkan"));
         assert_eq!(value("target-trc"), Some("scrgb"));
         assert_eq!(value("target-prim"), Some("bt.709"));
-        assert_eq!(value("target-peak"), Some("1000"));
+        assert_eq!(value("target-peak"), Some("203"));
         assert_eq!(value("target-colorspace-hint"), Some("no"));
         assert_eq!(value("dither-depth"), Some("no"));
         assert_eq!(value("hdr-compute-peak"), Some("no"));
-        assert_eq!(value("tone-mapping"), Some("clip"));
-        assert_eq!(value("gamut-mapping-mode"), Some("clip"));
+        assert_eq!(value("tone-mapping"), Some("auto"));
+        assert_eq!(value("gamut-mapping-mode"), Some("auto"));
         assert!(
             !config.options.iter().any(|option| {
                 option.name == "vo" && option.value != "libmpv"
@@ -2480,7 +2472,7 @@ mod tests {
 
         assert_eq!(value("target-trc"), Some("srgb"));
         assert_eq!(value("target-prim"), Some("bt.709"));
-        assert_eq!(value("target-peak"), Some("203"));
+        assert_eq!(value("target-peak"), Some("80"));
         assert_eq!(value("dither-depth"), Some("8"));
         assert_eq!(value("hdr-compute-peak"), Some("no"));
         assert_eq!(value("tone-mapping"), Some("auto"));

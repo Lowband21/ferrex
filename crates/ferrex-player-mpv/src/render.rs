@@ -167,8 +167,77 @@ impl fmt::Debug for MpvVulkanInitParams {
 pub enum MpvVulkanOutputMode {
     /// Standard 8-bit sRGB output with deterministic HDR-to-SDR mapping.
     SdrSrgb,
-    /// Linear extended-range scRGB output with a 1000-nit target peak.
+    /// Linear extended-range scRGB output.
     ScRgb,
+}
+
+/// Display target used by both the control owner and the presentation host.
+///
+/// scRGB always retains its fixed 80-nit linear encoding. Reference white and
+/// peak describe the intended displayed content, not a different transfer
+/// function or a change to the Vulkan image's color-space tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MpvVulkanOutputProfile {
+    /// Pixel encoding expected by the presentation surface.
+    pub mode: MpvVulkanOutputMode,
+    /// SDR content white, shared with the host's UI composition policy.
+    pub reference_white_nits: u32,
+    /// Current output peak used for HDR tone mapping.
+    pub target_peak_nits: u32,
+}
+
+impl MpvVulkanOutputProfile {
+    /// Conservative startup profile before current output feedback is known.
+    pub const fn for_mode(mode: MpvVulkanOutputMode) -> Self {
+        let white = match mode {
+            MpvVulkanOutputMode::SdrSrgb => 80,
+            MpvVulkanOutputMode::ScRgb => 203,
+        };
+        Self {
+            mode,
+            reference_white_nits: white,
+            target_peak_nits: white,
+        }
+    }
+
+    /// Validate values before any portion of a profile reaches libmpv.
+    pub fn validate(self) -> Result<Self, String> {
+        if self.reference_white_nits == 0
+            || self.reference_white_nits > self.target_peak_nits
+            || self.target_peak_nits > 10_000
+        {
+            return Err("output profile requires 0 < reference white <= peak <= 10000 nits".into());
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn options(self) -> Vec<crate::MpvOption> {
+        let (trc, dither, gamut) = match self.mode {
+            MpvVulkanOutputMode::SdrSrgb => ("srgb", "8", "bt.709"),
+            MpvVulkanOutputMode::ScRgb => ("scrgb", "no", "bt.2020"),
+        };
+        vec![
+            crate::MpvOption::new("target-trc", trc),
+            crate::MpvOption::new("target-prim", "bt.709"),
+            // scRGB uses a BT.709 coordinate basis but retains the extended
+            // BT.2020 content gamut through negative/out-of-range channels.
+            // Without this, libplacebo infers a BT.709 destination gamut.
+            crate::MpvOption::new("target-gamut", gamut),
+            crate::MpvOption::new(
+                "target-peak",
+                self.target_peak_nits.to_string(),
+            ),
+            crate::MpvOption::new(
+                "hdr-reference-white",
+                self.reference_white_nits.to_string(),
+            ),
+            crate::MpvOption::new("target-colorspace-hint", "no"),
+            crate::MpvOption::new("dither-depth", dither),
+            crate::MpvOption::new("hdr-compute-peak", "no"),
+            crate::MpvOption::new("tone-mapping", "auto"),
+            crate::MpvOption::new("gamut-mapping-mode", "auto"),
+        ]
+    }
 }
 
 /// One caller-owned Vulkan target and its asynchronous semaphore handoff.

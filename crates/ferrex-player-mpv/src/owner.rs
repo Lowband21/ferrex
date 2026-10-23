@@ -16,7 +16,8 @@ use crate::{
 #[cfg(feature = "vulkan-render")]
 use crate::{
     render::{
-        MpvRenderUpdateSignal, MpvVulkanRenderContext, MpvVulkanRenderError,
+        MpvRenderUpdateSignal, MpvVulkanOutputProfile, MpvVulkanRenderContext,
+        MpvVulkanRenderError,
     },
     render_owner::{
         MpvVulkanRenderClient, MpvVulkanRenderCreateRequest,
@@ -118,12 +119,43 @@ enum OwnerCommand {
     SetEvent(u32, bool, Response<()>),
     SetLogLevel(MpvLogLevel, Response<()>),
     #[cfg(feature = "vulkan-render")]
+    ApplyOutputProfile(MpvVulkanOutputProfile, SyncSender<Result<(), String>>),
+    #[cfg(feature = "vulkan-render")]
     CreateVulkanRenderContext {
         request: MpvVulkanRenderCreateRequest,
         update_signal: std::sync::Arc<MpvRenderUpdateSignal>,
         response: VulkanContextResponse,
     },
     Shutdown(SyncSender<MpvShutdownReport>),
+}
+
+/// Revocable control-owner channel used only while render submissions are
+/// excluded. A native handle is never exposed to the render owner.
+#[cfg(feature = "vulkan-render")]
+#[derive(Clone)]
+pub(crate) struct MpvOutputProfileControl {
+    command_tx: Sender<OwnerCommand>,
+    owner_thread: Thread,
+}
+
+#[cfg(feature = "vulkan-render")]
+impl MpvOutputProfileControl {
+    pub(crate) fn apply(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<(), String> {
+        let (response_tx, response_rx) = mpsc::sync_channel(1);
+        self.command_tx
+            .send(OwnerCommand::ApplyOutputProfile(profile, response_tx))
+            .map_err(|_| "output profile control owner is closed".to_owned())?;
+        self.owner_thread.unpark();
+        // The owner bounds acknowledgment collection. Keep the submission gate
+        // held until it has stopped applying this batch; a caller-side timeout
+        // must not permit a render to race a partially applied profile.
+        response_rx
+            .recv()
+            .map_err(|_| "output profile control owner stopped".to_owned())?
+    }
 }
 
 /// Thread-safe command side of one serialized libmpv owner.
@@ -211,7 +243,12 @@ impl MpvWorker {
             pending.update_signal(),
             render_config.startup_timeout,
         )?;
-        let (render_owner, client) = pending.start(context)?;
+        let (mut render_owner, _) = pending.start(context)?;
+        render_owner.set_output_profile_control(MpvOutputProfileControl {
+            command_tx: worker.command_tx.clone(),
+            owner_thread: worker.owner_thread.clone(),
+        });
+        let client = render_owner.client();
         worker.render_owner = Some(render_owner);
         Ok((worker, client))
     }
@@ -660,6 +697,17 @@ fn run_owner(
                     );
                     break 'owner Some((response, report));
                 }
+                #[cfg(feature = "vulkan-render")]
+                Ok(OwnerCommand::ApplyOutputProfile(profile, response)) => {
+                    let result = apply_output_profile(
+                        &mut session,
+                        profile,
+                        &event_tx,
+                        event_notifier.as_ref(),
+                        config.request_timeout,
+                    );
+                    let _ = response.send(result);
+                }
                 Ok(command) => process_command(&mut session, command),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -752,7 +800,73 @@ fn process_command(session: &mut MpvSession, command: OwnerCommand) {
         OwnerCommand::Shutdown(_) => {
             unreachable!("shutdown handled by owner loop")
         }
+        #[cfg(feature = "vulkan-render")]
+        OwnerCommand::ApplyOutputProfile(..) => {
+            unreachable!("output profile acknowledgment handled by owner loop")
+        }
     }
+}
+
+#[cfg(feature = "vulkan-render")]
+fn apply_output_profile(
+    session: &mut MpvSession,
+    profile: MpvVulkanOutputProfile,
+    event_tx: &Sender<MpvEvent>,
+    event_notifier: Option<&SyncSender<()>>,
+    timeout: Duration,
+) -> Result<(), String> {
+    profile.validate()?;
+    let mut pending = std::collections::BTreeMap::new();
+    for option in profile.options() {
+        let id = session
+            .set_property_async(
+                option.name(),
+                &MpvNode::String(option.value().to_owned()),
+            )
+            .map_err(|error| {
+                format!(
+                    "output profile {} submission failed: {error}",
+                    option.name()
+                )
+            })?;
+        pending.insert(id, option.name().to_owned());
+    }
+    let deadline = Instant::now() + timeout;
+    while !pending.is_empty() {
+        let mut rejected = None;
+        for event in
+            session.drain_events().map_err(|error| error.to_string())?
+        {
+            if let MpvEvent::AsyncReply(reply) = &event
+                && let Some(name) = pending.remove(&reply.id)
+            {
+                if let Err(error) = &reply.result {
+                    rejected.get_or_insert_with(|| {
+                        format!("output profile {name} rejected: {error}")
+                    });
+                }
+                continue;
+            }
+            if !forward_event(event_tx, event_notifier, event) {
+                return Err("output profile event consumer is closed".into());
+            }
+        }
+        if let Some(error) = rejected {
+            return Err(error);
+        }
+        if pending.is_empty() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "output profile acknowledgment timed out; unresolved properties: {:?}",
+                pending.values().collect::<Vec<_>>()
+            ));
+        }
+        session.wait_for_wakeup(remaining.min(Duration::from_millis(25)));
+    }
+    Ok(())
 }
 
 fn forward_event(
@@ -851,7 +965,9 @@ fn ordered_shutdown(
 #[cfg(all(test, feature = "vulkan-render"))]
 mod vulkan_owner_tests {
     use std::{
-        ffi::{c_char, c_int, c_void},
+        cell::RefCell,
+        collections::VecDeque,
+        ffi::{CStr, c_char, c_int, c_void},
         ptr::{self, NonNull},
         sync::{
             Mutex,
@@ -859,14 +975,14 @@ mod vulkan_owner_tests {
         },
     };
 
-    use ash::vk;
+    use ash::vk::{self, Handle};
 
     use super::*;
     use crate::{
         MpvClientApiVersion,
         raw::{
-            EVENT_NONE, MpvControlApi, RawMpvEvent, RawMpvHandle, RawMpvNode,
-            WakeupCallback,
+            EVENT_NONE, EVENT_SET_PROPERTY_REPLY, MpvControlApi, RawMpvEvent,
+            RawMpvHandle, RawMpvNode, WakeupCallback,
         },
         render::{
             MpvRenderApi, MpvRenderParam, MpvVulkanInitParams, MpvVulkanQueue,
@@ -877,6 +993,13 @@ mod vulkan_owner_tests {
     static LIFECYCLE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     static DELAY_RENDER_FREE: AtomicBool = AtomicBool::new(false);
     static DELAY_RENDER_CREATE: AtomicBool = AtomicBool::new(false);
+    static PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
+    static HOLD_PROFILE_REPLIES: AtomicBool = AtomicBool::new(false);
+    static REJECT_PROFILE_REPLY: AtomicBool = AtomicBool::new(false);
+    static PROFILE_REPLIES: Mutex<VecDeque<(u64, i32)>> =
+        Mutex::new(VecDeque::new());
+    static PROFILE_WRITES: Mutex<Vec<(String, String)>> =
+        Mutex::new(Vec::new());
 
     thread_local! {
         static NONE_EVENT: Box<RawMpvEvent> = Box::new(RawMpvEvent {
@@ -885,6 +1008,9 @@ mod vulkan_owner_tests {
             reply_userdata: 0,
             data: ptr::null_mut(),
         });
+        static PROFILE_EVENT: RefCell<Box<RawMpvEvent>> = RefCell::new(Box::new(RawMpvEvent {
+            event_id: EVENT_NONE, error: 0, reply_userdata: 0, data: ptr::null_mut(),
+        }));
     }
 
     fn record(event: &'static str) {
@@ -940,12 +1066,32 @@ mod vulkan_owner_tests {
 
     unsafe extern "C" fn fake_set_property_async(
         _handle: *mut RawMpvHandle,
-        _id: u64,
-        _name: *const c_char,
+        id: u64,
+        name: *const c_char,
         _format: u32,
-        _data: *mut c_void,
+        data: *mut c_void,
     ) -> c_int {
-        -1
+        if !PROFILE_ENABLED.load(Ordering::Acquire) {
+            return -1;
+        }
+        assert_eq!(thread::current().name(), Some("ferrex-libmpv-owner"));
+        // SAFETY: the session passes live NUL-terminated string values.
+        let (name, value) = unsafe {
+            (
+                CStr::from_ptr(name).to_string_lossy().into_owned(),
+                CStr::from_ptr(*data.cast::<*const c_char>())
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        PROFILE_WRITES.lock().unwrap().push((name, value));
+        let error = if REJECT_PROFILE_REPLY.swap(false, Ordering::AcqRel) {
+            -11
+        } else {
+            0
+        };
+        PROFILE_REPLIES.lock().unwrap().push_back((id, error));
+        0
     }
 
     unsafe extern "C" fn fake_get_property_async(
@@ -984,6 +1130,21 @@ mod vulkan_owner_tests {
         _handle: *mut RawMpvHandle,
         _timeout: f64,
     ) -> *mut RawMpvEvent {
+        if !HOLD_PROFILE_REPLIES.load(Ordering::Acquire)
+            && let Some((id, error)) =
+                PROFILE_REPLIES.lock().unwrap().pop_front()
+        {
+            return PROFILE_EVENT.with(|slot| {
+                let mut event = slot.borrow_mut();
+                **event = RawMpvEvent {
+                    event_id: EVENT_SET_PROPERTY_REPLY,
+                    error,
+                    reply_userdata: id,
+                    data: ptr::null_mut(),
+                };
+                ptr::from_mut(event.as_mut())
+            });
+        }
         NONE_EVENT.with(|event| ptr::from_ref(event.as_ref()).cast_mut())
     }
 
@@ -1089,6 +1250,8 @@ mod vulkan_owner_tests {
         _context: *mut c_void,
         _params: *mut MpvRenderParam,
     ) -> c_int {
+        assert_eq!(thread::current().name(), Some("ferrex-libmpv-render"));
+        record("render");
         0
     }
 
@@ -1136,6 +1299,138 @@ mod vulkan_owner_tests {
             unlock_queue: None,
             queue_ctx: ptr::null_mut(),
         }
+    }
+
+    fn profile_test_worker(
+        timeout: Duration,
+    ) -> (MpvWorker, MpvVulkanRenderClient) {
+        LIFECYCLE.lock().unwrap().clear();
+        PROFILE_WRITES.lock().unwrap().clear();
+        PROFILE_REPLIES.lock().unwrap().clear();
+        PROFILE_ENABLED.store(true, Ordering::Release);
+        // SAFETY: the fake ignores the inert Vulkan identities.
+        let startup = unsafe {
+            MpvVulkanRenderStartup::new(fake_render_api(), dummy_init(), None)
+        };
+        MpvWorker::spawn_with_vulkan_renderer(
+            fake_control_table(),
+            MpvSessionConfig::vulkan_composited(
+                crate::render::MpvVulkanOutputMode::SdrSrgb,
+            ),
+            MpvWorkerConfig {
+                request_timeout: timeout,
+                ..MpvWorkerConfig::default()
+            },
+            startup,
+        )
+        .unwrap()
+    }
+
+    fn profile_test_target() -> crate::render::MpvVulkanTarget {
+        crate::render::MpvVulkanTarget {
+            image: vk::Image::from_raw(11),
+            format: vk::Format::R16G16B16A16_SFLOAT,
+            extent: vk::Extent2D {
+                width: 1280,
+                height: 720,
+            },
+            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            current_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            final_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            current_queue_family: vk::QUEUE_FAMILY_IGNORED,
+            final_queue_family: vk::QUEUE_FAMILY_IGNORED,
+            wait_semaphore: vk::Semaphore::null(),
+            wait_value: 0,
+            signal_semaphore: vk::Semaphore::from_raw(2),
+            signal_value: 1,
+        }
+    }
+
+    #[test]
+    fn output_profile_waits_for_native_replies_before_allowing_render() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        HOLD_PROFILE_REPLIES.store(true, Ordering::Release);
+        let (mut worker, client) = profile_test_worker(Duration::from_secs(2));
+        let profile = MpvVulkanOutputProfile {
+            mode: crate::render::MpvVulkanOutputMode::ScRgb,
+            reference_white_nits: 203,
+            target_peak_nits: 4000,
+        };
+        let applying = worker.vulkan_render_client().unwrap();
+        let apply =
+            thread::spawn(move || applying.apply_output_profile(profile));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while PROFILE_WRITES.lock().unwrap().len() < profile.options().len() {
+            assert!(Instant::now() < deadline, "profile was not submitted");
+            thread::yield_now();
+        }
+        let (rendered_tx, rendered_rx) = mpsc::sync_channel(1);
+        let render = thread::spawn(move || {
+            // SAFETY: the fake renderer ignores these stable inert handles.
+            let result = unsafe { client.render(profile_test_target()) };
+            rendered_tx.send(result).unwrap();
+        });
+        assert!(matches!(
+            rendered_rx.recv_timeout(Duration::from_millis(20)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        HOLD_PROFILE_REPLIES.store(false, Ordering::Release);
+        apply.join().unwrap().unwrap();
+        rendered_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        render.join().unwrap();
+        assert!(
+            PROFILE_WRITES
+                .lock()
+                .unwrap()
+                .contains(&("target-peak".into(), "4000".into()))
+        );
+        assert_eq!(
+            LIFECYCLE
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "initialize")
+                .count(),
+            1
+        );
+        assert_eq!(
+            LIFECYCLE
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "render_create")
+                .count(),
+            1
+        );
+        worker.shutdown().unwrap();
+        PROFILE_ENABLED.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn rejected_or_unacknowledged_output_profile_fences_later_frames() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        for timeout in [false, true] {
+            HOLD_PROFILE_REPLIES.store(timeout, Ordering::Release);
+            REJECT_PROFILE_REPLY.store(!timeout, Ordering::Release);
+            let (mut worker, client) =
+                profile_test_worker(Duration::from_millis(30));
+            let profile = MpvVulkanOutputProfile {
+                mode: crate::render::MpvVulkanOutputMode::ScRgb,
+                reference_white_nits: 203,
+                target_peak_nits: 800,
+            };
+            assert!(client.apply_output_profile(profile).is_err());
+            // Even a late success cannot unpoison a partially applied batch.
+            HOLD_PROFILE_REPLIES.store(false, Ordering::Release);
+            assert!(client.apply_output_profile(profile).is_err());
+            assert!(unsafe { client.render(profile_test_target()) }.is_err());
+            assert!(!LIFECYCLE.lock().unwrap().contains(&"render"));
+            worker.shutdown().unwrap();
+        }
+        PROFILE_ENABLED.store(false, Ordering::Release);
     }
 
     #[test]

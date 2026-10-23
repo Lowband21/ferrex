@@ -14,7 +14,7 @@ use std::{
 use ash::vk::{self, Handle as _};
 use ferrex_player_mpv::{
     MpvVulkanRenderClient, MpvVulkanRenderStartup,
-    render::{MpvVulkanOutputMode, MpvVulkanTarget},
+    render::{MpvVulkanOutputMode, MpvVulkanOutputProfile, MpvVulkanTarget},
 };
 
 use crate::contract::{
@@ -68,6 +68,10 @@ impl MpvVulkanSurfaceColorProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MpvVulkanSdrFallbackReason {
+    /// The current surface preference describes an SDR output.
+    OutputSdr,
+    /// Current output color information has not been established.
+    OutputUnknown,
     /// Iced did not expose a native Wayland display/surface identity.
     MissingWaylandHandle,
     /// The active window system is not a reviewed Vulkan presentation target.
@@ -88,9 +92,10 @@ impl MpvVulkanSdrFallbackReason {
             Self::MissingWaylandHandle | Self::UnsupportedWindowSystem => {
                 FallbackReasonCode::UnsupportedPlatform
             }
-            Self::ColorManagementUnavailable | Self::Rgba16FloatUnavailable => {
-                FallbackReasonCode::MissingCapability
-            }
+            Self::ColorManagementUnavailable
+            | Self::Rgba16FloatUnavailable
+            | Self::OutputSdr
+            | Self::OutputUnknown => FallbackReasonCode::MissingCapability,
             Self::ProtocolSetupFailed => {
                 FallbackReasonCode::InitializationFailed
             }
@@ -101,6 +106,8 @@ impl MpvVulkanSdrFallbackReason {
 impl fmt::Display for MpvVulkanSdrFallbackReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::OutputSdr => "the current output is SDR",
+            Self::OutputUnknown => "the current output color description is not yet known",
             Self::MissingWaylandHandle => {
                 "regular Wayland HDR unavailable: no native Wayland window handle was exposed"
             }
@@ -133,6 +140,12 @@ pub trait MpvVulkanCompositorDevice: Send + Sync + 'static {
     /// Color contract selected from the presentation profile.
     fn output_mode(&self) -> MpvVulkanOutputMode {
         self.surface_color_profile().output_mode()
+    }
+
+    /// Current target parameters. Implementations may update these when the
+    /// primary surface moves or its output changes mode.
+    fn output_profile(&self) -> MpvVulkanOutputProfile {
+        MpvVulkanOutputProfile::for_mode(self.output_mode())
     }
 
     /// Build a fresh render-context startup description for one mpv core.
@@ -205,9 +218,14 @@ pub struct MpvVulkanFrameTicket {
     generation: SessionGeneration,
     device_id: u64,
     surface_id: u64,
+    color_generation: u64,
 }
 
 impl MpvVulkanFrameTicket {
+    /// Output contract acknowledged before this frame was rendered.
+    pub const fn color_generation(self) -> u64 {
+        self.color_generation
+    }
     /// Playback generation that rendered this frame.
     pub const fn generation(self) -> SessionGeneration {
         self.generation
@@ -220,6 +238,10 @@ impl MpvVulkanFrameTicket {
 }
 
 trait RenderClient: Send + Sync {
+    fn apply_output_profile(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<(), MpvVulkanCompositorError>;
     fn update(&self) -> Result<u64, MpvVulkanCompositorError>;
     unsafe fn render(
         &self,
@@ -234,6 +256,14 @@ trait RenderClient: Send + Sync {
 }
 
 impl RenderClient for MpvVulkanRenderClient {
+    fn apply_output_profile(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<(), MpvVulkanCompositorError> {
+        self.apply_output_profile(profile).map_err(|error| {
+            MpvVulkanCompositorError::Render(error.to_string())
+        })
+    }
     fn update(&self) -> Result<u64, MpvVulkanCompositorError> {
         self.update().map_err(|error| {
             MpvVulkanCompositorError::Render(error.to_string())
@@ -288,6 +318,9 @@ struct ActiveSession {
     images: BTreeMap<u64, BTreeMap<u64, vk::Image>>,
     pending_swaps: BTreeSet<u64>,
     failure: Option<String>,
+    failure_reported: bool,
+    output_profile: MpvVulkanOutputProfile,
+    color_generation: u64,
 }
 
 #[derive(Default)]
@@ -296,12 +329,24 @@ struct BrokerState {
     device: Option<RegisteredDevice>,
     reservation: Option<(SessionGeneration, u64)>,
     active: Option<ActiveSession>,
+    output_profile: Option<MpvVulkanOutputProfile>,
+    color_generation: u64,
 }
 
 /// Process-local, generation-scoped compositor rendezvous.
 #[derive(Default)]
 pub struct MpvVulkanCompositorBroker {
     state: Mutex<BrokerState>,
+}
+
+/// Result of preparing the native renderer for a surface's current output.
+/// A fenced session retains its last acknowledged contract and failure; only
+/// the host's UI may be presented until that session is detached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MpvVulkanOutputPreparation {
+    Inactive { color_generation: u64 },
+    Ready { color_generation: u64 },
+    Fenced,
 }
 
 impl fmt::Debug for MpvVulkanCompositorBroker {
@@ -355,6 +400,7 @@ impl MpvVulkanCompositorBroker {
                 )
             })?;
         let device_id = state.next_device_id;
+        state.output_profile = Some(device.output_profile());
         state.device = Some(RegisteredDevice {
             id: device_id,
             device,
@@ -373,7 +419,7 @@ impl MpvVulkanCompositorBroker {
         generation: SessionGeneration,
         notifier: SyncSender<()>,
     ) -> Result<MpvVulkanSessionStart, MpvVulkanCompositorError> {
-        let (device_id, device) = {
+        let (device_id, device, output_profile) = {
             let mut state = self.lock();
             if state.reservation.is_some() || state.active.is_some() {
                 return Err(MpvVulkanCompositorError::Busy(
@@ -386,8 +432,11 @@ impl MpvVulkanCompositorBroker {
                 .ok_or(MpvVulkanCompositorError::DeviceUnavailable)?;
             let device_id = registered.id;
             let device = Arc::clone(&registered.device);
+            let output_profile = state
+                .output_profile
+                .unwrap_or_else(|| device.output_profile());
             state.reservation = Some((generation, device_id));
-            (device_id, device)
+            (device_id, device, output_profile)
         };
 
         let startup = match device.render_startup(notifier.clone()) {
@@ -405,7 +454,86 @@ impl MpvVulkanCompositorBroker {
             device,
             notifier,
             startup: Some(startup),
+            output_profile,
             committed: false,
+        })
+    }
+
+    /// Apply a display contract before acquiring or rendering the next image.
+    ///
+    /// The broker excludes render/report/detach while every native property
+    /// reply is acknowledged. Failed or timed-out batches fence the session;
+    /// the caller must not configure or present under the unacknowledged
+    /// contract. With no session, this caches the profile for its next startup.
+    pub fn ensure_output_profile(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<u64, MpvVulkanCompositorError> {
+        match self.prepare_output_profile(profile)? {
+            MpvVulkanOutputPreparation::Inactive { color_generation }
+            | MpvVulkanOutputPreparation::Ready { color_generation } => {
+                Ok(color_generation)
+            }
+            MpvVulkanOutputPreparation::Fenced => {
+                Err(MpvVulkanCompositorError::Render(
+                    "the active render context is fenced after failure".into(),
+                ))
+            }
+        }
+    }
+
+    /// Prepare native output without making a retained native failure fatal to
+    /// UI presentation. `Fenced` never acknowledges the requested profile and
+    /// never retries a partially applied native property batch.
+    pub fn prepare_output_profile(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<MpvVulkanOutputPreparation, MpvVulkanCompositorError> {
+        profile
+            .validate()
+            .map_err(MpvVulkanCompositorError::Render)?;
+        let mut state = self.lock();
+        let generation = if state.output_profile != Some(profile) {
+            state.color_generation.checked_add(1).ok_or_else(|| {
+                MpvVulkanCompositorError::device(
+                    "output color generation space is exhausted",
+                )
+            })?
+        } else {
+            state.color_generation
+        };
+        if let Some(active) = state.active.as_mut() {
+            if active.failure.is_some() {
+                return Ok(MpvVulkanOutputPreparation::Fenced);
+            }
+            if active.output_profile != profile {
+                if let Err(error) = active.client.apply_output_profile(profile)
+                {
+                    record_failure(active, error.to_string());
+                    return Ok(MpvVulkanOutputPreparation::Fenced);
+                }
+            }
+        }
+        state.color_generation = generation;
+        state.output_profile = Some(profile);
+        if let Some(active) = state.active.as_mut() {
+            let changed = active.color_generation != generation;
+            active.output_profile = profile;
+            active.color_generation = generation;
+            if changed {
+                // Wake diagnostics and paused playback even when no decoded
+                // frame or unrelated control event would otherwise arrive.
+                let _ = active.notifier.try_send(());
+            }
+        }
+        Ok(if state.active.is_some() {
+            MpvVulkanOutputPreparation::Ready {
+                color_generation: generation,
+            }
+        } else {
+            MpvVulkanOutputPreparation::Inactive {
+                color_generation: generation,
+            }
         })
     }
 
@@ -454,6 +582,7 @@ impl MpvVulkanCompositorBroker {
                     generation: active.generation,
                     device_id: active.device_id,
                     surface_id,
+                    color_generation: active.color_generation,
                 })
             })();
 
@@ -473,8 +602,10 @@ impl MpvVulkanCompositorBroker {
             .active
             .as_mut()
             .ok_or(MpvVulkanCompositorError::StaleFrame)?;
-        if active.generation != ticket.generation
+        if active.failure.is_some()
+            || active.generation != ticket.generation
             || active.device_id != ticket.device_id
+            || active.color_generation != ticket.color_generation
             || !active.pending_swaps.remove(&ticket.surface_id)
         {
             return Err(MpvVulkanCompositorError::StaleFrame);
@@ -521,9 +652,12 @@ impl MpvVulkanCompositorBroker {
     ) -> Option<String> {
         let mut state = self.lock();
         let active = state.active.as_mut()?;
-        (active.generation == generation)
-            .then(|| active.failure.take())
-            .flatten()
+        if active.generation != generation || active.failure_reported {
+            return None;
+        }
+        let failure = active.failure.clone()?;
+        active.failure_reported = true;
+        Some(failure)
     }
 
     fn commit_session(
@@ -540,6 +674,12 @@ impl MpvVulkanCompositorBroker {
             return Err(MpvVulkanCompositorError::StaleReservation);
         }
         state.reservation = None;
+        let output_profile =
+            state.output_profile.unwrap_or(start.output_profile);
+        if output_profile != start.output_profile {
+            client.apply_output_profile(output_profile)?;
+        }
+        let color_generation = state.color_generation;
         state.active = Some(ActiveSession {
             generation: start.generation,
             device_id: start.device_id,
@@ -549,6 +689,9 @@ impl MpvVulkanCompositorBroker {
             images: BTreeMap::new(),
             pending_swaps: BTreeSet::new(),
             failure: None,
+            failure_reported: false,
+            output_profile,
+            color_generation,
         });
         start.committed = true;
 
@@ -656,6 +799,7 @@ fn unregister_images(
 fn record_failure(active: &mut ActiveSession, message: impl Into<String>) {
     if active.failure.is_none() {
         active.failure = Some(message.into());
+        active.failure_reported = false;
     }
     // A full channel already represents pending application work.
     let _ = active.notifier.try_send(());
@@ -695,6 +839,7 @@ pub struct MpvVulkanSessionStart {
     device: Arc<dyn MpvVulkanCompositorDevice>,
     notifier: SyncSender<()>,
     startup: Option<MpvVulkanRenderStartup>,
+    output_profile: MpvVulkanOutputProfile,
     committed: bool,
 }
 
@@ -711,6 +856,10 @@ impl fmt::Debug for MpvVulkanSessionStart {
 }
 
 impl MpvVulkanSessionStart {
+    /// Snapshot used to initialize mpv before attaching its render context.
+    pub const fn output_profile(&self) -> MpvVulkanOutputProfile {
+        self.output_profile
+    }
     /// Exact compositor/color-management profile selected by the app host.
     pub fn surface_color_profile(&self) -> MpvVulkanSurfaceColorProfile {
         self.device.surface_color_profile()
@@ -718,7 +867,7 @@ impl MpvVulkanSessionStart {
 
     /// Exact output contract that must configure this libmpv core.
     pub fn output_mode(&self) -> MpvVulkanOutputMode {
-        self.surface_color_profile().output_mode()
+        self.output_profile.mode
     }
 
     /// Take the one-shot render startup description.
@@ -775,6 +924,19 @@ impl fmt::Debug for MpvVulkanSessionLease {
 }
 
 impl MpvVulkanSessionLease {
+    /// Acknowledged output contract for this exact live playback attachment.
+    /// Failed, detached, and replaced sessions have no usable output contract.
+    pub fn output_profile(&self) -> Option<(MpvVulkanOutputProfile, u64)> {
+        if !self.attached {
+            return None;
+        }
+        let state = self.broker.lock();
+        let active = state.active.as_ref()?;
+        (active.generation == self.generation
+            && active.device_id == self.device_id
+            && active.failure.is_none())
+        .then_some((active.output_profile, active.color_generation))
+    }
     /// Consume the first GPU-host failure for this exact playback generation.
     pub fn take_failure(&self) -> Option<String> {
         self.broker.take_failure(self.generation)
@@ -872,10 +1034,23 @@ mod tests {
     struct FakeRenderClient {
         fail_render: bool,
         fail_release: bool,
+        fail_profile: bool,
         events: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl RenderClient for FakeRenderClient {
+        fn apply_output_profile(
+            &self,
+            _profile: MpvVulkanOutputProfile,
+        ) -> Result<(), MpvVulkanCompositorError> {
+            self.events.lock().unwrap().push("apply-output-profile");
+            if self.fail_profile {
+                return Err(MpvVulkanCompositorError::Render(
+                    "profile acknowledgment failed".into(),
+                ));
+            }
+            Ok(())
+        }
         fn update(&self) -> Result<u64, MpvVulkanCompositorError> {
             Ok(0)
         }
@@ -958,6 +1133,7 @@ mod tests {
             broker: Arc::clone(&broker),
             generation,
             device_id,
+            output_profile: device.output_profile(),
             device,
             notifier,
             startup: None,
@@ -966,10 +1142,123 @@ mod tests {
         let client: Arc<dyn RenderClient> = Arc::new(FakeRenderClient {
             fail_render,
             fail_release,
+            fail_profile: false,
             events: Arc::clone(&events),
         });
         let session_lease = broker.commit_session(start, client).unwrap();
         (broker, device_lease, session_lease, dropped, events)
+    }
+
+    #[test]
+    fn output_profile_change_invalidates_old_frame_tickets_without_replacing_session()
+     {
+        let (broker, _device, _session, _dropped, events) =
+            committed_fake_session(false, false, false);
+        let old = {
+            let mut state = broker.lock();
+            let active = state.active.as_mut().unwrap();
+            active.pending_swaps.insert(3);
+            MpvVulkanFrameTicket {
+                generation: active.generation,
+                device_id: active.device_id,
+                surface_id: 3,
+                color_generation: active.color_generation,
+            }
+        };
+        let profile = MpvVulkanOutputProfile {
+            mode: MpvVulkanOutputMode::ScRgb,
+            reference_white_nits: 203,
+            target_peak_nits: 4000,
+        };
+        let color_generation = broker.ensure_output_profile(profile).unwrap();
+        assert_ne!(color_generation, old.color_generation);
+        assert_eq!(
+            broker.ensure_output_profile(profile).unwrap(),
+            color_generation
+        );
+        assert_eq!(events.lock().unwrap().as_slice(), ["apply-output-profile"]);
+        assert_eq!(
+            broker.report_swap(old),
+            Err(MpvVulkanCompositorError::StaleFrame)
+        );
+        assert_eq!(
+            broker.lock().active.as_ref().unwrap().generation,
+            old.generation
+        );
+        broker
+            .report_swap(MpvVulkanFrameTicket {
+                color_generation,
+                ..old
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_profile_is_not_published_or_replayed() {
+        let (broker, _device, session, _dropped, events) =
+            committed_fake_session(false, false, false);
+        let previous = broker.lock().output_profile.unwrap();
+        let old = {
+            let mut state = broker.lock();
+            let active = state.active.as_mut().unwrap();
+            active.pending_swaps.insert(3);
+            MpvVulkanFrameTicket {
+                generation: active.generation,
+                device_id: active.device_id,
+                surface_id: 3,
+                color_generation: active.color_generation,
+            }
+        };
+        broker.lock().active.as_mut().unwrap().client =
+            Arc::new(FakeRenderClient {
+                fail_render: false,
+                fail_release: false,
+                fail_profile: true,
+                events: Arc::clone(&events),
+            });
+        let desired =
+            MpvVulkanOutputProfile::for_mode(MpvVulkanOutputMode::SdrSrgb);
+        assert_eq!(
+            broker.prepare_output_profile(desired).unwrap(),
+            MpvVulkanOutputPreparation::Fenced,
+            "UI preparation must continue without acknowledging native output"
+        );
+        assert_eq!(session.output_profile(), None);
+        assert_eq!(
+            broker.report_swap(old),
+            Err(MpvVulkanCompositorError::StaleFrame),
+            "an old successful render cannot be reported after the fence"
+        );
+        let target = MpvVulkanTarget {
+            image: vk::Image::null(),
+            format: vk::Format::B8G8R8A8_UNORM,
+            extent: vk::Extent2D {
+                width: 1,
+                height: 1,
+            },
+            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            current_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            current_queue_family: vk::QUEUE_FAMILY_IGNORED,
+            final_queue_family: vk::QUEUE_FAMILY_IGNORED,
+            wait_semaphore: vk::Semaphore::null(),
+            wait_value: 0,
+            signal_semaphore: vk::Semaphore::null(),
+            signal_value: 0,
+        };
+        // SAFETY: the failed broker must reject this before touching the fake
+        // client or target; the fake client never dereferences native handles.
+        assert!(unsafe { broker.render(3, target) }.is_err());
+        assert!(broker.ensure_output_profile(desired).is_err());
+        assert!(broker.ensure_output_profile(previous).is_err());
+        assert!(broker.take_failure(SessionGeneration::new(7)).is_some());
+        assert!(broker.take_failure(SessionGeneration::new(7)).is_none());
+        assert!(
+            broker.ensure_output_profile(previous).is_err(),
+            "consuming diagnostics must not clear the failure fence"
+        );
+        assert_eq!(broker.lock().output_profile, Some(previous));
+        assert_eq!(events.lock().unwrap().as_slice(), ["apply-output-profile"]);
     }
 
     #[test]

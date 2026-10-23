@@ -17,13 +17,13 @@ let
       name = "shared-gpu-next-renderer";
       commit = "8cca5410eb886a7f3c8051e2bfb9038dde631faf";
       path = ../../../spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch;
-      sha256 = "2c924dd5f8f8ef94811ae77998f680601703b100639a698b84cf5e3f3b078d01";
+      sha256 = "291adf265aabdd85e75d6289b015126646bbcc20390078079b9400cecb676104";
     }
     {
       name = "vulkan-libmpv-render-backend";
       commit = "7d7474dcf45e5878125ba311931caa742b2f4f5c";
       path = ../../../spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch;
-      sha256 = "90be51037ba4993ad62194732b646cd65a24717ebaf98009f0fd4f5c13df72e0";
+      sha256 = "2aaf40fdcf2b5768f2ee8d15ca7174b1fc73d95eae8c6634e73dd6795111b2b7";
     }
     {
       name = "independent-vulkan-instance-device-versions";

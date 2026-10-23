@@ -199,11 +199,11 @@
         "git+https://github.com/Lowband21/iced-ferrex.git#${icedFerrexCompositorBaseRev}";
       icedFerrexCompositorPatch = ./nix/patches/iced-custom-compositor.patch;
       icedFerrexCompositorPatchSha256 =
-        "39c85199a1ed9d88f527f53dfd161f1725e61dfbf034a3b830804dcccf9d425c";
+        "490a0fa208731bb0c05f01ccc13775eafe670460a4fab26e473f7421f550b726";
       winitWaylandZeroConfigureResizePatch =
         ./nix/patches/winit-wayland-zero-configure-resize.patch;
       winitWaylandZeroConfigureResizePatchSha256 =
-        "38b0a120f067d98ad40329ef50c0ac220dcf0a019b83fd80b11990be11af723f";
+        "2cbc1549d384aaae199008b7c440453c8c902333e6e413e7698a044d7b01f7e1";
       winitWaylandZeroConfigureResizeVersion = "0.30.13";
       winitCratesIoSource =
         "registry+https://github.com/rust-lang/crates.io-index";
@@ -703,6 +703,44 @@
               ++ vulkanPlayerMediaBuildInputs;
           });
 
+          # Keep HDR contract coverage independent of unrelated app previews
+          # that require an external, untracked artwork cache at runtime.
+          ferrexPlayerHdrTests = craneLibPlayer.mkCargoDerivation (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-player-hdr-tests";
+            # Iced's null renderer used by app geometry tests only exists with
+            # debug assertions; release-mode test builds cannot compile them.
+            CARGO_PROFILE = "dev";
+            # The app test binary embeds this reviewed image even when only
+            # the HDR modules are selected for execution.
+            postPatch = (vulkanPlayerCommonArgs.postPatch or "") + ''
+              mkdir -p design/assets/curated-cinema-001/stalker
+              cp ${./design/assets/curated-cinema-001/stalker/poster.jpg} design/assets/curated-cinema-001/stalker/poster.jpg
+            '';
+            buildPhaseCargoCommand = "";
+            doCheck = true;
+            doInstallCargoArtifacts = false;
+            checkPhaseCargoCommand = ''
+              cargoWithProfile test --locked \
+                -p ferrex-player-mpv \
+                --features ferrex-player-mpv/linked,ferrex-player-mpv/vulkan-render
+              for hdr_module in vulkan_compositor mpv_adapter contract::channel messages::subscriptions; do
+                cargoWithProfile test --locked -p ferrex-player-playback \
+                  --features ferrex-player-playback/mpv-vulkan-composited \
+                  --lib "$hdr_module::"
+              done
+              for hdr_module in gpu_host wayland_color hdr_smoke_readback smoke_harness; do
+                cargoWithProfile test --locked -p ferrex-player-app \
+                  --features ferrex-player-app/mpv-vulkan-composited \
+                  --lib "app::$hdr_module::tests::"
+              done
+            '';
+
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
+          });
+
           # UI/API regressions must see the same patched Iced vendor and native
           # media closure as the artifact. An ordinary dev shell is insufficient.
           ferrexPlayerVulkanUiTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
@@ -783,6 +821,7 @@
           ferrex-player-default-check = ferrexPlayerDefaultCheck;
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
           ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
+          ferrex-player-hdr-tests = ferrexPlayerHdrTests;
           ferrex-player-vulkan-composited-ui-tests = ferrexPlayerVulkanUiTests;
           ferrex-player-setup-recovery-tests = ferrexPlayerSetupRecoveryTests;
 
@@ -842,6 +881,8 @@
           self.packages.${system}.ferrex-player-default-check;
         ferrex-player-vulkan-composited-tests =
           self.packages.${system}.ferrex-player-vulkan-composited-tests;
+        ferrex-player-hdr-tests =
+          self.packages.${system}.ferrex-player-hdr-tests;
         ferrex-player-vulkan-composited-ui-tests =
           self.packages.${system}.ferrex-player-vulkan-composited-ui-tests;
         ferrex-player-setup-recovery-tests =

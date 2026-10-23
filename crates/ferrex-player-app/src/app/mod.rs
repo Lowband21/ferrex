@@ -22,6 +22,8 @@ pub mod bootstrap;
 mod gpu_host;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod hdr_overlay;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod hdr_smoke_readback;
 pub(crate) mod native_service_qa;
 pub mod presets;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -201,7 +203,20 @@ impl IcedProgram for CompositedProgram {
         message: Self::Message,
     ) -> Task<Self::Message> {
         let mut message = message;
-        let smoke_tick = matches!(&message, DomainMessage::Tick);
+        let smoke_tick = {
+            let mut candidate = &message;
+            while let DomainMessage::EndpointScoped {
+                generation,
+                message,
+            } = candidate
+            {
+                if *generation != state.endpoint.generation {
+                    break;
+                }
+                candidate = message;
+            }
+            matches!(candidate, DomainMessage::Tick)
+        };
         let qa_update = native_service_qa::Probe::before_update(
             &self.native_qa,
             state,
@@ -247,6 +262,9 @@ impl IcedProgram for CompositedProgram {
         &self,
         state: &Self::State,
     ) -> iced::Subscription<Self::Message> {
+        if smoke_harness::SmokeHarness::quiet_requested() {
+            return iced::Subscription::none();
+        }
         let normal = subscriptions::subscription(state);
         if self.native_qa.is_some() {
             iced::Subscription::batch([

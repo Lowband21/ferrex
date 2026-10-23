@@ -242,3 +242,80 @@ index 8db366978090075f65e1f1709cab43dc53769d41..f218deda7b9d41f34d58c6ff355a80aa
 +        ));
 +    }
 +}
+diff --git a/wgpu/src/window/compositor.rs b/wgpu/src/window/compositor.rs
+--- a/wgpu/src/window/compositor.rs
++++ b/wgpu/src/window/compositor.rs
+@@ -102,8 +102,17 @@
+ 
+                 let formats = capabilities.formats.iter().copied();
+ 
++                // Match upstream iced #3508 (3cbdacc3b084), keeping HDR
++                // opt-in behind an explicit application color contract.
++                // https://github.com/iced-rs/iced/pull/3508
++                const BLACKLIST: &[wgpu::TextureFormat] = &[
++                    wgpu::TextureFormat::Rgb10a2Unorm,
++                    wgpu::TextureFormat::Rgb10a2Uint,
++                    wgpu::TextureFormat::Rgba16Float,
++                ];
+                 let mut formats = formats.filter(|format| {
+                     format.required_features() == wgpu::Features::empty()
++                        && !BLACKLIST.contains(format)
+                 });
+ 
+                 let format = if color::GAMMA_CORRECTION {
+@@ -112,11 +121,12 @@
+                     formats.find(|format| !wgpu::TextureFormat::is_srgb(format))
+                 };
+ 
+-                let format = format.or_else(|| {
+-                    log::warn!("No format found!");
+-
+-                    capabilities.formats.first().copied()
+-                });
++                // Fail closed if no SDR format matches the renderer's
++                // transfer function. Falling back to the original first entry
++                // can silently reselect a blacklisted HDR format.
++                if format.is_none() {
++                    log::warn!("No compatible SDR surface format found!");
++                }
+ 
+                 let alpha_modes = capabilities.alpha_modes;
+ 
+diff --git a/graphics/src/compositor.rs b/graphics/src/compositor.rs
+--- a/graphics/src/compositor.rs
++++ b/graphics/src/compositor.rs
+@@ -61,6 +61,16 @@
+         width: u32,
+         height: u32,
+     );
++
++    /// Drains already-queued surface feedback without blocking or reading
++    /// shared display sockets. Returns whether the window needs one redraw.
++    ///
++    /// Called before the event loop sleeps, including when the UI is idle.
++    /// The default does nothing; implementations must not request continuous
++    /// redraws when no new surface state is available.
++    fn poll_surface(&mut self, _surface: &mut Self::Surface) -> bool {
++        false
++    }
+ 
+     /// Returns [`Information`] used by this [`Compositor`].
+     fn information(&self) -> Information;
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -1157,6 +1157,14 @@
+                         }
+                     }
+                     event::Event::AboutToWait => {
++                        if let Some(compositor) = compositor.as_mut() {
++                            for (_, window) in window_manager.iter_mut() {
++                                if compositor.poll_surface(&mut window.surface) {
++                                    window.raw.request_redraw();
++                                }
++                            }
++                        }
++
+                         if actions > 0 {
+                             proxy.free_slots(actions);
+                             actions = 0;

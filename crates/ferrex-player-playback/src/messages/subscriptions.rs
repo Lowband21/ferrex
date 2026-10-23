@@ -147,15 +147,16 @@ fn playback_event_stream(
     signal: &PlaybackEventSignal,
 ) -> BoxStream<'static, PlayerMessage> {
     let signal = signal.clone();
-    futures::stream::unfold(signal, |signal| async move {
-        let waiter = signal.clone();
-        let notified =
-            tokio::task::spawn_blocking(move || waiter.wait_blocking())
+    // Reconcile on subscription entry too: the previous subscription may have
+    // received a wake but been canceled before delivering its Iced message.
+    futures::stream::once(async { PlayerMessage::PlaybackEventsReady })
+        .chain(futures::stream::unfold(signal, |signal| async move {
+            signal
+                .wait()
                 .await
-                .unwrap_or(false);
-        notified.then_some((PlayerMessage::PlaybackEventsReady, signal))
-    })
-    .boxed()
+                .then_some((PlayerMessage::PlaybackEventsReady, signal))
+        }))
+        .boxed()
 }
 
 fn keyboard_shortcuts(
@@ -388,6 +389,11 @@ mod tests {
             PlaybackEventSignal::new(SessionGeneration::INITIAL, receiver);
         let mut stream = playback_event_stream(&signal);
 
+        assert!(matches!(
+            stream.next().await,
+            Some(PlayerMessage::PlaybackEventsReady)
+        ));
+
         sender.try_send(()).unwrap();
         let message =
             tokio::time::timeout(Duration::from_secs(1), stream.next())
@@ -401,6 +407,40 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(1), stream.next())
                 .await
                 .expect("disconnect wakes waiter")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn restarted_subscription_reconciles_then_receives_its_only_wake() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let signal =
+            PlaybackEventSignal::new(SessionGeneration::INITIAL, receiver);
+        let mut old = playback_event_stream(&signal);
+        assert!(matches!(
+            old.next().await,
+            Some(PlayerMessage::PlaybackEventsReady)
+        ));
+        assert!(futures::poll!(old.next()).is_pending());
+        drop(old);
+        sender.try_send(()).unwrap();
+
+        let mut replacement = playback_event_stream(&signal);
+        assert!(matches!(
+            replacement.next().await,
+            Some(PlayerMessage::PlaybackEventsReady)
+        ));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), replacement.next())
+                .await
+                .expect("retained wake reaches replacement"),
+            Some(PlayerMessage::PlaybackEventsReady)
+        ));
+        drop(sender);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), replacement.next())
+                .await
+                .expect("replacement ends after disconnect")
                 .is_none()
         );
     }

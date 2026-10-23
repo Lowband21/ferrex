@@ -315,10 +315,10 @@ modules:
       # The same reviewed patch bytes are asserted by the Nix closure.
       - >-
         printf '%s\n'
-        '39c85199a1ed9d88f527f53dfd161f1725e61dfbf034a3b830804dcccf9d425c  nix/patches/iced-custom-compositor.patch'
-        '38b0a120f067d98ad40329ef50c0ac220dcf0a019b83fd80b11990be11af723f  nix/patches/winit-wayland-zero-configure-resize.patch'
-        '2c924dd5f8f8ef94811ae77998f680601703b100639a698b84cf5e3f3b078d01  spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch'
-        '90be51037ba4993ad62194732b646cd65a24717ebaf98009f0fd4f5c13df72e0  spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch'
+        '490a0fa208731bb0c05f01ccc13775eafe670460a4fab26e473f7421f550b726  nix/patches/iced-custom-compositor.patch'
+        '2cbc1549d384aaae199008b7c440453c8c902333e6e413e7698a044d7b01f7e1  nix/patches/winit-wayland-zero-configure-resize.patch'
+        '291adf265aabdd85e75d6289b015126646bbcc20390078079b9400cecb676104  spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch'
+        '2aaf40fdcf2b5768f2ee8d15ca7174b1fc73d95eae8c6634e73dd6795111b2b7  spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch'
         | sha256sum --check --strict
       - cargo fetch --locked
       - >-

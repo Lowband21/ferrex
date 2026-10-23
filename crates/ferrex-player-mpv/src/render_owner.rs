@@ -20,10 +20,11 @@ use std::{
 
 use ash::vk;
 
+use crate::owner::MpvOutputProfileControl;
 use crate::render::{
     MpvDrmDisplayParamsV2, MpvRenderApi, MpvRenderUpdateSignal,
-    MpvVulkanInitParams, MpvVulkanRenderContext, MpvVulkanRenderError,
-    MpvVulkanTarget,
+    MpvVulkanInitParams, MpvVulkanOutputProfile, MpvVulkanRenderContext,
+    MpvVulkanRenderError, MpvVulkanTarget,
 };
 
 const RENDER_RUNNING: u8 = 0;
@@ -122,6 +123,9 @@ pub enum MpvVulkanRenderWorkerError {
     /// A native render operation failed.
     #[error(transparent)]
     Render(#[from] MpvVulkanRenderError),
+    /// A display profile was rejected or its application has unknown outcome.
+    #[error("libmpv output profile failed: {0}")]
+    OutputProfile(String),
     /// The render owner panicked.
     #[error("libmpv Vulkan render thread panicked")]
     OwnerPanicked,
@@ -245,6 +249,10 @@ pub struct MpvVulkanRenderClient {
     owner_thread: Thread,
     lifecycle: Arc<RenderLifecycle>,
     request_timeout: Duration,
+    output_profile_control: Option<MpvOutputProfileControl>,
+    // Serialize rendering with multi-property control transactions. A failed
+    // transaction poisons future renders because some setters may have applied.
+    submission_gate: Arc<Mutex<Option<String>>>,
 }
 
 impl fmt::Debug for MpvVulkanRenderClient {
@@ -259,6 +267,43 @@ impl fmt::Debug for MpvVulkanRenderClient {
 }
 
 impl MpvVulkanRenderClient {
+    /// Apply a complete output contract without loading media or replacing the
+    /// session. Ordinary property calls remain on the control owner; rendering
+    /// cannot occur until every native property reply has acknowledged success.
+    /// Any failure fences all later renders on this client generation.
+    pub fn apply_output_profile(
+        &self,
+        profile: MpvVulkanOutputProfile,
+    ) -> Result<(), MpvVulkanRenderWorkerError> {
+        profile
+            .validate()
+            .map_err(MpvVulkanRenderWorkerError::OutputProfile)?;
+        let mut failure = self
+            .submission_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(message) = failure.as_ref() {
+            return Err(MpvVulkanRenderWorkerError::OutputProfile(
+                message.clone(),
+            ));
+        }
+        if self.lifecycle.phase() != RENDER_RUNNING {
+            return Err(MpvVulkanRenderWorkerError::CommandChannelClosed);
+        }
+        let result = self
+            .output_profile_control
+            .as_ref()
+            .ok_or_else(|| {
+                "no output profile control owner is attached".to_owned()
+            })
+            .and_then(|control| control.apply(profile));
+        if let Err(message) = result {
+            *failure = Some(message.clone());
+            return Err(MpvVulkanRenderWorkerError::OutputProfile(message));
+        }
+        Ok(())
+    }
+
     /// Consume pending libmpv render updates on the render-only thread.
     pub fn update(&self) -> Result<u64, MpvVulkanRenderWorkerError> {
         self.request(RenderCommand::Update)
@@ -274,6 +319,15 @@ impl MpvVulkanRenderClient {
         &self,
         target: MpvVulkanTarget,
     ) -> Result<(), MpvVulkanRenderWorkerError> {
+        let failure = self
+            .submission_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(message) = failure.as_ref() {
+            return Err(MpvVulkanRenderWorkerError::OutputProfile(
+                message.clone(),
+            ));
+        }
         self.request_blocking(|response| {
             RenderCommand::Render(target, response)
         })
@@ -357,6 +411,10 @@ impl MpvVulkanRenderClient {
     pub fn shutdown_render_context_blocking(
         &self,
     ) -> Result<(), MpvVulkanRenderWorkerError> {
+        let _submission = self
+            .submission_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.lifecycle.phase.compare_exchange(
             RENDER_RUNNING,
             RENDER_CLOSING,
@@ -466,6 +524,13 @@ impl fmt::Debug for MpvVulkanRenderOwner {
 }
 
 impl MpvVulkanRenderOwner {
+    pub(crate) fn set_output_profile_control(
+        &mut self,
+        control: MpvOutputProfileControl,
+    ) {
+        self.client.output_profile_control = Some(control);
+    }
+
     /// Obtain another revocable command client.
     pub fn client(&self) -> MpvVulkanRenderClient {
         self.client.clone()
@@ -473,6 +538,10 @@ impl MpvVulkanRenderOwner {
 
     /// Revoke clients and begin context destruction without waiting for it.
     pub fn begin_shutdown(&mut self) -> Result<(), MpvVulkanRenderWorkerError> {
+        let submission_gate = Arc::clone(&self.client.submission_gate);
+        let _submission = submission_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.join.is_none() || self.shutdown_rx.is_some() {
             return Ok(());
         }
@@ -651,6 +720,8 @@ impl PendingMpvVulkanRenderOwner {
             owner_thread,
             lifecycle,
             request_timeout: config.request_timeout,
+            output_profile_control: None,
+            submission_gate: Arc::new(Mutex::new(None)),
         };
 
         Ok(Self {

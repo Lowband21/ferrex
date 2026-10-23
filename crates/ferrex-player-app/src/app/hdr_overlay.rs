@@ -1,4 +1,4 @@
-//! SDR Iced UI composition into an HDR surface.
+//! Stable sRGB Iced UI composition into SDR or HDR presentation surfaces.
 
 use std::borrow::Cow;
 
@@ -25,9 +25,17 @@ impl HdrOverlaySurface {
         &mut self,
         device: &wgpu::Device,
         size: wgpu::Extent3d,
+        output_format: wgpu::TextureFormat,
+        white_scale: f32,
     ) {
-        if self.pipeline.is_none() {
-            self.pipeline = Some(Pipeline::new(device));
+        if self.pipeline.as_ref().is_none_or(|pipeline| {
+            pipeline.output_format != output_format
+                || pipeline.white_scale != white_scale
+        }) {
+            self.pipeline =
+                Some(Pipeline::new(device, output_format, white_scale));
+            // Bind groups belong to the pipeline's exact layout generation.
+            self.target = None;
         }
 
         if same_size(self.target.as_ref().map(|target| target.size), size) {
@@ -129,12 +137,18 @@ fn composite_load_op(load_op: LoadOp) -> wgpu::LoadOp<wgpu::Color> {
 }
 
 struct Pipeline {
+    output_format: wgpu::TextureFormat,
+    white_scale: f32,
     texture_layout: wgpu::BindGroupLayout,
     render_pipeline: wgpu::RenderPipeline,
 }
 
 impl Pipeline {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        output_format: wgpu::TextureFormat,
+        white_scale: f32,
+    ) -> Self {
         let texture_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("ferrex.hdr_overlay.texture_layout"),
@@ -179,14 +193,16 @@ impl Pipeline {
                     module: &shader,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_TARGET_FORMAT,
+                        format: output_format,
                         blend: Some(
                             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                         ),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options:
-                        wgpu::PipelineCompilationOptions::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("ui_scale", f64::from(white_scale))],
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -196,6 +212,8 @@ impl Pipeline {
             });
 
         Self {
+            output_format,
+            white_scale,
             texture_layout,
             render_pipeline,
         }
@@ -219,20 +237,6 @@ fn same_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sdr_reference_white_maps_to_hdr_graphics_white() {
-        assert!(
-            HDR_OVERLAY_SHADER.contains("SDR_REFERENCE_WHITE_NITS: f32 = 80.0")
-        );
-        assert!(
-            HDR_OVERLAY_SHADER.contains("HDR_GRAPHICS_WHITE_NITS: f32 = 203.0")
-        );
-        assert!(
-            HDR_OVERLAY_SHADER.contains("ui.rgb * SDR_TO_HDR_LINEAR_SCALE")
-        );
-        assert_eq!(203.0_f32 / 80.0, 2.5375);
-    }
 
     #[test]
     fn target_cache_is_reused_only_for_the_same_extent() {

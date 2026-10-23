@@ -1,3 +1,7 @@
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use std::{
     hash::{Hash, Hasher},
     sync::{
@@ -19,6 +23,11 @@ use super::{
 pub struct PlaybackEventSignal {
     generation: SessionGeneration,
     receiver: Arc<Mutex<Receiver<()>>>,
+    waiting: Arc<Mutex<Option<Arc<PendingEventWait>>>>,
+}
+
+struct PendingEventWait {
+    completion: Shared<BoxFuture<'static, bool>>,
 }
 
 impl PlaybackEventSignal {
@@ -30,6 +39,7 @@ impl PlaybackEventSignal {
         Self {
             generation,
             receiver: Arc::new(Mutex::new(receiver)),
+            waiting: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -37,10 +47,48 @@ impl PlaybackEventSignal {
         self.generation
     }
 
-    pub(crate) fn wait_blocking(&self) -> bool {
-        self.receiver
+    /// Retain the receive operation and its result across subscription
+    /// cancellation. A detached spawn_blocking waiter must never consume the
+    /// only paused-output notification on behalf of a dropped subscriber.
+    /// Overlapping subscribers can observe the same readiness; each drains
+    /// authoritative state, so duplicate readiness has no control side effect.
+    pub(crate) async fn wait(&self) -> bool {
+        let pending = {
+            let mut waiting = self
+                .waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            waiting
+                .get_or_insert_with(|| {
+                    let receiver = Arc::clone(&self.receiver);
+                    Arc::new(PendingEventWait {
+                        completion: async move {
+                            tokio::task::spawn_blocking(move || {
+                                receiver.lock().is_ok_and(|receiver| {
+                                    receiver.recv().is_ok()
+                                })
+                            })
+                            .await
+                            .unwrap_or(false)
+                        }
+                        .boxed()
+                        .shared(),
+                    })
+                })
+                .clone()
+        };
+        let notified = pending.completion.clone().await;
+        let mut waiting = self
+            .waiting
             .lock()
-            .is_ok_and(|receiver| receiver.recv().is_ok())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if waiting
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &pending))
+        {
+            *waiting = None;
+        }
+        notified
     }
 }
 
@@ -280,8 +328,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn event_signal_is_cloneable_and_ends_when_backend_disconnects() {
+    #[tokio::test]
+    async fn event_signal_is_cloneable_and_ends_when_backend_disconnects() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let signal =
             PlaybackEventSignal::new(SessionGeneration::new(9), receiver);
@@ -289,9 +337,41 @@ mod tests {
         assert_eq!(signal.generation(), SessionGeneration::new(9));
 
         sender.try_send(()).unwrap();
-        assert!(signal.wait_blocking());
+        assert!(signal.wait().await);
         drop(sender);
-        assert!(!signal.wait_blocking());
+        assert!(!signal.wait().await);
+    }
+
+    #[tokio::test]
+    async fn canceled_wait_preserves_the_only_backend_notification() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let signal =
+            PlaybackEventSignal::new(SessionGeneration::INITIAL, receiver);
+        let mut canceled = Box::pin(signal.wait());
+        assert!(futures::poll!(canceled.as_mut()).is_pending());
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while signal.receiver.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("blocking receive is active before cancellation");
+        drop(canceled);
+
+        // No second notification may rescue a detached receiver. The new
+        // subscriber must join the retained receive, including its result.
+        sender.try_send(()).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), signal.wait())
+                .await
+                .expect("replacement receives the one pending wake")
+        );
+        drop(sender);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), signal.wait())
+                .await
+                .expect("no duplicate wake remains after disconnect")
+        );
     }
 
     #[test]

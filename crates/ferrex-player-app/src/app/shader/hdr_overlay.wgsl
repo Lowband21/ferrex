@@ -1,7 +1,6 @@
-const SDR_REFERENCE_WHITE_NITS: f32 = 80.0;
-const HDR_GRAPHICS_WHITE_NITS: f32 = 203.0;
-const SDR_TO_HDR_LINEAR_SCALE: f32 =
-    HDR_GRAPHICS_WHITE_NITS / SDR_REFERENCE_WHITE_NITS;
+// SDR attachments perform the sRGB encoding with scale 1. HDR scRGB uses
+// 1.0 = 80 nits, with reference white provided by the current output policy.
+override ui_scale: f32 = 1.0;
 
 @group(0) @binding(0)
 var sdr_ui: texture_2d<f32>;
@@ -30,6 +29,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // alpha for the fixed-function premultiplied blend into the HDR target.
     let ui = textureLoad(sdr_ui, vec2<i32>(input.position.xy), 0);
 
-    return vec4<f32>(ui.rgb * SDR_TO_HDR_LINEAR_SCALE, ui.a);
+    return vec4<f32>(ui.rgb * ui_scale, ui.a);
 }
 

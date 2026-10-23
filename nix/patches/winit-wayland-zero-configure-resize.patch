@@ -121,3 +121,25 @@ index e3e16f71..5dad922d 100644
              self.resize(inner_size.to_logical(self.scale_factor()))
          }
  
+diff --git a/src/platform_impl/linux/wayland/event_loop/mod.rs b/src/platform_impl/linux/wayland/event_loop/mod.rs
+--- a/src/platform_impl/linux/wayland/event_loop/mod.rs
++++ b/src/platform_impl/linux/wayland/event_loop/mod.rs
+@@ -107,10 +107,14 @@ impl<T: 'static> EventLoop<T> {
+         let wayland_dispatcher =
+             calloop::Dispatcher::new(wayland_source, |_, queue, winit_state: &mut WinitState| {
+                 let result = queue.dispatch_pending(winit_state);
+-                if result.is_ok()
+-                    && (!winit_state.events_sink.is_empty()
+-                        || !winit_state.window_compositor_updates.is_empty())
+-                {
++                // A successful Wayland source dispatch can also have queued
++                // events for a guest wl_event_queue on this shared display.
++                // Let the application reach AboutToWait so it can drain that
++                // queue even when no winit-owned window event was produced.
++                // This callback runs on socket readiness or pending events,
++                // not on every idle loop iteration; it does not cause polling
++                // or request a redraw by itself.
++                if result.is_ok() {
+                     winit_state.dispatched_events = true;
+                 }
+                 result

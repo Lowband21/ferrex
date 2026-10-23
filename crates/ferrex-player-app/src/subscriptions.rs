@@ -6,6 +6,10 @@ use crate::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    if crate::app::smoke_harness::SmokeHarness::quiet_requested() {
+        return Subscription::none();
+    }
     subscription_inner(state)
         .with(state.endpoint.generation)
         .map(|(generation, message)| DomainMessage::EndpointScoped {

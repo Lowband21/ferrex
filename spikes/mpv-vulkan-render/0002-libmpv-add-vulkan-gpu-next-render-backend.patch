@@ -428,7 +428,7 @@ index 0000000000..520accd1cc
 +{
 +    struct priv *p = ctx;
 +    *out = (struct gpu_next_output_info) {
-+        .color = pl_color_space_srgb,
++        .color = {0}, // The host supplies target color through renderer options.
 +        .color_depth = p->target_depth,
 +    };
 +}

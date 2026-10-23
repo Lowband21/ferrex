@@ -20,7 +20,7 @@ use crate::companion_receiver::{
     pause_probe::{PauseProbe, ProbeStep},
 };
 #[cfg(feature = "mpv-vulkan-composited")]
-use ferrex_player_mpv::render::MpvVulkanOutputMode;
+use ferrex_player_mpv::render::{MpvVulkanOutputMode, MpvVulkanOutputProfile};
 use ferrex_player_mpv::{
     MpvAsyncReply, MpvCompatibilityReport, MpvConfigPolicy, MpvEndFileReason,
     MpvEvent, MpvFormat, MpvFunctionTable, MpvLogLevel, MpvMessageLevel,
@@ -37,8 +37,8 @@ pub(crate) mod silent_preparation;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
-    MpvVulkanCompositorBroker, MpvVulkanSessionLease,
-    MpvVulkanSurfaceColorProfile,
+    MpvVulkanCompositorBroker, MpvVulkanSdrFallbackReason,
+    MpvVulkanSessionLease, MpvVulkanSurfaceColorProfile,
 };
 use crate::{
     contract::{
@@ -317,6 +317,8 @@ pub(crate) struct MpvPlaybackAdapter {
         Option<crate::companion_receiver::worker_join::WorkerJoinObserver>,
     #[cfg(feature = "mpv-vulkan-composited")]
     compositor_lease: Option<MpvVulkanSessionLease>,
+    #[cfg(feature = "mpv-vulkan-composited")]
+    compositor_color_generation: Option<u64>,
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
     pending: HashMap<MpvRequestId, PendingAction>,
@@ -561,11 +563,11 @@ impl MpvPlaybackAdapter {
                     )
                 })?;
             let surface_color_profile = start.surface_color_profile();
-            let output_mode = surface_color_profile.output_mode();
+            let output_profile = start.output_profile();
             let config = configure_session(mpv_session_config(
                 target,
                 configured_config_policy,
-                Some(output_mode),
+                Some(output_profile),
             ));
             // The composited profile is deliberately deterministic even when
             // native-window playback was opted into trusted user config.
@@ -702,6 +704,8 @@ impl MpvPlaybackAdapter {
             background_teardown: false,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor_lease,
+            #[cfg(feature = "mpv-vulkan-composited")]
+            compositor_color_generation: None,
             snapshot,
             next_sequence: EventSequence::FIRST,
             pending: HashMap::new(),
@@ -1399,6 +1403,8 @@ impl MpvPlaybackAdapter {
             self.handle_event(event);
         }
         #[cfg(feature = "mpv-vulkan-composited")]
+        self.refresh_composited_output_diagnostics();
+        #[cfg(feature = "mpv-vulkan-composited")]
         if let Some(failure) = self
             .compositor_lease
             .as_ref()
@@ -1409,6 +1415,44 @@ impl MpvPlaybackAdapter {
                 format!("Ferrex Vulkan composition failed: {failure}"),
                 true,
             )));
+        }
+    }
+
+    #[cfg(feature = "mpv-vulkan-composited")]
+    fn refresh_composited_output_diagnostics(&mut self) {
+        let Some(lease) = self.compositor_lease.as_ref() else {
+            return;
+        };
+        let Some((profile, generation)) = lease.output_profile() else {
+            self.snapshot.capabilities.native_hdr = false;
+            return;
+        };
+        if self.compositor_color_generation == Some(generation) {
+            return;
+        }
+        let initial = self.compositor_color_generation.is_none();
+        self.compositor_color_generation = Some(generation);
+        let hdr = profile.mode == MpvVulkanOutputMode::ScRgb;
+        self.snapshot.capabilities.native_hdr = hdr;
+        log::info!(
+            "Ferrex playback output profile acknowledged: color_generation={generation}, profile={profile:?}"
+        );
+        if hdr {
+            if self.snapshot.last_fallback.as_ref().is_some_and(|reason| {
+                reason.from == Some(PlaybackTarget::MPV_VULKAN_COMPOSITED)
+                    && reason.to == PlaybackTarget::MPV_VULKAN_COMPOSITED
+            }) {
+                self.snapshot.last_fallback = None;
+            }
+        } else if !initial || self.snapshot.last_fallback.is_none() {
+            let reason = MpvVulkanSurfaceColorProfile::SdrFallback(
+                MpvVulkanSdrFallbackReason::OutputSdr,
+            )
+            .fallback_reason()
+            .expect("SDR profile has fallback diagnostics");
+            if self.snapshot.last_fallback.as_ref() != Some(&reason) {
+                self.record(PlaybackEvent::Fallback(reason));
+            }
         }
     }
 
@@ -3781,18 +3825,19 @@ fn mpv_configuration_diagnostics(
 fn mpv_session_config(
     target: PlaybackTarget,
     config_policy: MpvConfigPolicy,
-    #[cfg(feature = "mpv-vulkan-composited")] output_mode: Option<
-        MpvVulkanOutputMode,
+    #[cfg(feature = "mpv-vulkan-composited")] output_profile: Option<
+        MpvVulkanOutputProfile,
     >,
 ) -> MpvSessionConfig {
     #[cfg(feature = "mpv-vulkan-composited")]
     if target.is_mpv_vulkan_composited() {
-        return MpvSessionConfig::vulkan_composited(
-            output_mode.expect("composited target requires an output mode"),
+        return MpvSessionConfig::vulkan_composited_profile(
+            output_profile
+                .expect("composited target requires an output profile"),
         );
     }
     #[cfg(feature = "mpv-vulkan-composited")]
-    let _ = output_mode;
+    let _ = output_profile;
     #[cfg(not(feature = "mpv-vulkan-composited"))]
     let _ = target;
 
@@ -5077,11 +5122,15 @@ mod tests {
         let composited = mpv_session_config(
             PlaybackTarget::MPV_VULKAN_COMPOSITED,
             MpvConfigPolicy::TrustedUser,
-            Some(MpvVulkanOutputMode::ScRgb),
+            Some(MpvVulkanOutputProfile::for_mode(
+                ferrex_player_mpv::render::MpvVulkanOutputMode::ScRgb,
+            )),
         );
         assert_eq!(
             composited,
-            MpvSessionConfig::vulkan_composited(MpvVulkanOutputMode::ScRgb)
+            MpvSessionConfig::vulkan_composited(
+                ferrex_player_mpv::render::MpvVulkanOutputMode::ScRgb
+            )
         );
         assert_eq!(
             composited.config_policy(),

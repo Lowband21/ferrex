@@ -7,7 +7,10 @@
 use std::{
     ffi::OsStr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -33,8 +36,11 @@ const SMOKE_REOPEN_COUNT_ENV: &str = "FERREX_MPV_VULKAN_SMOKE_REOPEN_COUNT";
 const SMOKE_SEEK_SECONDS_ENV: &str = "FERREX_MPV_VULKAN_SMOKE_SEEK_SECONDS";
 const SMOKE_HOLD_SECONDS_ENV: &str = "FERREX_MPV_VULKAN_SMOKE_HOLD_SECS";
 const SMOKE_STRICT_RESIZE_ENV: &str = "FERREX_MPV_VULKAN_SMOKE_STRICT_RESIZE";
+const SMOKE_HDR_CONTROL_ENV: &str = "FERREX_MPV_VULKAN_SMOKE_HDR_CONTROL_DIR";
 
 pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(250);
+const HDR_QUIET_DURATION: Duration = Duration::from_secs(6);
+static HDR_QUIET: AtomicBool = AtomicBool::new(false);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_REOPEN_COUNT: u32 = 3;
 const DEFAULT_SEEK_SECONDS: f64 = 5.0;
@@ -75,6 +81,7 @@ struct SmokeConfig {
     seek_seconds: f64,
     hold: Duration,
     resize_policy: ResizePolicy,
+    hdr_control_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +139,15 @@ impl SmokeConfig {
             Duration::from_secs(hold_secs),
         )?;
         config.resize_policy = resize_policy;
+        if let Some(path) = std::env::var_os(SMOKE_HDR_CONTROL_ENV) {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || !path.is_dir() {
+                return Err(SmokeConfigError::InvalidOption(
+                    SMOKE_HDR_CONTROL_ENV,
+                ));
+            }
+            config.hdr_control_dir = Some(path);
+        }
         Ok(Some(config))
     }
 
@@ -165,6 +181,7 @@ impl SmokeConfig {
             seek_seconds,
             hold,
             resize_policy: ResizePolicy::AllowFullscreenReconfiguration,
+            hdr_control_dir: None,
         })
     }
 }
@@ -346,6 +363,7 @@ pub(crate) enum SmokeFailure {
     StopNotObserved,
     HarnessStateUnavailable,
     PlaybackAttemptExhausted,
+    HdrControlUnavailable,
 }
 
 impl std::fmt::Display for SmokeFailure {
@@ -367,6 +385,7 @@ impl std::fmt::Display for SmokeFailure {
             Self::StopNotObserved => "stop_not_observed",
             Self::HarnessStateUnavailable => "harness_state_unavailable",
             Self::PlaybackAttemptExhausted => "playback_attempt_exhausted",
+            Self::HdrControlUnavailable => "hdr_control_unavailable",
         })
     }
 }
@@ -694,12 +713,30 @@ impl SmokeMachine {
     }
 }
 
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HdrControlAction {
+    Pause,
+    Resume,
+    QuietPaused,
+    Finish,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HdrControlCommand {
+    sequence: u64,
+    action: HdrControlAction,
+}
+
 pub(crate) struct SmokeHarness {
     config: SmokeConfig,
     machine: SmokeMachine,
     started_at: Instant,
     phase_started_at: Instant,
     last_reported_generation: Option<u64>,
+    hdr_command_sequence: u64,
+    hdr_observation_sequence: u64,
     outcome: Option<SmokeOutcome>,
 }
 
@@ -740,12 +777,20 @@ impl SmokeHarness {
             started_at: now,
             phase_started_at: now,
             last_reported_generation: None,
+            hdr_command_sequence: 0,
+            hdr_observation_sequence: 0,
             outcome: None,
         }))))
     }
 
     pub(crate) fn requested() -> bool {
         std::env::var_os(SMOKE_MEDIA_ENV).is_some()
+    }
+
+    /// A bounded native-idle check must not wake Iced via any app subscription.
+    /// The one outstanding task restores normal subscriptions after six seconds.
+    pub(crate) fn quiet_requested() -> bool {
+        HDR_QUIET.load(Ordering::Acquire)
     }
 
     /// Converts the harness terminal marker into the process-level result
@@ -765,6 +810,9 @@ impl SmokeHarness {
         shared: &Option<SharedSmokeHarness>,
         state: &mut State,
     ) -> Task<DomainMessage> {
+        if Self::quiet_requested() {
+            return Task::none();
+        }
         let Some(shared) = shared else {
             return Task::none();
         };
@@ -787,6 +835,11 @@ impl SmokeHarness {
         }
 
         self.report_new_generation(state);
+        if self.config.hdr_control_dir.is_some()
+            && matches!(self.machine.phase, Phase::InitialHold)
+        {
+            return self.poll_hdr_control(state);
+        }
         let observation = observe(state);
         let previous = self.machine.phase;
         let action = self.machine.advance(
@@ -804,6 +857,168 @@ impl SmokeHarness {
         self.report_resize_proof(previous, observation, action);
         self.report_fullscreen_reconfiguration(previous, observation);
         self.execute(state, action)
+    }
+
+    /// This opt-in mailbox holds one real playback session while an external
+    /// runner changes output state. A command is dispatched once per sequence;
+    /// observed native pause/position and surface presentation are the receipt.
+    fn poll_hdr_control(&mut self, state: &mut State) -> Task<DomainMessage> {
+        let result = self.hdr_control_action(state);
+        match result {
+            Ok(Some(command)) => {
+                self.hdr_command_sequence = command.sequence;
+                log::info!(
+                    "FERREX_HDR_SMOKE event=command sequence={} action={:?}",
+                    command.sequence,
+                    command.action,
+                );
+                match command.action {
+                    HdrControlAction::QuietPaused => {
+                        if !state
+                            .domains
+                            .player
+                            .state
+                            .playback_snapshot()
+                            .is_some_and(|snapshot| snapshot.is_paused())
+                        {
+                            let action = self
+                                .machine
+                                .fail(SmokeFailure::HdrControlUnavailable);
+                            return self.execute(state, action);
+                        }
+                        HDR_QUIET.store(true, Ordering::Release);
+                        if let Err(failure) = self.publish_hdr_receipt(state) {
+                            HDR_QUIET.store(false, Ordering::Release);
+                            let action = self.machine.fail(failure);
+                            return self.execute(state, action);
+                        }
+                        Task::perform(
+                            async {
+                                tokio::time::sleep(HDR_QUIET_DURATION).await;
+                                HDR_QUIET.store(false, Ordering::Release);
+                            },
+                            |()| DomainMessage::Tick,
+                        )
+                    }
+                    HdrControlAction::Finish => {
+                        self.execute(state, Action::ExitSuccess)
+                    }
+                    HdrControlAction::Pause | HdrControlAction::Resume => {
+                        let snapshot =
+                            state.domains.player.state.playback_snapshot();
+                        let already_observed =
+                            snapshot.is_some_and(|snapshot| {
+                                match command.action {
+                                    HdrControlAction::Pause => {
+                                        snapshot.is_paused()
+                                    }
+                                    HdrControlAction::Resume => {
+                                        snapshot.is_playing()
+                                    }
+                                    HdrControlAction::QuietPaused
+                                    | HdrControlAction::Finish => false,
+                                }
+                            });
+                        if already_observed {
+                            Task::none()
+                        } else {
+                            Task::done(DomainMessage::Player(
+                                PlayerMessage::PlayPause,
+                            ))
+                        }
+                    }
+                }
+            }
+            Ok(None) => Task::none(),
+            Err(failure) => {
+                let action = self.machine.fail(failure);
+                self.execute(state, action)
+            }
+        }
+    }
+
+    fn hdr_control_action(
+        &mut self,
+        state: &State,
+    ) -> Result<Option<HdrControlCommand>, SmokeFailure> {
+        self.publish_hdr_receipt(state)?;
+        let directory = self
+            .config
+            .hdr_control_dir
+            .as_ref()
+            .ok_or(SmokeFailure::HdrControlUnavailable)?;
+        let input = match std::fs::read(directory.join("command.json")) {
+            Ok(input) => input,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(_) => return Err(SmokeFailure::HdrControlUnavailable),
+        };
+        if input.len() > 1024 {
+            return Err(SmokeFailure::HdrControlUnavailable);
+        }
+        let command: HdrControlCommand = serde_json::from_slice(&input)
+            .map_err(|_| SmokeFailure::HdrControlUnavailable)?;
+        Ok((command.sequence > self.hdr_command_sequence).then_some(command))
+    }
+
+    fn publish_hdr_receipt(
+        &mut self,
+        state: &State,
+    ) -> Result<(), SmokeFailure> {
+        let directory = self
+            .config
+            .hdr_control_dir
+            .as_ref()
+            .ok_or(SmokeFailure::HdrControlUnavailable)?;
+        let snapshot = state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .ok_or(SmokeFailure::PlaybackNotReady)?;
+        if snapshot.target != PlaybackTarget::MPV_VULKAN_COMPOSITED {
+            return Err(SmokeFailure::WrongPresentationTarget);
+        }
+        if snapshot.last_error.is_some() {
+            return Err(SmokeFailure::PlaybackBackendFailed);
+        }
+        if snapshot.end_reason.is_some() {
+            return Err(SmokeFailure::PlaybackEndedEarly);
+        }
+        self.hdr_observation_sequence += 1;
+        let surface = primary_surface_telemetry().map(|surface| {
+            serde_json::json!({
+                "generation": surface.generation,
+                "extent": surface.extent,
+                "distinct_images": surface.distinct_images,
+                "presented_frames": surface.presented_frames,
+                "color_generation": surface.color_generation,
+                "hdr": surface.hdr,
+                "reference_white_nits": surface.reference_white_nits,
+                "peak_nits": surface.peak_nits,
+            })
+        });
+        let receipt = serde_json::json!({
+            "version": 1,
+            "pid": std::process::id(),
+            "observation_sequence": self.hdr_observation_sequence,
+            "command_sequence": self.hdr_command_sequence,
+            "quiet": Self::quiet_requested(),
+            "quiet_duration_ms": HDR_QUIET_DURATION.as_millis(),
+            "playback_generation": snapshot.generation.get(),
+            "playing": snapshot.is_playing(),
+            "paused": snapshot.is_paused(),
+            "position_seconds": snapshot.position.as_secs_f64(),
+            "native_hdr": snapshot.capabilities.native_hdr,
+            "surface": surface,
+        });
+        let temporary = directory.join("state.json.tmp");
+        let destination = directory.join("state.json");
+        std::fs::write(&temporary, receipt.to_string())
+            .and_then(|()| std::fs::rename(&temporary, &destination))
+            .map_err(|_| SmokeFailure::HdrControlUnavailable)?;
+        Ok(())
     }
 
     fn report_seek_proof(&self, previous: Phase, observation: Observation) {
@@ -1088,10 +1303,17 @@ impl SmokeHarness {
             }
             Action::ExitSuccess => {
                 self.outcome = Some(SmokeOutcome::Passed);
-                log::info!(
-                    "FERREX_SMOKE event=complete status=passed reopen_count={}",
-                    self.config.reopen_count
-                );
+                if self.config.hdr_control_dir.is_some() {
+                    log::info!(
+                        "FERREX_HDR_SMOKE event=complete status=passed command_sequence={}",
+                        self.hdr_command_sequence,
+                    );
+                } else {
+                    log::info!(
+                        "FERREX_SMOKE event=complete status=passed reopen_count={}",
+                        self.config.reopen_count,
+                    );
+                }
                 iced::exit()
             }
             Action::ExitFailure(failure) => {
@@ -1323,6 +1545,10 @@ mod tests {
             extent,
             distinct_images,
             presented_frames,
+            color_generation: 1,
+            hdr: false,
+            reference_white_nits: 80,
+            peak_nits: 80,
         }
     }
 

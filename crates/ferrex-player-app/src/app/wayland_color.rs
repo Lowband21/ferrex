@@ -5,16 +5,16 @@
 //! finish the color-manager capability advertisement, and obtain the initial
 //! preferred description. The Vulkan surface capability list is the source of
 //! truth for the compatible fp16 + extended-linear-sRGB pairing. After
-//! initialization, the guest connection never reads the Wayland socket: frame
-//! callbacks only dispatch events already read by the host event loop and flush
-//! feedback requests.
+//! initialization, the guest connection never reads the Wayland socket:
+//! compositor polling and frame preparation only dispatch events already read
+//! by the host event loop and flush feedback requests.
 //!
 //! Ferrex deliberately does not create `wp_color_management_surface_v1`.
 //! Vulkan WSI owns that unique per-`wl_surface` controller when it maps
 //! `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`; a second controller would be a
-//! fatal `surface_exists` protocol error. The preferred description is observed
-//! as output-migration telemetry, never applied to pixels encoded for the fixed
-//! WSI-owned scRGB source description.
+//! fatal `surface_exists` protocol error. Preferred descriptions select the
+//! current output target, including SDR fallback, without relabelling pixels
+//! encoded for the WSI-owned source description.
 
 use std::fmt;
 
@@ -32,6 +32,7 @@ use wayland_protocols::wp::color_management::v1::client::{
         self, WpColorManagementSurfaceFeedbackV1,
     },
     wp_color_manager_v1::{self, WpColorManagerV1},
+    wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
     wp_image_description_v1::{self, WpImageDescriptionV1},
 };
 
@@ -64,11 +65,62 @@ pub(super) enum WaylandSdrFallbackReason {
     ColorManagementUnavailable,
     Rgba16FloatUnavailable,
     ProtocolSetupFailed,
+    OutputSdr,
+    OutputUnknown,
+}
+
+/// A complete compositor preference for this surface, not monitor EDID or a
+/// Vulkan format capability. Unknown metadata conservatively selects SDR.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OutputColorTarget {
+    pub(super) hdr: bool,
+    pub(super) known: bool,
+    pub(super) reference_white_nits: f32,
+    pub(super) peak_nits: f32,
+    pub(super) headroom: f32,
+    pub(super) generation: u64,
+    pub(super) identity: Option<u64>,
+    pub(super) transfer_function: Option<u32>,
+}
+
+impl OutputColorTarget {
+    pub(super) const fn unknown() -> Self {
+        Self {
+            hdr: false,
+            known: false,
+            reference_white_nits: 80.0,
+            peak_nits: 80.0,
+            headroom: 1.0,
+            generation: 0,
+            identity: None,
+            transfer_function: None,
+        }
+    }
+
+    // Preserve the existing Gamescope WSI contract. This is capability-only
+    // provenance, not a measured/preferred display peak; leave tone mapping to
+    // Gamescope across the full scRGB signal range.
+    const fn gamescope_capability() -> Self {
+        Self {
+            hdr: true,
+            reference_white_nits: 203.0,
+            peak_nits: 10000.0,
+            headroom: 10000.0 / 203.0,
+            ..Self::unknown()
+        }
+    }
+}
+
+impl Default for OutputColorTarget {
+    fn default() -> Self {
+        Self::unknown()
+    }
 }
 
 /// Native selection retained between Iced policy and device creation.
 pub(super) struct WaylandColorSelection {
     pub(super) decision: WaylandSurfaceColorDecision,
+    pub(super) target: OutputColorTarget,
     pub(super) session: Option<WaylandColorSession>,
 }
 
@@ -78,6 +130,7 @@ impl WaylandColorSelection {
             decision: WaylandSurfaceColorDecision::SdrFallback(
                 WaylandSdrFallbackReason::MissingWaylandHandle,
             ),
+            target: OutputColorTarget::unknown(),
             session: None,
         }
     }
@@ -87,6 +140,7 @@ impl WaylandColorSelection {
             decision: WaylandSurfaceColorDecision::SdrFallback(
                 WaylandSdrFallbackReason::UnsupportedWindowSystem,
             ),
+            target: OutputColorTarget::unknown(),
             session: None,
         }
     }
@@ -106,6 +160,7 @@ impl WaylandColorSelection {
                     decision: WaylandSurfaceColorDecision::SdrFallback(
                         WaylandSdrFallbackReason::ProtocolSetupFailed,
                     ),
+                    target: OutputColorTarget::unknown(),
                     session: None,
                 }
             }
@@ -149,11 +204,15 @@ impl WaylandColorSelection {
                 )
             })?;
             return Ok(Self {
-                decision: decide_surface_color(WaylandColorCapabilities {
-                    gamescope_control: true,
-                    color_manager_v1: color_manager_global.is_some(),
-                    rgba16_float: rgba16_float_advertised,
-                }),
+                decision: decide_surface_color(
+                    WaylandColorCapabilities {
+                        gamescope_control: true,
+                        color_manager_v1: color_manager_global.is_some(),
+                        rgba16_float: rgba16_float_advertised,
+                    },
+                    OutputColorTarget::gamescope_capability(),
+                ),
+                target: OutputColorTarget::gamescope_capability(),
                 session: None,
             });
         }
@@ -166,11 +225,15 @@ impl WaylandColorSelection {
                 )
             })?;
             return Ok(Self {
-                decision: decide_surface_color(WaylandColorCapabilities {
-                    gamescope_control: false,
-                    color_manager_v1: false,
-                    rgba16_float: rgba16_float_advertised,
-                }),
+                decision: decide_surface_color(
+                    WaylandColorCapabilities {
+                        gamescope_control: false,
+                        color_manager_v1: false,
+                        rgba16_float: rgba16_float_advertised,
+                    },
+                    OutputColorTarget::unknown(),
+                ),
+                target: OutputColorTarget::unknown(),
                 session: None,
             });
         };
@@ -209,21 +272,6 @@ impl WaylandColorSelection {
             color_manager_v1: true,
             rgba16_float: rgba16_float_advertised,
         };
-        let decision = decide_surface_color(capabilities);
-        if decision != WaylandSurfaceColorDecision::WaylandScRgb {
-            manager.destroy();
-            event_queue.flush().map_err(|error| {
-                WaylandSetupError::new(
-                    "could not flush Wayland color-manager probe cleanup",
-                    error,
-                )
-            })?;
-            return Ok(Self {
-                decision,
-                session: None,
-            });
-        }
-
         // SAFETY: this pointer is the live Ferrex-owned wl_surface paired with
         // the borrowed display. We create only a non-owning Rust proxy and
         // never send wl_surface.destroy.
@@ -247,36 +295,22 @@ impl WaylandColorSelection {
 
         let feedback =
             manager.get_surface_feedback(&surface, &queue_handle, ());
+        state.preferred.parametric_supported = state.parametric_supported;
         state.preferred.request_initial(&feedback, &queue_handle);
 
-        event_queue.roundtrip(&mut state).map_err(|error| {
-            WaylandSetupError::new(
-                "could not make the initial preferred image description ready",
-                error,
-            )
-        })?;
-
-        // A preferred_changed dispatched during the first setup roundtrip may
-        // enqueue a replacement get_preferred request after that roundtrip's
-        // sync marker. Finish that bounded setup request now; no socket reads
-        // occur through this guest queue after discovery returns.
-        if state.preferred.ready_identity.is_none() {
+        // ready -> get_information -> done requires two roundtrips. Allow one
+        // replacement generation during startup, then continue asynchronously
+        // in conservative SDR if the compositor has not finished yet.
+        for _ in 0..3 {
             event_queue.roundtrip(&mut state).map_err(|error| {
                 WaylandSetupError::new(
-                    "could not make the initial preferred image description ready",
+                    "could not receive the initial preferred image information",
                     error,
                 )
             })?;
-        }
-
-        if state.preferred.ready_identity.is_none() {
-            feedback.destroy();
-            state.preferred.destroy_description();
-            manager.destroy();
-            let _ = event_queue.flush();
-            return Err(WaylandSetupError::message(
-                "the initial preferred Wayland image description never became ready",
-            ));
+            if state.preferred.information_complete {
+                break;
+            }
         }
 
         event_queue.flush().map_err(|error| {
@@ -286,13 +320,21 @@ impl WaylandColorSelection {
             )
         })?;
 
+        let target = state.preferred.target;
+        let decision = decide_surface_color(capabilities, target);
+        state.preferred.changed_pending = false;
+        if decision == WaylandSurfaceColorDecision::WaylandScRgb {
+            log::info!(
+                "Regular Wayland scRGB capability gate passed: active output metadata={target:?}; Vulkan WSI owns source tagging"
+            );
+        }
         log::info!(
-            "Regular Wayland scRGB capability gate passed: manager_done=true, perceptual_intent=true, rgba16_float_extended_srgb_linear=true, initial_preferred_identity={:?}; Vulkan WSI owns and applies the matching scRGB source description, while Ferrex tracks preferred descriptions as telemetry only",
-            state.preferred.ready_identity,
+            "Wayland output color selection: decision={decision:?}, target={target:?}; Vulkan WSI owns source tagging"
         );
 
         Ok(Self {
             decision,
+            target,
             session: Some(WaylandColorSession {
                 _connection: connection,
                 event_queue,
@@ -323,10 +365,16 @@ pub(super) struct WaylandColorSession {
 }
 
 impl WaylandColorSession {
+    pub(super) fn target(&self) -> OutputColorTarget {
+        self.state.preferred.target
+    }
+
     /// Process only events the host event loop has already read.
-    pub(super) fn pump_guest_queue(&mut self) -> Result<(), String> {
+    pub(super) fn pump_guest_queue(
+        &mut self,
+    ) -> Result<Option<OutputColorTarget>, String> {
         if self.dispatch_failed {
-            return Ok(());
+            return Ok(None);
         }
 
         if let Err(error) = self.event_queue.dispatch_pending(&mut self.state) {
@@ -336,19 +384,16 @@ impl WaylandColorSession {
             ));
         }
 
-        if self.state.preferred.take_changed_pending() {
-            log::debug!(
-                "Wayland preferred image description changed: generation={}, advertised_identity={:?}, ready_identity={:?}; retaining WSI-owned scRGB source tagging",
-                self.state.preferred.generation,
-                self.state.preferred.advertised_identity,
-                self.state.preferred.ready_identity,
-            );
-        }
-
         self.event_queue.flush().map_err(|error| {
             self.dispatch_failed = true;
             format!("could not flush Wayland color requests: {error}")
-        })
+        })?;
+
+        Ok(self.state.preferred.take_changed_pending().then(|| {
+            let target = self.target();
+            log::info!("Wayland output color target changed: {target:?}");
+            target
+        }))
     }
 
     fn destroy(&mut self) {
@@ -381,6 +426,7 @@ struct WaylandColorCapabilities {
 
 const fn decide_surface_color(
     capabilities: WaylandColorCapabilities,
+    target: OutputColorTarget,
 ) -> WaylandSurfaceColorDecision {
     if capabilities.gamescope_control {
         return if capabilities.rgba16_float {
@@ -401,6 +447,16 @@ const fn decide_surface_color(
             WaylandSdrFallbackReason::Rgba16FloatUnavailable,
         );
     }
+    if !target.known {
+        return WaylandSurfaceColorDecision::SdrFallback(
+            WaylandSdrFallbackReason::OutputUnknown,
+        );
+    }
+    if !target.hdr {
+        return WaylandSurfaceColorDecision::SdrFallback(
+            WaylandSdrFallbackReason::OutputSdr,
+        );
+    }
     WaylandSurfaceColorDecision::WaylandScRgb
 }
 
@@ -413,11 +469,95 @@ struct AdvertisedGlobal {
 
 #[derive(Debug, Default)]
 struct PreferredDescriptionState {
+    parametric_supported: bool,
     generation: u64,
     advertised_identity: Option<u64>,
     ready_identity: Option<u64>,
     description: Option<WpImageDescriptionV1>,
+    information: PreferredImageInformation,
+    information_requested: bool,
+    information_complete: bool,
+    target: OutputColorTarget,
     changed_pending: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DescriptionGeneration(u64);
+
+#[derive(Debug, Clone, Copy)]
+struct InformationGeneration {
+    generation: u64,
+    identity: u64,
+}
+
+/// Accumulated only until the matching information object's done event.
+/// No individual event is sufficient to enable HDR.
+#[derive(Debug, Default)]
+struct PreferredImageInformation {
+    transfer_function: Option<wp_color_manager_v1::TransferFunction>,
+    transfer_power: Option<u32>,
+    unknown_transfer: bool,
+    primaries: Option<[i32; 8]>,
+    named_primaries: Option<u32>,
+    luminances: Option<(u32, u32, u32)>,
+    target_primaries: Option<[i32; 8]>,
+    target_luminance: Option<(u32, u32)>,
+    target_max_cll: Option<u32>,
+    target_max_fall: Option<u32>,
+    icc: bool,
+}
+
+impl PreferredImageInformation {
+    fn target(
+        &self,
+        generation: u64,
+        identity: Option<u64>,
+    ) -> OutputColorTarget {
+        let mut target = OutputColorTarget {
+            generation,
+            identity,
+            transfer_function: self.transfer_function.map(|tf| tf as u32),
+            ..OutputColorTarget::unknown()
+        };
+        let Some((minimum, maximum, reference)) = self.luminances else {
+            return target;
+        };
+        let Some((target_minimum, target_maximum)) = self.target_luminance
+        else {
+            return target;
+        };
+        if self.icc
+            || self.unknown_transfer
+            || self.primaries.is_none()
+            || self.target_primaries.is_none()
+            || (self.transfer_function.is_none()
+                && !self.transfer_power.is_some_and(|power| power > 0))
+            || reference == 0
+            || maximum == 0
+            || target_maximum == 0
+            || target_maximum < reference
+            || u64::from(minimum) >= u64::from(maximum) * 10000
+            || u64::from(minimum) >= u64::from(reference) * 10000
+            || u64::from(target_minimum) >= u64::from(target_maximum) * 10000
+        {
+            return target;
+        }
+
+        target.known = true;
+        target.reference_white_nits = reference as f32;
+        target.peak_nits = target_maximum as f32;
+        target.headroom = target.peak_nits / target.reference_white_nits;
+        // Wide-gamut SDR/EDID metadata alone is not HDR. The preferred signal
+        // must support HDR and its actual target volume must have headroom.
+        use wp_color_manager_v1::TransferFunction as Tf;
+        let hdr_encoding = matches!(
+            self.transfer_function,
+            Some(Tf::St2084Pq | Tf::Hlg | Tf::ExtLinear)
+        ) || (self.transfer_function.is_none()
+            && self.transfer_power == Some(10000));
+        target.hdr = hdr_encoding && target.headroom > 1.0;
+        target
+    }
 }
 
 impl PreferredDescriptionState {
@@ -426,60 +566,114 @@ impl PreferredDescriptionState {
         feedback: &WpColorManagementSurfaceFeedbackV1,
         queue_handle: &QueueHandle<WaylandColorState>,
     ) {
-        self.replace_description(feedback.get_preferred(queue_handle, ()));
+        self.request_description(feedback, queue_handle, None);
     }
 
-    fn changed(
+    fn request_description(
         &mut self,
-        identity: u64,
-        replacement: Option<WpImageDescriptionV1>,
+        feedback: &WpColorManagementSurfaceFeedbackV1,
+        queue_handle: &QueueHandle<WaylandColorState>,
+        identity: Option<u64>,
     ) {
+        self.begin_generation(identity);
+        self.destroy_description();
+        // Parametric feedback avoids trying to infer HDR from an opaque ICC
+        // profile, while supporting this request from protocol version 1.
+        let tag = DescriptionGeneration(self.generation);
+        self.description = Some(if self.parametric_supported {
+            feedback.get_preferred_parametric(queue_handle, tag)
+        } else {
+            feedback.get_preferred(queue_handle, tag)
+        });
+    }
+
+    fn begin_generation(&mut self, identity: Option<u64>) {
         self.generation = self.generation.saturating_add(1);
-        self.advertised_identity = Some(identity);
-        self.changed_pending = true;
-        if let Some(description) = replacement {
-            self.ready_identity = None;
-            self.replace_description(description);
-        }
+        self.advertised_identity = identity;
+        self.ready_identity = None;
+        self.information = PreferredImageInformation::default();
+        self.information_requested = false;
+        self.information_complete = false;
+        self.publish(OutputColorTarget {
+            generation: self.generation,
+            identity,
+            ..OutputColorTarget::unknown()
+        });
     }
 
     fn needs_replacement_for(&self, identity: u64) -> bool {
         self.ready_identity != Some(identity)
+            && self.advertised_identity != Some(identity)
     }
 
     fn mark_ready(
         &mut self,
         proxy: &WpImageDescriptionV1,
+        generation: u64,
         identity: u64,
     ) -> bool {
-        if self
-            .description
-            .as_ref()
-            .is_some_and(|description| description.id() == proxy.id())
+        if generation == self.generation
+            && !self.information_requested
+            && self
+                .description
+                .as_ref()
+                .is_some_and(|description| description.id() == proxy.id())
         {
             self.ready_identity = Some(identity);
+            self.information_requested = true;
             true
         } else {
             false
         }
     }
 
-    fn mark_failed(&mut self, proxy: &WpImageDescriptionV1) -> bool {
-        if self
-            .description
-            .as_ref()
-            .is_some_and(|description| description.id() == proxy.id())
+    fn mark_failed(
+        &mut self,
+        proxy: &WpImageDescriptionV1,
+        generation: u64,
+    ) -> bool {
+        if generation == self.generation
+            && self
+                .description
+                .as_ref()
+                .is_some_and(|description| description.id() == proxy.id())
         {
             self.ready_identity = None;
+            self.information_complete = true;
+            self.publish(OutputColorTarget {
+                generation: self.generation,
+                identity: self.advertised_identity,
+                ..OutputColorTarget::unknown()
+            });
             true
         } else {
             false
         }
     }
 
-    fn replace_description(&mut self, description: WpImageDescriptionV1) {
-        self.destroy_description();
-        self.description = Some(description);
+    fn accepts_information(&self, tag: InformationGeneration) -> bool {
+        !self.information_complete
+            && self.generation == tag.generation
+            && self.ready_identity == Some(tag.identity)
+    }
+
+    fn finish_information(&mut self, tag: InformationGeneration) -> bool {
+        if !self.accepts_information(tag) {
+            return false;
+        }
+        self.information_complete = true;
+        self.publish(
+            self.information
+                .target(self.generation, self.ready_identity),
+        );
+        true
+    }
+
+    fn publish(&mut self, target: OutputColorTarget) {
+        if self.target != target {
+            self.target = target;
+            self.changed_pending = true;
+        }
     }
 
     fn destroy_description(&mut self) {
@@ -496,6 +690,7 @@ impl PreferredDescriptionState {
 #[derive(Debug, Default)]
 struct WaylandColorState {
     globals: Vec<AdvertisedGlobal>,
+    parametric_supported: bool,
     perceptual_intent: bool,
     manager_done: bool,
     preferred: PreferredDescriptionState,
@@ -538,6 +733,9 @@ impl Dispatch<WpColorManagerV1, ()> for WaylandColorState {
         _queue_handle: &QueueHandle<Self>,
     ) {
         match event {
+            wp_color_manager_v1::Event::SupportedFeature {
+                feature: WEnum::Value(wp_color_manager_v1::Feature::Parametric),
+            } => state.parametric_supported = true,
             wp_color_manager_v1::Event::SupportedIntent {
                 render_intent:
                     WEnum::Value(wp_color_manager_v1::RenderIntent::Perceptual),
@@ -572,38 +770,52 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for WaylandColorState {
         // proves it is the advertised preference; otherwise fetch the current
         // description. This makes the first real output migration observable
         // without churning on duplicate same-identity notifications.
-        let replacement = state
-            .preferred
-            .needs_replacement_for(identity)
-            .then(|| proxy.get_preferred(queue_handle, ()));
-        state.preferred.changed(identity, replacement);
+        if state.preferred.needs_replacement_for(identity) {
+            log::info!(
+                "Wayland preferred image description changed: identity={identity}"
+            );
+            state.preferred.request_description(
+                proxy,
+                queue_handle,
+                Some(identity),
+            );
+        }
     }
 }
 
-impl Dispatch<WpImageDescriptionV1, ()> for WaylandColorState {
+impl Dispatch<WpImageDescriptionV1, DescriptionGeneration>
+    for WaylandColorState
+{
     fn event(
         state: &mut Self,
         proxy: &WpImageDescriptionV1,
         event: wp_image_description_v1::Event,
-        _data: &(),
+        data: &DescriptionGeneration,
         _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
+        queue_handle: &QueueHandle<Self>,
     ) {
         match event {
             wp_image_description_v1::Event::Ready { identity } => {
-                state.preferred_description_ready(proxy, u64::from(identity));
+                state.preferred_description_ready(
+                    proxy,
+                    data.0,
+                    u64::from(identity),
+                    queue_handle,
+                );
             }
             wp_image_description_v1::Event::Ready2 {
                 identity_hi,
                 identity_lo,
             } => state.preferred_description_ready(
                 proxy,
+                data.0,
                 (u64::from(identity_hi) << 32) | u64::from(identity_lo),
+                queue_handle,
             ),
             wp_image_description_v1::Event::Failed { cause, msg } => {
-                if state.preferred.mark_failed(proxy) {
+                if state.preferred.mark_failed(proxy, data.0) {
                     log::warn!(
-                        "Wayland preferred image description failed: generation={}, advertised_identity={:?}, cause={cause:?}, message={msg}; retaining WSI-owned scRGB source tagging",
+                        "Wayland preferred image description failed: generation={}, advertised_identity={:?}, cause={cause:?}, message={msg}; using SDR until a new preference arrives",
                         state.preferred.generation,
                         state.preferred.advertised_identity,
                     );
@@ -618,16 +830,106 @@ impl WaylandColorState {
     fn preferred_description_ready(
         &mut self,
         proxy: &WpImageDescriptionV1,
+        generation: u64,
         identity: u64,
+        queue_handle: &QueueHandle<Self>,
     ) {
-        if self.preferred.mark_ready(proxy, identity) {
+        if self.preferred.mark_ready(proxy, generation, identity) {
             log::info!(
-                "Wayland preferred image description ready: generation={}, advertised_identity={:?}, ready_identity={}, matches_advertised={}; retaining WSI-owned scRGB source tagging",
-                self.preferred.generation,
-                self.preferred.advertised_identity,
-                identity,
-                self.preferred.advertised_identity == Some(identity),
+                "Wayland preferred image description ready: generation={generation}, identity={identity}"
             );
+            // Unlike create_windows_scrgb, a compositor's preferred
+            // description permits get_information after ready.
+            proxy.get_information(
+                queue_handle,
+                InformationGeneration {
+                    generation,
+                    identity,
+                },
+            );
+        }
+    }
+}
+
+impl Dispatch<WpImageDescriptionInfoV1, InformationGeneration>
+    for WaylandColorState
+{
+    fn event(
+        state: &mut Self,
+        _proxy: &WpImageDescriptionInfoV1,
+        event: wp_image_description_info_v1::Event,
+        data: &InformationGeneration,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+        if !state.preferred.accepts_information(*data) {
+            return;
+        }
+        use wp_image_description_info_v1::Event;
+        let info = &mut state.preferred.information;
+        match event {
+            Event::TfNamed {
+                tf: WEnum::Value(tf),
+            } => info.transfer_function = Some(tf),
+            Event::TfNamed {
+                tf: WEnum::Unknown(_),
+            } => info.unknown_transfer = true,
+            Event::TfPower { eexp } => info.transfer_power = Some(eexp),
+            Event::Primaries {
+                r_x,
+                r_y,
+                g_x,
+                g_y,
+                b_x,
+                b_y,
+                w_x,
+                w_y,
+            } => {
+                info.primaries = Some([r_x, r_y, g_x, g_y, b_x, b_y, w_x, w_y]);
+            }
+            Event::PrimariesNamed { primaries } => {
+                info.named_primaries = Some(primaries.into())
+            }
+            Event::Luminances {
+                min_lum,
+                max_lum,
+                reference_lum,
+            } => {
+                info.luminances = Some((min_lum, max_lum, reference_lum));
+            }
+            Event::TargetPrimaries {
+                r_x,
+                r_y,
+                g_x,
+                g_y,
+                b_x,
+                b_y,
+                w_x,
+                w_y,
+            } => {
+                info.target_primaries =
+                    Some([r_x, r_y, g_x, g_y, b_x, b_y, w_x, w_y]);
+            }
+            Event::TargetLuminance { min_lum, max_lum } => {
+                info.target_luminance = Some((min_lum, max_lum));
+            }
+            Event::TargetMaxCll { max_cll } => {
+                info.target_max_cll = Some(max_cll)
+            }
+            Event::TargetMaxFall { max_fall } => {
+                info.target_max_fall = Some(max_fall)
+            }
+            Event::IccFile { .. } => info.icc = true,
+            Event::Done => {
+                if state.preferred.finish_information(*data) {
+                    log::debug!(
+                        "Wayland preferred information complete: target={:?}, metadata={:?}",
+                        state.preferred.target,
+                        state.preferred.information,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -663,46 +965,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gamescope_hdr_uses_existing_wsi_gate() {
-        let mut capabilities = capabilities();
-        capabilities.gamescope_control = true;
-        capabilities.color_manager_v1 = false;
+    fn pq_information() -> PreferredImageInformation {
+        PreferredImageInformation {
+            transfer_function: Some(
+                wp_color_manager_v1::TransferFunction::St2084Pq,
+            ),
+            primaries: Some([
+                640000, 330000, 300000, 600000, 150000, 60000, 312700, 329000,
+            ]),
+            target_primaries: Some([
+                640000, 330000, 300000, 600000, 150000, 60000, 312700, 329000,
+            ]),
+            luminances: Some((0, 10000, 203)),
+            target_luminance: Some((5, 1000)),
+            ..PreferredImageInformation::default()
+        }
+    }
 
+    #[test]
+    fn capability_without_current_output_information_is_sdr() {
         assert_eq!(
-            decide_surface_color(capabilities),
-            WaylandSurfaceColorDecision::GamescopeHdr
+            decide_surface_color(capabilities(), OutputColorTarget::unknown()),
+            WaylandSurfaceColorDecision::SdrFallback(
+                WaylandSdrFallbackReason::OutputUnknown
+            ),
         );
     }
 
     #[test]
-    fn regular_wayland_uses_compatible_sc_rgb_vulkan_surface() {
+    fn current_pq_target_requires_float_transport_and_uses_target_peak() {
+        let target = pq_information().target(1, Some(10));
+        assert!(target.known && target.hdr);
+        assert_eq!(target.reference_white_nits, 203.0);
+        assert_eq!(target.peak_nits, 1000.0);
+        assert_eq!(target.headroom, 1000.0 / 203.0);
         assert_eq!(
-            decide_surface_color(capabilities()),
+            decide_surface_color(capabilities(), target),
             WaylandSurfaceColorDecision::WaylandScRgb
         );
-    }
-
-    #[test]
-    fn missing_color_management_falls_back_to_sdr() {
-        let mut capabilities = capabilities();
-        capabilities.color_manager_v1 = false;
-
+        let mut caps = capabilities();
+        caps.rgba16_float = false;
         assert_eq!(
-            decide_surface_color(capabilities),
-            WaylandSurfaceColorDecision::SdrFallback(
-                WaylandSdrFallbackReason::ColorManagementUnavailable
-            )
-        );
-    }
-
-    #[test]
-    fn missing_float_surface_format_falls_back_to_sdr() {
-        let mut capabilities = capabilities();
-        capabilities.rgba16_float = false;
-
-        assert_eq!(
-            decide_surface_color(capabilities),
+            decide_surface_color(caps, target),
             WaylandSurfaceColorDecision::SdrFallback(
                 WaylandSdrFallbackReason::Rgba16FloatUnavailable
             )
@@ -710,43 +1014,145 @@ mod tests {
     }
 
     #[test]
-    fn preferred_change_keeps_sc_rgb_and_advances_state() {
+    fn hdr_signal_container_without_target_headroom_falls_back() {
+        let mut info = pq_information();
+        info.target_luminance = Some((0, 203));
+        let target = info.target(1, Some(10));
+        assert!(target.known);
+        assert!(!target.hdr);
+        assert_eq!(
+            decide_surface_color(capabilities(), target),
+            WaylandSurfaceColorDecision::SdrFallback(
+                WaylandSdrFallbackReason::OutputSdr
+            )
+        );
+    }
+
+    #[test]
+    fn extended_linear_preference_uses_headroom_beyond_nominal_signal_range() {
+        let mut info = pq_information();
+        info.transfer_function =
+            Some(wp_color_manager_v1::TransferFunction::ExtLinear);
+        // Extended target volumes may put reference white above the primary
+        // nominal 0..1 range: scRGB 1.0 is 80 nits, graphics white is 203.
+        info.luminances = Some((0, 80, 203));
+        let target = info.target(1, Some(10));
+        assert!(target.known && target.hdr);
+        assert_eq!(target.peak_nits, 1000.0);
+    }
+
+    #[test]
+    fn target_below_reference_white_cannot_publish_a_render_contract() {
         let mut state = PreferredDescriptionState::default();
-        state.generation = 4;
-        state.advertised_identity = Some(10);
+        state.begin_generation(Some(10));
         state.ready_identity = Some(10);
+        state.information = pq_information();
+        state.information.target_luminance = Some((0, 202));
+        assert!(state.finish_information(InformationGeneration {
+            generation: state.generation,
+            identity: 10,
+        }));
+        assert!(!state.target.known && !state.target.hdr);
+        assert_eq!(state.target.reference_white_nits, 80.0);
+        assert_eq!(state.target.peak_nits, 80.0);
+        assert_eq!(
+            decide_surface_color(capabilities(), state.target),
+            WaylandSurfaceColorDecision::SdrFallback(
+                WaylandSdrFallbackReason::OutputUnknown
+            )
+        );
+    }
 
-        // The proxy replacement itself is covered by protocol integration;
-        // this pure transition is the output-migration invariant.
-        state.generation = state.generation.saturating_add(1);
-        state.advertised_identity = Some(11);
-        state.ready_identity = None;
-        state.changed_pending = true;
+    #[test]
+    fn sdr_encoding_cannot_gain_hdr_from_edid_peak() {
+        let mut info = pq_information();
+        info.transfer_function =
+            Some(wp_color_manager_v1::TransferFunction::Gamma22);
+        info.luminances = Some((2000, 80, 80));
+        let target = info.target(1, Some(10));
+        assert!(target.known);
+        assert!(!target.hdr);
+    }
 
-        assert_eq!(state.generation, 5);
-        assert_eq!(state.advertised_identity, Some(11));
-        assert_eq!(state.ready_identity, None);
+    #[test]
+    fn partial_or_invalid_information_cannot_enable_hdr() {
+        let mut info = pq_information();
+        info.target_luminance = None;
+        assert!(!info.target(1, Some(10)).known);
+        info.target_luminance = Some((5, 1000));
+        info.luminances = Some((0, 10000, 0));
+        assert!(!info.target(1, Some(10)).known);
+        info.luminances = Some((0, 10000, 203));
+        info.unknown_transfer = true;
+        assert!(!info.target(1, Some(10)).known);
+    }
+
+    #[test]
+    fn delayed_hdr_information_cannot_override_new_sdr_generation() {
+        let mut state = PreferredDescriptionState::default();
+        state.begin_generation(Some(10));
+        state.ready_identity = Some(10);
+        let old = InformationGeneration {
+            generation: state.generation,
+            identity: 10,
+        };
+        state.information = pq_information();
+
+        state.begin_generation(Some(11));
+        assert!(!state.target.hdr);
+        assert!(!state.accepts_information(old));
+        assert!(!state.finish_information(old));
+
+        state.ready_identity = Some(11);
+        state.information = pq_information();
+        state.information.transfer_function =
+            Some(wp_color_manager_v1::TransferFunction::Gamma22);
+        state.information.luminances = Some((2000, 80, 80));
+        state.information.target_luminance = Some((2000, 80));
+        let current = InformationGeneration {
+            generation: state.generation,
+            identity: 11,
+        };
+        assert!(state.finish_information(current));
+        assert!(state.target.known && !state.target.hdr);
+        assert!(!state.finish_information(old));
+        assert_eq!(state.target.identity, Some(11));
+    }
+
+    #[test]
+    fn completed_information_publishes_once_and_duplicate_identity_does_not_invalidate()
+     {
+        let mut state = PreferredDescriptionState::default();
+        state.begin_generation(Some(10));
+        assert!(!state.needs_replacement_for(10));
+        state.ready_identity = Some(10);
+        state.information = pq_information();
+        let current = InformationGeneration {
+            generation: state.generation,
+            identity: 10,
+        };
+        assert!(!state.target.hdr);
+        assert!(state.finish_information(current));
+        assert!(state.target.hdr);
         assert!(state.take_changed_pending());
         assert!(!state.take_changed_pending());
-    }
-
-    #[test]
-    fn first_real_migration_after_ready_initial_requests_replacement() {
-        let state = PreferredDescriptionState {
-            ready_identity: Some(10),
-            ..PreferredDescriptionState::default()
-        };
-
-        assert!(state.needs_replacement_for(11));
-    }
-
-    #[test]
-    fn duplicate_preferred_identity_reuses_ready_description() {
-        let state = PreferredDescriptionState {
-            ready_identity: Some(10),
-            ..PreferredDescriptionState::default()
-        };
-
+        assert!(!state.finish_information(current));
         assert!(!state.needs_replacement_for(10));
+        assert!(state.needs_replacement_for(11));
+        assert!(state.target.hdr);
+    }
+
+    #[test]
+    fn gamescope_retains_capability_only_full_signal_range() {
+        let mut caps = capabilities();
+        caps.gamescope_control = true;
+        caps.color_manager_v1 = false;
+        let target = OutputColorTarget::gamescope_capability();
+        assert!(!target.known);
+        assert_eq!(target.peak_nits, 10000.0);
+        assert_eq!(
+            decide_surface_color(caps, target),
+            WaylandSurfaceColorDecision::GamescopeHdr
+        );
     }
 }

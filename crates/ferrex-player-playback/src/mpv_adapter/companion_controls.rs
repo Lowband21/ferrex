@@ -422,6 +422,8 @@ pub(crate) mod tests {
             companion_worker_join: None,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor_lease: None,
+            #[cfg(feature = "mpv-vulkan-composited")]
+            compositor_color_generation: None,
             snapshot,
             next_sequence: EventSequence::new(3),
             pending: HashMap::new(),
