@@ -396,6 +396,9 @@ internal class AndroidConnectedPlaybackRoot(
         return ProgrammeMetadataDemand(binding, SelectedReceiverVisit(fence, playback),
             listOf(CollectionMediaId(media.kind.name.lowercase(), media.id.value)))
     }
+    fun remoteMediaDisplay(item: com.ferrex.android.core.remote.Item): CompanionDisplay? =
+        listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)
+            .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))) }
     private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? {
         val binding = channelBinding() ?: return null
         val state = library.state.value

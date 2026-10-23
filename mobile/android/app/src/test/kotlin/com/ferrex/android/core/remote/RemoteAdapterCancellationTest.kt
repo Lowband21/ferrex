@@ -10,6 +10,8 @@ import org.junit.*
 import org.junit.Assert.*
 import java.util.UUID
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(manifest=org.robolectric.annotation.Config.NONE,sdk=[28])
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteAdapterCancellationTest {
     private val dispatcher=StandardTestDispatcher()
@@ -20,11 +22,11 @@ class RemoteAdapterCancellationTest {
     private val hosts=mutableListOf<PlaybackSessionHost>()
     @Before fun main() { Dispatchers.setMain(dispatcher) }
     @After fun close() { hosts.forEach { it.close() }; Dispatchers.resetMain() }
-    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null)=PlaybackSessionHost(
+    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null,native: Boolean=false)=PlaybackSessionHost(
         bind={ route -> BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},preparationSource=PlaybackPreparationSource {
             if(gate!=null) withContext(NonCancellable) { gate.await() }
             ApiResult.Success(PreparedPlayback(route,"https://example.test/synthetic",0,60))
-        }) },changes=MutableStateFlow(Unit),makePlayer={FakePlayer().also(made::add)},ownerScope=scope,
+        }) },changes=MutableStateFlow(Unit),makePlayer={FakePlayer(native).also(made::add)},ownerScope=scope,
     ).also(hosts::add)
     private fun adapter(host: PlaybackSessionHost,scope: CoroutineScope,resolve: suspend (Item)->PlaybackRouteContract?)=
         RemoteAdapter(host,scope,RemoteClock(),{boot},{1L},resolve,{}, {_,_->},DeviceState("fixture",true,false,1_000_000u,null))
@@ -120,7 +122,7 @@ class RemoteAdapterCancellationTest {
         assertEquals(launch,host.launchId);assertNotNull(host.activeRoute)
     }
     @Test fun unobservedControlAndQueuedTimeCannotBlockReplacementOrRestartBound()=runTest(dispatcher) {
-        val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video)
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) }; var at=0L; var playing=true
         val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
         val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},
@@ -130,7 +132,9 @@ class RemoteAdapterCancellationTest {
             })
         adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
         val control=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Pause)))
-        adapter.command(control) // Native observation stays Playing, e.g. later local Play.
+        adapter.command(control) // Setter accepted, but later local Play keeps native observation Playing.
+        assertTrue(results.none { it.first.id==control.id })
+        assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(true)))
         val next=Item(id(),Kind.Video);val replacement=load(id(),next,Role.Leader)
         at=2;adapter.command(replacement)
         at=4_999_999;adapter.command(control) // duplicate cannot restart first arrival
@@ -140,8 +144,41 @@ class RemoteAdapterCancellationTest {
         at=20_000_003;adapter.command(replacement);adapter.sample(null);runCurrent()
         assertNull(host.activeRoute)
     }
-    private class FakePlayer:SessionPlayer {
-        override val media3:androidx.media3.common.Player?=null
+    @Test fun currentFollowNeedsFreshNativeFactsAndPublishesStateBeforeItsResult()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;var requested=0L
+        val events=mutableListOf<Pair<String,Any>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},
+            {events+="State" to it},{c,r->events+="Result" to (c to r)},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts={OrdinaryPlaybackFacts(host.launchId,item.id.value,at,requested,0,0,false,true,false,true,1f,1f,null)})
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;requested=1;adapter.sample(null)
+        assertEquals(session,adapter.state.session?.id) // Host launchId did not remint the remote session.
+        val follow=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,0u,0u,0))))
+        adapter.command(follow);events.clear()
+        at=2;requested=2;adapter.sample(null) // schedules ordinary pause/seek
+        at=3;requested=0;adapter.sample(null) // a late old native query cannot acknowledge Follow
+        assertTrue(events.none { it.first=="Result" })
+        at=4;requested=4;adapter.sample(null)
+        assertTrue(events.none { it.first=="Result" })
+        at=5;requested=5;adapter.sample(null)
+        assertEquals(listOf("State","Result"),events.takeLast(2).map {it.first})
+        assertEquals(adapter.state,events[events.lastIndex-1].second)
+        assertEquals(follow to CommandResult.Ok,events.last().second)
+    }
+    private class FakePlayer(native: Boolean=false):SessionPlayer {
+        override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
+            when(method.name) {
+                "isCommandAvailable" -> true
+                "getVolume" -> 1f
+                "getDuration","getCurrentPosition" -> 0L
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getPlayWhenReady","isPlaying" -> true
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self===args?.get(0)
+                else -> null
+            }
+        } as androidx.media3.common.Player
         override val positionMs=0L
         override val durationMs=0L
         override val playing=false

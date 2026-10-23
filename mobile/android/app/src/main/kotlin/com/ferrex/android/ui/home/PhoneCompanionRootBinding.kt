@@ -95,36 +95,30 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         { originCurrent() && runtime?.selected?.value==selected },
         { _,_,_ -> null },{ nowPlaying=false },{ nowPlaying=false; chooser=false },strip,
         content={ padding ->
-            androidx.compose.foundation.layout.Column(Modifier.padding(padding).padding(20.dp)) {
-                androidx.compose.material3.Text("Now Playing",style=androidx.compose.material3.MaterialTheme.typography.headlineMedium)
-                androidx.compose.material3.Text(device?.state?.name ?: "Select a device")
-                androidx.compose.material3.Text(session?.rendering?.name ?: "Nothing playing")
-                session?.let { s ->
-                    androidx.compose.material3.TextButton(onClick={ runtime?.control(s.id,if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }) { androidx.compose.material3.Text(if(s.rendering==com.ferrex.android.core.remote.Rendering.Playing) "Pause" else "Play") }
-                    if(s.queue.isNotEmpty()) androidx.compose.material3.TextButton(onClick={runtime?.control(s.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(s.item.id)))}) { androidx.compose.material3.Text("Next") }
-                    androidx.compose.material3.TextButton(onClick={ runtime?.seekBy(s,-10_000_000) }) { androidx.compose.material3.Text("Back 10 seconds") }
-                }
-                device?.let { d ->
-                    androidx.compose.material3.TextButton(onClick={runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(d.key,(d.state.volume_ppm.toLong()-100_000).coerceAtLeast(0).toUInt())))}) { androidx.compose.material3.Text("Volume −") }
-                    androidx.compose.material3.TextButton(onClick={runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(d.key,(d.state.volume_ppm.toLong()+100_000).coerceAtMost(1_000_000).toUInt())))}) { androidx.compose.material3.Text("Volume +") }
-                }
-                androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices / Move playback") }
-                intent?.let { request -> androidx.compose.material3.Text(when(val status=request.status) {
-                    com.ferrex.android.core.remote.Status.Accepted -> "Working…"
-                    com.ferrex.android.core.remote.Status.Done -> "Done"
-                    is com.ferrex.android.core.remote.Status.Confirm -> "Replace current playback?"
-                    is com.ferrex.android.core.remote.Status.Failed -> remoteFailure(status.value.reason)
-                }) }
-            }
+            var position by remember(session?.id) { mutableStateOf<Long?>(null) }
+            LaunchedEffect(runtime,session) { while(isActive) { position=session?.let { runtime?.positionUs(it)?.div(1_000_000) };delay(250) } }
+            val display=session?.item?.let { root?.remoteMediaDisplay(it) }
+            val notice=intent?.let { request -> when(val status=request.status) {
+                com.ferrex.android.core.remote.Status.Accepted -> "Working…"
+                com.ferrex.android.core.remote.Status.Done -> "Done"
+                is com.ferrex.android.core.remote.Status.Confirm -> "Replace current playback?"
+                is com.ferrex.android.core.remote.Status.Failed -> remoteFailure(status.value.reason)
+            } }
+            PhoneRemoteNowPlaying(display?.title ?: if(session==null) "Nothing playing" else "Video",display?.subtitle,
+                device?.state?.name ?: "Select a device",session?.let { it.rendering==com.ferrex.android.core.remote.Rendering.Playing },
+                position,device?.state?.volume_ppm?.toFloat()?.div(1_000_000),session?.queue?.isNotEmpty()==true,notice,
+                onToggle={session?.let { runtime?.control(it.id,if(it.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }},
+                onBack={session?.let {runtime?.seekBy(it,-10_000_000)}},
+                onNext={session?.let {runtime?.control(it.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(it.item.id)))}},
+                onVolume={level ->device?.let {runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(it.key,(level*1_000_000).toUInt()))) }},
+                onDevices={chooser=true},modifier=Modifier.padding(padding))
         },
         sheets={
-            if(chooser) androidx.compose.material3.AlertDialog(onDismissRequest={chooser=false},title={androidx.compose.material3.Text("Devices")},
-                text={ androidx.compose.foundation.layout.Column { roster?.devices.orEmpty().forEach { d ->
-                    androidx.compose.material3.TextButton(onClick={runtime?.select(d.key); chooser=false}) {
-                        androidx.compose.material3.Text(d.state.name+if(d.presence!=com.ferrex.android.core.remote.Presence.Online) " · ${d.presence}" else if(!d.state.accepts_remote_start) " · Open Ferrex to play here" else "")
-                    }
-                    session?.let { s -> if(runtime?.roster?.eligible(d,s.item.kind)==true) androidx.compose.material3.TextButton(onClick={ runtime.move(s.id,d.key); runtime.select(d.key); if(!nativeLoaded) nowPlaying=true; chooser=false }) { androidx.compose.material3.Text("Move here") } }
-                } } },confirmButton={ androidx.compose.material3.TextButton(onClick={chooser=false}) { androidx.compose.material3.Text("Close") } })
+            if(chooser) PhoneRemoteDestinationChooser(roster?.devices.orEmpty(),selected,session!=null,
+                eligible={ d -> session?.let { runtime?.roster?.eligible(d,it.item.kind) }==true },
+                onChoose={runtime?.select(it);chooser=false},
+                onMove={ target -> session?.let { runtime?.move(it.id,target);runtime?.select(target);if(!nativeLoaded) nowPlaying=true };chooser=false },
+                onDismiss={chooser=false})
             val failed=intent?.takeIf { nativeLoaded && it.id!=dismissedFailure && it.status is com.ferrex.android.core.remote.Status.Failed }
             if(failed!=null) androidx.compose.material3.AlertDialog(onDismissRequest={dismissedFailure=failed.id},title={androidx.compose.material3.Text("Playback request failed")},
                 text={androidx.compose.material3.Text(remoteFailure((failed.status as com.ferrex.android.core.remote.Status.Failed).value.reason))},

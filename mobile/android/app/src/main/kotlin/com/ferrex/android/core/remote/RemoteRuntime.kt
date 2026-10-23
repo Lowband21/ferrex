@@ -128,6 +128,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         if(submitted) _followed.value=session
         return submitted
     }
+    fun positionUs(session: Session): Long? = clock.server(nowUs())?.let { session.timeline.positionAt(it) }
     fun seekBy(session: Session,deltaUs: Long) {
         val server=clock.server(nowUs()) ?: return
         control(session.id,Action.Seek(Seek(session.item.id,(session.timeline.positionAt(server)+deltaUs).coerceAtLeast(0).toULong())))

@@ -274,3 +274,31 @@ private fun PhoneCompanionPresentation.deviceIcon() = when (platform) {
 internal fun PhoneCompanionPresentation.dispatch(command: CompanionCommand, onCommand: (CompanionDisplayedCommand) -> Unit) {
     actionFence?.let { onCommand(CompanionDisplayedCommand(command, it)) }
 }
+
+/** Current remote protocol presentation over the existing native control surface. */
+@Composable internal fun PhoneRemoteNowPlaying(title: String, subtitle: String?, destination: String,
+    playing: Boolean?, positionSeconds: Long?, volume: Float?, hasNext: Boolean, notice: String?,
+    onToggle: () -> Unit,onBack: () -> Unit,onNext: () -> Unit,onVolume: (Float) -> Unit,onDevices: () -> Unit,
+    modifier: Modifier=Modifier) {
+    CompanionTheme {
+        Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+            Text("Now Playing",style=MaterialTheme.typography.headlineMedium)
+            Text(destination,color=T.Muted)
+            Text(title,style=MaterialTheme.typography.headlineSmall,maxLines=3,overflow=TextOverflow.Ellipsis)
+            subtitle?.let { Text(it,color=T.Muted) }
+            positionSeconds?.let { Text("${it/60}:${(it%60).toString().padStart(2,'0')}",color=T.Muted) }
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onBack,enabled=playing!=null) { Text("Back 10s") }
+                Button(onToggle,enabled=playing!=null) { Text(if(playing==true) "Pause" else "Play") }
+                if(hasNext) OutlinedButton(onNext) { Text("Next") }
+            }
+            volume?.let { actual ->
+                var dragged by remember(destination) { mutableStateOf<Float?>(null) }
+                Text("Volume",color=T.Muted)
+                Slider(value=dragged ?: actual,onValueChange={dragged=it},onValueChangeFinished={dragged?.let(onVolume);dragged=null})
+            }
+            OutlinedButton(onDevices,modifier=Modifier.fillMaxWidth()) { Text("Devices / Move playback") }
+            notice?.let { Text(it,color=T.Muted) }
+        }
+    }
+}
