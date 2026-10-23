@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "trace": "playing-return-latency-counterexample: final Follow first-second median error46600us; observed native promotion8214117us",
+  "initial_error_us": [46600, -46600],
+  "sample_step_us": 10000,
+  "native_position_quantum_us": 16667,
+  "actuation_delay_samples": 2,
+  "simulation_us": 8000000,
+  "aligned_by_us": 3000000,
+  "note": "QA closed-loop response model only; existing15ms/300ms and0.5-3percent product policy stays fixed. Real native replay remains required."
+}

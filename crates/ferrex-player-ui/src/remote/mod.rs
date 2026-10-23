@@ -696,12 +696,23 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 .remote
                 .clock
                 .future(*timeline, state.remote.us(Instant::now()));
+            // A refreshed live timeline tracks an already-playing ordinary
+            // follower; it must not repeat the initial paused seek/start.
+            // Fresh alignment still belongs to this exact command. Source
+            // discontinuities remain handled by ordinary live correction.
+            let prepared = timeline.rate_ppm != 0
+                && state.remote.state.session.as_ref().is_some_and(|s| {
+                    s.id == *session
+                        && s.item == *item
+                        && s.role == Role::Follower
+                        && s.rendering == Rendering::Playing
+                });
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
                 alignment: Alignment::default(),
                 scheduled,
-                prepared: false,
+                prepared,
                 previous_native: None,
             });
             Task::none()

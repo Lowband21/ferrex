@@ -57,3 +57,12 @@ internal class NativeAlignment {
             if (expected==Rendering.Paused) sample.position_us==old.position_us else sample.position_us>old.position_us
     }
 }
+
+/** Existing bounded correction policy; shared source-response fixtures cover actual gain. */
+internal fun correctionRatePpm(errorUs: Long, nominalPpm: Int): Int {
+    val magnitude=if(errorUs==Long.MIN_VALUE) Long.MAX_VALUE else abs(errorUs)
+    if(magnitude<15_000) return nominalPpm
+    val delta=magnitude.coerceIn(5_000,30_000)
+    val adjustment=abs(nominalPpm.toLong())*delta*(if(errorUs<0) -1 else 1)/1_000_000
+    return (nominalPpm.toLong()+adjustment).coerceIn(Int.MIN_VALUE.toLong(),Int.MAX_VALUE.toLong()).toInt()
+}

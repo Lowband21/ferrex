@@ -120,3 +120,121 @@ async fn old_same_item_native_sample_cannot_complete_the_new_load() {
     assert_eq!(app.remote.state.session.as_ref().unwrap().id, session);
     drop(metadata);
 }
+
+#[tokio::test]
+async fn refreshed_playing_follow_does_not_reissue_pause_seek_but_source_pause_still_applies()
+ {
+    let (mut app, mut s) = fixture();
+    s.role = Role::Follower;
+    app.remote.state.session = Some(s.clone());
+    app.remote.template = Some(s.clone());
+    let timeline = PlaybackTimeline {
+        clock_id: app.remote.boot,
+        anchor_us: app.remote.us(Instant::now()) + 100,
+        position_us: 12_000_000,
+        rate_ppm: 1_000_000,
+    };
+    let follow = tests::command(CommandBody::Follow {
+        session: s.id,
+        item: s.item.clone(),
+        timeline,
+    });
+    drop(execute(&mut app, follow));
+    native(&mut app, 7);
+    drop(tick(&mut app));
+    // observe_input marks every actual ordinary Pause/Seek issued by the
+    // adapter. A refreshed playing target must not emit either operation.
+    assert!(app.remote.discontinuity_at.is_none());
+    let pause = tests::command(CommandBody::Follow {
+        session: s.id,
+        item: s.item,
+        timeline: PlaybackTimeline {
+            rate_ppm: 0,
+            ..timeline
+        },
+    });
+    drop(execute(&mut app, pause.clone()));
+    native(&mut app, 7);
+    drop(tick(&mut app));
+    assert!(
+        app.remote.discontinuity_at.is_some(),
+        "source pause still drives ordinary pause/seek"
+    );
+    assert!(
+        !app.remote
+            .completed
+            .iter()
+            .any(|(c, r)| c.id == pause.id && *r == CommandResult::Ok),
+        "still-playing native output cannot acknowledge paused Follow"
+    );
+}
+
+#[tokio::test]
+async fn buffering_follow_and_refresh_do_not_repeat_an_unfinished_native_seek()
+{
+    let (mut app, mut s) = fixture();
+    s.role = Role::Follower;
+    app.remote.state.session = Some(s.clone());
+    app.remote.template = Some(s.clone());
+    let timeline = PlaybackTimeline {
+        clock_id: app.remote.boot,
+        anchor_us: app.remote.us(Instant::now()) + 100,
+        position_us: 13_000_000,
+        rate_ppm: 1_000_000,
+    };
+    let first = tests::command(CommandBody::Follow {
+        session: s.id,
+        item: s.item.clone(),
+        timeline,
+    });
+    drop(execute(&mut app, first));
+    native(&mut app, 7);
+    drop(tick(&mut app));
+    assert!(
+        app.remote.discontinuity_at.is_some(),
+        "initial hard correction uses ordinary seek"
+    );
+    app.remote.discontinuity_at = None;
+    native(&mut app, 7);
+    app.domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap()
+        .state = PlaybackState::Loading;
+    drop(tick(&mut app));
+    assert!(
+        app.remote.discontinuity_at.is_none(),
+        "buffering must wait for ordinary seek, not correct its unsettled position"
+    );
+    let refresh = tests::command(CommandBody::Follow {
+        session: s.id,
+        item: s.item,
+        timeline: PlaybackTimeline {
+            anchor_us: timeline.anchor_us + 100,
+            position_us: timeline.position_us + 100,
+            ..timeline
+        },
+    });
+    drop(execute(&mut app, refresh.clone()));
+    native(&mut app, 7);
+    app.domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap()
+        .state = PlaybackState::Loading;
+    drop(tick(&mut app));
+    assert!(
+        app.remote.discontinuity_at.is_none(),
+        "refreshed Follow retains ordinary preparation in flight"
+    );
+    assert!(
+        !app.remote
+            .completed
+            .iter()
+            .any(|(c, r)| c.id == refresh.id && *r == CommandResult::Ok)
+    );
+}

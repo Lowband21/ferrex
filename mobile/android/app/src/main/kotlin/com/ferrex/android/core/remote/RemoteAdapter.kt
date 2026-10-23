@@ -3,7 +3,6 @@ package com.ferrex.android.core.remote
 import com.ferrex.android.core.playback.*
 import kotlinx.coroutines.*
 import kotlin.math.abs
-import kotlin.math.sign
 import java.util.UUID
 
 /** The host is the sole playback owner. This adapter contains no Media3 API or alternate runtime. */
@@ -13,7 +12,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
     private val overflow: () -> Unit = {}) {
-    private data class Pending(val command: CommandPayload,val applied: Long,val alignment: NativeAlignment=NativeAlignment(),
+    private data class Pending(val command: CommandPayload,var applied: Long,var alignment: NativeAlignment=NativeAlignment(),
         var scheduled: Timeline?=null,var prepared: Boolean=false)
     var state=initial
         private set
@@ -107,7 +106,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             }
             is CommandBody.Follow -> { val value=body.value
                 if(template?.let { it.id==value.session && it.item==value.item && it.role==Role.Follower }!=true) { reject(command,"Playback changed"); return }
-                pending=Pending(command,nowUs(),scheduled=clock.future(value.timeline,nowUs()))
+                // Fresh source timelines track an already-playing ordinary
+                // follower without repeating its initial paused seek/start.
+                // Alignment remains fresh for this exact Follow command.
+                val previous=pending?.takeIf { old -> (old.command.body as? CommandBody.Follow)?.value?.let {
+                    it.session==value.session && it.item==value.item && it.timeline.clock_id==value.timeline.clock_id
+                }==true && old.prepared }
+                val tracking=previous!=null || (value.timeline.rate_ppm!=0 && state.session?.let {
+                    it.id==value.session && it.item==value.item && it.role==Role.Follower && it.rendering==Rendering.Playing
+                }==true)
+                pending=Pending(command,nowUs(),scheduled=previous?.scheduled ?: clock.future(value.timeline,nowUs()),prepared=tracking)
             }
             is CommandBody.Control -> {
                 val value=body.value
@@ -188,22 +196,32 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private fun follow(p: Pending,leader: Timeline,actual: Session,native: OrdinaryPlaybackFacts): Boolean {
         if(p.scheduled==null) p.scheduled=clock.future(leader,nowUs())
         val schedule=p.scheduled ?: return false
+        // Buffering has no steady native position. Its retained timeline is
+        // display state, never input to another seek or alignment proof.
+        if(native.positionUs==null || actual.rendering !in setOf(Rendering.Playing,Rendering.Paused)) return false
+        fun applied() { p.applied=nowUs();p.alignment=NativeAlignment() }
         if(!p.prepared) {
             host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
             host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)
-            p.prepared=true; return false
+            p.prepared=true;applied();return false
         }
         if((clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()) return false
         val paused=leader.rate_ppm==0
-        if(native.paused!=paused) host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)
-        val error=leader.positionAt(actual.timeline.anchor_us.toLong())-actual.timeline.position_us.toLong()
-        val abs=abs(error)
-        val nominal=leader.rate_ppm/1_000_000f
-        when {
-            abs>300_000 || (paused && abs>=15_000) -> host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)
-            !paused -> {
-                val rate=if(abs<15_000) nominal else nominal*(1f+error.sign*(abs/10).coerceIn(5000,30000)/1_000_000f)
-                if(abs(rate-native.rate)>0.000001f) host.setOrdinaryRate(rate)
+        if(native.paused!=paused) {
+            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) applied()
+            return false
+        }
+        val error=leader.positionAt(actual.timeline.anchor_us.toLong())-native.positionUs
+        val distance=abs(error)
+        if(distance>300_000 || (paused && distance>=15_000)) {
+            if(host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)) applied()
+            return false
+        }
+        if(!paused) {
+            val rate=correctionRatePpm(error,leader.rate_ppm)/1_000_000f
+            if(abs(rate-native.rate)>0.000001f) {
+                if(host.setOrdinaryRate(rate)) applied()
+                return false
             }
         }
         val uncertainty=clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs }

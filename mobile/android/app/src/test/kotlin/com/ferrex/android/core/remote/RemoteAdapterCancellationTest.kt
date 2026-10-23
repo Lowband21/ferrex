@@ -151,6 +151,51 @@ class RemoteAdapterCancellationTest {
         at=20_000_003;adapter.command(replacement);adapter.sample(null);runCurrent()
         assertNull(host.activeRoute)
     }
+    @Test fun bufferingFollowRefreshWaitsForNativeSeekAndPostPlaySamples()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var requested=0L
+        var position:Long?=0L;var playing=false;var paused=true
+        val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=requested,uncertaintyUs=0,positionUs=position,playing=playing,paused=paused,loading=false,rendered=true,rate=1f,volume=1f,failure=null)})
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;requested=1;adapter.sample(null)
+        val first=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,0u,1_000_000u,1_000_000))))
+        adapter.command(first);made.single().nativeCalls.clear();at=2;requested=2;adapter.sample(null)
+        assertEquals(1,made.single().nativeCalls.count {it=="seekTo"})
+        // An actual query during the ordinary seek has no steady native position.
+        position=null;paused=false
+        at=3;requested=3;adapter.sample(null)
+        val refresh=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,4u,1_000_004u,1_000_000))))
+        at=4;adapter.command(refresh);at=5;requested=5;adapter.sample(null);at=6;requested=6;adapter.sample(null)
+        assertEquals("buffering and refreshed source facts must not restart the in-flight ordinary seek",1,made.single().nativeCalls.count {it=="seekTo"})
+        assertTrue(results.none {it.first==refresh})
+        // Seek finishes; Play is now issued from factual Ready/Paused output.
+        at=7;requested=7;position=1_000_007;paused=true;adapter.sample(null)
+        assertTrue(made.single().nativeCalls.contains("playing:true"))
+        playing=true;paused=false
+        at=8;requested=6;position=1_000_008;adapter.sample(null) // in-flight before last Play
+        at=9;requested=9;position=1_000_009;adapter.sample(null)
+        assertTrue("both alignment samples must follow the latest ordinary mutation",results.none {it.first==refresh})
+        at=10;requested=10;position=1_000_010;adapter.sample(null)
+        assertTrue(results.any {it.first==refresh && it.second==CommandResult.Ok})
+    }
+    @Test fun refreshedPlayingFollowTracksWithoutRepeatingPauseAndSeek()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var playing=false
+        val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=at,uncertaintyUs=0,positionUs=if(playing) at else 0,playing=playing,paused=!playing,loading=false,rendered=true,rate=1f,volume=1f,failure=null)})
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+        val first=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,0u,0u,1_000_000))))
+        adapter.command(first);at=2;adapter.sample(null);playing=true
+        at=3;adapter.sample(null);at=4;adapter.sample(null)
+        assertTrue(results.any {it.first==first && it.second==CommandResult.Ok})
+        made.single().nativeCalls.clear()
+        val refresh=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,4u,4u,1_000_000))))
+        adapter.command(refresh);at=5;adapter.sample(null);at=6;adapter.sample(null)
+        assertTrue("refreshed live timeline must not restart ordinary pause/seek",made.single().nativeCalls.none {it=="playing:false" || it=="seekTo"})
+        assertTrue(results.any {it.first==refresh && it.second==CommandResult.Ok})
+    }
     @Test fun currentFollowNeedsFreshNativeFactsAndPublishesStateBeforeItsResult()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;var requested=0L
@@ -260,9 +305,12 @@ class RemoteAdapterCancellationTest {
         gate.complete(Unit);sampling.join();assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
     }
     private class FakePlayer(native: Boolean=false):SessionPlayer {
+        val nativeCalls=mutableListOf<String>()
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
             when(method.name) {
+                "setPlayWhenReady" -> {nativeCalls+="playing:${args?.get(0)}";null}
+                "seekTo" -> {nativeCalls+="seekTo";null}
                 "isCommandAvailable" -> true
                 "getVolume" -> 1f
                 "getDuration","getCurrentPosition" -> 0L

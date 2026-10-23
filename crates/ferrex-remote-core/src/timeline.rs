@@ -182,7 +182,9 @@ pub fn correction(
     } else if abs > 300_000 || leader.rate_ppm == 0 {
         Correction::Seek { us: position }
     } else {
-        let delta = (abs / 10).clamp(5_000, 30_000) as i128;
+        // Native50ms drift otherwise sits at the0.5% floor for seconds.
+        // One-second proportional response stays within the approved bounds.
+        let delta = abs.clamp(5_000, 30_000) as i128;
         Correction::Rate {
             ppm: (i128::from(leader.rate_ppm)
                 + i128::from(leader.rate_ppm).abs() * delta * error.signum()
