@@ -1035,7 +1035,7 @@ where
         );
     }
 
-    let shutdown = tokio_util::sync::CancellationToken::new();
+    let shutdown = context.shutdown_token();
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
     let remote = context.remote();

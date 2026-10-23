@@ -1353,3 +1353,81 @@ async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_
     }
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn mounted_idle_image_sse_releases_real_http_drain_on_application_shutdown(
+    pool: PgPool,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    let (router, state, _temp) = app.into_parts();
+    let bootstrap = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .clone()
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    create_user(&state, "sse_shutdown_user", "Secret#123").await?;
+    let login = device_login(
+        &bootstrap,
+        "sse_shutdown_user",
+        "Secret#123",
+        test_device_info(Uuid::new_v4(), "sse-shutdown"),
+        None,
+        false,
+    )
+    .await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let handle = axum_server::Handle::new();
+    let shutdown = state.context().shutdown_token();
+    let server = axum_server::from_tcp(listener)?
+        .handle(handle.clone())
+        .serve(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
+    let mut serving =
+        tokio::spawn(ferrex_server::infra::lifecycle::serve_with_shutdown(
+            server,
+            handle.clone(),
+            shutdown.clone(),
+            Duration::from_secs(5),
+        ));
+    let response = reqwest::Client::new()
+        .get(format!("http://{addr}/api/v1/images/events"))
+        .bearer_auth(login["access_token"].as_str().unwrap())
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()?
+            .starts_with("text/event-stream")
+    );
+    // Hold the actual mounted, idle SSE body open through HTTP shutdown. The
+    // existing five-second grace is a ceiling, never a reason to retain it.
+    let started = Instant::now();
+    shutdown.cancel();
+    let result =
+        tokio::time::timeout(Duration::from_millis(500), &mut serving).await;
+    if result.is_err() {
+        handle.shutdown();
+        let _ = serving.await;
+    }
+    drop(response);
+    assert!(
+        result.is_ok(),
+        "idle SSE outlived application shutdown and held real HTTP drain: {:?}",
+        started.elapsed()
+    );
+    Ok(())
+}

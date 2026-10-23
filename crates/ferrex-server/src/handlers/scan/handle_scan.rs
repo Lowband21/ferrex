@@ -375,6 +375,7 @@ pub async fn scan_progress_sse_handler(
     )
     .await?;
 
+    let shutdown = state.context().shutdown_token();
     let snapshot = corpus.verification_snapshot(chrono::Utc::now());
     let stream = futures::StreamExt::take_while(stream, move |_| {
         let state = state.clone();
@@ -390,6 +391,7 @@ pub async fn scan_progress_sse_handler(
                 })
         }
     });
+    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Ok(Sse::new(stream).keep_alive(default_keep_alive()))
 }
 
@@ -953,6 +955,7 @@ pub async fn media_events_sse_handler(
 
     let scan_control = state.scan_control();
     let receiver = scan_control.subscribe_media_events();
+    let shutdown = state.context().shutdown_token();
 
     let history = match resume_from {
         Some(sequence) => {
@@ -991,6 +994,7 @@ pub async fn media_events_sse_handler(
         }
     };
 
+    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Sse::new(stream).keep_alive(default_keep_alive())
 }
 

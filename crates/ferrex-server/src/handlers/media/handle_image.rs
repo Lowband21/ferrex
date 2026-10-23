@@ -455,6 +455,7 @@ pub async fn image_events_sse_handler(
     use axum::response::sse::{Event, KeepAlive};
 
     let receiver = state.image_service().subscribe_image_events();
+    let shutdown = state.context().shutdown_token();
 
     let stream = async_stream::stream! {
         let mut live = BroadcastStream::new(receiver);
@@ -482,6 +483,7 @@ pub async fn image_events_sse_handler(
         }
     };
 
+    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))

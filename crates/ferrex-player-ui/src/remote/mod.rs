@@ -1024,8 +1024,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                         state.remote.us(sample.requested_at),
                         state.remote.us(sample.sampled_at),
                         sample.uncertainty.as_micros(),
-                        native.rendering,
-                        native.timeline.rate_ppm
+                        rendering,
+                        rate_ppm
                     );
                 }
                 native.rendering = rendering;

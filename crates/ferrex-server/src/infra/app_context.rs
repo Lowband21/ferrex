@@ -25,6 +25,7 @@ use ferrex_core::{
 
 #[derive(Clone)]
 pub struct AppContext {
+    shutdown: tokio_util::sync::CancellationToken,
     config: Arc<Config>,
     unit_of_work: Arc<AppUnitOfWork>,
     postgres: Arc<PostgresDatabase>,
@@ -69,6 +70,7 @@ impl AppContext {
         let remote = crate::infra::remote::RemoteHub::spawn();
         remote.observe_revocations(auth_facade.auth_service().revocations());
         Self {
+            shutdown: tokio_util::sync::CancellationToken::new(),
             config,
             unit_of_work,
             postgres,
@@ -88,6 +90,11 @@ impl AppContext {
             #[cfg(feature = "demo")]
             demo,
         }
+    }
+
+    /// One application lifecycle signal shared by HTTP stream owners.
+    pub fn shutdown_token(&self) -> tokio_util::sync::CancellationToken {
+        self.shutdown.clone()
     }
 
     pub fn remote(&self) -> crate::infra::remote::RemoteHub {
