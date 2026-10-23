@@ -30,12 +30,6 @@ internal class RemoteClock {
             .coerceIn(BigInteger.ZERO,Long.MAX_VALUE.big()).toLong()
     }
     fun uncertainty(): Long = best()?.rtt?.let { it/2+it%2 } ?: Long.MAX_VALUE
-    fun future(timeline: Timeline, now: Long): Timeline? {
-        if (timeline.clock_id != boot) return null
-        if(timeline.anchor_us>Long.MAX_VALUE.toULong() || timeline.position_us>Long.MAX_VALUE.toULong()) return null
-        val anchor = try { Math.addExact(server(now) ?: return null,best()?.rtt ?: return null) } catch (_: ArithmeticException) { return null }
-        return timeline.copy(anchor_us=anchor.toULong(), position_us=timeline.positionAt(anchor).toULong())
-    }
 }
 internal fun Timeline.positionAt(now: Long): Long = (position_us.toDouble()+(now-anchor_us.toLong())*rate_ppm.toDouble()/1_000_000).toLong().coerceAtLeast(0)
 internal fun publicationChanged(old: DeviceState, next: DeviceState, now: Long, shared: Boolean): Boolean {
@@ -44,25 +38,4 @@ internal fun publicationChanged(old: DeviceState, next: DeviceState, now: Long, 
     val b = next.session ?: return true
     return a.copy(timeline=b.timeline) != b || a.timeline.clock_id != b.timeline.clock_id || a.timeline.rate_ppm != b.timeline.rate_ppm ||
         abs(a.timeline.positionAt(now)-b.timeline.positionAt(now)) >= if (shared) 15_000 else 500_000
-}
-internal class NativeAlignment {
-    private var previous: Timeline? = null
-    fun observe(leader: Timeline, expected: Rendering, native: Session, uncertainty: Long): Boolean {
-        val sample = native.timeline
-        if (uncertainty<0 || uncertainty>=15_000 || sample.anchor_us>Long.MAX_VALUE.toULong() || sample.position_us>Long.MAX_VALUE.toULong() || leader.anchor_us>Long.MAX_VALUE.toULong() || leader.position_us>Long.MAX_VALUE.toULong() || native.role != Role.Follower || native.rendering != expected || expected !in setOf(Rendering.Playing,Rendering.Paused) ||
-            sample.clock_id != leader.clock_id || sample.rate_ppm != leader.rate_ppm ||
-            abs(sample.position_us.toLong()-leader.positionAt(sample.anchor_us.toLong())) >= 15_000-uncertainty) { previous=null; return false }
-        val old = previous; previous = sample
-        return old != null && sample.anchor_us>old.anchor_us &&
-            if (expected==Rendering.Paused) sample.position_us==old.position_us else sample.position_us>old.position_us
-    }
-}
-
-/** Existing bounded correction policy; shared source-response fixtures cover actual gain. */
-internal fun correctionRatePpm(errorUs: Long, nominalPpm: Int): Int {
-    val magnitude=if(errorUs==Long.MIN_VALUE) Long.MAX_VALUE else abs(errorUs)
-    if(magnitude<15_000) return nominalPpm
-    val delta=magnitude.coerceIn(5_000,30_000)
-    val adjustment=abs(nominalPpm.toLong())*delta*(if(errorUs<0) -1 else 1)/1_000_000
-    return (nominalPpm.toLong()+adjustment).coerceIn(Int.MIN_VALUE.toLong(),Int.MAX_VALUE.toLong()).toInt()
 }

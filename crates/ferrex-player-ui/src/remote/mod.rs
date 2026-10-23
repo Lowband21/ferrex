@@ -83,6 +83,8 @@ pub struct Owner {
     /// Acquisition gain fade-in start; gain is 0 while muted for acquisition.
     fade: Option<Instant>,
     muted_output: bool,
+    /// A finished acquisition stays with its follower so a re-sent Follow does not re-acquire.
+    aligned: Option<(SessionId, Item, Acquisition)>,
 }
 impl std::fmt::Debug for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -125,6 +127,7 @@ impl Default for Owner {
             lead: DESKTOP_LEAD,
             fade: None,
             muted_output: false,
+            aligned: None,
         }
     }
 }
@@ -243,6 +246,14 @@ fn restore_output(state: &mut State) {
         output_gain(state, 1.0);
     }
 }
+fn finish_follow(state: &mut State, mut p: Pending) {
+    if let (CommandBody::Follow { session, item, .. }, Some(acquisition)) =
+        (&p.command.body, p.acquisition.take())
+    {
+        state.remote.aligned = Some((*session, item.clone(), acquisition));
+    }
+    state.remote.finish(p.command, CommandResult::Ok);
+}
 fn server_now(state: &State) -> Option<u64> {
     state.remote.clock.server_us(state.remote.us(Instant::now()))
 }
@@ -279,6 +290,7 @@ fn apply_acts(
 fn stop(state: &mut State) -> Task<DomainMessage> {
     ordinary::cancel_pending(state);
     state.remote.pending = None;
+    state.remote.aligned = None;
     restore_output(state);
     state.remote.template = None;
     state.remote.state.session = None;
@@ -758,7 +770,15 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 .filter(|p| {
                     matches!(&p.command.body, CommandBody::Follow { session: s, item: i, .. } if s == session && i == item)
                 })
-                .and_then(|p| p.acquisition);
+                .and_then(|p| p.acquisition)
+                .or_else(|| {
+                    state
+                        .remote
+                        .aligned
+                        .take()
+                        .filter(|(s, i, _)| s == session && i == item)
+                        .map(|(_, _, a)| a)
+                });
             let acquisition = match (previous, server_now(state)) {
                 (Some(mut acquisition), Some(now))
                     if acquisition.leader().clock_id == timeline.clock_id =>
@@ -768,7 +788,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 }
                 _ => None,
             };
-            if acquisition.as_ref().is_some_and(|a| a.is_done()) {
+            if let Some(done) = acquisition.as_ref().filter(|a| a.is_done()) {
+                state.remote.aligned = Some((*session, item.clone(), done.clone()));
                 state.remote.finish(command, CommandResult::Ok);
                 return Task::none();
             }
@@ -935,7 +956,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             None => Vec::new(),
         };
         if apply_acts(state, acts, &mut tasks) {
-            state.remote.finish(p.command, CommandResult::Ok);
+            finish_follow(state, p);
         } else {
             state.remote.pending = Some(p);
         }
@@ -1263,7 +1284,9 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                         }
                         _ => {}
                     }
-                    if complete {
+                    if complete && p.acquisition.is_some() {
+                        finish_follow(state, p);
+                    } else if complete {
                         state.remote.finish(p.command, CommandResult::Ok);
                     } else {
                         state.remote.pending = Some(p);

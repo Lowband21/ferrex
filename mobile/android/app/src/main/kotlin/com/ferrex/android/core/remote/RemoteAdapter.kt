@@ -12,16 +12,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
     private val overflow: () -> Unit = {}) {
-    private sealed interface FollowAction {
-        data class Seek(val appliedUs: Long,val target: Timeline,val paused: Boolean): FollowAction
-        data class Start(val appliedUs: Long,val positionUs: Long): FollowAction
-    }
-    /** Transient measurements belong to ordinary native work, not command deadlines. */
-    private class FollowTiming(var seekUs: Long=0,var startUs: Long=0)
-    private class FollowExecution(val timing: FollowTiming=FollowTiming(),var action: FollowAction?=null)
-    private var followTiming=FollowTiming()
-    private data class Pending(val command: CommandPayload,var applied: Long,var alignment: NativeAlignment=NativeAlignment(),
-        var scheduled: Timeline?=null,var prepared: Boolean=false,val execution: FollowExecution=FollowExecution())
+    /** Follow only: muted acquisition against the leader's timeline. */
+    private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null)
+    /** Native latency learned on this output across moves; Media3 seeds, replaced by measurement. */
+    private val lead=Lead(450_000,300_000,600_000)
+    private var fadeStart: Long?=null
+    /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
+    private var aligned: Pair<Follow,Acquisition>?=null
+    val following get() = pending?.command?.body is CommandBody.Follow
     var state=initial
         private set
     private var template: Session?=null
@@ -41,7 +39,8 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun remember(receipt: Remembered) { state=state.copy(last_intents=(state.last_intents.filterNot { it.intent==receipt.intent }+receipt).takeLast(64)); publish() }
     fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(accepts_remote_start=accepting,background=background); if(next!=state) { state=next; publish() } }
     private fun publish() { lastPublished=state; output(state) }
-    private fun stop() { followTiming=FollowTiming(); load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    private fun restoreOutput() { fadeStart=null; host.setOutputGain(1f) }
+    private fun stop() { restoreOutput(); aligned=null; load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
     fun cancelUnpromoted() {
         queue.clear(); receipts.clear()
         if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop() else pending=null
@@ -114,16 +113,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             }
             is CommandBody.Follow -> { val value=body.value
                 if(template?.let { it.id==value.session && it.item==value.item && it.role==Role.Follower }!=true) { reject(command,"Playback changed"); return }
-                // Fresh source timelines track an already-playing ordinary
-                // follower without repeating its initial paused seek/start.
-                // Alignment remains fresh for this exact Follow command.
-                val previous=pending?.takeIf { old -> (old.command.body as? CommandBody.Follow)?.value?.let {
-                    it.session==value.session && it.item==value.item && it.timeline.clock_id==value.timeline.clock_id
-                }==true && old.prepared }
-                val tracking=previous!=null || (value.timeline.rate_ppm!=0 && state.session?.let {
-                    it.id==value.session && it.item==value.item && it.role==Role.Follower && it.rendering==Rendering.Playing
-                }==true)
-                pending=Pending(command,previous?.applied ?: nowUs(),scheduled=previous?.scheduled,prepared=tracking,execution=previous?.execution ?: FollowExecution(followTiming))
+                // A refresh of the same leader keeps acquisition progress; an
+                // equivalent timeline keeps a finished acquisition finished.
+                val now=clock.server(nowUs())
+                val previous=(pending?.takeIf { old -> (old.command.body as? CommandBody.Follow)?.value?.let {
+                    it.session==value.session && it.item==value.item }==true }?.acquisition
+                    ?: aligned?.takeIf { it.first.session==value.session && it.first.item==value.item }?.second)
+                    ?.takeIf { now!=null && it.leader.clock==value.timeline.clock_id }
+                if(now!=null) previous?.retarget(LeaderTimeline.of(value.timeline),now)
+                if(previous?.isDone==true) { pending=null; complete(command,CommandResult.Ok); return }
+                pending=Pending(command,nowUs(),previous)
             }
             is CommandBody.Control -> {
                 val value=body.value
@@ -150,6 +149,15 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     }
     /** Main-loop deadlines remain live while a native queue observation is suspended. */
     fun tick() {
+        fadeStart?.let { start ->
+            val gain=((nowUs()-start).toFloat()/FollowPolicy.FADE_US).coerceAtMost(1f)
+            host.setOutputGain(gain)
+            if(gain>=1f) fadeStart=null
+        }
+        // Acquisition timers (bursts, draining, fade) advance without samples too.
+        pending?.let { p -> p.acquisition?.let { acquisition -> clock.server(nowUs())?.let { now ->
+            if(apply(acquisition.step(now,null,lead))) { finishFollow(p,acquisition) }
+        } } }
         pending?.takeIf { expired(it.command) }?.let { old ->
             if(old.command.body is CommandBody.Load) stop() else pending=null
             reject(old.command,"Playback request timed out.")
@@ -189,11 +197,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     is CommandBody.Load -> if(body.value.start==Start.Playing) rendering==Rendering.Playing else rendering==Rendering.Paused
                     is CommandBody.Adopt -> actual.role==Role.Leader && rendering in setOf(Rendering.Playing,Rendering.Paused)
                     is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> false }
-                    is CommandBody.Follow -> follow(p,body.value.timeline,actual,native)
+                    is CommandBody.Follow -> follow(p,body.value.timeline,rendering,native,server)
                     is CommandBody.Volume -> abs(native.volume-body.value.ppm.toFloat()/1_000_000)<0.001f
                     else -> false
                 }
-                if(done) { pending=null; complete(p.command,CommandResult.Ok) }
+                if(done) { p.acquisition?.let { finishFollow(p,it) } ?: run { pending=null; complete(p.command,CommandResult.Ok) } }
                 else if(native.failure!=null) { pending=null; reject(p.command,native.failure) }
             }
         } else if(active==null && load?.isActive!=true) { this.template=null; launched=null; if(state.session!=null) { state=state.copy(session=null); publish() } }
@@ -201,71 +209,34 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         if(failure!=null) pending?.let { pending=null; reject(it.command,failure) }
         tick()
     }
-    private fun follow(p: Pending,leader: Timeline,actual: Session,native: OrdinaryPlaybackFacts): Boolean {
-        // Actual READY plus a position is required before interpreting drift.
-        if(native.positionUs==null || actual.rendering !in setOf(Rendering.Playing,Rendering.Paused)) return false
-        fun applied(action: String) {
-            p.applied=nowUs();p.alignment=NativeAlignment()
-            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_apply command=${p.command.id.value} action=$action applied_us=${p.applied} schedule_anchor_us=${p.scheduled?.anchor_us} schedule_position_us=${p.scheduled?.position_us}")
+    private fun follow(p: Pending,leader: Timeline,rendering: Rendering,native: OrdinaryPlaybackFacts,server: Long): Boolean {
+        val now=clock.server(nowUs()) ?: return false
+        val acquisition=p.acquisition ?: Acquisition(LeaderTimeline.of(leader),now).also { p.acquisition=it }
+        val sample=native.positionUs?.let { position ->
+            FollowSample(clock.server(native.requestedUs) ?: 0,server,position,rendering,
+                kotlin.math.round(native.rate*1_000_000).toInt(),clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs })
         }
-        fun seekFuture(pause: Boolean): Boolean {
-            val lead=p.execution.timing.seekUs+if(native.paused) p.execution.timing.startUs else 0
-            val schedule=clock.future(leader,nowUs().let { if(it>Long.MAX_VALUE-lead) Long.MAX_VALUE else it+lead }) ?: return false
-            p.scheduled=schedule
-            if(pause) host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
-            if(!host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)) return false
-            p.prepared=true;applied(if(pause) "PauseSeek" else "FutureSeek")
-            p.execution.action=FollowAction.Seek(p.applied,schedule,native.paused || pause)
-            return true
-        }
-        if(!p.prepared) { seekFuture(true);return false }
-        when(val action=p.execution.action) {
-            is FollowAction.Seek -> {
-                // A stale READY position cannot settle a later native seek.
-                if(action.paused && abs(native.positionUs-action.target.position_us.toLong())>=15_000) return false
-                p.execution.timing.seekUs=(native.sampledUs-action.appliedUs).coerceAtLeast(0)
-                p.execution.action=null
-                val server=clock.server(nowUs()) ?: return false
-                if(leader.rate_ppm!=0 && native.paused && server>action.target.anchor_us.toLong()+15_000) {
-                    seekFuture(false);return false
-                }
-            }
-            is FollowAction.Start -> {
-                // PlayWhenReady/READY can precede decoder progress by a variable
-                // interval. Measure the matching actual start before correction.
-                if(!native.playing || native.positionUs<=action.positionUs) return false
-                p.execution.timing.startUs=(native.sampledUs-action.appliedUs).coerceAtLeast(0)
-                p.execution.action=null
-            }
-            null -> Unit
-        }
-        val schedule=p.scheduled
-        if(schedule!=null && (clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()-p.execution.timing.startUs) return false
-        val paused=leader.rate_ppm==0
-        if(native.paused!=paused) {
-            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) {
-                applied("Playing")
-                if(!paused) p.execution.action=FollowAction.Start(p.applied,native.positionUs)
-            }
-            return false
-        }
-        val error=leader.positionAt(actual.timeline.anchor_us.toLong())-native.positionUs
-        val distance=abs(error)
-        if(distance>300_000 || (paused && distance>=15_000)) {
-            // Hard correction keeps the existing300ms policy, but targets
-            // a future position using this output's latest seek measurement.
-            seekFuture(false)
-            return false
-        }
-        if(!paused) {
-            val rate=correctionRatePpm(error,leader.rate_ppm)/1_000_000f
-            if(abs(rate-native.rate)>0.000001f) {
-                if(host.setOrdinaryRate(rate)) applied("Rate")
-                return false
+        return apply(acquisition.step(now,sample,lead))
+    }
+    private fun finishFollow(p: Pending,acquisition: Acquisition) {
+        (p.command.body as? CommandBody.Follow)?.let { aligned=it.value to acquisition }
+        pending=null; complete(p.command,CommandResult.Ok)
+    }
+    /** Executes acquisition actions through the host's ordinary entry points; true when done. */
+    private fun apply(acts: List<FollowAct>): Boolean {
+        var done=false
+        for(act in acts) {
+            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_act act=$act lead=$lead local_us=${nowUs()}")
+            when(act) {
+                FollowAct.Mute -> { fadeStart=null; host.setOutputGain(0f) }
+                FollowAct.Unmute -> fadeStart=nowUs()
+                is FollowAct.Seek -> host.dispatchControl(PlaybackControl.Seek(act.positionUs/1000),origin=PlaybackInputOrigin.Receiver)
+                FollowAct.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
+                FollowAct.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
+                is FollowAct.Rate -> host.setOrdinaryRate(act.ppm/1_000_000f)
+                is FollowAct.Done -> done=true
             }
         }
-        val uncertainty=clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs }
-        if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_observe command=${p.command.id.value} applied_us=${p.applied} requested_us=${native.requestedUs} sampled_us=${native.sampledUs} error_us=$error rate_ppm=${actual.timeline.rate_ppm} uncertainty_us=$uncertainty")
-        return p.alignment.observe(leader,if(paused) Rendering.Paused else Rendering.Playing,actual,uncertainty)
+        return done
     }
 }

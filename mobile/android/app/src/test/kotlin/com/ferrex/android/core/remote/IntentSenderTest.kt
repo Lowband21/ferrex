@@ -42,16 +42,7 @@ class IntentSenderTest {
         assertEquals(2,sent.size)
         now=20_000; sender.tick(null); assertEquals(1,results.size)
     }
-    @Test fun pausedAlignmentRequiresFreshStationaryNativeSamplesAndClockBound() {
-        val clock=id(); val item=Item(id(),Kind.Video)
-        val leader=Timeline(clock,100u,1000u,0)
-        val sample=Session(id(),OwnerRev(1u),item,Rendering.Paused,leader,Role.Follower)
-        val alignment=NativeAlignment()
-        assertFalse(alignment.observe(leader,Rendering.Paused,sample,0))
-        assertFalse(alignment.observe(leader,Rendering.Paused,sample,0))
-        assertTrue(alignment.observe(leader,Rendering.Paused,sample.copy(timeline=leader.copy(anchor_us=200u)),0))
-        assertFalse(alignment.observe(leader,Rendering.Paused,sample.copy(timeline=leader.copy(anchor_us=300u)),15_000))
-    }    @Test fun moveFollowSurvivesConfirmFailureReconnectAndNewPlayClearsIt() {
+    @Test fun moveFollowSurvivesConfirmFailureReconnectAndNewPlayClearsIt() {
         var now=0L
         val sender=IntentSender({now},{true}) { _,_-> }
         val session=id()

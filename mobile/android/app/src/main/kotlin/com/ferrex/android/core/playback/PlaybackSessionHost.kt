@@ -74,6 +74,9 @@ internal class PlaybackSessionHost(
         private set
     private var volumeBeforeMute = 1f
     private var deviceVolumeKnown = false
+    /** Remote acquisition gain on top of the user's level and mute; never reported as volume. */
+    private var outputGain = 1f
+    private fun userLevel() = if (muted) 0f else volumeBeforeMute
 
     var activeRoute: PlaybackRouteContract? by mutableStateOf(null)
         private set
@@ -191,6 +194,8 @@ internal class PlaybackSessionHost(
             allocated.also { allocated = null }
         } else null
         finish(priorityStop = true)
+        // Every new start is audible; only an acquiring remote follower mutes it again.
+        outputGain = 1f
         transferSuspended = false
         audioDecoderRecoveryPending = false
         audioRecoveryOwner = null
@@ -239,7 +244,7 @@ internal class PlaybackSessionHost(
             session.player = player
             player.media3?.let { actual ->
                 if (deviceVolumeKnown) {
-                    val level = if (muted) 0f else volumeBeforeMute
+                    val level = userLevel() * outputGain
                     if (actual.volume != level) actual.volume = level
                 } else { volumeBeforeMute = actual.volume; deviceVolumeKnown = true }
             }
@@ -548,17 +553,28 @@ internal class PlaybackSessionHost(
         volumeBeforeMute = volume
         deviceVolumeKnown = true
         muted = false // Explicit level selection restores audible player control.
-        actual.volume = volume
+        actual.volume = volume * outputGain
     }
 
     fun setMuted(value: Boolean) {
         val actual = player ?: return
         if (muted == value) return
-        if (value) volumeBeforeMute = actual.volume
+        if (value && outputGain > 0f) volumeBeforeMute = actual.volume / outputGain
         deviceVolumeKnown = true
         muted = value
-        actual.volume = if (value) 0f else volumeBeforeMute
+        actual.volume = userLevel() * outputGain
     }
+
+    /** Remote acquisition gain in [0, 1]; the user's level and mute are unchanged. */
+    fun setOutputGain(gain: Float) {
+        val actual = player ?: return
+        if (!deviceVolumeKnown) { volumeBeforeMute = actual.volume; deviceVolumeKnown = true }
+        outputGain = gain.coerceIn(0f, 1f)
+        actual.volume = userLevel() * outputGain
+    }
+
+    /** The user's volume for reporting, independent of acquisition gain. */
+    fun reportedVolume(fallback: Float): Float = if (deviceVolumeKnown) userLevel() else fallback
 
     /** Native source primitive only: no transfer capability is advertised without the server's two-grant hook. */
     fun quiesceForTransfer(id: Long, expectedContext: PlaybackContext): Boolean {

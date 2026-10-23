@@ -89,7 +89,9 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     credentials.accessToken?.let { connecting=true; retryAt=now+1000; link.connect(device!!.serverUrl,it) }
                 } else if(!retained && (link.connected || connecting)) { if(welcomed) link.send(ClientFrame.Bye); link.close(); lost() }
                 adapter.availability(device!=null && visible,!visible)
-                if(welcomed && now-lastPing>=if(visible) 5000L else 15_000L) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong()))) }
+                // A Follow pings quickly so the clock mapping is tight while it acquires.
+                val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
+                if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong()))) }
                 intents.tick(roster.roster.value)
                 adapter.tick()
                 delay(10) // Main-looper work: a frozen application cannot renew presence.

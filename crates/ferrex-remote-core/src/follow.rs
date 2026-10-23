@@ -36,6 +36,8 @@ const MIN_OFFSET_PPM: u64 = 50_000;
 const MAX_OFFSET_PPM: u64 = 250_000;
 /// Playing this long without settling (or correcting this long) re-seeks.
 const STALL_US: u64 = 3_000_000;
+/// A paused output is asked to play again at most this often.
+const RETRY_PLAY_US: u64 = 500_000;
 /// Two samples this far apart establish progression.
 const SETTLE_WINDOW_US: u64 = 150_000;
 /// Progression tolerance: 3% of the window, so a correction still coasting fails it.
@@ -138,7 +140,6 @@ pub struct Acquisition {
     previous: Option<Sample>,
     steady: u8,
     good: u8,
-    seeks: u8,
 }
 
 impl Acquisition {
@@ -152,7 +153,6 @@ impl Acquisition {
             previous: None,
             steady: 0,
             good: 0,
-            seeks: 0,
         }
     }
 
@@ -177,7 +177,6 @@ impl Acquisition {
         self.leader = leader;
         if discontinuous {
             self.phase = Phase::Start;
-            self.seeks = 0;
             self.reset_observation();
         }
     }
@@ -302,7 +301,6 @@ impl Acquisition {
         let ahead = if from_pause { lead.start_us } else { lead.seek_us };
         let target = self.leader.position_at(now_us.saturating_add(ahead));
         self.act(now_us, acts, Act::Seek { position_us: target });
-        self.seeks = self.seeks.saturating_add(1);
         self.phase = Phase::Seeking {
             applied_us: now_us,
             from_pause,
@@ -397,7 +395,9 @@ impl Acquisition {
         if s.rendering != Rendering::Playing {
             // Buffering or loading: wait; the intent deadline bounds it.
             self.reset_observation();
-            if s.rendering == Rendering::Paused {
+            if s.rendering == Rendering::Paused
+                && now_us.saturating_sub(self.last_action_us) >= RETRY_PLAY_US
+            {
                 self.act(now_us, acts, Act::Play);
             }
             return;

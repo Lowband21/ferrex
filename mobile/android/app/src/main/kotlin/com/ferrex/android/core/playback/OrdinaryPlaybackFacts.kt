@@ -33,7 +33,7 @@ internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlayb
     return OrdinaryPlaybackFacts(launch,route.logicalMediaId,sent+(sampled-sent)/2,sent,(sampled-sent+1)/2,
         (actual.currentPosition.coerceAtLeast(0)*1000).takeIf { ready },
         actual.isPlaying,ready && !actual.playWhenReady,!ready && !ordinaryRenderingObserved,ordinaryRenderingObserved,
-        actual.playbackParameters.speed,actual.volume,(state.value as? PlaybackPlayerState.Error)?.failure?.message)
+        actual.playbackParameters.speed,reportedVolume(actual.volume),(state.value as? PlaybackPlayerState.Error)?.failure?.message)
 }
 internal fun PlaybackSessionHost.setOrdinaryRate(rate: Float): Boolean = dispatchControl(
     PlaybackControl.Parameters(PlaybackParameters(rate)),origin=PlaybackInputOrigin.Receiver)

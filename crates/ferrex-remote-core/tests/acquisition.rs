@@ -387,3 +387,110 @@ fn trace_phone() {
     eprintln!("--- second move, learned {lead:?}");
     run(PHONE, 4 * 7919, &mut lead, leader(1_000_000), None, None);
 }
+
+/// Records every controller input and output for the Kotlin port's parity test.
+fn recorded(
+    model: Native,
+    seed: u64,
+    mut lead: Lead,
+    mut timeline: PlaybackTimeline,
+    retarget: Option<(u64, PlaybackTimeline)>,
+) -> serde_json::Value {
+    use serde_json::json;
+    let lead_json = |l: &Lead| {
+        json!({"start_us": l.start_us, "seek_us": l.seek_us, "rate_lag_us": l.rate_lag_us,
+            "start_measured": l.start_measured, "seek_measured": l.seek_measured})
+    };
+    let initial = lead_json(&lead);
+    let mut player = Player::new(model, seed, 29 * SECOND);
+    let mut acquisition = Acquisition::new(timeline, 0);
+    let mut steps = Vec::new();
+    let mut now = 0;
+    while now < 20 * SECOND {
+        let mut step = serde_json::Map::new();
+        step.insert("now_us".into(), json!(now));
+        if let Some((at, next)) = retarget
+            && now == at
+        {
+            timeline = next;
+            acquisition.retarget(next, now);
+            step.insert("retarget".into(), serde_json::to_value(next).unwrap());
+        }
+        player.advance(now, 20 * MS);
+        let sample = player.sample(now);
+        step.insert(
+            "sample".into(),
+            json!({"requested_us": sample.requested_us, "server_us": sample.server_us,
+                "position_us": sample.position_us, "rendering": sample.rendering,
+                "rate_ppm": sample.rate_ppm, "uncertainty_us": sample.uncertainty_us}),
+        );
+        let acts = acquisition.step(now, Some(sample), &mut lead);
+        let done = acts.iter().any(|a| matches!(a, Act::Done { .. }));
+        step.insert(
+            "acts".into(),
+            acts.iter()
+                .map(|act| match *act {
+                    Act::Mute => json!("Mute"),
+                    Act::Unmute => json!("Unmute"),
+                    Act::Play => json!("Play"),
+                    Act::Pause => json!("Pause"),
+                    Act::Seek { position_us } => json!({"Seek": position_us}),
+                    Act::Rate { ppm } => json!({"Rate": ppm}),
+                    Act::Done { proven } => json!({"Done": proven}),
+                })
+                .collect(),
+        );
+        for act in acts {
+            player.apply(now, act);
+        }
+        steps.push(serde_json::Value::Object(step));
+        if done {
+            break;
+        }
+        now += 20 * MS;
+    }
+    json!({"lead": initial, "leader": timeline_at_start(retarget, timeline), "steps": steps, "final_lead": lead_json(&lead)})
+}
+fn timeline_at_start(
+    retarget: Option<(u64, PlaybackTimeline)>,
+    current: PlaybackTimeline,
+) -> serde_json::Value {
+    // The initial leader is the one constructed before any retarget.
+    match retarget {
+        Some(_) => serde_json::to_value(leader(1_000_000)).unwrap(),
+        None => serde_json::to_value(current).unwrap(),
+    }
+}
+
+#[test]
+fn kotlin_parity_fixture_is_current() {
+    let paused = PlaybackTimeline {
+        anchor_us: 700 * MS,
+        position_us: leader(1_000_000).position_at(700 * MS),
+        rate_ppm: 0,
+        ..leader(1_000_000)
+    };
+    let cellular = Native {
+        uncertainty: 35 * MS,
+        ..PHONE
+    };
+    let fixture = serde_json::json!({
+        "version": 1,
+        "scenarios": {
+            "desktop_default": recorded(DESKTOP, 7919, Lead::default(), leader(1_000_000), None),
+            "phone_seeded": recorded(PHONE, 15_838, Lead::seed(500 * MS, 300 * MS, 900 * MS), leader(1_000_000), None),
+            "cellular_best_effort": recorded(cellular, 23_757, Lead::default(), leader(1_000_000), None),
+            "paused_retarget": recorded(PHONE, 3, Lead::default(), leader(1_000_000), Some((700 * MS, paused))),
+        }
+    });
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/remote/acquisition-v1.json");
+    let rendered = serde_json::to_string(&fixture).unwrap() + "\n";
+    if std::env::var_os("REMOTE_FIXTURES_WRITE").is_some() {
+        std::fs::write(path, &rendered).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        rendered,
+        "regenerate with REMOTE_FIXTURES_WRITE=1"
+    );
+}
