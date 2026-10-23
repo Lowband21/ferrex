@@ -310,6 +310,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 Task::none()
             }
             ServerFrame::Command(command) => {
+                log::debug!("remote_command id={} body={:?}", command.id, command.body);
                 if !state.remote.arrivals.contains_key(&command.id) {
                     if state.remote.arrivals.len() >= 256 {
                         if let Some(key) = state
@@ -415,6 +416,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             response,
         } => {
             if state.domains.player.state.playback_attempt != attempt {
+                log::debug!("remote_hydration_stale command={} attempt={} current={}", command, attempt, state.domains.player.state.playback_attempt);
                 return Task::none();
             }
             if !state
@@ -1246,6 +1248,42 @@ mod tests {
             body,
         }
     }
+    #[tokio::test]
+    async fn cold_remote_load_survives_the_previous_stop_reset() {
+        let mut app = State::new("http://127.0.0.1:9/remote-regression".into());
+        let now = chrono::Utc::now();
+        app.content_access = Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id: Uuid::new_v4(), server_id: Uuid::new_v4(),
+            policy_revision: 1, corpus_revision: 1, permitted_library_ids: vec![],
+            verified_at: now, expires_at: now + chrono::Duration::hours(1),
+        });
+        let s = session();
+        let load = command(CommandBody::Load {
+            session: s.id, owner_rev: s.owner_rev, item: s.item,
+            from: From::Start, start: Start::Playing, queue: Limited::default(),
+            role: Role::Leader, leader: None, timeline: None,
+        });
+        // Execute the actual returned Iced task. Deliver its ordinary terminal
+        // outputs first, reproducing metadata arriving after the queued reset.
+        use futures::StreamExt;
+        app.api_service = Arc::new(ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9"));
+        let task = execute(&mut app, load.clone());
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let mut hydration = None;
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                match message {
+                    DomainMessage::Remote(Message::Transport { message, .. }) => hydration = Some(*message),
+                    DomainMessage::Player(message) => { drop(player(&mut app, message)); }
+                    _ => {}
+                }
+            }
+        }
+        drop(update(&mut app, hydration.expect("cold Load must run the actual metadata task")));
+        assert!(app.remote.pending.is_none(), "previous Stop must not orphan the current metadata result until deadline");
+        assert!(app.remote.completed.iter().any(|(c, result)| c.id == load.id && matches!(result, CommandResult::Err { .. })));
+    }
+
     #[tokio::test]
     async fn absolute_release_rechecks_late_renderer_and_stale_adopt_preserves_newer_leader()
      {
