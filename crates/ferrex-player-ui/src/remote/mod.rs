@@ -17,7 +17,7 @@ use ferrex_remote_core::{
 use iced::Task;
 pub use link::subscription;
 use std::{
-    collections::VecDeque,
+    collections::{VecDeque, BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -66,6 +66,8 @@ pub struct Owner {
     pending: Option<Pending>,
     queue: VecDeque<Command>,
     completed: VecDeque<(Command, CommandResult)>,
+    arrivals: BTreeMap<Uuid, Instant>,
+    loading_commands: BTreeSet<Uuid>,
     last_ping: Option<Instant>,
     last_sample_request: Option<Instant>,
     last_sample: Option<Instant>,
@@ -103,6 +105,8 @@ impl Default for Owner {
             pending: None,
             queue: VecDeque::new(),
             completed: VecDeque::new(),
+            arrivals: BTreeMap::new(),
+            loading_commands: BTreeSet::new(),
             last_ping: None,
             last_sample_request: None,
             last_sample: None,
@@ -112,6 +116,10 @@ impl Default for Owner {
     }
 }
 impl Owner {
+    fn expired(&self, command: &Command, now: Instant) -> bool {
+        let seconds = match command.body { CommandBody::Control { .. } | CommandBody::Volume { .. } => 5, _ => if self.loading_commands.contains(&command.id) { 45 } else { 20 } };
+        self.arrivals.get(&command.id).is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(seconds))
+    }
     fn us(&self, time: Instant) -> u64 {
         time.saturating_duration_since(self.clock_start).as_micros() as u64
     }
@@ -135,7 +143,7 @@ impl Owner {
         if self.completed.len() == 64 {
             self.completed.pop_front();
         }
-        self.completed.push_back((command, result));
+        if !matches!(command.body, CommandBody::Release { .. } | CommandBody::Discard { .. } | CommandBody::Adopt { .. }) { self.completed.push_back((command, result)); }
     }
 }
 pub fn revoke(state: &mut State) -> Task<DomainMessage> {
@@ -270,6 +278,14 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 Task::none()
             }
             ServerFrame::Command(command) => {
+                if !state.remote.arrivals.contains_key(&command.id) {
+                    if state.remote.arrivals.len() >= 256 { if let Some(key) = state.remote.arrivals.iter().min_by_key(|(_, at)| **at).map(|(key, _)| *key) { state.remote.arrivals.remove(&key); state.remote.loading_commands.remove(&key); } }
+                    state.remote.arrivals.insert(command.id, Instant::now());
+                }
+                if state.remote.expired(&command, Instant::now()) {
+                    state.remote.finish(command, CommandResult::Err { detail: Text::new("Playback request timed out.").unwrap() });
+                    return Task::none();
+                }
                 if let Some((_, result)) =
                     state.remote.completed.iter().find(|(old, _)| {
                         old.id == command.id
@@ -527,10 +543,13 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 .remote
                 .template
                 .as_mut()
-                .filter(|s| s.id == *session && s.item == *item)
+                .filter(|s| s.id == *session && s.item == *item && s.owner_rev <= *owner_rev && (s.role == Role::Follower || s.owner_rev == *owner_rev))
             {
                 s.owner_rev = *owner_rev;
                 s.role = Role::Leader;
+            } else {
+                state.remote.finish(command, CommandResult::Err { detail: Text::new("Playback changed").unwrap() });
+                return Task::none();
             }
             state.remote.pending = Some(Pending {
                 command,
@@ -618,7 +637,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 .remote
                 .template
                 .as_ref()
-                .is_some_and(|s| s.id == *session)
+                .is_some_and(|s| s.id == *session && match action { Action::Seek { item, .. } => s.item.id == *item, _ => true })
             {
                 state.remote.finish(
                     command,
@@ -650,7 +669,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 state,
                 PlayerMessage::SetVolume(*ppm as f64 / 1_000_000.0),
             );
-            state.remote.finish(command, CommandResult::Ok);
+            state.remote.pending = Some(Pending { command, applied: Instant::now(), alignment: Alignment::default(), scheduled: None, prepared: false });
             task
         }
         CommandBody::QueueNext { item, .. } => {
@@ -669,6 +688,11 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
 fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     let mut tasks = Vec::new();
+    if state.remote.pending.as_ref().is_some_and(|p| state.remote.expired(&p.command, now)) {
+        let load = state.remote.pending.as_ref().is_some_and(|p| matches!(p.command.body, CommandBody::Load { .. }));
+        tasks.push(fail(state, "Playback request timed out."));
+        if load { tasks.push(stop(state)); }
+    }
     if !state.remote.linked {
         tasks.push(cancel_unpromoted(state));
     }
@@ -722,6 +746,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             video.synchronize_snapshot();
         }
         if loading && state.remote.pending.is_some() {
+            state.remote.loading_commands.insert(state.remote.pending.as_ref().unwrap().command.id);
             if let Some(mut session) = state.remote.template.clone() {
                 session.rendering = Rendering::Loading;
                 state.remote.state.session = Some(session);
@@ -741,7 +766,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         .current_media_id
         .map(|id| *id.as_uuid());
     if let (Some(snapshot), Some(id)) = (snapshot, current_id) {
-        if state
+        if !state.remote.pending.as_ref().is_some_and(|p| matches!(p.command.body, CommandBody::Load { .. })) && state
             .remote
             .template
             .as_ref()
@@ -991,6 +1016,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                     }
                                 }
                         }
+                        CommandBody::Volume { ppm } => { complete = fresh && (snapshot.volume - *ppm as f64 / 1_000_000.0).abs() < 0.001; }
                         _ => {}
                     }
                     if complete {
@@ -1031,8 +1057,49 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     }
     if state.remote.pending.is_none() {
         if let Some(command) = state.remote.queue.pop_front() {
-            tasks.push(execute(state, command));
+            if state.remote.expired(&command, now) { state.remote.finish(command, CommandResult::Err { detail: Text::new("Playback request timed out.").unwrap() }); } else { tasks.push(execute(state, command)); }
         }
     }
     Task::batch(tasks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn session() -> Session {
+        let frames: Vec<ServerFrame> = serde_json::from_str(include_str!("../../../../fixtures/remote/server-v1.json")).unwrap();
+        frames.into_iter().find_map(|f| if let ServerFrame::Roster(r)=f { r.devices[0].state.session.clone() } else { None }).unwrap()
+    }
+    fn command(body: CommandBody) -> Command { Command { id: Uuid::new_v4(), intent: None, body } }
+    #[tokio::test]
+    async fn absolute_release_rechecks_late_renderer_and_stale_adopt_preserves_newer_leader() {
+        let mut app=State::new("http://127.0.0.1:9/remote-regression".into());
+        let s=session();
+        let release=command(CommandBody::Release { session:s.id,below_rev:serde_json::from_str("2").unwrap() });
+        drop(execute(&mut app,release.clone()));
+        app.remote.template=Some(s.clone());app.remote.state.session=Some(s.clone());
+        drop(update(&mut app,Message::Wire { frame:ServerFrame::Command(release),received:Instant::now() }));
+        assert!(app.remote.template.is_none());
+        let mut newer=s.clone(); newer.owner_rev=serde_json::from_str("10").unwrap();
+        app.remote.template=Some(newer.clone());app.remote.state.session=Some(newer.clone());
+        drop(execute(&mut app,command(CommandBody::Adopt { session:s.id,item:s.item.clone(),owner_rev:serde_json::from_str("3").unwrap() })));
+        assert_eq!(app.remote.template.as_ref().unwrap().owner_rev,newer.owner_rev);
+        assert!(app.remote.pending.is_none());
+    }
+    #[tokio::test]
+    async fn native_wait_and_superseded_control_expire_from_first_arrival_including_queue_time() {
+        let mut app=State::new("http://127.0.0.1:9/remote-regression".into());app.remote.linked=true;
+        let s=session();app.remote.template=Some(s.clone());
+        let control=command(CommandBody::Control { session:s.id,action:Action::Pause });
+        app.remote.arrivals.insert(control.id,Instant::now()-Duration::from_secs(6));
+        app.remote.pending=Some(Pending { command:control.clone(),applied:Instant::now(),alignment:Alignment::default(),scheduled:None,prepared:false });
+        drop(tick(&mut app)); assert!(app.remote.pending.is_none());
+        drop(update(&mut app,Message::Wire { frame:ServerFrame::Command(control),received:Instant::now() }));
+        assert!(app.remote.pending.is_none());
+        let load=command(CommandBody::Load { session:s.id,owner_rev:s.owner_rev,item:s.item,from:From::Start,start:Start::Prepare,queue:Limited::default(),role:Role::Follower,leader:None,timeline:None });
+        app.remote.arrivals.insert(load.id,Instant::now()-Duration::from_secs(46));app.remote.loading_commands.insert(load.id);
+        app.remote.pending=Some(Pending { command:load,applied:Instant::now(),alignment:Alignment::default(),scheduled:None,prepared:false });
+        app.domains.player.state.is_loading_video=true;
+        drop(tick(&mut app));assert!(app.remote.pending.is_none());assert!(app.remote.template.is_none());
+    }
 }

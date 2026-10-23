@@ -231,10 +231,18 @@ internal class AndroidConnectedPlaybackRoot(
         if (closed.get()) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
         val content = channelBinding() ?: return@synchronized null
-        val captured = captureCompanionRootPublication(interceptor, device, content,
-            { auth.serverAuthSessionId.value }, { if (closed.get()) null else auth.authenticatedDeviceIdentity() }, ::channelBinding)
-            ?: return@synchronized null
-        OrdinaryRootAuthority(device, content, captured, endpoint(device, content))
+        val endpoint=endpoint(device,content)
+        val valid={
+            val current=auth.authenticatedDeviceIdentity()
+            !closed.get() && current?.serverUrl==device.serverUrl && current.accountId==device.accountId &&
+                current.loginGeneration==device.loginGeneration && channelBinding()!=null
+        }
+        val http=com.ferrex.android.core.playback.ordinary.OrdinaryHttpBinding(endpoint,valid) { path ->
+            okhttp3.Request.Builder().url(content.origin.trimEnd('/')+path)
+                .header("Authorization","Bearer ${interceptor.contentAccessCredential().bearer.orEmpty()}")
+                .header("Accept","application/json")
+        }
+        OrdinaryRootAuthority(device,content,http,endpoint)
     }
     private fun authorizedOrdinaryRoute(route: PlaybackRouteContract): Boolean {
         val content = channelBinding() ?: return false
@@ -275,15 +283,8 @@ internal class AndroidConnectedPlaybackRoot(
         return true
     }
     private suspend fun prepareOrdinaryTarget(media: com.ferrex.android.core.companion.wire.MediaId): Boolean {
-        if (preparedOrdinaryRoute(media) != null) return true
-        val captured = ordinaryAuthority() ?: return false
-        val content = captured.content
-        val authority = CollectionAuthority(content.origin, content.route.identity.accountId,
-            content.route.sessionKey, content.route.grantKey, content.route.epoch)
-        val result = occurrences.resolve(authority, CollectionMediaId(media.kind.name.lowercase(), media.id.value))
-        if (!captured.publication.http.current() || currentReceiverEndpoint() != captured.endpoint || channelBinding() != content || result !is ApiResult.Success) return false
-        if (result.data.route.mediaId != media.id.value || result.data.route.mediaType.routeValue != media.kind.name.lowercase()) return false
-        return retainAuthorizedDetail(result.data) && preparedOrdinaryRoute(media) != null
+        return remoteOrdinaryRoute(com.ferrex.android.core.remote.Item(
+            com.ferrex.android.core.remote.Id(media.id.value),com.ferrex.android.core.remote.Kind.Video))!=null && preparedOrdinaryRoute(media)!=null
     }
     /** Ordinary metadata access has account/content scope, not an old companion credential publication. */
     private suspend fun remoteOrdinaryRoute(item: com.ferrex.android.core.remote.Item): PlaybackRouteContract? {
@@ -569,8 +570,8 @@ internal class AndroidConnectedPlaybackRoot(
             ::ordinaryAuthority, ::authorizedOrdinaryRoute, ::ordinaryNativeCurrent,
             prepare = { authority, issued, position ->
                 val credentials = synchronized(interceptor) {
-                    if (!authority.publication.http.current() || !authorizedOrdinaryRoute(issued.route)) null else
-                        interceptor.contentAccessCredential().bearer?.let { bearer -> ChannelStreamCredentials(bearer) { authority.publication.http.current() } }
+                    if (!authority.http.current() || !authorizedOrdinaryRoute(issued.route)) null else
+                        interceptor.contentAccessCredential().bearer?.let { bearer -> ChannelStreamCredentials(bearer) { authority.http.current() } }
                 }
                 if (credentials == null) ApiResult.NetworkError("Viewing preparation authority changed") else
                     streams.prepare(authority.content.origin, issued.route,

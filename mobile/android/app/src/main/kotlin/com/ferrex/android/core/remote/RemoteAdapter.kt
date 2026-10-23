@@ -10,7 +10,8 @@ import java.util.UUID
 internal class RemoteAdapter(private val host: PlaybackSessionHost,private val scope: CoroutineScope,
     private val clock: RemoteClock,private val boot: () -> Id,private val nowUs: () -> Long,
     private val route: suspend (Item) -> PlaybackRouteContract?,private val output: (DeviceState) -> Unit,
-    private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState) {
+    private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
+    private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() }) {
     private data class Pending(val command: CommandPayload,val applied: Long,val alignment: NativeAlignment=NativeAlignment(),
         var scheduled: Timeline?=null,var prepared: Boolean=false)
     var state=initial
@@ -21,6 +22,8 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var launched: Long?=null
     private var receipts=ArrayDeque<Pair<CommandPayload,CommandResult>>()
     private val queue=ArrayDeque<CommandPayload>()
+    private val arrivals=linkedMapOf<Id,Long>()
+    private val loading=mutableSetOf<Id>()
     private var lastSample: Long?=null
     private var discontinuityAt: Long?=null
     fun discontinuity() { discontinuityAt=nowUs() }
@@ -51,10 +54,17 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         }
         publish(); result(command,value)
         if(receipts.size==64) receipts.removeFirst()
-        receipts.addLast(command to value)
+        if(body !is CommandBody.Release && body !is CommandBody.Discard && body !is CommandBody.Adopt) receipts.addLast(command to value)
     }
     private fun reject(command: CommandPayload,message: String) = complete(command,CommandResult.Err(Detail(message.take(256))))
+    private fun expired(command: CommandPayload): Boolean {
+        val elapsed=nowUs()-(arrivals[command.id] ?: nowUs())
+        val bound=when(command.body) { is CommandBody.Control,is CommandBody.Volume -> 5_000_000L; else -> if(command.id in loading) 45_000_000L else 20_000_000L }
+        return elapsed>=bound
+    }
     fun command(command: CommandPayload) {
+        if(command.id !in arrivals) { if(arrivals.size>=256) arrivals.remove(arrivals.keys.first()); arrivals[command.id]=nowUs() }
+        if(expired(command)) { reject(command,"Playback request timed out."); return }
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
         val immediate=command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
@@ -81,7 +91,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.Release -> { val value=body.value; if(template?.let { it.id==value.session && it.owner_rev.value<value.below_rev.value }==true) stop(); complete(command,CommandResult.Ok) }
             is CommandBody.Adopt -> {
                 val value=body.value
-                if(template?.let { it.id==value.session && it.item==value.item }!=true) { reject(command,"Playback changed"); return }
+                if(template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value && (it.role==Role.Follower || it.owner_rev==value.owner_rev) }!=true) { reject(command,"Playback changed"); return }
                 template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
                 pending=Pending(command,nowUs())
             }
@@ -108,12 +118,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 }
                 if(applied) pending=Pending(command,nowUs()) else reject(command,"Playback control could not be applied.")
             }
-            is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) complete(command,CommandResult.Ok) else reject(command,"Volume could not be applied.") }
+            is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) pending=Pending(command,nowUs()) else reject(command,"Volume could not be applied.") }
             is CommandBody.QueueNext -> { template=template?.copy(queue=(template!!.queue+body.value.item).take(64)); complete(command,CommandResult.Ok) }
         }
     }
     suspend fun sample(roster: RosterPayload?) {
-        val native=host.sampleOrdinaryPlayback()
+        pending?.takeIf { expired(it.command) }?.let { old ->
+            if(old.command.body is CommandBody.Load) stop() else pending=null
+            reject(old.command,"Playback request timed out.")
+        }
+        val native=sampleFacts()
         val active=host.activeRoute
         if(active!=null && launched!=host.launchId) {
             load?.cancel(); pending=null; queue.clear(); launched=host.launchId
@@ -137,12 +151,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             if(changed) discontinuityAt=null
             if(changed || (rendering==Rendering.Loading && pending!=null) || publicationChanged(lastPublished,state,server,shared)) publish()
             val p=pending
+            if(rendering==Rendering.Loading && p!=null) loading.add(p.command.id)
             if(p!=null && native.requestedUs>p.applied) {
                 val done=when(val body=p.command.body) {
                     is CommandBody.Load -> if(body.value.start==Start.Playing) rendering==Rendering.Playing else rendering==Rendering.Paused
                     is CommandBody.Adopt -> actual.role==Role.Leader && rendering in setOf(Rendering.Playing,Rendering.Paused)
                     is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> false }
                     is CommandBody.Follow -> follow(p,body.value.timeline,actual,native)
+                    is CommandBody.Volume -> abs(native.volume-body.value.ppm.toFloat()/1_000_000)<0.001f
                     else -> false
                 }
                 if(done) { pending=null; complete(p.command,CommandResult.Ok) }

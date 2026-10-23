@@ -43,5 +43,26 @@ class OrdinaryViewingHttpTransportTest {
             assertEquals(CompanionDelivery.NotDispatched, (client.begin(connectedJson.encodeToString(begin)) as OrdinaryHttpResult.Failure).delivery)
             assertEquals(2, server.requestCount)
         } finally { server.shutdown() }
+    }    @Test fun ordinaryReporterKeepsLoginAcrossRotationAndUsesCurrentBearer()=runBlocking {
+        val server=MockWebServer();server.start()
+        try {
+            val origin=server.url("/").toString().trimEnd('/')
+            val scope=rxEndpoint().copy(serverOrigin=origin)
+            var token="first";var login=true
+            val binding=OrdinaryHttpBinding(scope,{login}) { path -> okhttp3.Request.Builder().url(origin+path).header("Authorization","Bearer $token") }
+            val client=OrdinaryViewingHttpTransport(scope,binding,OkHttpClient())
+            val issued=(rxContext() as PlaybackContext.Ordinary).binding
+            val body=connectedJson.encodeToString(BeginOrdinaryViewingRequest(StartIntent.Resume,rxId(20),issued.mediaId,null))
+            val reply="{\"status\":\"success\",\"data\":"+connectedJson.encodeToString(issued)+",\"error\":null}"
+            server.enqueue(MockResponse().setBody(reply));assertTrue(client.begin(body) is OrdinaryHttpResult.Success)
+            assertEquals("Bearer first",server.takeRequest().getHeader("Authorization"))
+            token="rotated";assertTrue(client.current())
+            server.enqueue(MockResponse().setBody(reply));assertTrue(client.begin(body) is OrdinaryHttpResult.Success)
+            assertEquals("Bearer rotated",server.takeRequest().getHeader("Authorization"))
+            login=false;assertFalse(client.current())
+            assertEquals(CompanionDelivery.NotDispatched,(client.begin(body) as OrdinaryHttpResult.Failure).delivery)
+            assertEquals(2,server.requestCount)
+        } finally { server.shutdown() }
     }
+
 }

@@ -17,7 +17,11 @@ import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentity, val content: ChannelBinding,
-    val publication: CompanionRootPublication, val endpoint: ReceiverEndpointIdentity)
+    val http: OrdinaryHttpBinding, val endpoint: ReceiverEndpointIdentity) {
+    constructor(device: AuthenticatedDeviceIdentity,content: ChannelBinding,publication: CompanionRootPublication,endpoint: ReceiverEndpointIdentity):
+        this(device,content,OrdinaryHttpBinding.legacy(endpoint,publication.http),endpoint)
+    val key get()=Triple(device.serverUrl,device.accountId,device.loginGeneration)
+}
 
 internal sealed interface OrdinaryLaunchResult {
     data object Started : OrdinaryLaunchResult
@@ -88,8 +92,8 @@ internal class AndroidOrdinaryPlaybackRoot(
         callerSurface.takeIf { route != null && route == callerRoute && host.context == callerContext }
 
     private fun entry(authority: OrdinaryRootAuthority): Entry {
-        currentEntry?.takeIf { it.authority.publication.key == authority.publication.key }?.let { return it }
-        val transport = OrdinaryViewingHttpTransport(authority.endpoint, authority.publication.http, http)
+        currentEntry?.takeIf { it.authority.key == authority.key }?.let { return it }
+        val transport = OrdinaryViewingHttpTransport(authority.endpoint, authority.http, http)
         return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
             { issued, position -> prepareOwned(authority, issued, position) }, leaseRemaining,
@@ -151,7 +155,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     /** Explicit family/owner verification rebinds only reporters and stream preparation, never Begin. */
     fun publicationChanged() {
         val replacement = capture() ?: return
-        val transport = OrdinaryViewingHttpTransport(replacement.endpoint, replacement.publication.http, http)
+        val transport = OrdinaryViewingHttpTransport(replacement.endpoint, replacement.http, http)
         entries.forEach { (id, original) ->
             if (nativeCurrent(original.entry.authority, replacement.endpoint, original.route)) {
                 original.entry.owner.rebindReporter(id, transport) { issued, position -> prepareOwned(replacement, issued, position) }
@@ -185,7 +189,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             fun currentAdmission(): AdmissionFailure? = when {
                 !localSelected() -> AdmissionFailure.DestinationChanged
                 !callerCurrent() -> AdmissionFailure.CallerChanged
-                !authority.publication.http.current() -> AdmissionFailure.AuthorityChanged
+                !authority.http.current() -> AdmissionFailure.AuthorityChanged
                 !originating.current() -> AdmissionFailure.NativeChanged
                 else -> null
             }

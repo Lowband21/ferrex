@@ -26,18 +26,24 @@ internal interface OrdinaryViewingTransport {
     suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt>
 }
 /** Captured actual Full-session/device/origin. No mutable interceptor, redirect or transparent retry. */
+/** Ordinary HTTP access follows the current login; token rotation does not retire a player. */
+internal class OrdinaryHttpBinding(val scope: ReceiverEndpointIdentity,
+    private val valid: () -> Boolean,private val requestBuilder: (String) -> okhttp3.Request.Builder) {
+    fun current()=valid()
+    fun request(path: String)=requestBuilder(path)
+    companion object {
+        fun legacy(scope: ReceiverEndpointIdentity,binding: CompanionHttpBinding)=OrdinaryHttpBinding(scope,binding::current,binding::request)
+    }
+}
 internal class OrdinaryViewingHttpTransport(
     override val scope: ReceiverEndpointIdentity,
-    private val binding: CompanionHttpBinding,
+    private val binding: OrdinaryHttpBinding,
     http: OkHttpClient,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : OrdinaryViewingTransport {
-    init {
-        val authority = binding.authority
-        require(authority.serverOrigin.trimEnd('/') == scope.serverOrigin.trimEnd('/') && authority.accountId == scope.accountId.value &&
-            authority.serverAuthSessionId == scope.serverAuthSessionId.value && authority.controllerDeviceSessionId == scope.deviceSessionId.value &&
-            authority.controllerClientDeviceId == scope.clientDeviceId.value)
-    }
+    constructor(scope: ReceiverEndpointIdentity,binding: CompanionHttpBinding,http: OkHttpClient,
+        io: CoroutineDispatcher=Dispatchers.IO): this(scope,OrdinaryHttpBinding.legacy(scope,binding),http,io)
+    init { require(binding.scope==scope) }
     private val client = http.newBuilder().apply {
         interceptors().clear(); networkInterceptors().clear()
         authenticator(Authenticator.NONE); proxyAuthenticator(Authenticator.NONE); cookieJar(CookieJar.NO_COOKIES)
