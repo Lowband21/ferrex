@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.companion.*
@@ -163,7 +164,7 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable private fun CompanionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     CompanionTheme {
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -171,7 +172,7 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
             FerrexDialogSystemBars()
             // Constrain the content, not the sheet's anchor viewport: the latter makes
             // Material's expanded anchor end above the bottom of the actual window.
-            Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp)
+            Column(Modifier.semantics { testTagsAsResourceId = com.ferrex.android.BuildConfig.DEBUG }.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .92f).dp)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -197,15 +198,15 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
         if(devices.isEmpty()) Text("No running devices available",color=T.Muted)
         devices.forEach { device ->
             Column(Modifier.fillMaxWidth().padding(vertical=6.dp)) {
-                TextButton({onChoose(device.key)},modifier=Modifier.fillMaxWidth()) {
+                TextButton({onChoose(device.key)},modifier=Modifier.fillMaxWidth().testTag("remote-choose:${device.key.client_device_id.value}")) {
                     Text(device.state.name+if(device.key==selected) " · Selected" else "")
                 }
                 if(device.presence!=com.ferrex.android.core.remote.Presence.Online) Text("Offline",color=T.Muted)
                 else if(!device.state.accepts_remote_start) Text("Open Ferrex to play here",color=T.Muted)
                 device.state.session?.takeIf { it.role==com.ferrex.android.core.remote.Role.Leader }?.let { session ->
-                    TextButton({onFollow(session.id)},modifier=Modifier.fillMaxWidth()) { Text("Show playback") }
+                    TextButton({onFollow(session.id)},modifier=Modifier.fillMaxWidth().testTag("remote-follow:${session.id.value}")) { Text("Show playback") }
                 }
-                if(moving && eligible(device)) OutlinedButton({onMove(device.key)},modifier=Modifier.fillMaxWidth()) { Text("Move here") }
+                if(moving && eligible(device)) OutlinedButton({onMove(device.key)},modifier=Modifier.fillMaxWidth().testTag("remote-move:${device.key.client_device_id.value}")) { Text("Move here") }
             }
         }
         TextButton(onDismiss) { Text("Close") }

@@ -122,7 +122,6 @@ struct Pending {
 struct Completed {
     key: IntentKey,
     outcome: IntentOutcome,
-    session: Option<SessionId>,
 }
 /// All maps have admission limits. Offline reports are a reclaimable cache. Live/reconnecting reports and pending
 /// commands retain their referenced ownership facts until they become unreachable.
@@ -252,21 +251,9 @@ impl HubCore {
         }
     }
     fn status(&mut self, key: IntentKey, status: Status, now: Now) {
-        let session = if status == Status::Done {
-            self.results
-                .iter()
-                .find(|entry| entry.key == key)
-                .and_then(|entry| entry.session)
-        } else {
-            None
-        };
         self.send_to(
             key.controller,
-            ServerFrame::IntentStatus {
-                id: key.id,
-                status,
-                session,
-            },
+            ServerFrame::IntentStatus { id: key.id, status },
             now,
         );
     }
@@ -561,7 +548,7 @@ impl HubCore {
             })
             .max_by_key(|s| s.session.owner_rev)
     }
-    fn controller_outcome(&self, key: IntentKey) -> Option<Remembered> {
+    fn controller_outcome(&self, key: IntentKey) -> Option<IntentOutcome> {
         // Only this authenticated device's own receipt is controller-known authority.
         self.devices
             .get(&key.controller)?
@@ -569,23 +556,22 @@ impl HubCore {
             .last_intents
             .iter()
             .find(|receipt| receipt.intent == key)
-            .cloned()
+            .map(|receipt| receipt.outcome.clone())
     }
     fn intent(&mut self, key: IntentKey, intent: Intent, now: Now) {
-        if let Some(receipt) = self.controller_outcome(key) {
+        if let Some(outcome) = self.controller_outcome(key) {
             if self.pending.contains_key(&key) {
-                self.finish(key, receipt.outcome, now);
+                self.finish(key, outcome, now);
             } else {
-                self.remember(key, receipt.outcome.clone(), receipt.session);
-                self.status(key, receipt.outcome.into(), now);
+                self.remember(key, outcome.clone());
+                self.status(key, outcome.into(), now);
             }
             return;
         }
         if let Some(index) = self.results.iter().position(|r| r.key == key) {
             let entry = self.results.remove(index).unwrap();
-            let status = entry.outcome.clone().into();
+            self.status(key, entry.outcome.clone().into(), now);
             self.results.push_back(entry);
-            self.status(key, status, now);
             return;
         }
         if let Some(existing) = self.pending.get(&key).cloned() {
@@ -615,16 +601,16 @@ impl HubCore {
             return;
         }
         // The target's authenticated report carries bounded completed outcomes across rehydration.
-        if let Some(receipt) = self
+        if let Some(outcome) = self
             .devices
             .iter()
             .filter(|(k, _)| k.account_id == key.controller.account_id)
             .flat_map(|(_, d)| d.state.last_intents.iter())
             .find(|h| h.intent == key)
-            .cloned()
+            .map(|h| h.outcome.clone())
         {
-            self.remember(key, receipt.outcome.clone(), receipt.session);
-            self.status(key, receipt.outcome.into(), now);
+            self.remember(key, outcome.clone());
+            self.status(key, outcome.into(), now);
             return;
         }
         let source = match &intent {
@@ -724,33 +710,23 @@ impl HubCore {
         }
         updated == *b
     }
-    fn remember(
-        &mut self,
-        key: IntentKey,
-        outcome: IntentOutcome,
-        session: Option<SessionId>,
-    ) {
+    fn remember(&mut self, key: IntentKey, outcome: IntentOutcome) {
         if let Some(index) =
             self.results.iter().position(|entry| entry.key == key)
         {
             let mut entry = self.results.remove(index).unwrap();
             entry.outcome = outcome;
-            entry.session = session;
             self.results.push_back(entry);
             return;
         }
         if self.results.len() == MAX_RESULTS {
             self.results.pop_front();
         }
-        self.results.push_back(Completed {
-            key,
-            outcome,
-            session,
-        });
+        self.results.push_back(Completed { key, outcome });
     }
     fn fail_direct(&mut self, key: IntentKey, reason: FailedReason, now: Now) {
         let outcome = IntentOutcome::Failed { reason };
-        self.remember(key, outcome.clone(), None);
+        self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
     }
     fn finish(&mut self, key: IntentKey, outcome: IntentOutcome, now: Now) {
@@ -778,28 +754,7 @@ impl HubCore {
             command.intent = None;
             self.send_to(p.target, ServerFrame::Command(command), now);
         }
-        let session = if outcome == IntentOutcome::Done {
-            self.controller_outcome(key)
-                .and_then(|receipt| receipt.session)
-                .or_else(|| match &p.intent {
-                    Intent::Move { session, .. }
-                    | Intent::Control { session, .. } => Some(*session),
-                    Intent::Play { .. } => match &p.stage {
-                        Stage::Executing { command } => match &command.body {
-                            CommandBody::Load { session, .. }
-                            | CommandBody::QueueNext { session, .. } => {
-                                Some(*session)
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    },
-                    Intent::Volume { .. } => None,
-                })
-        } else {
-            None
-        };
-        self.remember(key, outcome.clone(), session);
+        self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
     }
     fn result(
@@ -1016,8 +971,8 @@ impl HubCore {
             let Some(p) = self.pending.get(&key).cloned() else {
                 continue;
             };
-            if let Some(receipt) = self.controller_outcome(key) {
-                self.finish(key, receipt.outcome, now);
+            if let Some(outcome) = self.controller_outcome(key) {
+                self.finish(key, outcome, now);
                 continue;
             }
             match p.stage.clone() {
@@ -1285,14 +1240,7 @@ impl HubCore {
                 mode: Mode::Now,
                 ..
             } => {
-                let namespace = Uuid::new_v5(
-                    &key.controller.client_device_id,
-                    key.id.as_bytes(),
-                );
-                let session = SessionId(Uuid::new_v5(
-                    &key.controller.account_id,
-                    namespace.as_bytes(),
-                ));
+                let session = play_session(key);
                 let Some(owner_rev) =
                     self.mint(key.controller.account_id, session, now)
                 else {

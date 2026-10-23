@@ -36,8 +36,15 @@ class MainActivity : ComponentActivity() {
     override fun onStart() { super.onStart(); playbackRoot?.remote?.visible=true }
     override fun onStop() { playbackRoot?.remote?.visible=false; super.onStop() }
 
+    private fun applyNativeQaWindow(intent: android.content.Intent?) {
+        if (!BuildConfig.DEBUG || intent?.hasExtra("ferrex.remote.qa.keep_screen_on") != true) return
+        val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (intent.getBooleanExtra("ferrex.remote.qa.keep_screen_on", false)) window.addFlags(flag)
+        else window.clearFlags(flag)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyNativeQaWindow(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -96,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyNativeQaWindow(intent)
         dependencies.tvAuthorization.acceptLink(intent.dataString)
     }
 }

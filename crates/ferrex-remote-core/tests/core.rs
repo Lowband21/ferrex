@@ -758,7 +758,6 @@ fn cross_account_session_and_history_injection_cannot_steal_controls_or_outcomes
     assert!(commands(&e).iter().all(|(l, _)| *l != link(10)));
     let mut state = idle();
     state.last_intents = Limited::new(vec![Remembered {
-        session: None,
         intent: IntentKey {
             controller: key(1),
             id: uuid(800),
@@ -892,78 +891,67 @@ fn abrupt_restart_drops_pending_and_duplicate_old_results_cannot_finish_a_new_at
 }
 
 #[test]
-fn completed_play_correlation_survives_same_item_local_start_cache_and_hub_restart()
+fn shared_play_session_traces_match_hub_assignment_without_wire_or_history_state()
  {
-    for status_held in [false, true] {
-        let mut s = Sim::new();
-        s.add(1, idle());
-        s.add(2, idle());
-        s.hold_status = status_held;
-        s.intent(1, 800, play(2));
-        s.drain();
-        let assigned = s.players[&link(2)].state.session.as_ref().unwrap().id;
-        assert_eq!(
-            s.players[&link(2)].state.last_intents[0].session,
-            Some(assigned)
-        );
-        // A later ordinary local start replaces the continuous session, even
-        // though item equality and the old execution receipt remain unchanged.
-        let mut local = s.players[&link(2)].state.clone();
-        local.session.as_mut().unwrap().id = SessionId(uuid(999_999));
-        s.players.get_mut(&link(2)).unwrap().state = local;
-        s.report(link(2));
-        let done_session = |effects: &[Effect]| {
-            effects.iter().find_map(|effect| match effect {
-                Effect::Send {
-                    frame:
-                        ServerFrame::IntentStatus {
-                            id,
-                            status: Status::Done,
-                            session,
-                        },
-                    ..
-                } if *id == uuid(800) => *session,
-                _ => None,
-            })
-        };
-        let cached = s.intent(1, 800, play(2));
-        assert_eq!(done_session(&cached), Some(assigned));
-        assert!(commands(&cached).is_empty());
-        s.hub = HubCore::new(uuid(998));
-        s.traffic.clear();
-        for player in s.players.values().cloned().collect::<Vec<_>>() {
-            s.step(Event::Connect {
-                key: player.key,
-                link: player.link,
-                hello: hello(player.state),
-            });
-        }
-        let rehydrated = s.intent(1, 800, play(2));
-        assert_eq!(done_session(&rehydrated), Some(assigned));
-        assert!(commands(&rehydrated).is_empty());
+    #[derive(serde::Deserialize)]
+    struct Trace {
+        controller: DeviceKey,
+        intent: uuid::Uuid,
+        session: SessionId,
     }
-}
-
-#[test]
-fn consumed_timeout_does_not_retain_late_success_session_correlation() {
-    let mut state = idle();
-    let wait = ferrex_remote_core::controller::IntentWait::new(&play(2), 0);
-    let intent = IntentKey {
+    let traces: Vec<Trace> = serde_json::from_str(include_str!(
+        "../../../fixtures/remote/play-session-v1.json"
+    ))
+    .unwrap();
+    for trace in traces {
+        assert_eq!(
+            play_session(IntentKey {
+                controller: trace.controller,
+                id: trace.intent
+            }),
+            trace.session
+        );
+    }
+    let mut s = Sim::new();
+    s.add(1, idle());
+    s.add(2, idle());
+    let intent_key = IntentKey {
         controller: key(1),
         id: uuid(800),
     };
-    let outcome = wait.consume_correlated(
-        &mut state,
-        intent,
-        20_000_001,
-        Some(&Status::Done),
-        Some(SessionId(uuid(700))),
-    );
+    let assigned = play_session(intent_key);
+    s.intent(1, 800, play(2));
+    s.drain();
     assert_eq!(
-        outcome,
-        Some(IntentOutcome::Failed {
-            reason: FailedReason::Timeout
-        })
+        s.players[&link(2)].state.session.as_ref().unwrap().id,
+        assigned
     );
-    assert_eq!(state.last_intents[0].session, None);
+    // A latest-value report may now contain a later local session of the same
+    // item. It cannot change the original authenticated Play's natural identity.
+    s.players
+        .get_mut(&link(2))
+        .unwrap()
+        .state
+        .session
+        .as_mut()
+        .unwrap()
+        .id = SessionId(uuid(999_999));
+    s.report(link(2));
+    let cached = s.intent(1, 800, play(2));
+    assert_eq!(terminal(&cached, 800), Some(Status::Done));
+    assert_eq!(play_session(intent_key), assigned);
+    assert!(commands(&cached).is_empty());
+    s.hub = HubCore::new(uuid(998));
+    s.traffic.clear();
+    for player in s.players.values().cloned().collect::<Vec<_>>() {
+        s.step(Event::Connect {
+            key: player.key,
+            link: player.link,
+            hello: hello(player.state),
+        });
+    }
+    let rehydrated = s.intent(1, 800, play(2));
+    assert_eq!(terminal(&rehydrated, 800), Some(Status::Done));
+    assert_eq!(play_session(intent_key), assigned);
+    assert!(commands(&rehydrated).is_empty());
 }

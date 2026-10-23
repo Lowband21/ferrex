@@ -10,7 +10,7 @@ class IntentSenderTest {
     @Test fun liveControllerEndsAfterHubRestartAndExpiredRetryWindow() {
         var now=0L; var online=true
         val sent=mutableListOf<ClientFrame>(); val terminal=mutableListOf<IntentOutcome>()
-        val sender=IntentSender({now},{if(online) { sent+=it; true } else false}) { _,value,_ -> terminal+=value }
+        val sender=IntentSender({now},{if(online) { sent+=it; true } else false}) { _,value -> terminal+=value }
         val id=sender.submit(play())!!
         sender.status(id,Status.Confirm(Confirm(id())))
         now=11_000; online=false; sender.reconnect(); sender.tick(null)
@@ -24,20 +24,20 @@ class IntentSenderTest {
     }
     @Test fun actualLoadingUsesAbsoluteCapAndLateLoadingCannotRevive() {
         var now=0L; val outcomes=mutableListOf<IntentOutcome>()
-        val sender=IntentSender({now},{true}) { _,value,_ -> outcomes+=value }
+        val sender=IntentSender({now},{true}) { _,value -> outcomes+=value }
         val intent=play(); sender.submit(intent)
         val session=Session(id(),OwnerRev(1u),intent.value.item,Rendering.Loading,Timeline(id(),0u,0u,0))
         val roster=RosterPayload(id(),1u,listOf(Device(to,Presence.Online,Caps(true,false),DeviceState("test",true,false,0u,session))))
         now=19_999; sender.tick(roster); now=20_000; sender.reconnect(); sender.tick(null)
         assertTrue(outcomes.isEmpty())
         now=45_000; sender.tick(roster); assertEquals(1,outcomes.size)
-        val another=IntentSender({now},{true}) { _,value,_ -> outcomes+=value }
+        val another=IntentSender({now},{true}) { _,value -> outcomes+=value }
         another.submit(intent); now=65_000; another.tick(roster)
         assertEquals(2,outcomes.size)
     }
     @Test fun confirmKeepsOriginalDeadlineEvenAfterRetryBudget() {
         var now=0L; val sent=mutableListOf<ClientFrame>(); val results=mutableListOf<IntentOutcome>()
-        val sender=IntentSender({now},{sent+=it; true}) { _,value,_ -> results+=value }
+        val sender=IntentSender({now},{sent+=it; true}) { _,value -> results+=value }
         val id=sender.submit(play())!!; now=11_000; sender.status(id,Status.Confirm(Confirm(id()))); sender.confirm()
         assertEquals(2,sent.size)
         now=20_000; sender.tick(null); assertEquals(1,results.size)
@@ -53,7 +53,7 @@ class IntentSenderTest {
         assertFalse(alignment.observe(leader,Rendering.Paused,sample.copy(timeline=leader.copy(anchor_us=300u)),15_000))
     }    @Test fun moveFollowSurvivesConfirmFailureReconnectAndNewPlayClearsIt() {
         var now=0L
-        val sender=IntentSender({now},{true}) { _,_,_-> }
+        val sender=IntentSender({now},{true}) { _,_-> }
         val session=id()
         val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
         assertEquals(session,sender.followed)
@@ -71,7 +71,7 @@ class IntentSenderTest {
     @Test fun olderControlCompletionCannotReplaceCurrentMoveConfirmation() {
         val sent=mutableListOf<ClientFrame>()
         val outcomes=linkedMapOf<Id,IntentOutcome>()
-        val sender=IntentSender({0L},{sent+=it;true}) { id,outcome,_ -> outcomes[id]=outcome }
+        val sender=IntentSender({0L},{sent+=it;true}) { id,outcome -> outcomes[id]=outcome }
         val session=id()
         val control=sender.submit(Intent.Control(Control(session,Action.Pause)))!!
         val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
@@ -89,7 +89,7 @@ class IntentSenderTest {
     }
     @Test fun olderFailuresAreConsumedOnceWithoutReplacingOrCancellingTheCurrentMoveQuestion() {
         val sent=mutableListOf<ClientFrame>();val consumed=mutableListOf<Id>()
-        val sender=IntentSender({0L},{sent+=it;true}) { id,_,_->consumed+=id }
+        val sender=IntentSender({0L},{sent+=it;true}) { id,_->consumed+=id }
         val session=id();val control=sender.submit(Intent.Control(Control(session,Action.Pause)))!!
         val move=sender.submit(Intent.Move(MoveIntent(session,to,false)))!!
         val question=Status.Confirm(Confirm(id()));sender.status(move,question)

@@ -15,12 +15,33 @@ use uuid::Uuid;
 struct Args {
     #[arg(long)]
     library_id: Uuid,
+    #[arg(long, default_value_t=60, value_parser=clap::value_parser!(u32).range(1..))]
+    duration_seconds: u32,
 }
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    ensure!(
+        [60, 600].contains(&args.duration_seconds),
+        "only reviewed synthetic variants may be seeded"
+    );
+    let directory = if args.duration_seconds == 60 {
+        PathBuf::from("/tmp/ferrex-remote-reset/fixtures")
+    } else {
+        PathBuf::from("/tmp/ferrex-remote-reset/fixtures/long")
+    };
     let path =
-        PathBuf::from("/tmp/ferrex-remote-reset/fixtures/ferrex-sync-60s.mkv");
+        directory.join(format!("ferrex-sync-{}s.mkv", args.duration_seconds));
+    let probe: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("probe.json"))?)?;
+    let actual_duration: f64 = probe["format"]["duration"]
+        .as_str()
+        .context("fixture duration missing")?
+        .parse()?;
+    ensure!(
+        (actual_duration - f64::from(args.duration_seconds)).abs() < 0.1,
+        "fixture duration differs from approved variant"
+    );
     let size = std::fs::metadata(&path)
         .context("retained synthetic clip missing")?
         .len();
@@ -57,22 +78,22 @@ async fn main() -> Result<()> {
     let id = MovieID(Uuid::new_v4());
     let library_id = LibraryId(args.library_id);
     let now = chrono::Utc::now();
-    let tmdb_id = 9_000_000_001;
-    let title = "Ferrex sync 60 seconds";
+    let tmdb_id = 9_000_000_000 + u64::from(args.duration_seconds);
+    let title = format!("Ferrex sync {} seconds", args.duration_seconds);
     // The released catalog schema requires a primary poster identity. This
     // staging-owned placeholder is not an imported image or artwork acceptance.
     let poster: Uuid = sqlx::query_scalar(
         "INSERT INTO tmdb_image_variants (id,image_variant,tmdb_path,media_id,media_type,width,height,iso_lang,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster',$2,$3,'movie',480,720,NULL,0,0,true) ON CONFLICT (tmdb_path) DO UPDATE SET media_id=EXCLUDED.media_id RETURNING id"
-    ).bind(Uuid::new_v4()).bind(format!("/ferrex-sync-synthetic-{}.png",args.library_id))
+    ).bind(Uuid::new_v4()).bind(format!("/fx-{}-{}.png",args.library_id.simple(),args.duration_seconds))
         .bind(id.0).fetch_one(&pool).await?;
     let movie = MovieReference {
         id,
         library_id,
         batch_id: None,
         tmdb_id,
-        title: MovieTitle::from(title),
+        title: MovieTitle::from(title.clone()),
         details: serde_json::from_value(
-            json!({"id":tmdb_id,"title":title,"overview":"Original synthetic click/flash acceptance signal; no external media.","runtime":1,"primary_poster_iid":poster,"external_ids":{},"images":MediaImages::default(),"cast":[],"crew":[]}),
+            json!({"id":tmdb_id,"title":title,"overview":"Original synthetic click/flash acceptance signal; no external media.","runtime":(actual_duration/60.0).ceil() as u32,"primary_poster_iid":poster,"external_ids":{},"images":MediaImages::default(),"cast":[],"crew":[]}),
         )?,
         endpoint: MovieURL::from(format!("/media/{id}")),
         theme_color: None,
@@ -80,13 +101,13 @@ async fn main() -> Result<()> {
             id: Uuid::new_v4(),
             media_id: MediaID::Movie(id),
             path,
-            filename: "ferrex-sync-60s.mkv".into(),
+            filename: format!("ferrex-sync-{}s.mkv", args.duration_seconds),
             size,
             discovered_at: now,
             created_at: now,
             library_id,
             media_file_metadata: Some(MediaFileMetadata {
-                duration: Some(60.0),
+                duration: Some(actual_duration),
                 width: Some(1280),
                 height: Some(720),
                 video_codec: Some("h264".into()),

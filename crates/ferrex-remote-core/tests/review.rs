@@ -194,17 +194,13 @@ fn pending_overflow_has_a_retained_terminal_outcome_and_outbox_replay_after_reco
         controller: key(1),
         id: uuid(800)
     }));
-    assert!(
-        s.status_traffic
-            .iter()
-            .any(|(_, id, st, _)| *id == uuid(800)
-                && matches!(
-                    st,
-                    Status::Failed {
-                        reason: FailedReason::Superseded
-                    }
-                ))
-    );
+    assert!(s.status_traffic.iter().any(|(_, id, st)| *id == uuid(800)
+        && matches!(
+            st,
+            Status::Failed {
+                reason: FailedReason::Superseded
+            }
+        )));
     // Replace the controller link without discarding its local outbox.
     s.step(Event::Connect {
         key: key(1),

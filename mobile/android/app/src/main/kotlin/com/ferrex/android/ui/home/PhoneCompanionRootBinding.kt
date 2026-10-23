@@ -1,6 +1,12 @@
 package com.ferrex.android.ui.home
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
@@ -84,7 +90,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     }
     val confirm=intent?.takeIf { it.status is com.ferrex.android.core.remote.Status.Confirm }
     val strip: @Composable ()->Unit = {
-        androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices") }
+        Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+            androidx.compose.material3.TextButton(onClick={ chooser=true }) { androidx.compose.material3.Text("Devices") }
+        }
     }
     return PhoneCompanionRootBinding(nowPlaying,chooser || confirm!=null,{
         if(nativeLoaded) {
@@ -112,7 +120,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 onToggle={session?.let { runtime?.control(it.id,if(it.rendering==com.ferrex.android.core.remote.Rendering.Playing) com.ferrex.android.core.remote.Action.Pause else com.ferrex.android.core.remote.Action.Play) }},
                 onBack={session?.let {runtime?.seekBy(it,-10_000_000)}},
                 onNext={session?.let {runtime?.control(it.id,com.ferrex.android.core.remote.Action.Next(com.ferrex.android.core.remote.Next(it.item.id)))}},
-                onVolume={level ->leader?.let {runtime?.intents?.submit(com.ferrex.android.core.remote.Intent.Volume(com.ferrex.android.core.remote.VolumeIntent(it.key,(level*1_000_000).toUInt()))) }},
+                onVolume={level ->leader?.let {runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
                 onDevices={chooser=true},modifier=Modifier.padding(padding))
         },
         sheets={
@@ -127,8 +135,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 text={androidx.compose.material3.Text(remoteFailure((failed.status as com.ferrex.android.core.remote.Status.Failed).value.reason))},
                 confirmButton={androidx.compose.material3.TextButton(onClick={dismissedFailure=failed.id}) { androidx.compose.material3.Text("Close") }})
             if(confirm!=null) androidx.compose.material3.AlertDialog(onDismissRequest={},title={androidx.compose.material3.Text("Replace current playback?")},text={androidx.compose.material3.Text("This device is playing another session.")},
-                dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
-                confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.intents?.confirm()}) { androidx.compose.material3.Text("Replace") }})
+                dismissButton={androidx.compose.material3.TextButton(onClick={runtime?.cancel()}) { androidx.compose.material3.Text("Cancel") }},
+                confirmButton={androidx.compose.material3.TextButton(onClick={runtime?.confirm()}) { androidx.compose.material3.Text("Replace") }})
         },canStagePlay=::canPlay,stagePlayFromEntry={ target,_,current -> current() && play(target) },
         acceptsPlay=runtime!=null && targetDevice!=null && runtime.roster.eligible(targetDevice!!,com.ferrex.android.core.remote.Kind.Video),
         stageRoute={ route ->

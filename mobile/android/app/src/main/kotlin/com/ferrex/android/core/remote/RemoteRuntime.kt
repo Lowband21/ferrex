@@ -44,7 +44,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun now()=SystemClock.elapsedRealtime()
     private fun nowUs()=SystemClock.elapsedRealtimeNanos()/1000
     private fun send(frame: ClientFrame): Boolean = welcomed && link.send(frame)
-    val intents: IntentSender=IntentSender(::now,::send) { id,outcome,session -> controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome,session)) } }
+    val intents: IntentSender=IntentSender(::now,::send) { id,outcome ->
+        controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome)) }
+        trace("intent_consumed","id" to id.value,"outcome" to if(outcome==IntentOutcome.Done) "Done" else "Failed")
+    }
     private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,route,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
@@ -99,15 +102,40 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
             is ServerFrame.Welcome -> {
                 adapter.reset(); welcomed=true; controller=frame.value.you; _you.value=frame.value.you; boot=frame.value.boot_id; clock.reset(boot); roster.replace(null); intents.reconnect()
                 if(_selected.value==null) _selected.value=preferences.getString("selected:${frame.value.you.account_id.value}",null)?.let { runCatching { RemoteWire.json.decodeFromString<DeviceKey>(it) }.getOrNull() } ?: frame.value.you
+                trace("welcome","device" to frame.value.you.client_device_id.value,"boot" to boot.value)
                 lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong())))
             }
             is ServerFrame.Roster -> {
                 roster.replace(frame.value)
                 intents.tick(frame.value)
+                if(com.ferrex.android.BuildConfig.DEBUG) {
+                    val devices=org.json.JSONArray()
+                    frame.value.devices.forEach { device ->
+                        val value=org.json.JSONObject().put("device",device.key.client_device_id.value)
+                            .put("presence",device.presence.name).put("volume_ppm",device.state.volume_ppm.toLong())
+                        device.state.session?.let { session ->
+                            value.put("session",session.id.value).put("item",session.item.id.value)
+                                .put("role",session.role.name).put("rendering",session.rendering.name)
+                                .put("owner_rev",session.owner_rev.value.toString())
+                                .put("anchor_us",session.timeline.anchor_us.toString())
+                                .put("position_us",session.timeline.position_us.toString())
+                        }
+                        devices.put(value)
+                    }
+                    trace("roster","boot" to frame.value.boot_id.value,"rev" to frame.value.rev.toString(),"devices" to devices)
+                }
             }
             is ServerFrame.Command -> adapter.command(frame.value)
             is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),receivedUs) }
-            is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status,frame.value.session)
+            is ServerFrame.IntentStatus -> {
+                intents.status(frame.value.id,frame.value.status)
+                trace("intent_status","id" to frame.value.id.value,"status" to when(frame.value.status) {
+                    Status.Accepted -> "Accepted"
+                    Status.Done -> "Done"
+                    is Status.Confirm -> "Confirm"
+                    is Status.Failed -> "Failed"
+                })
+            }
             is ServerFrame.Error -> lost()
         }
         reconcileFollow()
@@ -115,11 +143,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun reconcileFollow() {
         if(intents.followed!=null) return
         val current=intents.view.value ?: return
-        if(current.intent !is Intent.Play) return
+        val play=current.intent as? Intent.Play ?: return
+        if(play.value.mode!=Mode.Now) return
         if(current.status!=Status.Done) return
         // Follow only the hub-assigned natural session. The latest-value roster
         // may already describe a later local start of the exact same item.
-        current.session?.let { intents.followed=it }
+        val you=_you.value ?: return
+        intents.followed=assignedPlaySession(you,current.id)
     }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
     fun select(device: DeviceKey) {
@@ -130,10 +160,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     fun follow(session: Id) { intents.followed=session }
     fun play(item: Item,from: From=From.Start): Boolean {
         val target=_selected.value ?: _you.value ?: return false
-        return intents.submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))!=null
+        return submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))
     }
     fun move(session: Id,to: DeviceKey): Boolean {
-        val submitted=intents.submit(Intent.Move(MoveIntent(session,to,false)))!=null
+        val submitted=submit(Intent.Move(MoveIntent(session,to,false)))
         return submitted
     }
     fun positionUs(session: Session): Long? = clock.server(nowUs())?.let { session.timeline.positionAt(it) }
@@ -141,6 +171,21 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         val server=clock.server(nowUs()) ?: return
         control(session.id,Action.Seek(Seek(session.item.id,(session.timeline.positionAt(server)+deltaUs).coerceAtLeast(0).toULong())))
     }
-    fun control(session: Id,action: Action) { intents.submit(Intent.Control(Control(session,action))) }
+    fun control(session: Id,action: Action) { submit(Intent.Control(Control(session,action))) }
+    fun volume(device: DeviceKey,ppm: UInt) { submit(Intent.Volume(VolumeIntent(device,ppm))) }
+    fun confirm() { intents.view.value?.let { trace("intent_confirm","id" to it.id.value) };intents.confirm() }
+    fun cancel() { intents.cancel() }
+    private fun submit(intent: Intent): Boolean {
+        val id=intents.submit(intent) ?: return false
+        trace("intent_submit","id" to id.value,"intent" to RemoteWire.json.encodeToString(intent))
+        return true
+    }
+    private fun trace(event: String,vararg fields: Pair<String,Any?>) {
+        if(!com.ferrex.android.BuildConfig.DEBUG) return
+        val value=org.json.JSONObject().put("event",event).put("local_us",nowUs())
+        _you.value?.let { value.put("controller",it.client_device_id.value) }
+        fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
+        android.util.Log.d("FerrexRemote",value.toString())
+    }
     override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; link.close(); adapter.cancelUnpromoted(); runCatching { connectivity.unregisterNetworkCallback(network) }; scope.cancel() }
 }

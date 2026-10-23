@@ -4,10 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal data class IntentView(val id: Id, val intent: Intent, val status: Status, val session: Id? = null)
+internal data class IntentView(val id: Id, val intent: Intent, val status: Status)
 /** Live-process waits use original monotonic submission time across reconnect and Welcome. */
 internal class IntentSender(private val now: () -> Long, private val send: (ClientFrame) -> Boolean,
-    private val consumed: (Id, IntentOutcome, Id?) -> Unit) {
+    private val consumed: (Id, IntentOutcome) -> Unit) {
     private data class Wait(val id: Id, var intent: Intent, val submitted: Long, var sent: Long=Long.MIN_VALUE,
         var loading: Boolean=false)
     private val waits = linkedMapOf<Id,Wait>()
@@ -20,7 +20,7 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
         set(value) { _followed.value = value }
     fun submit(intent: Intent): Id? {
         if (waits.size>=64) return null
-        if(intent is Intent.Play) followed=null
+        if(intent is Intent.Play && intent.value.mode==Mode.Now) followed=null
         if(intent is Intent.Move) followed=intent.value.session
         val id=Id(UUID.randomUUID().toString()); val wait=Wait(id,intent,now()); waits[id]=wait
         _view.value=IntentView(id,intent,Status.Accepted); tick(null); return id
@@ -34,17 +34,16 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
         if(!expired(wait) && send(ClientFrame.Intent(IntentPayload(wait.id,wait.intent)))) wait.sent=now()
     }
     fun cancel() { _view.value?.id?.let { waits[it] }?.let { finish(it,Status.Failed(Failed(FailedReason.Superseded))) } }
-    fun status(id: Id, status: Status, session: Id? = null) {
+    fun status(id: Id, status: Status) {
         val wait=waits[id] ?: return // A late frame cannot revise a consumed terminal.
         if (expired(wait)) { finish(wait,Status.Failed(Failed(FailedReason.Timeout))); return }
-        if (status==Status.Done || status is Status.Failed) finish(wait,status,session) else if(_view.value?.id==id) _view.value=IntentView(id,wait.intent,status)
+        if (status==Status.Done || status is Status.Failed) finish(wait,status) else if(_view.value?.id==id) _view.value=IntentView(id,wait.intent,status)
     }
-    private fun finish(wait: Wait,status: Status,session: Id? = null) {
+    private fun finish(wait: Wait,status: Status) {
         waits.remove(wait.id)
         val outcome=if(status==Status.Done) IntentOutcome.Done else IntentOutcome.Failed((status as Status.Failed).value)
-        val assigned=if(status==Status.Done) session else null
-        consumed(wait.id,outcome,assigned)
-        if (_view.value?.id==wait.id) _view.value=IntentView(wait.id,wait.intent,status,assigned)
+        consumed(wait.id,outcome)
+        if (_view.value?.id==wait.id) _view.value=IntentView(wait.id,wait.intent,status)
         // Following changes with the submitted interaction, never an older terminal callback.
     }
     private fun expired(w: Wait): Boolean = now()-w.submitted>=when {

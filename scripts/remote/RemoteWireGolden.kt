@@ -19,5 +19,11 @@ fun main(args: Array<String>) {
     }
     frames("unknown-fields").forEach { json.decodeFromJsonElement<ClientFrame>(it) }
     frames("invalid-variants").forEach { check(runCatching { json.decodeFromJsonElement<ClientFrame>(it) }.isFailure) }
+    frames("play-session-v1").forEach { value ->
+        val trace=value.jsonObject
+        val controller=json.decodeFromJsonElement<DeviceKey>(trace.getValue("controller"))
+        val intent=Id(trace.getValue("intent").jsonPrimitive.content)
+        check(assignedPlaySession(controller,intent).value==trace.getValue("session").jsonPrimitive.content)
+    }
     println("Production Kotlin wire: ${frames("client-v1").size + frames("receipts-v1").size} client, ${frames("server-v1").size} server frames round-tripped; additive and invalid variants passed")
 }

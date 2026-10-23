@@ -74,12 +74,12 @@ class RemoteRuntimeProjectionTest {
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
             r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target);r.follow(id())
             val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
-            val rendered=session(item)
+            val rendered=session(item).copy(id=assignedPlaySession(you,request.id))
             val old=RosterPayload(boot,1u,listOf(device(target,session(item))))
             r.frame(ServerFrame.Roster(old));assertNull(r.followed.value)
             val factual=old.copy(rev=2u,devices=listOf(device(target,rendered,receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done)))))
             if(rosterFirst) r.frame(ServerFrame.Roster(factual))
-            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,rendered.id)))
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
             if(!rosterFirst) { assertEquals(rendered.id,r.followed.value);r.frame(ServerFrame.Roster(factual)) }
             assertEquals(rendered.id,r.followed.value)
             val manuallyFollowed=id();r.follow(manuallyFollowed)
@@ -148,17 +148,31 @@ class RemoteRuntimeProjectionTest {
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
             r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target)
             val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
-            val assigned=id();val unrelated=session(item)
+            val assigned=assignedPlaySession(you,request.id);val unrelated=session(item)
             val latest=RosterPayload(boot,3u,listOf(device(target,unrelated,
-                receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done,assigned)))))
+                receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done)))))
             r.frame(ServerFrame.Roster(latest))
-            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,assigned)))
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
             assertEquals(assigned,r.followed.value)
             assertNull(r.roster.roster.value!!.followedLeader(r.followed.value))
             assertNotEquals(unrelated.id,r.followed.value)
             assertTrue(r.play(item));val next=r.intents.view.value!!.id
-            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,assigned)))
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
             assertNull(r.followed.value);assertEquals(next,r.intents.view.value!!.id)
+        }
+    }
+
+    @Test fun queueNextPreservesFollowAndDoesNotInventANewSession()=runTest(dispatcher) {
+        fixture().use { f ->
+            val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id();val followed=id()
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target);r.follow(followed)
+            val request=r.intents.submit(Intent.Play(PlayIntent(target,Item(id(),Kind.Video),From.Start,Mode.Next,false)))!!
+            assertEquals(followed,r.followed.value)
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request,Status.Done)))
+            assertEquals(followed,r.followed.value)
+            r.follow(id());val manual=r.followed.value
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request,Status.Done)))
+            assertEquals(manual,r.followed.value)
         }
     }
 

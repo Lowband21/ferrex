@@ -197,13 +197,21 @@ pub struct IntentKey {
     pub controller: DeviceKey,
     pub id: Uuid,
 }
+/// Existing Play-Now session identity. It is independent of hub boot, item and
+/// mutable renderer reports, and uses the original authenticated intent key.
+/// Keep the Kotlin implementation aligned through play-session-v1.json.
+pub fn play_session(key: IntentKey) -> SessionId {
+    let namespace =
+        Uuid::new_v5(&key.controller.client_device_id, key.id.as_bytes());
+    SessionId(Uuid::new_v5(
+        &key.controller.account_id,
+        namespace.as_bytes(),
+    ))
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remembered {
     pub intent: IntentKey,
     pub outcome: IntentOutcome,
-    /// Assigned natural session, retained with this existing bounded receipt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceState {
@@ -438,9 +446,6 @@ pub enum ServerFrame {
     IntentStatus {
         id: Uuid,
         status: Status,
-        /// The completed operation's session; never inferred from a mutable roster.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<SessionId>,
     },
     Pong {
         c0: u64,

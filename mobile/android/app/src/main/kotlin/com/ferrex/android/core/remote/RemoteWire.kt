@@ -1,5 +1,3 @@
-@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-
 package com.ferrex.android.core.remote
 
 import java.util.UUID
@@ -33,7 +31,7 @@ object RemoteWire {
     init { require(queue.size <= 64 && outputs.size <= 2 && members.size <= 1) }
 }
 @Serializable data class IntentKey(val controller: DeviceKey, val id: Id)
-@Serializable data class Remembered(val intent: IntentKey, val outcome: IntentOutcome, @EncodeDefault(EncodeDefault.Mode.NEVER) val session: Id? = null)
+@Serializable data class Remembered(val intent: IntentKey, val outcome: IntentOutcome)
 @Serializable data class DeviceState(val name: String, val accepts_remote_start: Boolean, val background: Boolean,
     val volume_ppm: UInt, val session: Session?, val last_intents: List<Remembered> = emptyList()) {
     init { require(name.toByteArray().size <= 1024 && last_intents.size <= 64) }
@@ -65,7 +63,7 @@ object RemoteWire {
 @Serializable data class Adopt(val session: Id, val owner_rev: OwnerRev, val item: Item)
 @Serializable data class Follow(val session: Id, val item: Item, val timeline: Timeline)
 @Serializable data class Discard(val session: Id, val item: Item)
-@Serializable data class IntentStatusPayload(val id: Id, val status: Status, @EncodeDefault(EncodeDefault.Mode.NEVER) val session: Id? = null)
+@Serializable data class IntentStatusPayload(val id: Id, val status: Status)
 @Serializable data class Confirm(val replacing: Id)
 @Serializable data class Failed(val reason: FailedReason)
 @Serializable data class PongPayload(val c0: ULong, val s1: ULong, val s2: ULong)

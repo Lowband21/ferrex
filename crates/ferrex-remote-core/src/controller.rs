@@ -42,17 +42,6 @@ impl IntentWait {
         now_us: u64,
         status: Option<&Status>,
     ) -> Option<IntentOutcome> {
-        self.consume_correlated(state, key, now_us, status, None)
-    }
-    /// Preserve the existing result's natural session while consuming its terminal.
-    pub fn consume_correlated(
-        &self,
-        state: &mut DeviceState,
-        key: IntentKey,
-        now_us: u64,
-        status: Option<&Status>,
-        session: Option<SessionId>,
-    ) -> Option<IntentOutcome> {
         let outcome = if self.expired(now_us) {
             IntentOutcome::Failed {
                 reason: FailedReason::Timeout,
@@ -69,11 +58,6 @@ impl IntentWait {
         state.remember(Remembered {
             intent: key,
             outcome: outcome.clone(),
-            session: if outcome == IntentOutcome::Done {
-                session
-            } else {
-                None
-            },
         });
         Some(outcome)
     }
@@ -120,20 +104,8 @@ pub fn remember_execution(
         }
         _ => {}
     }
-    let session = if *result == CommandResult::Ok {
-        match &command.body {
-            CommandBody::Load { session, .. }
-            | CommandBody::Adopt { session, .. }
-            | CommandBody::Control { session, .. }
-            | CommandBody::QueueNext { session, .. } => Some(*session),
-            _ => None,
-        }
-    } else {
-        None
-    };
     state.remember(Remembered {
         intent,
-        session,
         outcome: match result {
             CommandResult::Ok => IntentOutcome::Done,
             CommandResult::Err { detail } => IntentOutcome::Failed {
