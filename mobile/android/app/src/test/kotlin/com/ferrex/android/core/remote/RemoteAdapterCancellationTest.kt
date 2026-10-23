@@ -151,6 +151,101 @@ class RemoteAdapterCancellationTest {
         at=20_000_003;adapter.command(replacement);adapter.sample(null);runCurrent()
         assertNull(host.activeRoute)
     }
+    @Test fun adaptivePreparationAndPlayingCorrectionCompleteWithChangingNativeDelays()=runTest(dispatcher) {
+        for(delays in listOf(listOf(200_000L,80_000L,300_000L),listOf(40_000L,350_000L,90_000L))) {
+            val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+            val clock=RemoteClock().also {it.observe(boot,0,0,0,0)}
+            var at=0L;var requested=0L;var position=0L;var playing=false;var buffering=false
+            val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+            val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
+                sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=requested,uncertaintyUs=0,positionUs=position.takeUnless {buffering},playing=playing && !buffering,paused=!playing && !buffering,loading=false,rendered=true,rate=made.last().speed,volume=1f,failure=null)})
+            adapter.command(load(session,item,Role.Follower));runCurrent();at=1;requested=1;adapter.sample(null)
+            val player=made.last();player.nativeCalls.clear();player.seekPositions.clear()
+            var calls=0;var seeks=0;var seekAt:Long?=null;var seekTarget=0L;var startAt:Long?=null
+            var leader=Timeline(boot,0u,1_000_000u,1_000_000)
+            fun follow()=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,leader)))
+            var current=follow();adapter.command(current)
+            var firstCompleted=false;var refreshed=false;var lateQuery=false
+            for(step in 0 until 1_500) {
+                at+=10_000;requested=at
+                if(seekAt?.let {at>=it}==true) {position=seekTarget;buffering=false;seekAt=null}
+                else if(playing && !buffering) position+=(10_000*player.speed).toLong()
+                if(startAt?.let {at>=it}==true) {playing=true;startAt=null}
+                if(!refreshed && buffering) {current=follow();adapter.command(current);refreshed=true}
+                if(!lateQuery && startAt!=null) {requested=1;lateQuery=true}
+                adapter.sample(null)
+                while(calls<player.nativeCalls.size) {
+                    when(player.nativeCalls[calls++]) {
+                        "playing:false" -> {playing=false;startAt=null}
+                        "playing:true" -> startAt=at+if(firstCompleted) 120_000 else 40_000
+                        "seekTo" -> {
+                            seekTarget=player.seekPositions[seeks]*1000
+                            seekAt=at+delays[seeks.coerceAtMost(delays.lastIndex)];seeks++;buffering=true
+                        }
+                    }
+                }
+                if(results.any {it.first==current && it.second==CommandResult.Ok}) {
+                    if(!firstCompleted) {
+                        assertTrue("initial native preparation and bounded rate response must converge",at<5_000_000)
+                        assertTrue("80ms start lag stays in the approved rate band",seeks<=3)
+                        firstCompleted=true
+                        // Same item/output, changed source position and changed native seek latency.
+                        leader=leader.copy(anchor_us=at.toULong(),position_us=(leader.positionAt(at)+600_000).toULong())
+                        current=follow();adapter.command(current)
+                    } else {
+                        assertTrue("playing seek may advance past its static target before the next query",at<15_000_000)
+                        assertTrue(lateQuery);assertEquals(Role.Follower,adapter.state.session?.role)
+                        adapter.cancelUnpromoted();break
+                    }
+                }
+            }
+            assertTrue("both exact Follow commands must complete from fresh native alignment",results.any {it.first==current && it.second==CommandResult.Ok})
+            assertTrue(firstCompleted)
+        }
+    }
+    @Test fun readyPlayingWithoutProgressCannotTriggerAnotherSeek()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var playing=false
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+            sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=at,uncertaintyUs=0,positionUs=0,playing=playing,paused=!playing,loading=false,rendered=true,rate=1f,volume=1f,failure=null)})
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+        adapter.command(CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,0u,0u,1_000_000)))))
+        at=2;adapter.sample(null);at=3;adapter.sample(null)
+        playing=true;val player=made.last();val seeks=player.seekPositions.size
+        // READY/PlayWhenReady may precede actual decoder/render progress.
+        for(delay in listOf(40_000L,350_000L,900_000L)) {
+            at=delay;adapter.sample(null)
+            assertEquals("a fresh but stationary READY report cannot prove native start or trigger a drift seek",seeks,player.seekPositions.size)
+        }
+    }
+    @Test fun delayedNativeReadinessReplansFutureStartFromChangingObservedLatency()=runTest(dispatcher) {
+        for(delays in listOf(listOf(200_000L,80_000L),listOf(40_000L,350_000L))) {
+            val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+            val clock=RemoteClock().also {it.observe(boot,0,0,0,0)}
+            var at=0L;var position:Long?=0L
+            val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+                sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=at,uncertaintyUs=0,positionUs=position,playing=false,paused=position!=null,loading=false,rendered=true,rate=1f,volume=1f,failure=null)})
+            adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+            val leader=Timeline(boot,0u,1_000_000u,1_000_000)
+            adapter.command(CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,leader))))
+            at=2;adapter.sample(null)
+            val player=made.last()
+            for(delay in delays) {
+                val target=player.seekPositions.last()*1000
+                position=null;at+=delay/2;adapter.sample(null)
+                val seeks=player.seekPositions.size
+                // Source refresh while the same ordinary seek is buffering.
+                adapter.command(CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,leader.copy(anchor_us=at.toULong(),position_us=leader.positionAt(at).toULong())))))
+                at+=delay-delay/2;position=target;adapter.sample(null)
+                assertFalse("native readiness after a missed anchor must not start playback against the past",player.nativeCalls.contains("playing:true"))
+                if(target<leader.positionAt(at)-15_000) {
+                    assertEquals("one completed late seek produces one adaptive future preparation",seeks+1,player.seekPositions.size)
+                    assertTrue("future target adapts to this observed seek delay",player.seekPositions.last()*1000>=leader.positionAt(at+delay)-1000)
+                } else assertEquals("ready before the future anchor must wait without another seek",seeks,player.seekPositions.size)
+            }
+            adapter.cancelUnpromoted()
+        }
+    }
     @Test fun bufferingFollowRefreshWaitsForNativeSeekAndPostPlaySamples()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var requested=0L
@@ -306,11 +401,14 @@ class RemoteAdapterCancellationTest {
     }
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         val nativeCalls=mutableListOf<String>()
+        val seekPositions=mutableListOf<Long>()
+        var speed=1f
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
             when(method.name) {
+                "setPlaybackParameters" -> {speed=(args?.get(0) as androidx.media3.common.PlaybackParameters).speed;null}
                 "setPlayWhenReady" -> {nativeCalls+="playing:${args?.get(0)}";null}
-                "seekTo" -> {nativeCalls+="seekTo";null}
+                "seekTo" -> {nativeCalls+="seekTo";seekPositions+=(args?.last() as Number).toLong();null}
                 "isCommandAvailable" -> true
                 "getVolume" -> 1f
                 "getDuration","getCurrentPosition" -> 0L

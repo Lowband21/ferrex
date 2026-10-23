@@ -12,8 +12,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
     private val overflow: () -> Unit = {}) {
+    private sealed interface FollowAction {
+        data class Seek(val appliedUs: Long,val target: Timeline,val paused: Boolean): FollowAction
+        data class Start(val appliedUs: Long,val positionUs: Long): FollowAction
+    }
+    /** Transient measurements belong to ordinary native work, not command deadlines. */
+    private class FollowTiming(var seekUs: Long=0,var startUs: Long=0)
+    private class FollowExecution(val timing: FollowTiming=FollowTiming(),var action: FollowAction?=null)
+    private var followTiming=FollowTiming()
     private data class Pending(val command: CommandPayload,var applied: Long,var alignment: NativeAlignment=NativeAlignment(),
-        var scheduled: Timeline?=null,var prepared: Boolean=false)
+        var scheduled: Timeline?=null,var prepared: Boolean=false,val execution: FollowExecution=FollowExecution())
     var state=initial
         private set
     private var template: Session?=null
@@ -33,7 +41,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun remember(receipt: Remembered) { state=state.copy(last_intents=(state.last_intents.filterNot { it.intent==receipt.intent }+receipt).takeLast(64)); publish() }
     fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(accepts_remote_start=accepting,background=background); if(next!=state) { state=next; publish() } }
     private fun publish() { lastPublished=state; output(state) }
-    private fun stop() { load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    private fun stop() { followTiming=FollowTiming(); load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
     fun cancelUnpromoted() {
         queue.clear(); receipts.clear()
         if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop() else pending=null
@@ -115,7 +123,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 val tracking=previous!=null || (value.timeline.rate_ppm!=0 && state.session?.let {
                     it.id==value.session && it.item==value.item && it.role==Role.Follower && it.rendering==Rendering.Playing
                 }==true)
-                pending=Pending(command,nowUs(),scheduled=previous?.scheduled ?: clock.future(value.timeline,nowUs()),prepared=tracking)
+                pending=Pending(command,previous?.applied ?: nowUs(),scheduled=previous?.scheduled,prepared=tracking,execution=previous?.execution ?: FollowExecution(followTiming))
             }
             is CommandBody.Control -> {
                 val value=body.value
@@ -194,30 +202,59 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         tick()
     }
     private fun follow(p: Pending,leader: Timeline,actual: Session,native: OrdinaryPlaybackFacts): Boolean {
-        if(p.scheduled==null) p.scheduled=clock.future(leader,nowUs())
-        val schedule=p.scheduled ?: return false
-        // Buffering has no steady native position. Its retained timeline is
-        // display state, never input to another seek or alignment proof.
+        // Actual READY plus a position is required before interpreting drift.
         if(native.positionUs==null || actual.rendering !in setOf(Rendering.Playing,Rendering.Paused)) return false
         fun applied(action: String) {
             p.applied=nowUs();p.alignment=NativeAlignment()
-            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_apply command=${p.command.id.value} action=$action applied_us=${p.applied} schedule_anchor_us=${schedule.anchor_us} schedule_position_us=${schedule.position_us}")
+            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_apply command=${p.command.id.value} action=$action applied_us=${p.applied} schedule_anchor_us=${p.scheduled?.anchor_us} schedule_position_us=${p.scheduled?.position_us}")
         }
-        if(!p.prepared) {
-            host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
-            host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)
-            p.prepared=true;applied("PauseSeek");return false
+        fun seekFuture(pause: Boolean): Boolean {
+            val lead=p.execution.timing.seekUs+if(native.paused) p.execution.timing.startUs else 0
+            val schedule=clock.future(leader,nowUs().let { if(it>Long.MAX_VALUE-lead) Long.MAX_VALUE else it+lead }) ?: return false
+            p.scheduled=schedule
+            if(pause) host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
+            if(!host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)) return false
+            p.prepared=true;applied(if(pause) "PauseSeek" else "FutureSeek")
+            p.execution.action=FollowAction.Seek(p.applied,schedule,native.paused || pause)
+            return true
         }
-        if((clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()) return false
+        if(!p.prepared) { seekFuture(true);return false }
+        when(val action=p.execution.action) {
+            is FollowAction.Seek -> {
+                // A stale READY position cannot settle a later native seek.
+                if(action.paused && abs(native.positionUs-action.target.position_us.toLong())>=15_000) return false
+                p.execution.timing.seekUs=(native.sampledUs-action.appliedUs).coerceAtLeast(0)
+                p.execution.action=null
+                val server=clock.server(nowUs()) ?: return false
+                if(leader.rate_ppm!=0 && native.paused && server>action.target.anchor_us.toLong()+15_000) {
+                    seekFuture(false);return false
+                }
+            }
+            is FollowAction.Start -> {
+                // PlayWhenReady/READY can precede decoder progress by a variable
+                // interval. Measure the matching actual start before correction.
+                if(!native.playing || native.positionUs<=action.positionUs) return false
+                p.execution.timing.startUs=(native.sampledUs-action.appliedUs).coerceAtLeast(0)
+                p.execution.action=null
+            }
+            null -> Unit
+        }
+        val schedule=p.scheduled
+        if(schedule!=null && (clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()-p.execution.timing.startUs) return false
         val paused=leader.rate_ppm==0
         if(native.paused!=paused) {
-            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) applied("Playing")
+            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) {
+                applied("Playing")
+                if(!paused) p.execution.action=FollowAction.Start(p.applied,native.positionUs)
+            }
             return false
         }
         val error=leader.positionAt(actual.timeline.anchor_us.toLong())-native.positionUs
         val distance=abs(error)
         if(distance>300_000 || (paused && distance>=15_000)) {
-            if(host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)) applied("Seek")
+            // Hard correction keeps the existing300ms policy, but targets
+            // a future position using this output's latest seek measurement.
+            seekFuture(false)
             return false
         }
         if(!paused) {
