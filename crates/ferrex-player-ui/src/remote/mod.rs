@@ -51,6 +51,8 @@ struct Pending {
     alignment: Alignment,
     scheduled: Option<PlaybackTimeline>,
     prepared: bool,
+    previous_native:
+        Option<ferrex_player_playback::contract::SessionGeneration>,
 }
 pub struct Owner {
     run: Uuid,
@@ -231,11 +233,9 @@ fn cancel_unpromoted(state: &mut State) -> Task<DomainMessage> {
         .template
         .as_ref()
         .is_some_and(|s| s.role == Role::Follower)
-        || state
-            .remote
-            .pending
-            .as_ref()
-            .is_some_and(|p| matches!(p.command.body, CommandBody::Load { .. }))
+        || state.remote.pending.as_ref().is_some_and(|p| {
+            p.prepared && matches!(p.command.body, CommandBody::Load { .. })
+        })
     {
         stop(state)
     } else {
@@ -310,7 +310,11 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 Task::none()
             }
             ServerFrame::Command(command) => {
-                log::debug!("remote_command id={} body={:?}", command.id, command.body);
+                log::debug!(
+                    "remote_command id={} body={:?}",
+                    command.id,
+                    command.body
+                );
                 if !state.remote.arrivals.contains_key(&command.id) {
                     if state.remote.arrivals.len() >= 256 {
                         if let Some(key) = state
@@ -416,7 +420,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             response,
         } => {
             if state.domains.player.state.playback_attempt != attempt {
-                log::debug!("remote_hydration_stale command={} attempt={} current={}", command, attempt, state.domains.player.state.playback_attempt);
+                log::debug!(
+                    "remote_hydration_stale command={} attempt={} current={}",
+                    command,
+                    attempt,
+                    state.domains.player.state.playback_attempt
+                );
                 return Task::none();
             }
             if !state
@@ -471,6 +480,40 @@ fn fail(state: &mut State, detail: &str) -> Task<DomainMessage> {
     }
     Task::none()
 }
+fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
+    let CommandBody::Load {
+        session,
+        owner_rev,
+        item,
+        from,
+        role,
+        queue,
+        ..
+    } = &command.body
+    else {
+        return None;
+    };
+    let position_us = match from {
+        From::Start => 0,
+        From::At { us } => *us,
+    };
+    Some(Session {
+        id: *session,
+        owner_rev: *owner_rev,
+        item: item.clone(),
+        rendering: Rendering::Loading,
+        role: *role,
+        timeline: PlaybackTimeline {
+            clock_id: boot,
+            anchor_us: 0,
+            position_us,
+            rate_ppm: 0,
+        },
+        queue: queue.clone(),
+        outputs: Limited::default(),
+        members: Limited::default(),
+    })
+}
 fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
     let Some(p) = state.remote.pending.as_ref() else {
         return Task::none();
@@ -483,6 +526,8 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
         From::At { us } => *us as f32 / 1_000_000.0,
     };
     let start_paused = *start != Start::Playing;
+    // This is dispatch to the same ordinary entry, not native readiness.
+    state.remote.pending.as_mut().unwrap().prepared = true;
     let result = crate::domains::ui::playback_ui::update::update_playback_ui(
         state,
         PlaybackMessage::PlayMediaWithOptions {
@@ -499,9 +544,6 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             session,
             owner_rev,
             item,
-            from,
-            role,
-            queue,
             start,
             ..
         } => {
@@ -520,35 +562,22 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 );
                 return Task::none();
             }
-            // Stop cancels ordinary metadata/source futures synchronously before a new request.
-            let stopped = stop(state);
-            let position_us = match from {
-                From::Start => 0,
-                From::At { us } => *us,
-            };
-            state.remote.template = Some(Session {
-                id: *session,
-                owner_rev: *owner_rev,
-                item: item.clone(),
-                rendering: Rendering::Loading,
-                role: *role,
-                timeline: PlaybackTimeline {
-                    clock_id: state.remote.boot,
-                    anchor_us: 0,
-                    position_us,
-                    rate_ppm: 0,
-                },
-                queue: queue.clone(),
-                outputs: Limited::default(),
-                members: Limited::default(),
-            });
+            // Hydrate first. The ordinary start entry owns cancellation and
+            // replacement; a remote-only Stop here races its deferred reset.
             let id = item.id;
+            let previous_native = state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .map(|s| s.generation);
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
                 alignment: Alignment::default(),
                 scheduled: None,
                 prepared: false,
+                previous_native,
             });
             let ids =
                 [MediaID::Movie(MovieID(id)), MediaID::Episode(EpisodeID(id))];
@@ -558,13 +587,10 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                     Ok(Media::Movie(_) | Media::Episode(_))
                 )
             }) {
-                return Task::batch([stopped, start_ordinary(state, id)]);
+                return start_ordinary(state, id);
             }
             let Some(authority) = state.content_access.clone() else {
-                return Task::batch([
-                    stopped,
-                    fail(state, "Content access is unavailable."),
-                ]);
+                return fail(state, "Content access is unavailable.");
             };
             let request = ferrex_player_api::media_references::ReferenceHydrationRequest { request_id: Uuid::new_v4(), authority, media_ids: ids.to_vec() };
             let read =
@@ -572,28 +598,25 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             let command = state.remote.pending.as_ref().unwrap().command.id;
             let attempt = state.domains.player.state.playback_attempt;
             let run = state.remote.run;
-            Task::batch([
-                stopped,
-                Task::perform(
-                    async move {
-                        let response = read.await.map_err(|e| e.to_string())?;
-                        request
-                            .validate_response(&response)
-                            .map_err(|e| e.to_string())?;
-                        Ok(response)
-                    },
-                    move |response| {
-                        DomainMessage::Remote(Message::Transport {
-                            run,
-                            message: Box::new(Message::Hydrated {
-                                command,
-                                attempt,
-                                response,
-                            }),
-                        })
-                    },
-                ),
-            ])
+            Task::perform(
+                async move {
+                    let response = read.await.map_err(|e| e.to_string())?;
+                    request
+                        .validate_response(&response)
+                        .map_err(|e| e.to_string())?;
+                    Ok(response)
+                },
+                move |response| {
+                    DomainMessage::Remote(Message::Transport {
+                        run,
+                        message: Box::new(Message::Hydrated {
+                            command,
+                            attempt,
+                            response,
+                        }),
+                    })
+                },
+            )
         }
         CommandBody::Discard { session, item } => {
             let matches = state.remote.template.as_ref().is_some_and(|s| {
@@ -663,6 +686,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 alignment: Alignment::default(),
                 scheduled: None,
                 prepared: false,
+                previous_native: None,
             });
             Task::none()
         }
@@ -692,6 +716,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 alignment: Alignment::default(),
                 scheduled,
                 prepared: false,
+                previous_native: None,
             });
             Task::none()
         }
@@ -768,6 +793,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 alignment: Alignment::default(),
                 scheduled: None,
                 prepared: false,
+                previous_native: None,
             });
             player(state, input)
         }
@@ -782,6 +808,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 alignment: Alignment::default(),
                 scheduled: None,
                 prepared: false,
+                previous_native: None,
             });
             task
         }
@@ -808,7 +835,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         .is_some_and(|p| state.remote.expired(&p.command, now))
     {
         let load = state.remote.pending.as_ref().is_some_and(|p| {
-            matches!(p.command.body, CommandBody::Load { .. })
+            p.prepared && matches!(p.command.body, CommandBody::Load { .. })
         });
         tasks.push(fail(state, "Playback request timed out."));
         if load {
@@ -844,6 +871,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     > 1
             })
     });
+    let snapshot = state.domains.player.state.playback_snapshot().cloned();
     let loading =
         state.domains.player.state.is_loading_video
             || state.domains.player.state.is_resolving_stream_url
@@ -865,7 +893,20 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             video.request_position_sample();
             video.synchronize_snapshot();
         }
-        if loading && state.remote.pending.is_some() {
+        if loading
+            && state.remote.pending.as_ref().is_some_and(|p| {
+                p.prepared && matches!(p.command.body, CommandBody::Load { .. })
+            })
+            && state.remote.pending.as_ref().is_some_and(|p| {
+                snapshot.as_ref().is_none_or(|native| {
+                    Some(native.generation) != p.previous_native
+                })
+            })
+        {
+            state.remote.template = load_template(
+                &state.remote.pending.as_ref().unwrap().command,
+                state.remote.boot,
+            );
             state
                 .remote
                 .loading_commands
@@ -881,7 +922,16 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             }
         }
     }
-    let snapshot = state.domains.player.state.playback_snapshot().cloned();
+    if let Some(p) = state.remote.pending.as_ref().filter(|p| p.prepared) {
+        if let CommandBody::Load { item, .. } = &p.command.body {
+            if state.remote.template.as_ref().is_none_or(|s| !matches!(&p.command.body, CommandBody::Load { session, .. } if s.id == *session && s.item == *item))
+                && snapshot.as_ref().is_some_and(|native| Some(native.generation) != p.previous_native)
+                && state.domains.player.state.current_media_id.is_some_and(|id| *id.as_uuid() == item.id)
+            {
+                state.remote.template = load_template(&p.command, state.remote.boot);
+            }
+        }
+    }
     let current_id = state
         .domains
         .player
@@ -1122,8 +1172,17 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                 }
                             }
                         }
-                        CommandBody::Load { start, .. } => {
+                        CommandBody::Load {
+                            session,
+                            item,
+                            start,
+                            ..
+                        } => {
                             complete = fresh
+                                && native.id == *session
+                                && native.item == *item
+                                && Some(snapshot.generation)
+                                    != p.previous_native
                                 && if *start == Start::Playing {
                                     native.rendering == Rendering::Playing
                                 } else {
@@ -1178,6 +1237,10 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         }
         if snapshot.state
             == ferrex_player_playback::contract::PlaybackState::Failed
+            && state.remote.pending.as_ref().is_none_or(|p| {
+                !matches!(p.command.body, CommandBody::Load { .. })
+                    || Some(snapshot.generation) != p.previous_native
+            })
         {
             tasks.push(fail(
                 state,
@@ -1200,6 +1263,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     }
     if let crate::domains::ui::types::ViewState::VideoError { message } =
         &state.domains.ui.state.view
+        && state.remote.pending.as_ref().is_some_and(|p| p.prepared)
     {
         let detail = message.clone();
         tasks.push(fail(state, &detail));
@@ -1252,36 +1316,74 @@ mod tests {
     async fn cold_remote_load_survives_the_previous_stop_reset() {
         let mut app = State::new("http://127.0.0.1:9/remote-regression".into());
         let now = chrono::Utc::now();
-        app.content_access = Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: Uuid::new_v4(), server_id: Uuid::new_v4(),
-            policy_revision: 1, corpus_revision: 1, permitted_library_ids: vec![],
-            verified_at: now, expires_at: now + chrono::Duration::hours(1),
-        });
+        app.content_access =
+            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: Uuid::new_v4(),
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            });
         let s = session();
         let load = command(CommandBody::Load {
-            session: s.id, owner_rev: s.owner_rev, item: s.item,
-            from: From::Start, start: Start::Playing, queue: Limited::default(),
-            role: Role::Leader, leader: None, timeline: None,
+            session: s.id,
+            owner_rev: s.owner_rev,
+            item: s.item,
+            from: From::Start,
+            start: Start::Playing,
+            queue: Limited::default(),
+            role: Role::Leader,
+            leader: None,
+            timeline: None,
         });
         // Execute the actual returned Iced task. Deliver its ordinary terminal
         // outputs first, reproducing metadata arriving after the queued reset.
         use futures::StreamExt;
-        app.api_service = Arc::new(ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9"));
+        app.api_service =
+            Arc::new(ferrex_player_api::testing::TestApiService::new(
+                "http://127.0.0.1:9",
+            ));
+        let mut previous = session();
+        previous.id = SessionId(Uuid::new_v4());
+        app.remote.template = Some(previous.clone());
+        app.remote.state.session = Some(previous.clone());
         let task = execute(&mut app, load.clone());
+        assert_eq!(app.remote.state.session, Some(previous.clone()));
+        assert_eq!(app.remote.template, Some(previous.clone()));
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
         let mut hydration = None;
         while let Some(action) = stream.next().await {
             if let iced_runtime::Action::Output(message) = action {
                 match message {
-                    DomainMessage::Remote(Message::Transport { message, .. }) => hydration = Some(*message),
-                    DomainMessage::Player(message) => { drop(player(&mut app, message)); }
+                    DomainMessage::Remote(Message::Transport {
+                        message,
+                        ..
+                    }) => hydration = Some(*message),
+                    DomainMessage::Player(message) => {
+                        drop(player(&mut app, message));
+                    }
                     _ => {}
                 }
             }
         }
-        drop(update(&mut app, hydration.expect("cold Load must run the actual metadata task")));
-        assert!(app.remote.pending.is_none(), "previous Stop must not orphan the current metadata result until deadline");
-        assert!(app.remote.completed.iter().any(|(c, result)| c.id == load.id && matches!(result, CommandResult::Err { .. })));
+        drop(update(
+            &mut app,
+            hydration.expect("cold Load must run the actual metadata task"),
+        ));
+        assert_eq!(app.remote.state.session, Some(previous));
+        assert!(
+            app.remote.pending.is_none(),
+            "previous Stop must not orphan the current metadata result until deadline"
+        );
+        assert!(
+            app.remote
+                .completed
+                .iter()
+                .any(|(c, result)| c.id == load.id
+                    && matches!(result, CommandResult::Err { .. }))
+        );
     }
 
     #[tokio::test]
@@ -1371,6 +1473,7 @@ mod tests {
             alignment: Alignment::default(),
             scheduled: None,
             prepared: false,
+            previous_native: None,
         });
         for _ in 0..300 {
             drop(update(
@@ -1416,7 +1519,8 @@ mod tests {
             applied: Instant::now(),
             alignment: Alignment::default(),
             scheduled: None,
-            prepared: false,
+            prepared: true,
+            previous_native: None,
         });
         app.domains.player.state.is_loading_video = true;
         drop(tick(&mut app));
@@ -1446,6 +1550,7 @@ mod tests {
             alignment: Alignment::default(),
             scheduled: None,
             prepared: false,
+            previous_native: None,
         });
         drop(tick(&mut app));
         assert!(app.remote.pending.is_none());
@@ -1499,12 +1604,8 @@ mod tests {
         app.remote.queue.push_back(next.clone());
         drop(tick(&mut app));
         assert_eq!(app.remote.pending.as_ref().unwrap().command.id, next.id);
-        assert_eq!(
-            app.remote.template.as_ref().unwrap().item,
-            match next.body {
-                CommandBody::Load { item, .. } => item,
-                _ => unreachable!(),
-            }
-        );
+        // This fixture has no native renderer. Starting cold hydration cannot
+        // project the incoming item before its ordinary start is dispatched.
+        assert!(app.remote.template.is_none());
     }
 }
