@@ -90,7 +90,7 @@ pub fn statuses(effects: &[Effect]) -> Vec<(LinkId, Uuid, Status)> {
         .filter_map(|e| {
             if let Effect::Send {
                 link,
-                frame: ServerFrame::IntentStatus { id, status },
+                frame: ServerFrame::IntentStatus { id, status, .. },
             } = e
             {
                 Some((*link, *id, status.clone()))
@@ -133,7 +133,7 @@ pub struct Sim {
     pub rosters: BTreeMap<LinkId, Roster>,
     pub projection: BTreeMap<LinkId, BTreeMap<Uuid, Status>>,
     pub hold_status: bool,
-    pub status_traffic: Vec<(LinkId, Uuid, Status)>,
+    pub status_traffic: Vec<(LinkId, Uuid, Status, Option<SessionId>)>,
 }
 impl Sim {
     pub fn new() -> Self {
@@ -283,11 +283,26 @@ impl Sim {
                 }
                 Effect::Send {
                     link,
-                    frame: ServerFrame::IntentStatus { id, status },
+                    frame:
+                        ServerFrame::IntentStatus {
+                            id,
+                            status,
+                            session,
+                        },
                 } => {
                     if self.hold_status {
-                        self.status_traffic.push((*link, *id, status.clone()));
-                    } else if self.deliver_status(*link, *id, status.clone()) {
+                        self.status_traffic.push((
+                            *link,
+                            *id,
+                            status.clone(),
+                            *session,
+                        ));
+                    } else if self.deliver_correlated_status(
+                        *link,
+                        *id,
+                        status.clone(),
+                        *session,
+                    ) {
                         receipt_reports.push(*link);
                     }
                 }
@@ -394,6 +409,15 @@ impl Sim {
         id: Uuid,
         status: Status,
     ) -> bool {
+        self.deliver_correlated_status(link, id, status, None)
+    }
+    pub fn deliver_correlated_status(
+        &mut self,
+        link: LinkId,
+        id: Uuid,
+        status: Status,
+        session: Option<SessionId>,
+    ) -> bool {
         if !self.is_current(link) {
             return false;
         }
@@ -433,11 +457,12 @@ impl Sim {
             .entry(link)
             .or_default()
             .insert(id, status.clone());
-        if let Some(outcome) = self.outbox[&key].wait.consume(
+        if let Some(outcome) = self.outbox[&key].wait.consume_correlated(
             &mut player.state,
             key,
             self.now.us,
             Some(&status),
+            session,
         ) {
             self.outbox.remove(&key);
             if let Some(old) = self.consumed.insert(key, outcome.clone()) {
@@ -497,8 +522,10 @@ impl Sim {
     }
     pub fn flush_statuses(&mut self) {
         let queued = std::mem::take(&mut self.status_traffic);
-        for (link, id, status) in queued {
-            if self.deliver_status(link, id, status) && self.is_current(link) {
+        for (link, id, status, session) in queued {
+            if self.deliver_correlated_status(link, id, status, session)
+                && self.is_current(link)
+            {
                 self.report(link);
             }
         }

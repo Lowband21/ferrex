@@ -4,10 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal data class IntentView(val id: Id, val intent: Intent, val status: Status)
+internal data class IntentView(val id: Id, val intent: Intent, val status: Status, val session: Id? = null)
 /** Live-process waits use original monotonic submission time across reconnect and Welcome. */
 internal class IntentSender(private val now: () -> Long, private val send: (ClientFrame) -> Boolean,
-    private val consumed: (Id, IntentOutcome) -> Unit) {
+    private val consumed: (Id, IntentOutcome, Id?) -> Unit) {
     private data class Wait(val id: Id, var intent: Intent, val submitted: Long, var sent: Long=Long.MIN_VALUE,
         var loading: Boolean=false)
     private val waits = linkedMapOf<Id,Wait>()
@@ -34,16 +34,17 @@ internal class IntentSender(private val now: () -> Long, private val send: (Clie
         if(!expired(wait) && send(ClientFrame.Intent(IntentPayload(wait.id,wait.intent)))) wait.sent=now()
     }
     fun cancel() { _view.value?.id?.let { waits[it] }?.let { finish(it,Status.Failed(Failed(FailedReason.Superseded))) } }
-    fun status(id: Id, status: Status) {
+    fun status(id: Id, status: Status, session: Id? = null) {
         val wait=waits[id] ?: return // A late frame cannot revise a consumed terminal.
         if (expired(wait)) { finish(wait,Status.Failed(Failed(FailedReason.Timeout))); return }
-        if (status==Status.Done || status is Status.Failed) finish(wait,status) else if(_view.value?.id==id) _view.value=IntentView(id,wait.intent,status)
+        if (status==Status.Done || status is Status.Failed) finish(wait,status,session) else if(_view.value?.id==id) _view.value=IntentView(id,wait.intent,status)
     }
-    private fun finish(wait: Wait,status: Status) {
+    private fun finish(wait: Wait,status: Status,session: Id? = null) {
         waits.remove(wait.id)
         val outcome=if(status==Status.Done) IntentOutcome.Done else IntentOutcome.Failed((status as Status.Failed).value)
-        consumed(wait.id,outcome)
-        if (_view.value?.id==wait.id) _view.value=IntentView(wait.id,wait.intent,status)
+        val assigned=if(status==Status.Done) session else null
+        consumed(wait.id,outcome,assigned)
+        if (_view.value?.id==wait.id) _view.value=IntentView(wait.id,wait.intent,status,assigned)
         // Following changes with the submitted interaction, never an older terminal callback.
     }
     private fun expired(w: Wait): Boolean = now()-w.submitted>=when {

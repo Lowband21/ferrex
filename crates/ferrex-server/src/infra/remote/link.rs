@@ -359,6 +359,7 @@ mod tests {
         device.state.last_intents = Limited::new(
             (0..64)
                 .map(|_| Remembered {
+                    session: None,
                     intent: IntentKey {
                         controller: device.key,
                         id: Uuid::new_v4(),

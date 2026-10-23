@@ -44,7 +44,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun now()=SystemClock.elapsedRealtime()
     private fun nowUs()=SystemClock.elapsedRealtimeNanos()/1000
     private fun send(frame: ClientFrame): Boolean = welcomed && link.send(frame)
-    val intents: IntentSender=IntentSender(::now,::send) { id,outcome -> controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome)) } }
+    val intents: IntentSender=IntentSender(::now,::send) { id,outcome,session -> controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome,session)) } }
     private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,route,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
@@ -107,7 +107,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
             }
             is ServerFrame.Command -> adapter.command(frame.value)
             is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),receivedUs) }
-            is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status)
+            is ServerFrame.IntentStatus -> intents.status(frame.value.id,frame.value.status,frame.value.session)
             is ServerFrame.Error -> lost()
         }
         reconcileFollow()
@@ -115,18 +115,11 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun reconcileFollow() {
         if(intents.followed!=null) return
         val current=intents.view.value ?: return
-        val play=current.intent as? Intent.Play ?: return
+        if(current.intent !is Intent.Play) return
         if(current.status!=Status.Done) return
-        val you=_you.value ?: return
-        val device=roster.roster.value?.devices?.firstOrNull { it.key==play.value.to } ?: return
-        val session=device.state.session ?: return
-        // Associate the current Play with its factual execution receipt, including
-        // Status-before-Roster and Roster-before-Status delivery. Never pick an
-        // unrelated pre-existing session merely because the target was selected.
-        if(session.item==play.value.item && session.role==Role.Leader &&
-            device.state.last_intents.any { it.intent==IntentKey(you,current.id) && it.outcome==IntentOutcome.Done }) {
-            intents.followed=session.id
-        }
+        // Follow only the hub-assigned natural session. The latest-value roster
+        // may already describe a later local start of the exact same item.
+        current.session?.let { intents.followed=it }
     }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
     fun select(device: DeviceKey) {

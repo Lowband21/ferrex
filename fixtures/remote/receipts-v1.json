@@ -75,5 +75,31 @@
         }
       ]
     }
+  },
+  {
+    "State": {
+      "name": "Controller",
+      "accepts_remote_start": true,
+      "background": false,
+      "volume_ppm": 500000,
+      "session": null,
+      "last_intents": [
+        {
+          "intent": {
+            "controller": {
+              "account_id": "00000000-0000-0000-0000-000000000064",
+              "client_device_id": "00000000-0000-0000-0000-000000000003"
+            },
+            "id": "00000000-0000-0000-0000-000000000320"
+          },
+          "outcome": {
+            "Failed": {
+              "reason": "Timeout"
+            }
+          },
+          "session": "00000000-0000-0000-0000-0000000002bc"
+        }
+      ]
+    }
   }
 ]

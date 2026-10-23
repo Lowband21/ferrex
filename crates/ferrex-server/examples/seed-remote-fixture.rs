@@ -59,6 +59,12 @@ async fn main() -> Result<()> {
     let now = chrono::Utc::now();
     let tmdb_id = 9_000_000_001;
     let title = "Ferrex sync 60 seconds";
+    // The released catalog schema requires a primary poster identity. This
+    // staging-owned placeholder is not an imported image or artwork acceptance.
+    let poster: Uuid = sqlx::query_scalar(
+        "INSERT INTO tmdb_image_variants (id,image_variant,tmdb_path,media_id,media_type,width,height,iso_lang,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster',$2,$3,'movie',480,720,NULL,0,0,true) ON CONFLICT (tmdb_path) DO UPDATE SET media_id=EXCLUDED.media_id RETURNING id"
+    ).bind(Uuid::new_v4()).bind(format!("/ferrex-sync-synthetic-{}.png",args.library_id))
+        .bind(id.0).fetch_one(&pool).await?;
     let movie = MovieReference {
         id,
         library_id,
@@ -66,7 +72,7 @@ async fn main() -> Result<()> {
         tmdb_id,
         title: MovieTitle::from(title),
         details: serde_json::from_value(
-            json!({"id":tmdb_id,"title":title,"overview":"Original synthetic click/flash acceptance signal; no external media.","runtime":1,"external_ids":{},"images":MediaImages::default(),"cast":[],"crew":[]}),
+            json!({"id":tmdb_id,"title":title,"overview":"Original synthetic click/flash acceptance signal; no external media.","runtime":1,"primary_poster_iid":poster,"external_ids":{},"images":MediaImages::default(),"cast":[],"crew":[]}),
         )?,
         endpoint: MovieURL::from(format!("/media/{id}")),
         theme_color: None,

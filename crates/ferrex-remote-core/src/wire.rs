@@ -201,6 +201,9 @@ pub struct IntentKey {
 pub struct Remembered {
     pub intent: IntentKey,
     pub outcome: IntentOutcome,
+    /// Assigned natural session, retained with this existing bounded receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceState {
@@ -435,6 +438,9 @@ pub enum ServerFrame {
     IntentStatus {
         id: Uuid,
         status: Status,
+        /// The completed operation's session; never inferred from a mutable roster.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
     },
     Pong {
         c0: u64,

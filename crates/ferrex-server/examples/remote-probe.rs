@@ -150,9 +150,9 @@ async fn observe(args: &Args) -> Result<()> {
                         println!("{}",json!({"event":"Roster","boot_id":boot,"rev":roster.rev,"elapsed_us":started.elapsed().as_micros(),"matches":roster_matches,
                             "devices":roster.devices.iter().map(|d| json!({"device":d.key.client_device_id,"presence":d.presence,"accepts_remote_start":d.state.accepts_remote_start,"session":d.state.session.as_ref().map(|s| json!({"id":s.id,"item":s.item.id,"owner_rev":s.owner_rev,"rendering":s.rendering,"role":s.role}))})).collect::<Vec<_>>() }));
                     }
-                    ServerFrame::IntentStatus { id, status } if id == intent_id => {
+                    ServerFrame::IntentStatus { id, status, session } if id == intent_id => {
                         let label = match status { Status::Accepted => "Accepted", Status::Confirm {..} => "Confirm", Status::Done => { intent_done=true; "Done" }, Status::Failed {..} => { println!("{}",json!({"event":"IntentStatus","id":id,"status":"Failed","elapsed_us":started.elapsed().as_micros()}));bail!("submitted intent failed"); } };
-                        println!("{}",json!({"event":"IntentStatus","id":id,"status":label,"elapsed_us":started.elapsed().as_micros()}));
+                        println!("{}",json!({"event":"IntentStatus","id":id,"status":label,"session":session,"elapsed_us":started.elapsed().as_micros()}));
                     }
                     ServerFrame::Error { code } => { println!("{}",json!({"event":"Error","code":code}));bail!("remote terminal error"); },
                     _ => {}

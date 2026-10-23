@@ -69,7 +69,7 @@ class RemoteRuntimeProjectionTest {
     private fun device(key: DeviceKey,session: Session,volume: UInt=700_000u,receipts: List<Remembered> = emptyList())=
         Device(key,Presence.Online,Caps(true,false),DeviceState("Synthetic device",true,false,volume,session,receipts))
     private fun RemoteRuntime.frame(frame: ServerFrame)=onFrame(frame,0)
-    @Test fun currentPlayFollowUsesBothRosterStatusOrdersAndExactReceipt()=runTest(dispatcher) {
+    @Test fun currentPlayFollowUsesAssignedSessionAcrossRosterStatusOrders()=runTest(dispatcher) {
         for(rosterFirst in listOf(true,false)) fixture().use { f ->
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
             r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target);r.follow(id())
@@ -79,8 +79,8 @@ class RemoteRuntimeProjectionTest {
             r.frame(ServerFrame.Roster(old));assertNull(r.followed.value)
             val factual=old.copy(rev=2u,devices=listOf(device(target,rendered,receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done)))))
             if(rosterFirst) r.frame(ServerFrame.Roster(factual))
-            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
-            if(!rosterFirst) { assertNull(r.followed.value);r.frame(ServerFrame.Roster(factual)) }
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,rendered.id)))
+            if(!rosterFirst) { assertEquals(rendered.id,r.followed.value);r.frame(ServerFrame.Roster(factual)) }
             assertEquals(rendered.id,r.followed.value)
             val manuallyFollowed=id();r.follow(manuallyFollowed)
             r.frame(ServerFrame.Roster(factual.copy(rev=3u)))
@@ -140,6 +140,25 @@ class RemoteRuntimeProjectionTest {
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
             r.frame(ServerFrame.Roster(latest))
             assertNotEquals("an old Done receipt cannot bind a new local session merely by item equality",unrelatedLocal.id,r.followed.value)
+        }
+    }
+
+    @Test fun assignedSessionSurvivesCoalescedSameItemLocalReplacement()=runTest(dispatcher) {
+        fixture().use { f ->
+            val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target)
+            val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
+            val assigned=id();val unrelated=session(item)
+            val latest=RosterPayload(boot,3u,listOf(device(target,unrelated,
+                receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done,assigned)))))
+            r.frame(ServerFrame.Roster(latest))
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,assigned)))
+            assertEquals(assigned,r.followed.value)
+            assertNull(r.roster.roster.value!!.followedLeader(r.followed.value))
+            assertNotEquals(unrelated.id,r.followed.value)
+            assertTrue(r.play(item));val next=r.intents.view.value!!.id
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done,assigned)))
+            assertNull(r.followed.value);assertEquals(next,r.intents.view.value!!.id)
         }
     }
 

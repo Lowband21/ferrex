@@ -52,7 +52,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
         command.intent?.takeIf { final && state.last_intents.none { old -> old.intent==it } }?.let {
             val outcome=if(value==CommandResult.Ok) IntentOutcome.Done else IntentOutcome.Failed(Failed(FailedReason.LoadFailed((value as CommandResult.Err).value)))
-            state=state.copy(last_intents=(state.last_intents+Remembered(it,outcome)).takeLast(64))
+            val session=if(value==CommandResult.Ok) when(body) {
+                is CommandBody.Load -> body.value.session
+                is CommandBody.Adopt -> body.value.session
+                is CommandBody.Control -> body.value.session
+                is CommandBody.QueueNext -> body.value.session
+                else -> null
+            } else null
+            state=state.copy(last_intents=(state.last_intents+Remembered(it,outcome,session)).takeLast(64))
         }
         publish(); result(command,value)
         if(receipts.size==64) receipts.removeFirst()
