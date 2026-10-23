@@ -408,6 +408,9 @@ pub enum PlaybackCommand {
     SetVolume(f64),
     SetMuted(bool),
     SetSpeed(f64),
+    /// Output gain in `[0, 1]` applied on top of the user's volume and mute
+    /// (remote acquisition muting); never reported as the user's volume.
+    SetOutputGain(f64),
     SelectAudio(TrackId),
     SelectSubtitle(Option<TrackId>),
     /// Add a local sidecar subtitle to the current media generation.

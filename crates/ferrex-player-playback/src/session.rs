@@ -929,6 +929,15 @@ impl PlaybackSession {
         self.apply_command(PlaybackCommand::SetSpeed(speed))
     }
 
+    /// Remote acquisition gain; independent of the user's volume and mute.
+    pub fn set_output_gain(&mut self, gain: f64) {
+        if let Err(error) =
+            self.apply_command(PlaybackCommand::SetOutputGain(gain))
+        {
+            log::warn!("Failed to set playback output gain: {error}");
+        }
+    }
+
     /// Apply a capability-gated named video profile. User-defined mpv profiles
     /// require the explicit trusted-user configuration policy.
     pub fn apply_video_profile(

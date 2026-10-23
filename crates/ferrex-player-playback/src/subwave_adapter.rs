@@ -402,6 +402,9 @@ impl SubwavePlaybackAdapter {
             PlaybackCommand::CaptureScreenshot { .. } => {
                 return Err(unsupported_extension("native video screenshots"));
             }
+            PlaybackCommand::SetOutputGain(_) => {
+                return Err(unsupported_extension("output gain"));
+            }
             PlaybackCommand::SetPaused(paused) => {
                 SubwaveAdapterCommand::SetPaused(paused)
             }

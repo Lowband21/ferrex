@@ -11,7 +11,8 @@ use crate::{
 use ferrex_core::player_prelude::{EpisodeID, Media, MediaID, MovieID};
 use ferrex_remote_core::{
     controller::remember_execution,
-    timeline::{self, Alignment, ClockSync, Correction},
+    follow::{self, Acquisition, Act, Lead},
+    timeline::{self, ClockSync},
     wire::*,
 };
 use iced::Task;
@@ -44,30 +45,15 @@ pub enum Message {
     },
     Tick,
 }
-#[derive(Clone)]
-enum FollowAction {
-    Seek {
-        applied: Instant,
-        target: PlaybackTimeline,
-        paused: bool,
-    },
-    Start {
-        applied: Instant,
-        position_us: u64,
-    },
-}
-#[derive(Default)]
-struct FollowTiming {
-    seek_us: u64,
-    start_us: u64,
-}
+/// mpv applies seeks and rate changes within tens of milliseconds; measurement
+/// replaces these seeds on the first move.
+const DESKTOP_LEAD: Lead = Lead::seed(80_000, 60_000, 100_000);
 struct Pending {
     command: Command,
     applied: Instant,
-    alignment: Alignment,
-    scheduled: Option<PlaybackTimeline>,
+    /// Follow only: muted acquisition against the leader's timeline.
+    acquisition: Option<Acquisition>,
     prepared: bool,
-    follow_action: Option<FollowAction>,
     previous_native:
         Option<ferrex_player_playback::contract::SessionGeneration>,
 }
@@ -92,7 +78,11 @@ pub struct Owner {
     last_sample: Option<Instant>,
     linked: bool,
     discontinuity_at: Option<Instant>,
-    follow_timing: FollowTiming,
+    /// Native latency learned on this output across moves.
+    lead: Lead,
+    /// Acquisition gain fade-in start; gain is 0 while muted for acquisition.
+    fade: Option<Instant>,
+    muted_output: bool,
 }
 impl std::fmt::Debug for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -132,7 +122,9 @@ impl Default for Owner {
             last_sample: None,
             linked: false,
             discontinuity_at: None,
-            follow_timing: FollowTiming::default(),
+            lead: DESKTOP_LEAD,
+            fade: None,
+            muted_output: false,
         }
     }
 }
@@ -238,53 +230,56 @@ fn player(state: &mut State, message: PlayerMessage) -> Task<DomainMessage> {
     }
     Task::batch(tasks)
 }
-// The current ordinary output owns these transient timing measurements. An
-// intent's original arrival continues to own its unchanged lifetime.
-fn future_seek(
+/// Acquisition gain on the native output only; the user's volume is untouched.
+fn output_gain(state: &mut State, gain: f64) {
+    state.remote.muted_output = gain < 1.0;
+    if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+        video.set_output_gain(gain);
+    }
+}
+fn restore_output(state: &mut State) {
+    state.remote.fade = None;
+    if state.remote.muted_output {
+        output_gain(state, 1.0);
+    }
+}
+fn server_now(state: &State) -> Option<u64> {
+    state.remote.clock.server_us(state.remote.us(Instant::now()))
+}
+/// Executes acquisition actions through ordinary player inputs; true when done.
+fn apply_acts(
     state: &mut State,
-    p: &mut Pending,
-    leader: PlaybackTimeline,
-    paused: bool,
-    pause: bool,
+    acts: Vec<Act>,
     tasks: &mut Vec<Task<DomainMessage>>,
 ) -> bool {
-    let now = Instant::now();
-    let lead = state
-        .remote
-        .follow_timing
-        .seek_us
-        .saturating_add(if paused {
-            state.remote.follow_timing.start_us
-        } else {
-            0
-        });
-    let Some(target) = state
-        .remote
-        .clock
-        .future(leader, state.remote.us(now).saturating_add(lead))
-    else {
-        return false;
-    };
-    if pause {
-        tasks.push(player(state, PlayerMessage::Pause));
+    let mut done = false;
+    for act in acts {
+        log::debug!("remote_follow_act {act:?}");
+        match act {
+            Act::Mute => {
+                state.remote.fade = None;
+                output_gain(state, 0.0);
+            }
+            Act::Unmute => state.remote.fade = Some(Instant::now()),
+            Act::Seek { position_us } => tasks.push(player(
+                state,
+                PlayerMessage::SeekTo(Duration::from_micros(position_us)),
+            )),
+            Act::Play => tasks.push(player(state, PlayerMessage::Play)),
+            Act::Pause => tasks.push(player(state, PlayerMessage::Pause)),
+            Act::Rate { ppm } => tasks.push(player(
+                state,
+                PlayerMessage::SetPlaybackSpeed(f64::from(ppm) / 1_000_000.0),
+            )),
+            Act::Done { .. } => done = true,
+        }
     }
-    tasks.push(player(
-        state,
-        PlayerMessage::SeekTo(Duration::from_micros(target.position_us)),
-    ));
-    p.scheduled = Some(target);
-    p.prepared = true;
-    p.follow_action = Some(FollowAction::Seek {
-        applied: Instant::now(),
-        target,
-        paused: paused || pause,
-    });
-    true
+    done
 }
 fn stop(state: &mut State) -> Task<DomainMessage> {
     ordinary::cancel_pending(state);
     state.remote.pending = None;
-    state.remote.follow_timing = FollowTiming::default();
+    restore_output(state);
     state.remote.template = None;
     state.remote.state.session = None;
     player(state, PlayerMessage::Stop)
@@ -626,10 +621,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
-                alignment: Alignment::default(),
-                scheduled: None,
+                acquisition: None,
                 prepared: false,
-                follow_action: None,
                 previous_native: None,
             });
             let ids =
@@ -734,10 +727,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
-                alignment: Alignment::default(),
-                scheduled: None,
+                acquisition: None,
                 prepared: false,
-                follow_action: None,
                 previous_native: None,
             });
             Task::none()
@@ -758,43 +749,34 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 );
                 return Task::none();
             }
-            let previous = state.remote.pending.as_ref().and_then(|p| match &p
-                .command
-                .body
-            {
-                CommandBody::Follow {
-                    session: old_session,
-                    item: old_item,
-                    timeline: old_timeline,
-                } if p.prepared
-                    && old_session == session
-                    && old_item == item
-                    && old_timeline.clock_id == timeline.clock_id =>
+            // A refresh of the same leader keeps acquisition progress; an
+            // equivalent timeline keeps a finished acquisition finished.
+            let previous = state
+                .remote
+                .pending
+                .take()
+                .filter(|p| {
+                    matches!(&p.command.body, CommandBody::Follow { session: s, item: i, .. } if s == session && i == item)
+                })
+                .and_then(|p| p.acquisition);
+            let acquisition = match (previous, server_now(state)) {
+                (Some(mut acquisition), Some(now))
+                    if acquisition.leader().clock_id == timeline.clock_id =>
                 {
-                    Some((p.scheduled, p.applied, p.follow_action.clone()))
+                    acquisition.retarget(*timeline, now);
+                    Some(acquisition)
                 }
                 _ => None,
-            });
-            let scheduled = previous.as_ref().and_then(|p| p.0);
-            // A refreshed live timeline tracks an already-playing ordinary
-            // follower; it must not repeat the initial paused seek/start.
-            // Fresh alignment still belongs to this exact command. Source
-            // discontinuities remain handled by ordinary live correction.
-            let prepared = previous.is_some()
-                || (timeline.rate_ppm != 0
-                    && state.remote.state.session.as_ref().is_some_and(|s| {
-                        s.id == *session
-                            && s.item == *item
-                            && s.role == Role::Follower
-                            && s.rendering == Rendering::Playing
-                    }));
+            };
+            if acquisition.as_ref().is_some_and(|a| a.is_done()) {
+                state.remote.finish(command, CommandResult::Ok);
+                return Task::none();
+            }
             state.remote.pending = Some(Pending {
                 command,
-                applied: previous.as_ref().map_or_else(Instant::now, |p| p.1),
-                alignment: Alignment::default(),
-                scheduled,
-                prepared,
-                follow_action: previous.and_then(|p| p.2),
+                applied: Instant::now(),
+                acquisition,
+                prepared: false,
                 previous_native: None,
             });
             Task::none()
@@ -869,10 +851,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
-                alignment: Alignment::default(),
-                scheduled: None,
+                acquisition: None,
                 prepared: false,
-                follow_action: None,
                 previous_native: None,
             });
             player(state, input)
@@ -885,10 +865,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
-                alignment: Alignment::default(),
-                scheduled: None,
+                acquisition: None,
                 prepared: false,
-                follow_action: None,
                 previous_native: None,
             });
             task
@@ -926,16 +904,50 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     if !state.remote.linked {
         tasks.push(cancel_unpromoted(state));
     }
+    // A Follow pings quickly so the clock mapping is tight while it acquires.
+    let following = state.remote.pending.as_ref().is_some_and(|p| {
+        matches!(p.command.body, CommandBody::Follow { .. })
+    });
+    let ping_every = if following {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(5)
+    };
     if state.remote.linked
         && state.remote.you.is_some()
         && state
             .remote
             .last_ping
-            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
+            .is_none_or(|t| now.duration_since(t) >= ping_every)
     {
         state.remote.last_ping = Some(now);
         let c0 = state.remote.us(now);
         state.remote.send(ClientFrame::Ping { c0 });
+    }
+    // Acquisition timers (bursts, draining, fade) advance without samples too.
+    if let Some(now_us) = server_now(state)
+        && let Some(mut p) = state.remote.pending.take()
+    {
+        let acts = match p.acquisition.as_mut() {
+            Some(acquisition) => {
+                acquisition.step(now_us, None, &mut state.remote.lead)
+            }
+            None => Vec::new(),
+        };
+        if apply_acts(state, acts, &mut tasks) {
+            state.remote.finish(p.command, CommandResult::Ok);
+        } else {
+            state.remote.pending = Some(p);
+        }
+    }
+    if let Some(start) = state.remote.fade {
+        let gain = (now.duration_since(start).as_micros() as f64
+            / follow::FADE_US as f64)
+            .min(1.0);
+        output_gain(state, gain);
+        if gain >= 1.0 {
+            state.remote.fade = None;
+        }
     }
     let shared = state.remote.template.as_ref().is_some_and(|s| {
         s.role == Role::Follower
@@ -1157,214 +1169,43 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                             ..
                         } => {
                             let leader_timeline = *leader_timeline;
-                            if matches!(
-                                native.rendering,
-                                Rendering::Playing | Rendering::Paused
-                            ) {
-                                let mut mutated = false;
-                                let mut settled = fresh;
-                                if !p.prepared {
-                                    mutated = future_seek(
-                                        state,
-                                        &mut p,
-                                        leader_timeline,
-                                        snapshot.is_paused(),
-                                        true,
-                                        &mut tasks,
+                            if let Some(now_us) = server_now(state) {
+                                let follow_sample = follow::Sample {
+                                    requested_us: state
+                                        .remote
+                                        .clock
+                                        .server_us(
+                                            state.remote.us(sample.requested_at),
+                                        )
+                                        .unwrap_or(0),
+                                    server_us,
+                                    position_us: native.timeline.position_us,
+                                    rendering: native.rendering,
+                                    // The requested rate, also while not playing.
+                                    rate_ppm: (snapshot.speed * 1_000_000.0)
+                                        .round()
+                                        as i32,
+                                    uncertainty_us: state
+                                        .remote
+                                        .clock
+                                        .uncertainty_us()
+                                        .unwrap_or(u64::MAX)
+                                        .saturating_add(
+                                            sample.uncertainty.as_micros()
+                                                as u64,
+                                        ),
+                                };
+                                let acts = p
+                                    .acquisition
+                                    .get_or_insert_with(|| {
+                                        Acquisition::new(leader_timeline, now_us)
+                                    })
+                                    .step(
+                                        now_us,
+                                        Some(follow_sample),
+                                        &mut state.remote.lead,
                                     );
-                                    settled = false;
-                                } else if fresh {
-                                    match p.follow_action.clone() {
-                                        Some(FollowAction::Seek {
-                                            applied,
-                                            target,
-                                            paused,
-                                        }) => {
-                                            // A playing position advances beyond a static seek target;
-                                            // READY is effect observation, not alignment proof.
-                                            if paused
-                                                && native
-                                                    .timeline
-                                                    .position_us
-                                                    .abs_diff(
-                                                        target.position_us,
-                                                    )
-                                                    >= 15_000
-                                            {
-                                                settled = false;
-                                            } else {
-                                                state
-                                                    .remote
-                                                    .follow_timing
-                                                    .seek_us = sample
-                                                    .sampled_at
-                                                    .saturating_duration_since(
-                                                        applied,
-                                                    )
-                                                    .as_micros()
-                                                    as u64;
-                                                p.follow_action = None;
-                                                if leader_timeline.rate_ppm != 0
-                                                    && snapshot.is_paused()
-                                                    && server_us
-                                                        > target
-                                                            .anchor_us
-                                                            .saturating_add(
-                                                                15_000,
-                                                            )
-                                                {
-                                                    mutated = future_seek(
-                                                        state,
-                                                        &mut p,
-                                                        leader_timeline,
-                                                        true,
-                                                        false,
-                                                        &mut tasks,
-                                                    );
-                                                    settled = false;
-                                                }
-                                            }
-                                        }
-                                        Some(FollowAction::Start {
-                                            applied,
-                                            position_us,
-                                        }) => {
-                                            if native.rendering
-                                                != Rendering::Playing
-                                                || native.timeline.position_us
-                                                    <= position_us
-                                            {
-                                                settled = false;
-                                            } else {
-                                                state
-                                                    .remote
-                                                    .follow_timing
-                                                    .start_us = sample
-                                                    .sampled_at
-                                                    .saturating_duration_since(
-                                                        applied,
-                                                    )
-                                                    .as_micros()
-                                                    as u64;
-                                                p.follow_action = None;
-                                            }
-                                        }
-                                        None => {}
-                                    }
-                                    let due = p.scheduled.is_none_or(|t| {
-                                        server_us
-                                            >= t.anchor_us.saturating_sub(
-                                                state
-                                                    .remote
-                                                    .follow_timing
-                                                    .start_us,
-                                            )
-                                    });
-                                    if settled && due {
-                                        let paused =
-                                            leader_timeline.rate_ppm == 0;
-                                        if paused != snapshot.is_paused() {
-                                            tasks.push(player(
-                                                state,
-                                                if paused {
-                                                    PlayerMessage::Pause
-                                                } else {
-                                                    PlayerMessage::Play
-                                                },
-                                            ));
-                                            if !paused {
-                                                p.follow_action =
-                                                    Some(FollowAction::Start {
-                                                        applied: Instant::now(),
-                                                        position_us: native
-                                                            .timeline
-                                                            .position_us,
-                                                    });
-                                            }
-                                            mutated = true;
-                                        } else {
-                                            let target_rate =
-                                                match timeline::correction(
-                                                    leader_timeline,
-                                                    native.timeline,
-                                                    server_us,
-                                                ) {
-                                                    Some(
-                                                        Correction::Rate {
-                                                            ppm,
-                                                        },
-                                                    ) => ppm,
-                                                    Some(
-                                                        Correction::Seek {
-                                                            ..
-                                                        },
-                                                    ) => {
-                                                        mutated = future_seek(
-                                                            state,
-                                                            &mut p,
-                                                            leader_timeline,
-                                                            paused,
-                                                            false,
-                                                            &mut tasks,
-                                                        );
-                                                        leader_timeline.rate_ppm
-                                                    }
-                                                    _ => {
-                                                        leader_timeline.rate_ppm
-                                                    }
-                                                };
-                                            if !mutated
-                                                && target_rate != 0
-                                                && (snapshot.speed
-                                                    - target_rate as f64
-                                                        / 1_000_000.0)
-                                                    .abs()
-                                                    > 0.000001
-                                            {
-                                                tasks.push(player(state, PlayerMessage::SetPlaybackSpeed(target_rate as f64 / 1_000_000.0)));
-                                                mutated = true;
-                                            }
-                                            if !mutated {
-                                                let mut leader = native.clone();
-                                                leader.role = Role::Leader;
-                                                leader.timeline =
-                                                    leader_timeline;
-                                                leader.rendering = if paused {
-                                                    Rendering::Paused
-                                                } else {
-                                                    Rendering::Playing
-                                                };
-                                                let uncertainty = state
-                                                    .remote
-                                                    .clock
-                                                    .uncertainty_us()
-                                                    .unwrap_or(u64::MAX)
-                                                    .saturating_add(
-                                                        sample
-                                                            .uncertainty
-                                                            .as_micros()
-                                                            as u64,
-                                                    );
-                                                complete = p.alignment.observe(
-                                                    &leader,
-                                                    &native,
-                                                    uncertainty,
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                                if mutated {
-                                    p.applied = Instant::now();
-                                    p.alignment = Alignment::default();
-                                    log::debug!(
-                                        "remote_follow_apply command={} applied_us={} schedule_anchor_us={:?} schedule_position_us={:?}",
-                                        p.command.id,
-                                        state.remote.us(p.applied),
-                                        p.scheduled.map(|s| s.anchor_us),
-                                        p.scheduled.map(|s| s.position_us)
-                                    );
-                                }
+                                complete = apply_acts(state, acts, &mut tasks);
                             }
                         }
                         CommandBody::Load {
@@ -1665,10 +1506,8 @@ mod tests {
         app.remote.pending = Some(Pending {
             command: control.clone(),
             applied: Instant::now(),
-            alignment: Alignment::default(),
-            scheduled: None,
+            acquisition: None,
             prepared: false,
-            follow_action: None,
             previous_native: None,
         });
         for _ in 0..300 {
@@ -1713,10 +1552,8 @@ mod tests {
         app.remote.pending = Some(Pending {
             command: load,
             applied: Instant::now(),
-            alignment: Alignment::default(),
-            scheduled: None,
+            acquisition: None,
             prepared: true,
-            follow_action: None,
             previous_native: None,
         });
         app.domains.player.state.is_loading_video = true;
@@ -1744,10 +1581,8 @@ mod tests {
         app.remote.pending = Some(Pending {
             command: transformed_next,
             applied: Instant::now(),
-            alignment: Alignment::default(),
-            scheduled: None,
+            acquisition: None,
             prepared: false,
-            follow_action: None,
             previous_native: None,
         });
         drop(tick(&mut app));

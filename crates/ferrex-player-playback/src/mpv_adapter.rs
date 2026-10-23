@@ -1003,6 +1003,27 @@ impl MpvPlaybackAdapter {
                 )?;
                 Ok(())
             }
+            PlaybackCommand::SetOutputGain(gain) => {
+                if !gain.is_finite() {
+                    return Err(mpv_error(
+                        PlaybackErrorKind::Command,
+                        "output gain must be finite",
+                        false,
+                    ));
+                }
+                // mpv's default volume-gain floor (-96 dB) is silence.
+                let db = if gain <= 0.000_016 {
+                    -96.0
+                } else {
+                    (20.0 * gain.min(1.0).log10()).max(-96.0)
+                };
+                self.submit_property(
+                    "volume-gain",
+                    MpvNode::Double(db),
+                    "set output gain",
+                )?;
+                Ok(())
+            }
             PlaybackCommand::SelectAudio(track_id) => {
                 let native_id = self
                     .mapper
