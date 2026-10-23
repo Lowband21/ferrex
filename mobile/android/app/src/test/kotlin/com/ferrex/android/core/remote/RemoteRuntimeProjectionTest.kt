@@ -125,4 +125,22 @@ class RemoteRuntimeProjectionTest {
         }
     }
 
+    @Test fun completedPlayCannotFollowUnrelatedLocalSessionWithTheSameItem()=runTest(dispatcher) {
+        fixture().use { f ->
+            val r=f.runtime
+            val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target)
+            val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
+            // Remote Play completed, then a local start of the same item created a
+            // different continuous session. The latest-value roster coalesced the
+            // intermediate renderer report, while device command history remains.
+            val unrelatedLocal=session(item)
+            val latest=RosterPayload(boot,3u,listOf(device(target,unrelatedLocal,
+                receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done)))))
+            r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
+            r.frame(ServerFrame.Roster(latest))
+            assertNotEquals("an old Done receipt cannot bind a new local session merely by item equality",unrelatedLocal.id,r.followed.value)
+        }
+    }
+
 }
