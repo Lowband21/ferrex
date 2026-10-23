@@ -20,6 +20,8 @@ pub mod manager;
 pub mod messages;
 /// Official-client PIN policy helpers.
 pub mod pin_policy;
+/// Process-lifetime ownership of the existing desktop profile.
+pub mod profile_instance;
 /// Credential, password, and sensitive-data helpers.
 pub mod security;
 /// Authentication service trait used by app/domain code.

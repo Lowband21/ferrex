@@ -58,6 +58,21 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceIdentity {
+    /// Claim the same profile directory that owns this stable device identity.
+    /// Keep the guard alive before constructing any ordinary player or link.
+    pub fn claim_profile()
+    -> AuthResult<crate::profile_instance::ProfileInstance> {
+        let path = Self::config_path()?;
+        let directory = path.parent().ok_or_else(|| {
+            AuthError::Internal("Device profile has no parent directory".into())
+        })?;
+        crate::profile_instance::ProfileInstance::acquire(directory).map_err(
+            |error| {
+                AuthError::Storage(StorageError::InitFailed(error.to_string()))
+            },
+        )
+    }
+
     pub async fn load() -> AuthResult<Option<Self>> {
         let path = Self::config_path()?;
         if !path.exists() {

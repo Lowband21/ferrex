@@ -84,6 +84,16 @@ pub fn init_runtime_hooks() {
 
 /// Run the Ferrex player daemon with an explicit app configuration.
 pub fn run_with_config(config: AppConfig) -> crate::Result {
+    // The existing stable identity/profile has one ordinary process owner.
+    // Retain its OS lock across the complete blocking app runtime; process death
+    // releases it without a remote fence, journal, or reconnect policy.
+    let _profile_owner = crate::domains::auth::DeviceIdentity::claim_profile()
+        .map_err(|error| {
+            eprintln!("Ferrex could not start: {error}");
+            iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
+                error.to_string(),
+            )))
+        })?;
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     {
         run_composited(config)
