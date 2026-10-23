@@ -325,7 +325,7 @@ mod tests {
     }
     #[tokio::test]
     async fn shutdown_cancels_an_already_blocked_actor_enqueue() {
-        let (hub, _congested) = RemoteHub::congested_for_test();
+        let (hub, _congested, entered) = RemoteHub::congested_for_test();
         let key = key();
         let served = hub.clone();
         let app =
@@ -347,8 +347,8 @@ mod tests {
             );
         let (mut client, _) = connect_async(url).await.unwrap();
         write(&mut client, hello("blocked-attach")).await;
-        // Let the connected task enter the bounded enqueue, without a time sleep.
-        tokio::task::yield_now().await;
+        // The actual connected task reached the full queue and suspended its enqueue.
+        entered.notified().await;
         let start = std::time::Instant::now();
         hub.shutdown();
         assert_eq!(

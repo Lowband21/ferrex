@@ -17,6 +17,8 @@ pub struct RemoteHub {
     revoked: Arc<Notify>,
     shutdown: CancellationToken,
     clock: Instant,
+    #[cfg(test)]
+    attach_entered: Option<Arc<Notify>>,
 }
 #[derive(Debug)]
 enum Input {
@@ -60,12 +62,15 @@ impl RemoteHub {
             revoked,
             shutdown,
             clock,
+            #[cfg(test)]
+            attach_entered: None,
         }
     }
     #[cfg(test)]
-    pub(super) fn congested_for_test() -> (Self, impl Send) {
+    pub(super) fn congested_for_test() -> (Self, impl Send, Arc<Notify>) {
         let (tx, rx) = mpsc::channel(1);
         tx.try_send(Input::Event(Event::Tick)).unwrap();
+        let entered = Arc::new(Notify::new());
         (
             Self {
                 tx,
@@ -73,8 +78,10 @@ impl RemoteHub {
                 revoked: Arc::new(Notify::new()),
                 shutdown: CancellationToken::new(),
                 clock: Instant::now(),
+                attach_entered: Some(entered.clone()),
             },
             rx,
+            entered,
         )
     }
     pub fn observe_revocations(
@@ -138,6 +145,10 @@ impl RemoteHub {
                 });
             }
             links.insert(link, (key, terminal.clone()));
+        }
+        #[cfg(test)]
+        if let Some(entered) = &self.attach_entered {
+            entered.notify_one();
         }
         self.tx
             .send(Input::Attach {
