@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
 type SecurityLinks =
     Arc<Mutex<BTreeMap<LinkId, (DeviceKey, watch::Sender<Option<ErrorCode>>)>>>;
 use tokio_util::sync::CancellationToken;
@@ -17,6 +17,7 @@ pub struct RemoteHub {
     revoked: Arc<Notify>,
     shutdown: CancellationToken,
     clock: Instant,
+    pub(super) serialization: Arc<Semaphore>,
     #[cfg(test)]
     attach_entered: Option<Arc<Notify>>,
 }
@@ -75,6 +76,7 @@ impl RemoteHub {
             revoked,
             shutdown,
             clock,
+            serialization: Arc::new(Semaphore::new(64)),
             #[cfg(test)]
             attach_entered: None,
         }
@@ -91,6 +93,7 @@ impl RemoteHub {
                 revoked: Arc::new(Notify::new()),
                 shutdown: CancellationToken::new(),
                 clock: Instant::now(),
+                serialization: Arc::new(Semaphore::new(64)),
                 attach_entered: Some(entered.clone()),
             },
             rx,

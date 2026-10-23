@@ -66,14 +66,35 @@ pub async fn upgrade(
         .max_frame_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| serve_registered(socket, hub, registration)))
 }
-async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> bool {
-    // Serialization of a legal full roster is CPU work. Keep it cancellable at
-    // the socket lifecycle boundary instead of blocking that task's next poll.
+async fn serialize_off_thread(
+    hub: &RemoteHub,
+    work: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<String> {
+    // Own the permit inside the blocking work. Dropping a socket's await does
+    // not cancel spawn_blocking, so it must not release this capacity early.
+    // The existing 64-output capacity bounds both running and queued work.
+    let permit = hub.serialization.clone().try_acquire_owned().ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()?
+}
+async fn serialize(hub: &RemoteHub, frame: &ServerFrame) -> Option<String> {
+    if matches!(frame, ServerFrame::Pong { .. }) {
+        // Keep the inline timestamp exchange independent of serialization work.
+        return serde_json::to_string(frame).ok();
+    }
     let frame = frame.clone();
-    let Ok(Ok(text)) =
-        tokio::task::spawn_blocking(move || serde_json::to_string(&frame))
-            .await
-    else {
+    serialize_off_thread(hub, move || serde_json::to_string(&frame).ok()).await
+}
+async fn send(
+    hub: &RemoteHub,
+    socket: &mut WebSocket,
+    frame: &ServerFrame,
+) -> bool {
+    let Some(text) = serialize(hub, frame).await else {
         return false;
     };
     tokio::time::timeout(
@@ -143,12 +164,12 @@ async fn serve_registered(
                             frame = incoming.commands.recv() => {
                                 let Some(frame) = frame else { return ErrorCode::ServerRestarting; };
                                 welcomed |= matches!(frame, ServerFrame::Welcome { .. });
-                                if !send(&mut socket, &frame).await { return ErrorCode::Overflow; }
+                                if !send(&hub, &mut socket, &frame).await { return ErrorCode::Overflow; }
                             }
                             changed = incoming.roster.changed(), if welcomed => {
                                 if changed.is_err() { return ErrorCode::ServerRestarting; }
                                 let roster = incoming.roster.borrow_and_update().clone();
-                                if let Some(roster) = roster { if !send(&mut socket, &ServerFrame::Roster(roster)).await { return ErrorCode::Overflow; } }
+                                if let Some(roster) = roster { if !send(&hub, &mut socket, &ServerFrame::Roster(roster)).await { return ErrorCode::Overflow; } }
                             }
                             message = socket.next() => match message {
                                 Some(Ok(Message::Text(text))) => {
@@ -156,7 +177,7 @@ async fn serve_registered(
                                     match serde_json::from_str::<ClientFrame>(&text) {
                                         Ok(frame) => {
                                             if let ClientFrame::Ping { c0 } = frame {
-                                                if !send(&mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { return ErrorCode::Overflow; }
+                                                if !send(&hub, &mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { return ErrorCode::Overflow; }
                                             }
                                             if !hub.event(Event::Frame { link, frame }).await { return ErrorCode::ServerRestarting; }
                                         }
@@ -189,6 +210,62 @@ mod tests {
     type Client = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
+    #[tokio::test]
+    async fn cancelled_serialization_keeps_its_capacity_until_work_finishes() {
+        let hub = RemoteHub::spawn();
+        let reserved = hub
+            .serialization
+            .clone()
+            .acquire_many_owned(63)
+            .await
+            .unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker_hub = hub.clone();
+        let waiting = tokio::spawn(async move {
+            serialize_off_thread(&worker_hub, move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Some("finished".into())
+            })
+            .await
+        });
+        started_rx.await.unwrap();
+        waiting.abort();
+        let _ = waiting.await;
+        assert_eq!(hub.serialization.available_permits(), 0);
+        assert!(
+            serialize_off_thread(&hub, || Some("overflow".into()))
+                .await
+                .is_none()
+        );
+        // Pool pressure cannot delay the inline clock exchange or shut down hub.
+        let pong = ServerFrame::Pong {
+            c0: 1,
+            s1: 2,
+            s2: 3,
+        };
+        assert_eq!(
+            serialize(&hub, &pong).await.unwrap(),
+            serde_json::to_string(&pong).unwrap()
+        );
+        release_tx.send(()).unwrap();
+        let recovered = tokio::time::timeout(
+            Duration::from_millis(500),
+            hub.serialization.clone().acquire_owned(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop((reserved, recovered));
+        assert_eq!(hub.serialization.available_permits(), 64);
+        assert!(
+            serialize_off_thread(&hub, || Some("replacement".into()))
+                .await
+                .is_some()
+        );
+        hub.shutdown();
+    }
     fn hello(name: &str) -> ClientFrame {
         ClientFrame::Hello(Hello {
             protocol: PROTOCOL,
@@ -311,9 +388,11 @@ mod tests {
                     ws.max_message_size(MAX_MESSAGE_BYTES)
                         .max_frame_size(MAX_MESSAGE_BYTES)
                         .on_upgrade(move |mut socket| async move {
-                            assert!(send(&mut socket, &frame).await);
+                            let hub = RemoteHub::spawn();
+                            assert!(send(&hub, &mut socket, &frame).await);
                             assert!(
                                 send(
+                                    &hub,
                                     &mut socket,
                                     &ServerFrame::Pong {
                                         c0: 1,
