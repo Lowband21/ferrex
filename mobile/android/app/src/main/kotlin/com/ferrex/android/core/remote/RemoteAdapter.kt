@@ -169,7 +169,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs)
             this.template=actual
             shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
-            if(shared && com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs}")
+            if(shared && com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs} rendering=$rendering rate_ppm=$rate position_present=${native.positionUs!=null}")
             state=state.copy(session=actual,volume_ppm=(native.volume*1_000_000).toUInt())
             val changed=discontinuityAt?.let { native.requestedUs>=it }==true
             if(changed) discontinuityAt=null
@@ -199,32 +199,36 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         // Buffering has no steady native position. Its retained timeline is
         // display state, never input to another seek or alignment proof.
         if(native.positionUs==null || actual.rendering !in setOf(Rendering.Playing,Rendering.Paused)) return false
-        fun applied() { p.applied=nowUs();p.alignment=NativeAlignment() }
+        fun applied(action: String) {
+            p.applied=nowUs();p.alignment=NativeAlignment()
+            if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_apply command=${p.command.id.value} action=$action applied_us=${p.applied} schedule_anchor_us=${schedule.anchor_us} schedule_position_us=${schedule.position_us}")
+        }
         if(!p.prepared) {
             host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
             host.dispatchControl(PlaybackControl.Seek(schedule.position_us.toLong()/1000),origin=PlaybackInputOrigin.Receiver)
-            p.prepared=true;applied();return false
+            p.prepared=true;applied("PauseSeek");return false
         }
         if((clock.server(nowUs()) ?: return false)<schedule.anchor_us.toLong()) return false
         val paused=leader.rate_ppm==0
         if(native.paused!=paused) {
-            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) applied()
+            if(host.dispatchControl(PlaybackControl.SetPlaying(!paused),origin=PlaybackInputOrigin.Receiver)) applied("Playing")
             return false
         }
         val error=leader.positionAt(actual.timeline.anchor_us.toLong())-native.positionUs
         val distance=abs(error)
         if(distance>300_000 || (paused && distance>=15_000)) {
-            if(host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)) applied()
+            if(host.dispatchControl(PlaybackControl.Seek(leader.positionAt(clock.server(nowUs()) ?: return false)/1000),origin=PlaybackInputOrigin.Receiver)) applied("Seek")
             return false
         }
         if(!paused) {
             val rate=correctionRatePpm(error,leader.rate_ppm)/1_000_000f
             if(abs(rate-native.rate)>0.000001f) {
-                if(host.setOrdinaryRate(rate)) applied()
+                if(host.setOrdinaryRate(rate)) applied("Rate")
                 return false
             }
         }
         val uncertainty=clock.uncertainty().let { if(it>Long.MAX_VALUE-native.uncertaintyUs) Long.MAX_VALUE else it+native.uncertaintyUs }
+        if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_observe command=${p.command.id.value} applied_us=${p.applied} requested_us=${native.requestedUs} sampled_us=${native.sampledUs} error_us=$error rate_ppm=${actual.timeline.rate_ppm} uncertainty_us=$uncertainty")
         return p.alignment.observe(leader,if(paused) Rendering.Paused else Rendering.Playing,actual,uncertainty)
     }
 }

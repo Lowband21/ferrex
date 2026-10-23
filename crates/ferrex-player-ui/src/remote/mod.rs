@@ -692,21 +692,41 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 );
                 return Task::none();
             }
-            let scheduled = state
-                .remote
-                .clock
-                .future(*timeline, state.remote.us(Instant::now()));
+            let previous = state.remote.pending.as_ref().and_then(|p| match &p
+                .command
+                .body
+            {
+                CommandBody::Follow {
+                    session: old_session,
+                    item: old_item,
+                    timeline: old_timeline,
+                } if p.prepared
+                    && old_session == session
+                    && old_item == item
+                    && old_timeline.clock_id == timeline.clock_id =>
+                {
+                    Some(p.scheduled)
+                }
+                _ => None,
+            });
+            let scheduled = previous.flatten().or_else(|| {
+                state
+                    .remote
+                    .clock
+                    .future(*timeline, state.remote.us(Instant::now()))
+            });
             // A refreshed live timeline tracks an already-playing ordinary
             // follower; it must not repeat the initial paused seek/start.
             // Fresh alignment still belongs to this exact command. Source
             // discontinuities remain handled by ordinary live correction.
-            let prepared = timeline.rate_ppm != 0
-                && state.remote.state.session.as_ref().is_some_and(|s| {
-                    s.id == *session
-                        && s.item == *item
-                        && s.role == Role::Follower
-                        && s.rendering == Rendering::Playing
-                });
+            let prepared = previous.is_some()
+                || (timeline.rate_ppm != 0
+                    && state.remote.state.session.as_ref().is_some_and(|s| {
+                        s.id == *session
+                            && s.item == *item
+                            && s.role == Role::Follower
+                            && s.rendering == Rendering::Playing
+                    }));
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
@@ -996,14 +1016,16 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 let mut native = state.remote.template.clone().unwrap();
                 if shared {
                     log::debug!(
-                        "remote_native session={} role={:?} server_us={} position_us={} requested_us={} sampled_us={} uncertainty_us={}",
+                        "remote_native session={} role={:?} server_us={} position_us={} requested_us={} sampled_us={} uncertainty_us={} rendering={:?} rate_ppm={}",
                         native.id.0,
                         native.role,
                         server_us,
                         sample.position.as_micros(),
                         state.remote.us(sample.requested_at),
                         state.remote.us(sample.sampled_at),
-                        sample.uncertainty.as_micros()
+                        sample.uncertainty.as_micros(),
+                        native.rendering,
+                        native.timeline.rate_ppm
                     );
                 }
                 native.rendering = rendering;
@@ -1076,7 +1098,15 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                     state.remote.us(now),
                                 );
                             }
-                            if let Some(scheduled) = p.scheduled {
+                            // An unsettled buffering position cannot drive another
+                            // correction or attest alignment of ordinary native IO.
+                            if let Some(scheduled) = p.scheduled.filter(|_| {
+                                matches!(
+                                    native.rendering,
+                                    Rendering::Playing | Rendering::Paused
+                                )
+                            }) {
+                                let mut mutated = false;
                                 if !p.prepared {
                                     tasks.push(player(
                                         state,
@@ -1091,26 +1121,28 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                         ),
                                     ));
                                     p.prepared = true;
-                                }
-                                if state
-                                    .remote
-                                    .clock
-                                    .server_us(state.remote.us(now))
-                                    .is_some_and(|t| t >= scheduled.anchor_us)
+                                    mutated = true;
+                                } else if fresh
+                                    && state
+                                        .remote
+                                        .clock
+                                        .server_us(state.remote.us(now))
+                                        .is_some_and(|t| {
+                                            t >= scheduled.anchor_us
+                                        })
                                 {
-                                    let desired_paused =
-                                        leader_timeline.rate_ppm == 0;
-                                    if desired_paused != snapshot.is_paused() {
+                                    let paused = leader_timeline.rate_ppm == 0;
+                                    if paused != snapshot.is_paused() {
                                         tasks.push(player(
                                             state,
-                                            if desired_paused {
+                                            if paused {
                                                 PlayerMessage::Pause
                                             } else {
                                                 PlayerMessage::Play
                                             },
                                         ));
-                                    }
-                                    if fresh {
+                                        mutated = true;
+                                    } else {
                                         let target_rate =
                                             match timeline::correction(
                                                 *leader_timeline,
@@ -1123,7 +1155,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                                 Some(Correction::Seek {
                                                     us,
                                                 }) => {
-                                                    tasks.push(player(state, PlayerMessage::SeekTo(Duration::from_micros(us))));
+                                                    tasks.push(player(state,PlayerMessage::SeekTo(Duration::from_micros(us))));
+                                                    mutated = true;
                                                     leader_timeline.rate_ppm
                                                 }
                                                 _ => leader_timeline.rate_ppm,
@@ -1142,30 +1175,49 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                                         / 1_000_000.0,
                                                 ),
                                             ));
+                                            mutated = true;
                                         }
-                                        let mut leader = native.clone();
-                                        leader.role = Role::Leader;
-                                        leader.timeline = *leader_timeline;
-                                        leader.rendering = if desired_paused {
-                                            Rendering::Paused
-                                        } else {
-                                            Rendering::Playing
-                                        };
-                                        let uncertainty = state
-                                            .remote
-                                            .clock
-                                            .uncertainty_us()
-                                            .unwrap_or(u64::MAX)
-                                            .saturating_add(
-                                                sample.uncertainty.as_micros()
-                                                    as u64,
+                                        if !mutated {
+                                            let mut leader = native.clone();
+                                            leader.role = Role::Leader;
+                                            leader.timeline = *leader_timeline;
+                                            leader.rendering = if paused {
+                                                Rendering::Paused
+                                            } else {
+                                                Rendering::Playing
+                                            };
+                                            let uncertainty = state
+                                                .remote
+                                                .clock
+                                                .uncertainty_us()
+                                                .unwrap_or(u64::MAX)
+                                                .saturating_add(
+                                                    sample
+                                                        .uncertainty
+                                                        .as_micros()
+                                                        as u64,
+                                                );
+                                            complete = p.alignment.observe(
+                                                &leader,
+                                                &native,
+                                                uncertainty,
                                             );
-                                        complete = p.alignment.observe(
-                                            &leader,
-                                            &native,
-                                            uncertainty,
-                                        );
+                                        }
                                     }
+                                }
+                                if mutated {
+                                    // Only a later native query can establish the
+                                    // outcome of the last setter. Arrival remains
+                                    // unchanged and continues to own the deadline.
+                                    p.applied = Instant::now();
+                                    p.alignment = Alignment::default();
+                                    log::debug!(
+                                        "remote_follow_apply command={} applied_us={} schedule_anchor_us={} schedule_position_us={}",
+                                        p.command.id,
+                                        state.remote.us(p.applied),
+                                        scheduled.anchor_us,
+                                        scheduled.position_us
+                                    );
                                 }
                             }
                         }
