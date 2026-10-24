@@ -29,7 +29,7 @@ internal fun TvWideDensityReference(entries: List<TvPosterEntry>, presentation: 
                 TvCompactText("Movies", TvCompactTextRole.Heading)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     entries.take(TvCompactGeometry.wideColumns).forEachIndexed { index, entry ->
-                        TvCollectionWideCard(entry, presentation(entry), images, loader, scope,
+                        TvCollectionWideCard(entry, presentation(entry), images.posterResolution(entry), images.backdropResolution(entry), loader, scope,
                             detailsRequester = if (index == 0) first else null, playRequester = null,
                             onDetailsFocused = {}, onPlayFocused = {}, onDetails = {}, onPlay = {},
                             detailsTag = "wide-reference:${entry.stableKey}:details", playTag = "wide-reference:${entry.stableKey}:play",
@@ -39,7 +39,8 @@ internal fun TvWideDensityReference(entries: List<TvPosterEntry>, presentation: 
                 TvCompactText("Continue watching", TvCompactTextRole.Section)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     entries.take(TvCompactGeometry.continueColumns).forEach { entry ->
-                        TvPosterCard(entry.copy(actionLabel = "Resume", playbackLabel = "Resume"), images, loader, scope, focusRequester = null, onFocused = {}, onSelect = {},
+                        val resume = entry.copy(actionLabel = "Resume", playbackLabel = "Resume")
+                        TvPosterCard(resume, images.posterResolution(resume), images.backdropResolution(resume), loader, scope, focusRequester = null, onFocused = {}, onSelect = {},
                             modifier = Modifier.width(TvCompactGeometry.continueWidth), density = TvPosterCardDensity.Continue)
                     }
                 }

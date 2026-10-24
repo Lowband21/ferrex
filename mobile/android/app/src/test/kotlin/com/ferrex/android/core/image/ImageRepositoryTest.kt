@@ -15,6 +15,7 @@ import ferrex.image.ImageStatus
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -341,6 +342,156 @@ class ImageRepositoryTest {
     }
 
     @Test
+    fun resolvingUnchangedRecordsLeavesManifestFilesUntouchedAndRewritesChangedOnes() = runTest {
+        val fixture = Fixture()
+        val categories = BrowseImageCategory.entries
+        val keys = (0 until 300).map { index -> key(1_000 + index, categories[index % categories.size]) }
+        fun records(changedToken: String? = null) = keys.mapIndexed { index, requestKey ->
+            ImageManifestRecord(requestKey, ManifestImageStatus.Ready(if (index == 0 && changedToken != null) changedToken else "token-$index"))
+        }
+        fixture.transport.result = LibrarySyncResult.Success(records())
+        val first = fixture.repository.resolveImages(fixture.scope, keys)
+        // An old fixed mtime makes any rewrite (a new renamed file) observable even
+        // within the same millisecond.
+        val files = keys.map { fixture.cache.debugManifestFile(fixture.scope, it) }
+        files.forEach { assertTrue(it.setLastModified(OLD_MTIME)) }
+        val bytes = files.map { it.readBytes() }
+
+        val second = fixture.repository.resolveImages(fixture.scope, keys)
+
+        assertEquals(first, second)
+        files.forEachIndexed { index, file ->
+            assertEquals(OLD_MTIME, file.lastModified())
+            assertTrue(bytes[index].contentEquals(file.readBytes()))
+        }
+
+        fixture.transport.result = LibrarySyncResult.Success(records(changedToken = "rotated-token"))
+        val third = fixture.repository.resolveImages(fixture.scope, keys)
+
+        assertEquals("rotated-token", (third[keys[0]] as ImageResolution.Ready).token)
+        assertNotEquals(OLD_MTIME, files[0].lastModified())
+        val rotated = fixture.cache.readManifestEntry(fixture.scope, keys[0]) as ManifestCacheRead.Valid
+        assertEquals(ManifestImageStatus.Ready("rotated-token"), rotated.record.status)
+        files.drop(1).forEach { assertEquals(OLD_MTIME, it.lastModified()) }
+        assertEquals(3, fixture.transport.requested.size)
+    }
+
+    @Test
+    fun retrySkipsIdenticalPendingRecordsButRewritesRetimedAndReadyRecords() = runTest {
+        val fixture = Fixture(clockMillis = { 5_000L })
+        val same = key(80, BrowseImageCategory.Poster)
+        val retimed = key(81, BrowseImageCategory.Poster)
+        val ready = key(82, BrowseImageCategory.Backdrop)
+        val failed = key(83, BrowseImageCategory.Episode)
+        listOf(same, retimed, ready).forEach {
+            fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(it, ManifestImageStatus.Pending(1_000)))
+        }
+        fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(failed, ManifestImageStatus.Failed("missing")))
+        val files = listOf(same, retimed, ready, failed).associateWith { fixture.cache.debugManifestFile(fixture.scope, it) }
+        files.values.forEach { assertTrue(it.setLastModified(OLD_MTIME)) }
+        val sameBytes = files.getValue(same).readBytes()
+        val failedBytes = files.getValue(failed).readBytes()
+        fixture.transport.result = LibrarySyncResult.Success(
+            listOf(
+                ImageManifestRecord(same, ManifestImageStatus.Pending(1_000)),
+                ImageManifestRecord(retimed, ManifestImageStatus.Pending(2_000)),
+                ImageManifestRecord(ready, ManifestImageStatus.Ready("ready-token")),
+                ImageManifestRecord(failed, ManifestImageStatus.Failed("missing")),
+            ),
+        )
+
+        val resolved = fixture.repository.retryPendingOrFailed(fixture.scope, listOf(same, retimed, ready, failed))
+
+        assertEquals(listOf(listOf(same, retimed, ready, failed)), fixture.transport.requested)
+        val samePending = resolved[same] as ImageResolution.Pending
+        assertEquals(1_000, samePending.retryAfterMillis)
+        assertEquals(6_000, samePending.retryAtMillis)
+        assertEquals(2_000, (resolved[retimed] as ImageResolution.Pending).retryAfterMillis)
+        assertEquals("ready-token", (resolved[ready] as ImageResolution.Ready).token)
+        assertEquals("missing", (resolved[failed] as ImageResolution.Failed).reason)
+        assertEquals(OLD_MTIME, files.getValue(same).lastModified())
+        assertTrue(sameBytes.contentEquals(files.getValue(same).readBytes()))
+        assertEquals(OLD_MTIME, files.getValue(failed).lastModified())
+        assertTrue(failedBytes.contentEquals(files.getValue(failed).readBytes()))
+        assertNotEquals(OLD_MTIME, files.getValue(retimed).lastModified())
+        assertNotEquals(OLD_MTIME, files.getValue(ready).lastModified())
+        assertEquals(
+            ManifestImageStatus.Pending(2_000),
+            (fixture.cache.readManifestEntry(fixture.scope, retimed) as ManifestCacheRead.Valid).record.status,
+        )
+        assertEquals(
+            ManifestImageStatus.Ready("ready-token"),
+            (fixture.cache.readManifestEntry(fixture.scope, ready) as ManifestCacheRead.Valid).record.status,
+        )
+    }
+
+    @Test
+    fun retryRewritesAnIdenticalRecordWhoseFileWasClearedWhileTheRequestWasInFlight() = runTest {
+        val fixture = Fixture(clockMillis = { 5_000L })
+        val cleared = key(85, BrowseImageCategory.Poster)
+        val kept = key(86, BrowseImageCategory.Poster)
+        listOf(cleared, kept).forEach {
+            fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(it, ManifestImageStatus.Pending(1_000)))
+        }
+        val keptFile = fixture.cache.debugManifestFile(fixture.scope, kept)
+        assertTrue(keptFile.setLastModified(OLD_MTIME))
+        fixture.transport.onFetch = {
+            assertTrue(fixture.repository.clearSelectedImages(fixture.scope, listOf(cleared)).complete)
+            assertTrue(fixture.cache.readManifestEntry(fixture.scope, cleared) is ManifestCacheRead.Missing)
+        }
+        fixture.transport.result = LibrarySyncResult.Success(
+            listOf(cleared, kept).map { ImageManifestRecord(it, ManifestImageStatus.Pending(1_000)) },
+        )
+
+        val resolved = fixture.repository.retryPendingOrFailed(fixture.scope, listOf(cleared, kept))
+
+        assertEquals(1_000, (resolved[cleared] as ImageResolution.Pending).retryAfterMillis)
+        // The record read before the request equals the server's, but its file is gone: rewrite.
+        assertEquals(
+            ManifestImageStatus.Pending(1_000),
+            (fixture.cache.readManifestEntry(fixture.scope, cleared) as ManifestCacheRead.Valid).record.status,
+        )
+        assertEquals(OLD_MTIME, keptFile.lastModified())
+    }
+
+    @Test
+    fun tornManifestEntryAfterPowerLossIsQuarantinedAndReportedRetryable() = runTest {
+        // Manifest entries are renamed into place without fsync, so after power loss
+        // the replaced file may be empty or zero-filled. Both must read as Corrupt.
+        val fixture = Fixture()
+        val empty = key(90, BrowseImageCategory.Poster)
+        val zeroed = key(91, BrowseImageCategory.Backdrop)
+        listOf(empty, zeroed).forEach {
+            fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(it, ManifestImageStatus.Ready("before-power-loss")))
+        }
+        val emptyFile = fixture.cache.debugManifestFile(fixture.scope, empty).apply { writeBytes(ByteArray(0)) }
+        val zeroedFile = fixture.cache.debugManifestFile(fixture.scope, zeroed).apply { writeBytes(ByteArray(length().toInt())) }
+        fixture.transport.result = LibrarySyncResult.Failure(LibrarySyncFailure.Network("offline"))
+
+        val resolved = fixture.repository.resolveImages(fixture.scope, listOf(empty, zeroed))
+
+        listOf(empty, zeroed).forEach { requestKey ->
+            val failed = resolved[requestKey] as ImageResolution.Failed
+            assertTrue(failed.reason.contains("Corrupt image manifest cache"))
+            assertTrue(failed.retryable)
+        }
+        assertEquals(2, fixture.cache.quarantinedManifestFiles(fixture.scope).size)
+        assertFalse(emptyFile.exists())
+        assertFalse(zeroedFile.exists())
+
+        fixture.transport.result = LibrarySyncResult.Success(
+            listOf(empty, zeroed).map { ImageManifestRecord(it, ManifestImageStatus.Ready("refetched")) },
+        )
+        val retried = fixture.repository.retryPendingOrFailed(fixture.scope, listOf(empty, zeroed))
+
+        assertEquals(listOf(empty, zeroed), fixture.transport.requested.last())
+        listOf(empty, zeroed).forEach { requestKey ->
+            assertEquals("refetched", (retried[requestKey] as ImageResolution.Ready).token)
+            assertTrue(fixture.cache.readManifestEntry(fixture.scope, requestKey) is ManifestCacheRead.Valid)
+        }
+    }
+
+    @Test
     fun tmdbFallbackRequiresPublicPathAndAllowedProductCopy() {
         assertNull(TmdbImageFallbackPolicy.publicCdnUrl(null, BrowseImageCategory.Poster, productCopyAllowsPublicCdn = true))
         assertNull(TmdbImageFallbackPolicy.publicCdnUrl("/poster.jpg", BrowseImageCategory.Poster, productCopyAllowsPublicCdn = false))
@@ -366,9 +517,12 @@ class ImageRepositoryTest {
     private class FakeImageManifestTransport : ImageManifestTransport {
         val requested = mutableListOf<List<ImageRequestKey>>()
         var result: LibrarySyncResult<List<ImageManifestRecord>> = LibrarySyncResult.Success(emptyList())
+        /** Runs while the manifest request is "in flight". */
+        var onFetch: (() -> Unit)? = null
 
         override suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> {
             requested += keys.toList()
+            onFetch?.invoke()
             return result
         }
     }
@@ -407,4 +561,8 @@ class ImageRepositoryTest {
     }
 
     private fun ByteArray.asFlatBuffer(): ByteBuffer = ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
+
+    private companion object {
+        const val OLD_MTIME = 1_000_000_000L
+    }
 }

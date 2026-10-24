@@ -22,6 +22,18 @@ class OkHttpImageManifestTransport(
     private val serverConfig: ServerConfig,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ImageManifestTransport {
+    /**
+     * Mixed batches send the FlatBuffers (unsized) leg first and the JSON (sized
+     * backdrop) leg only after the legacy leg succeeded, so a legacy failure returns
+     * without issuing the sized request. Records are merged legacy-first; the first
+     * failure wins, and uncaught exceptions from either leg propagate.
+     *
+     * The legs stay sequential on purpose: each leg is a blocking `execute()` that
+     * keeps running after its resolution is cancelled and restarted, so overlapping
+     * the legs adds in-flight round trips that compete with other API calls on the
+     * shared OkHttp dispatcher. (Concurrent legs were tried and reverted after a
+     * series-collection regression on device.)
+     */
     override suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> {
         val valid = ImageFlatBuffers.validKeys(keys)
         val legacy = valid.filter { it.backdropSize == null }

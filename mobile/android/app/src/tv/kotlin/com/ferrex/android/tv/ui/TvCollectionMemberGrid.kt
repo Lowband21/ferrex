@@ -47,26 +47,38 @@ internal fun TvCollectionMemberGrid(
     }
     val indexByKey = remember(occurrences) { occurrences.mapIndexed { i, pair -> pair.second.renderKey to i }.toMap() }
     val firstAvailable = remember(occurrences) { occurrences.indexOfFirst { it.first.availability.status == "available" }.takeIf { it >= 0 } }
-    fun admittedKey(key: String?): String? {
-        val index = indexByKey[key?.removeSuffix(":play")] ?: return null
-        val (member, identity) = occurrences[index]
-        if (member.availability.status != "available") return null
-        return if (key?.endsWith(":play") == true && wide && onPlay != null && playable(member)) "${identity.renderKey}:play" else identity.renderKey
+    val currentOnPlay by rememberUpdatedState(onPlay)
+    val currentPlayable by rememberUpdatedState(playable)
+    // Focus history changes on every D-pad move. Only this derived value reads it, so the grid body
+    // and its composed cells do not recompose unless the resolved entry target itself changes.
+    val targetState = remember(occurrences, indexByKey, firstAvailable, wide, restorer) {
+        derivedStateOf {
+            fun canPlay(member: CollectionMember) = wide && currentOnPlay != null && currentPlayable(member)
+            fun admittedKey(key: String?): String? {
+                val index = indexByKey[key?.removeSuffix(":play")] ?: return null
+                val (member, identity) = occurrences[index]
+                if (member.availability.status != "available") return null
+                return if (key?.endsWith(":play") == true && canPlay(member)) "${identity.renderKey}:play" else identity.renderKey
+            }
+            val remembered = restorer.restorationState.rememberedTarget(restorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
+            val fallback = firstAvailable?.let { index ->
+                val (member, identity) = occurrences[index]
+                if (canPlay(member)) "${identity.renderKey}:play" else identity.renderKey
+            }
+            admittedKey(remembered) ?: fallback
+        }
     }
-    val remembered = restorer.restorationState.rememberedTarget(restorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
-    val fallback = firstAvailable?.let { index ->
-        val (member, identity) = occurrences[index]
-        if (wide && onPlay != null && playable(member)) "${identity.renderKey}:play" else identity.renderKey
-    }
-    val target = admittedKey(remembered) ?: fallback
     val allowed = LocalTvFocusAllowed.current
     val lifetime = remember(occurrences, scope, restorer, wide, directoryPreview) { TvGridCompositionLifetime() }
-    val currentLifetime by rememberUpdatedState(lifetime)
-    val currentAllowed by rememberUpdatedState(allowed)
+    val currentLifetime = rememberUpdatedState(lifetime)
+    val currentAllowed = rememberUpdatedState(allowed)
     val registry = remember(lifetime) { TvComposedGridFocus() }
     DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
-    fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
-    RestoreComposedGridFocus(registry, grid, allowed, autoFocus, target, indexByKey[target?.removeSuffix(":play")], restorer)
+    // One guard instance per lifetime: cell callbacks capture a stable value and stay memoized.
+    val current: () -> Boolean = remember(lifetime) {
+        { lifetime.attached && currentLifetime.value === lifetime && currentAllowed.value }
+    }
+    RestoreDerivedGridFocus(registry, grid, allowed, autoFocus, targetState, { indexByKey[it?.removeSuffix(":play")] }, restorer)
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
     BoxWithConstraints(modifier) {
     val columns = if (wide) {
@@ -90,19 +102,30 @@ internal fun TvCollectionMemberGrid(
     ) {
         items(occurrences, key = { it.second.focusKey }) { (member, identity) ->
             // Rich cache projection happens only for composed lazy members, never over the whole collection.
+            // The card lookup reads live cache/hydration state, so it runs each pass; only the pure
+            // projection of that value is remembered, keeping the cell's entry param equal.
             val card = cardForMember(member)
-            val entry = card?.toPosterEntry() ?: TvPosterEntry(
-                stableKey = member.itemKey, title = member.title, subtitle = member.subtitle.orEmpty(), tertiary = null,
-                imageKey = null, publicFallbackPath = null, route = null, artworkNotLoaded = true,
-            )
+            val entry = remember(card, member) {
+                card?.toPosterEntry() ?: TvPosterEntry(
+                    stableKey = member.itemKey, title = member.title, subtitle = member.subtitle.orEmpty(), tertiary = null,
+                    imageKey = null, publicFallbackPath = null, route = null, artworkNotLoaded = true,
+                )
+            }
             val detailsKey = identity.renderKey
             val playKey = "$detailsKey:play"
             val available = member.availability.status == "available"
-            val detailsRequester = rememberComposedGridRequester(registry, detailsKey, available, entryFocusRequester.takeIf { detailsKey == target })
+            // A target move flips only the old and new cells' entry requester attachment.
+            val isEntry by remember(targetState, detailsKey) { derivedStateOf { targetState.value == detailsKey } }
+            val detailsRequester = rememberComposedGridRequester(registry, detailsKey, available, entryFocusRequester.takeIf { isEntry })
             val canPlay = wide && onPlay != null && available && playable(member)
-            val playRequester = if (wide) rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { playKey == target }) else null
+            val playRequester = if (wide) {
+                val isPlayEntry by remember(targetState, playKey) { derivedStateOf { targetState.value == playKey } }
+                rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { isPlayEntry })
+            } else null
+            val posterResolution = images.posterResolution(entry)
+            val backdropResolution = images.backdropResolution(entry)
             if (wide) {
-                TvCollectionWideCard(entry, card?.let(presentation), images, imageLoader, scope,
+                TvCollectionWideCard(entry, card?.let(presentation), posterResolution, backdropResolution, imageLoader, scope,
                     detailsRequester = detailsRequester, playRequester = playRequester,
                     onDetailsFocused = { if (current()) restorer.record(TvGridFocusPolicy.SURFACE_CARDS, detailsKey) },
                     onPlayFocused = { if (current()) restorer.record(TvGridFocusPolicy.SURFACE_CARDS, playKey) },
@@ -111,7 +134,7 @@ internal fun TvCollectionMemberGrid(
                     playTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_CARDS, playKey),
                     modifier = Modifier.fillMaxWidth(), playLabel = playLabel(member), detailsEnabled = available)
             } else {
-                TvPosterCard(entry, images, imageLoader, scope, detailsRequester,
+                TvPosterCard(entry, posterResolution, backdropResolution, imageLoader, scope, detailsRequester,
                     onFocused = { if (current()) restorer.record(TvGridFocusPolicy.SURFACE_CARDS, detailsKey) },
                     onSelect = { if (current() && available) onMember(member) }, modifier = Modifier.fillMaxWidth(), density = TvPosterCardDensity.DenseGrid,
                     testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, detailsKey), enabled = available)

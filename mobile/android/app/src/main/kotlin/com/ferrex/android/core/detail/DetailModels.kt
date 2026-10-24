@@ -8,6 +8,7 @@ import com.ferrex.android.core.library.CachedMovieLibrary
 import com.ferrex.android.core.library.CachedSeriesLibrary
 import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.SeriesBundleAccessor
+import com.ferrex.android.core.library.SeriesLibraryAccessor
 import com.ferrex.android.core.library.toUuidString
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.WatchMediaProgress
@@ -391,10 +392,8 @@ object DetailCache {
             it.accessor.episodeById(route.mediaId)?.libraryId?.toUuidString()
         }
         BrowseMediaType.Season -> matchingSeriesLibraries(state, route.libraryId).firstNotNullOfOrNull { cached ->
-            (0 until cached.accessor.seasonCount).firstNotNullOfOrNull { index ->
-                cached.accessor.seasonAt(index)?.takeIf { it.id.toUuidString() == route.mediaId }
-                    ?.let { cached.accessor.seriesById(it.seriesId.toUuidString())?.libraryId?.toUuidString() }
-            }
+            cached.accessor.seasonById(route.mediaId)
+                ?.let { cached.accessor.seriesById(it.seriesId.toUuidString())?.libraryId?.toUuidString() }
         }
         BrowseMediaType.Unknown -> null
     }
@@ -424,27 +423,30 @@ object DetailCache {
         return missing(route, "Movie not found in the selected repository cache. Retry cache sync or recover the connection.")
     }
 
+    // The accessor is an immutable snapshot, so its converted series details and season episode
+    // lists are memoized on it. Only those pure conversions are shared: each call still builds its
+    // own DetailLoadResult with the caller's exact route, and a miss (Missing) is never cached.
+    private data class SeriesBundleDetailKey(val seriesId: String)
+    private data class SeasonEpisodesKey(val seriesId: String, val seasonNumber: Int)
+
     private fun resolveSeries(state: LibraryRepositoryState, route: MediaRouteArgs): DetailLoadResult {
         matchingSeriesLibraries(state, route.libraryId).forEach { cached ->
             val series = cached.accessor.seriesById(route.mediaId) ?: return@forEach
-            val bundle = cached.accessor.bundleForSeries(route.mediaId)
-            return DetailLoadResult.Series(route, bundle.toDetail(series))
+            val detail = cached.accessor.memoized(SeriesBundleDetailKey(route.mediaId)) {
+                cached.accessor.bundleForSeries(route.mediaId).toDetail(series)
+            }
+            return DetailLoadResult.Series(route, detail)
         }
         return missing(route, "Series not found in the selected repository cache. Retry cache sync or recover the connection.")
     }
 
     private fun resolveSeason(state: LibraryRepositoryState, route: MediaRouteArgs): DetailLoadResult {
         matchingSeriesLibraries(state, route.libraryId).forEach { cached ->
-            for (index in 0 until cached.accessor.seasonCount) {
-                val season = cached.accessor.seasonAt(index) ?: continue
-                if (season.id.toUuidString() != route.mediaId) continue
-                val parentSeriesId = season.seriesId.toUuidString()
-                val parent = cached.accessor.seriesById(parentSeriesId)?.toDetail()
-                val episodes = cached.accessor.episodesForSeason(parentSeriesId, season.seasonNumber.toInt())
-                    .map(EpisodeReference::toDetail)
-                    .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
-                return DetailLoadResult.Season(route, parent, season.toDetail(), episodes)
-            }
+            val season = cached.accessor.seasonById(route.mediaId) ?: return@forEach
+            val parentSeriesId = season.seriesId.toUuidString()
+            val parent = cached.accessor.seriesById(parentSeriesId)?.toDetail()
+            val episodes = seasonEpisodes(cached.accessor, parentSeriesId, season.seasonNumber.toInt())
+            return DetailLoadResult.Season(route, parent, season.toDetail(), episodes)
         }
         return missing(route, "Season not found in cached series bundles. Retry episodes or recover the connection.")
     }
@@ -454,13 +456,18 @@ object DetailCache {
             val episode = cached.accessor.episodeById(route.mediaId) ?: return@forEach
             val parentSeriesId = episode.seriesId.toUuidString()
             val parent = cached.accessor.seriesById(parentSeriesId)?.toDetail()
-            val siblingEpisodes = cached.accessor.episodesForSeason(parentSeriesId, episode.seasonNumber.toInt())
-                .map(EpisodeReference::toDetail)
-                .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
+            val siblingEpisodes = seasonEpisodes(cached.accessor, parentSeriesId, episode.seasonNumber.toInt())
             return DetailLoadResult.Episode(route, episode.toDetail(), parent, siblingEpisodes)
         }
         return missing(route, "Episode not found in cached series bundles. Retry episodes or recover the connection.")
     }
+
+    private fun seasonEpisodes(accessor: SeriesLibraryAccessor, seriesId: String, seasonNumber: Int): List<EpisodeDetail> =
+        accessor.memoized(SeasonEpisodesKey(seriesId, seasonNumber)) {
+            accessor.episodesForSeason(seriesId, seasonNumber)
+                .map(EpisodeReference::toDetail)
+                .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
+        }
 
     private fun missing(route: MediaRouteArgs, message: String): DetailLoadResult.Missing = DetailLoadResult.Missing(
         route = route,

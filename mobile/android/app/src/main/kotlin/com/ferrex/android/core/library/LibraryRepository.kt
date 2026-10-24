@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Server-scoped library repository foundation for Android/TV browse/search/detail.
@@ -38,7 +39,20 @@ class LibraryRepository(
     private val libraryJobLock = Any()
     private val activeLibraryJobs = mutableMapOf<LibrarySyncJobKey, Deferred<LibraryRepositoryState>>()
 
-    fun clearResidentAuthority() { _state.value = LibraryRepositoryState() }
+    /**
+     * Accessors built from the on-disk cache, reused while [LibraryDiskCache.payloadGeneration]
+     * is unchanged. An accessor is an immutable snapshot of the files it was built from, so
+     * reuse yields the same content as a rebuild. Every publish used to re-list, map and
+     * re-parse every library; with this, unchanged libraries keep their accessor identity
+     * across publishes, so identity-based staleness checks in Home/TV trip only on real cache
+     * changes. Entries are dropped with resident authority and for libraries no longer in state.
+     */
+    private val accessorMemo = ConcurrentHashMap<AccessorMemoKey, AccessorMemoEntry>()
+
+    fun clearResidentAuthority() {
+        _state.value = LibraryRepositoryState()
+        accessorMemo.clear()
+    }
 
     fun searchFreshness(scope: ServerCacheScope): LibraryFreshness =
         if (ContentAccessAuthority.isCurrent(scope) && _state.value.scope?.directoryName == scope.directoryName) _state.value.freshness else LibraryFreshness.Empty
@@ -351,10 +365,9 @@ class LibraryRepository(
                                 )
                             }
                             val bundles = parsed.getOrThrow()
-                            for (bundle in bundles) {
-                                val version = plan.serverVersions[bundle.seriesId] ?: bundle.version
-                                cache.writeSeriesBundle(scope, library.id, bundle.seriesId, version, fetch.value)
-                            }
+                            cache.writeSeriesBundles(scope, library.id, bundles.map { bundle ->
+                                SeriesBundleWrite(bundle.seriesId, plan.serverVersions[bundle.seriesId] ?: bundle.version, fetch.value)
+                            })
                             val fetchedIds = bundles.map { it.seriesId }
                             fetchedSeriesIds += fetchedIds
                             remainingIds = (remainingIds - fetchedIds.toSet()).sorted()
@@ -409,6 +422,7 @@ class LibraryRepository(
         val readback = cache.clearSelectedLibrary(scope, libraryId)
             .and(imageCacheClearer?.clearSelectedImages(scope, imageKeys) ?: CacheClearReadback(scope))
             .rechecked()
+        accessorMemo.keys.removeIf { it.scopeDirectoryName == scope.directoryName && it.libraryId == libraryId }
         if (!ContentAccessAuthority.permits(scope, libraryId)) return readback.copy(rejected = true)
         if (readback.complete && _state.value.scope == scope && _state.value.selectedLibraryId == libraryId) {
             publish(
@@ -427,6 +441,7 @@ class LibraryRepository(
         val readback = cache.clearAllForScope(scope)
             .and(imageCacheClearer?.clearAllImages(scope) ?: CacheClearReadback(scope))
             .rechecked()
+        accessorMemo.keys.removeIf { it.scopeDirectoryName == scope.directoryName }
         if (!ContentAccessAuthority.isCurrent(scope)) return readback.copy(rejected = true)
         if (readback.complete && _state.value.scope == scope) {
             publish(
@@ -744,7 +759,41 @@ class LibraryRepository(
         freshness = LibraryFreshness.ErrorRetryable(failure.message, failure.classification),
     )
 
-    private fun loadCachedMovieAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<MovieLibraryAccessor> {
+    private fun loadCachedMovieAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<MovieLibraryAccessor> =
+        memoizedCacheLoad(scope, libraryId, CachedPayloadKind.MovieBatches) { buildCachedMovieAccessor(scope, libraryId) }
+
+    private fun loadCachedSeriesAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<SeriesLibraryAccessor> =
+        memoizedCacheLoad(scope, libraryId, CachedPayloadKind.SeriesBundles) { buildCachedSeriesAccessor(scope, libraryId) }
+
+    @Suppress("UNCHECKED_CAST") // The key's kind fixes the accessor type of a memoized load.
+    private fun <T> memoizedCacheLoad(
+        scope: ServerCacheScope,
+        libraryId: String,
+        kind: CachedPayloadKind,
+        build: () -> CacheLoad<T>,
+    ): CacheLoad<T> {
+        // Outside the grant the cache lists no payloads, so a build would return Empty too.
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return CacheLoad.Empty
+        val key = AccessorMemoKey(scope.directoryName, libraryId, kind)
+        val generation = cache.payloadGeneration(scope, libraryId, kind)
+        accessorMemo[key]?.let { entry ->
+            if (entry.generation == generation) return entry.load as CacheLoad<T>
+            accessorMemo.remove(key, entry)
+        }
+        val authority = ContentAccessAuthority.state.value
+        val load = build()
+        // Store only a build that no payload change, grant change or grant expiry overlapped (an
+        // expired grant lists nothing, which must not be remembered as Empty). Corrupt loads
+        // quarantined files (advancing the generation) and must report that once, so never reuse them.
+        if (load !is CacheLoad.Corrupt && cache.payloadGeneration(scope, libraryId, kind) == generation &&
+            ContentAccessAuthority.state.value === authority && ContentAccessAuthority.permits(scope, libraryId)
+        ) {
+            accessorMemo[key] = AccessorMemoEntry(generation, load)
+        }
+        return load
+    }
+
+    private fun buildCachedMovieAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<MovieLibraryAccessor> {
         val batches = mutableListOf<ParsedMovieBatch>()
         var quarantined = 0
         for (payload in cache.readMovieBatchPayloads(scope, libraryId)) {
@@ -764,7 +813,7 @@ class LibraryRepository(
         return CacheLoad.Success(MovieLibraryAccessor(batches))
     }
 
-    private fun loadCachedSeriesAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<SeriesLibraryAccessor> {
+    private fun buildCachedSeriesAccessor(scope: ServerCacheScope, libraryId: String): CacheLoad<SeriesLibraryAccessor> {
         val bundles = mutableListOf<ParsedSeriesBundle>()
         var quarantined = 0
         for (payload in cache.readSeriesBundlePayloads(scope, libraryId)) {
@@ -897,6 +946,8 @@ class LibraryRepository(
 
     private fun LibraryRepositoryState.withCachedDatasets(): LibraryRepositoryState {
         val scoped = scope ?: return copy(movieLibraries = emptyList(), seriesLibraries = emptyList())
+        val retainedLibraryIds = libraries.mapTo(HashSet()) { it.id }.apply { selectedLibraryId?.let(::add) }
+        accessorMemo.keys.removeIf { it.scopeDirectoryName != scoped.directoryName || it.libraryId !in retainedLibraryIds }
         val cachedMovies = libraries.filter { it.kind == LibraryKind.Movies }.mapNotNull { library ->
             when (val load = loadCachedMovieAccessor(scoped, library.id)) {
                 is CacheLoad.Success -> CachedMovieLibrary(library, load.accessor)
@@ -924,6 +975,14 @@ class LibraryRepository(
         val libraryId: String,
         val kind: LibraryKind,
     )
+
+    private data class AccessorMemoKey(
+        val scopeDirectoryName: String,
+        val libraryId: String,
+        val kind: CachedPayloadKind,
+    )
+
+    private class AccessorMemoEntry(val generation: Long, val load: CacheLoad<*>)
 
     private data class SeriesCacheCompleteness(
         val missingIds: Set<String>,

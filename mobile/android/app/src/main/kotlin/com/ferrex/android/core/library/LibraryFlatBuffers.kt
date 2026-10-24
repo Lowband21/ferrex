@@ -240,14 +240,21 @@ class MovieLibraryAccessor internal constructor(
     val batchCount: Int get() = batches.size
     val itemCount: Int get() = batches.sumOf { it.itemCount }
 
-    private val movieReferences: List<MovieReference> by lazy {
-        buildList {
-            batches.forEach { batch ->
-                for (itemIndex in 0 until batch.data.itemsLength) {
-                    val item = batch.data.items(itemIndex) ?: continue
-                    if (item.variantType == MediaVariant.MovieReference) {
-                        (item.variant(MovieReference()) as? MovieReference)?.let(::add)
-                    }
+    // Built eagerly with this immutable snapshot, so the one walk that formats each UUID happens
+    // where the batch files were just read and parsed, instead of on the first Main-thread
+    // movieById of a fresh accessor (HomeFeatureState projection, detail resolve). LibraryRepository
+    // builds accessors on its IO dispatcher, with one known exception: clearSelectedCache ->
+    // publish -> withCachedDatasets runs on its caller's thread and is called from Main click
+    // handlers (PhoneHomeScreen); that path already read and parsed every library's cache files on
+    // Main, and now also indexes each movie library there (follow-up: dispatch it to IO).
+    // `batches` here is the constructor argument (initializer scope), exactly as the former lazy
+    // block read it, so movieAt order is unchanged.
+    private val movieReferences: List<MovieReference> = buildList {
+        batches.forEach { batch ->
+            for (itemIndex in 0 until batch.data.itemsLength) {
+                val item = batch.data.items(itemIndex) ?: continue
+                if (item.variantType == MediaVariant.MovieReference) {
+                    (item.variant(MovieReference()) as? MovieReference)?.let(::add)
                 }
             }
         }
@@ -257,19 +264,19 @@ class MovieLibraryAccessor internal constructor(
 
     fun movieAt(index: Int): MovieReference? = movieReferences.getOrNull(index)
 
-    private val moviesById by lazy { movieReferences.associateBy { it.id.toUuidString() } }
-    fun movieById(mediaId: String): MovieReference? = moviesById[mediaId]
-    internal val distinctMovieIdentityCount: Int get() = moviesById.size
+    // One walk and one UUID format per movie serves both lookups (the same pattern as
+    // SeriesLibraryAccessor's identity indexes):
+    // - movieById keeps the former associateBy last-wins answer through last(), and
+    //   distinctMovieIdentityCount != movieCount is still how catalog projection detects ambiguous
+    //   identities;
+    // - findMovie keeps the former scan's first match through first(). UUID.toString() is already
+    //   lowercase, so the former per-movie lowercase() was a no-op on the key.
+    private val movieIdentities = ReferenceIdentityIndex(movieReferences) { it.id.toUuidString() }
+    fun movieById(mediaId: String): MovieReference? = movieIdentities.last(mediaId)
+    internal val distinctMovieIdentityCount: Int get() = movieIdentities.size
 
-
-    fun findMovie(id: String): CachedMediaReference.Movie? {
-        val normalized = id.trim().lowercase()
-        for (index in movieReferences.indices) {
-            val movie = movieAt(index) ?: continue
-            if (movie.id.toUuidString().lowercase() == normalized) return movie.toCachedReference()
-        }
-        return null
-    }
+    fun findMovie(id: String): CachedMediaReference.Movie? =
+        movieIdentities.first(id.trim().lowercase())?.toCachedReference()
 
     fun allMovieReferences(): List<CachedMediaReference.Movie> = buildList {
         for (index in movieReferences.indices) {
@@ -381,18 +388,28 @@ class SeriesLibraryAccessor internal constructor(
         }
     }
 
+    // Sort keys are formatted once per reference instead of twice per comparison. sortedWith is
+    // stable, so ties keep bundle order exactly as the previous per-comparison comparator did.
     private val seasonReferences: List<SeasonReference> by lazy {
         bundles.flatMap(::seasonReferencesInBundle)
-            .sortedWith(compareBy<SeasonReference> { it.seriesId.toUuidString() }.thenBy { it.seasonNumber.toInt() })
+            .map { SortKeyed(it, it.seriesId.toUuidString(), it.seasonNumber.toInt(), 0) }
+            .sortedWith(SortKeyed.ORDER)
+            .map { it.reference }
     }
 
     private val episodeReferences: List<EpisodeReference> by lazy {
         bundles.flatMap(::episodeReferencesInBundle)
-            .sortedWith(
-                compareBy<EpisodeReference> { it.seriesId.toUuidString() }
-                    .thenBy { it.seasonNumber.toInt() }
-                    .thenBy { it.episodeNumber.toInt() },
-            )
+            .map { SortKeyed(it, it.seriesId.toUuidString(), it.seasonNumber.toInt(), it.episodeNumber.toInt()) }
+            .sortedWith(SortKeyed.ORDER)
+            .map { it.reference }
+    }
+
+    private class SortKeyed<T>(val reference: T, val seriesId: String, val seasonNumber: Int, val episodeNumber: Int) {
+        companion object {
+            val ORDER: Comparator<SortKeyed<*>> = compareBy<SortKeyed<*>> { it.seriesId }
+                .thenBy { it.seasonNumber }
+                .thenBy { it.episodeNumber }
+        }
     }
 
     // Build once with this immutable cache snapshot, before repository publication.
@@ -416,14 +433,54 @@ class SeriesLibraryAccessor internal constructor(
 
     fun episodeById(episodeId: String): EpisodeReference? = episodesByIdentity.first(episodeId)
 
+    /** Exact (unnormalized) id match; the first season in canonical (series, season) order wins. */
+    fun seasonById(id: String): SeasonReference? = seasonsByIdentity.first(id)
+
+    // bundles is sorted, so first-wins here is the bundle the previous firstOrNull scan returned.
+    // Qualified on purpose: inside this lazy initializer a bare `bundles` is the unsorted
+    // constructor parameter, which would change which duplicate bundle wins.
+    private val bundlesBySeriesId: Map<String, ParsedSeriesBundle> by lazy {
+        LinkedHashMap<String, ParsedSeriesBundle>().also { index ->
+            this@SeriesLibraryAccessor.bundles.forEach { index.putIfAbsent(it.seriesId, it) }
+        }
+    }
+
     fun bundleForSeries(seriesId: String): SeriesBundleAccessor? {
-        val bundle = bundles.firstOrNull { it.seriesId == seriesId } ?: return null
-        return SeriesBundleAccessor(
-            seriesId = seriesId,
-            seriesReferences = seriesReferencesInBundle(bundle).filter { runCatching { it.id.toUuidString() }.getOrNull() == seriesId },
-            seasons = seasonReferencesInBundle(bundle).filter { runCatching { it.seriesId.toUuidString() }.getOrNull() == seriesId },
-            episodes = episodeReferencesInBundle(bundle).filter { runCatching { it.seriesId.toUuidString() }.getOrNull() == seriesId },
-        )
+        val bundle = bundlesBySeriesId[seriesId] ?: return null
+        // One pass over the bundle, keeping each kind in bundle item order (manual channel pickers
+        // list episodes in this order) and the same owner filters as the per-kind walks.
+        val series = mutableListOf<SeriesReference>()
+        val seasons = mutableListOf<SeasonReference>()
+        val episodes = mutableListOf<EpisodeReference>()
+        for (itemIndex in 0 until bundle.data.itemsLength) {
+            val item = bundle.data.items(itemIndex) ?: continue
+            when (item.variantType) {
+                MediaVariant.SeriesReference -> (item.variant(SeriesReference()) as? SeriesReference)
+                    ?.takeIf { runCatching { it.id.toUuidString() }.getOrNull() == seriesId }?.let(series::add)
+                MediaVariant.SeasonReference -> (item.variant(SeasonReference()) as? SeasonReference)
+                    ?.takeIf { runCatching { it.seriesId.toUuidString() }.getOrNull() == seriesId }?.let(seasons::add)
+                MediaVariant.EpisodeReference -> (item.variant(EpisodeReference()) as? EpisodeReference)
+                    ?.takeIf { runCatching { it.seriesId.toUuidString() }.getOrNull() == seriesId }?.let(episodes::add)
+            }
+        }
+        return SeriesBundleAccessor(seriesId = seriesId, seriesReferences = series, seasons = seasons, episodes = episodes)
+    }
+
+    // Small per-snapshot memo for pure conversions of this immutable accessor (detail models).
+    // Callers run on Main and IO, so access is synchronized; a replacement accessor starts empty.
+    private val derived = object : LinkedHashMap<Any, Any>(DERIVED_LIMIT, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Any>?): Boolean = size > DERIVED_LIMIT
+    }
+
+    /** Returns the value memoized under [key], computing it outside the lock; the first stored value wins. */
+    internal fun <T : Any> memoized(key: Any, compute: () -> T): T {
+        synchronized(derived) { derived[key] }?.let {
+            @Suppress("UNCHECKED_CAST")
+            return it as T
+        }
+        val computed = compute()
+        @Suppress("UNCHECKED_CAST")
+        return synchronized(derived) { derived.getOrPut(key) { computed } } as T
     }
 
     fun seasonsForSeries(seriesId: String): List<SeasonReference> = bundleForSeries(seriesId)?.seasons.orEmpty()
@@ -492,15 +549,6 @@ class SeriesLibraryAccessor internal constructor(
                 it.libraryId.toUuidString() == libraryId.toUuidString()
             }?.title,
         )
-    }
-
-    private fun seriesReferencesInBundle(bundle: ParsedSeriesBundle): List<SeriesReference> = buildList {
-        for (itemIndex in 0 until bundle.data.itemsLength) {
-            val item = bundle.data.items(itemIndex) ?: continue
-            if (item.variantType == MediaVariant.SeriesReference) {
-                (item.variant(SeriesReference()) as? SeriesReference)?.let(::add)
-            }
-        }
     }
 
     private fun seasonReferencesInBundle(bundle: ParsedSeriesBundle): List<SeasonReference> = buildList {
@@ -578,6 +626,9 @@ class SeriesLibraryAccessor internal constructor(
         }
     }
 }
+
+/** About eight series, each with a bundle detail and one season episode list. */
+private const val DERIVED_LIMIT = 16
 
 class SeriesBundleAccessor internal constructor(
     val seriesId: String,

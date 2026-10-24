@@ -39,8 +39,11 @@ import ferrex.media.SeasonReference
 import ferrex.media.SeriesReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -371,6 +374,127 @@ class DetailCacheModelsTest {
         assertTrue(actions.back)
         assertTrue(actions.retryCacheSync)
         assertFalse(actions.clearSelectedCache)
+    }
+
+    @Test
+    fun resolveReusesConvertedSeriesDataPerAccessorButBuildsEachResultForItsRoute() {
+        val ids = Ids()
+        val library = LibraryInfo(ids.seriesLibrary.toString(), "Series", LibraryKind.Series)
+        fun state() = LibraryRepositoryState(seriesLibraries = listOf(CachedSeriesLibrary(library,
+            SeriesLibraryAccessor(seriesPayload(ids, includeEpisode = true, includeCredits = true)))))
+        val current = state()
+        val seriesRoute = MediaRouteArgs(BrowseMediaType.Series, ids.series.toString(), library.id, BrowseSourceSurface.LibraryGrid)
+        val seasonRoute = MediaRouteArgs(BrowseMediaType.Season, ids.season.toString(), library.id, BrowseSourceSurface.LibraryGrid)
+        val episodeRoute = MediaRouteArgs(BrowseMediaType.Episode, ids.episode.toString(), library.id, BrowseSourceSurface.LibraryGrid)
+
+        val series = DetailCache.resolve(current, seriesRoute) as DetailLoadResult.Series
+        val fromHome = DetailCache.resolve(current, seriesRoute.copy(sourceSurface = BrowseSourceSurface.HomeContinueWatching)) as DetailLoadResult.Series
+        assertSame(series.detail, fromHome.detail)
+        assertEquals(BrowseSourceSurface.HomeContinueWatching, fromHome.route.sourceSurface)
+        assertEquals(seriesRoute, series.route)
+
+        val season = DetailCache.resolve(current, seasonRoute) as DetailLoadResult.Season
+        val seasonAgain = DetailCache.resolve(current, seasonRoute.copy(libraryId = null)) as DetailLoadResult.Season
+        val episode = DetailCache.resolve(current, episodeRoute) as DetailLoadResult.Episode
+        assertSame(season.episodes, seasonAgain.episodes)
+        assertSame(season.episodes, episode.siblingEpisodes)
+        assertNull(seasonAgain.route.libraryId)
+        assertEquals(listOf(ids.episode.toString()), season.episodes.map { it.id })
+        assertEquals(library.id, DetailCache.libraryId(current, seasonRoute))
+        assertNull(DetailCache.libraryId(current, seasonRoute.copy(mediaId = uuid(404).toString())))
+        assertTrue(DetailCache.resolve(current, seasonRoute.copy(mediaId = uuid(404).toString())) is DetailLoadResult.Missing)
+
+        val replacement = state()
+        val replacedSeries = DetailCache.resolve(replacement, seriesRoute) as DetailLoadResult.Series
+        val replacedSeason = DetailCache.resolve(replacement, seasonRoute) as DetailLoadResult.Season
+        assertNotSame(series.detail, replacedSeries.detail)
+        assertEquals(series.detail, replacedSeries.detail)
+        assertNotSame(season.episodes, replacedSeason.episodes)
+        assertEquals(season.episodes, replacedSeason.episodes)
+    }
+
+    /**
+     * Evidence only (`FERREX_DETAIL_BENCH=1`): a 200-episode series with 10 guest stars per episode.
+     * "cold" is the first resolve on an accessor that was already built outside the timed region,
+     * which is the unmemoized conversion cost (every resolve paid it before); "memoized" repeats on
+     * one shared accessor.
+     */
+    @Test
+    fun benchmarkLargeSeriesResolveAndPageProjections() {
+        assumeTrue(System.getenv("FERREX_DETAIL_BENCH") == "1")
+        val ids = Ids()
+        val library = LibraryInfo(ids.seriesLibrary.toString(), "Series", LibraryKind.Series)
+        val bundles = largeSeriesPayload(ids, episodes = 200, guestsPerEpisode = 10)
+        fun state() = LibraryRepositoryState(seriesLibraries = listOf(CachedSeriesLibrary(library, SeriesLibraryAccessor(bundles))))
+        val route = MediaRouteArgs(BrowseMediaType.Series, ids.series.toString(), library.id, BrowseSourceSurface.LibraryGrid)
+        val shared = state()
+        fun time(iterations: Int, block: () -> Unit): Long {
+            repeat(iterations / 10 + 1) { block() }
+            val started = System.nanoTime()
+            repeat(iterations) { block() }
+            return (System.nanoTime() - started) / iterations / 1_000
+        }
+        val result = DetailCache.resolve(shared, route) as DetailLoadResult.Series
+        assertEquals(200, result.detail.episodes.size)
+        val watch = WatchRepositoryState()
+        repeat(20) { DetailCache.resolve(state(), route) }
+        // Each accessor is built outside the timer and dropped after its one timed first resolve.
+        var coldNanos = 0L
+        repeat(200) {
+            val cold = state()
+            val started = System.nanoTime()
+            DetailCache.resolve(cold, route)
+            coldNanos += System.nanoTime() - started
+        }
+        val coldUs = coldNanos / 200 / 1_000
+        val memoUs = time(1_000) { DetailCache.resolve(shared, route) }
+        val pageUs = time(200) { DetailPageMapper.toPage(result, watch) }
+        val keysUs = time(1_000) { DetailPageMapper.imageKeys(result) }
+        val actionsUs = time(1_000) { DetailPageMapper.playbackActions(result, watch, true, null) }
+        assertEquals(DetailPageMapper.toPage(result).imageKeys.toList(), DetailPageMapper.imageKeys(result).toList())
+        println("FERREX_BENCH series_episodes=200 guests_per_episode=10 resolve_cold_us=$coldUs resolve_memoized_us=$memoUs " +
+            "toPage_us=$pageUs imageKeys_us=$keysUs playbackActions_us=$actionsUs")
+    }
+
+    private fun largeSeriesPayload(ids: Ids, episodes: Int, guestsPerEpisode: Int): List<com.ferrex.android.core.library.ParsedSeriesBundle> {
+        val builder = FlatBufferBuilder(1 shl 20)
+        val media = buildList {
+            add(seriesReference(builder, ids, includeCredits = true))
+            add(seasonReference(builder, ids))
+            for (number in 1..episodes) {
+                val guests = EpisodeDetails.createGuestStarsVector(builder, IntArray(guestsPerEpisode) { guest ->
+                    val seed = 10_000 + number * 100 + guest
+                    castCredit(builder, uuid(seed), uuid(seed + 50), "Guest $number-$guest", "Role", "/profiles/$seed.jpg", seed.toULong())
+                })
+                val name = builder.createString("Episode $number")
+                EpisodeDetails.startEpisodeDetails(builder)
+                EpisodeDetails.addName(builder, name)
+                EpisodeDetails.addSeasonNumber(builder, 1.toUShort())
+                EpisodeDetails.addEpisodeNumber(builder, number.toUShort())
+                EpisodeDetails.addPrimaryStillIid(builder, uuid(200_000 + number).toFlatBufferUuid(builder))
+                EpisodeDetails.addGuestStars(builder, guests)
+                val details = EpisodeDetails.endEpisodeDetails(builder)
+                val file = mediaFile(builder, uuid(300_000 + number), "episode-$number.mkv")
+                EpisodeReference.startEpisodeReference(builder)
+                EpisodeReference.addSeasonNumber(builder, 1.toUShort())
+                EpisodeReference.addEpisodeNumber(builder, number.toUShort())
+                EpisodeReference.addTmdbSeriesId(builder, 1234UL)
+                EpisodeReference.addDetails(builder, details)
+                EpisodeReference.addFile(builder, file)
+                EpisodeReference.addLibraryId(builder, ids.seriesLibrary.toFlatBufferUuid(builder))
+                EpisodeReference.addSeasonId(builder, ids.season.toFlatBufferUuid(builder))
+                EpisodeReference.addSeriesId(builder, ids.series.toFlatBufferUuid(builder))
+                EpisodeReference.addId(builder, uuid(100_000 + number).toFlatBufferUuid(builder))
+                add(Media.createMedia(builder, MediaVariant.EpisodeReference, EpisodeReference.endEpisodeReference(builder)))
+            }
+        }.toIntArray()
+        val items = SeriesBundleData.createItemsVector(builder, media)
+        SeriesBundleData.startSeriesBundleData(builder)
+        SeriesBundleData.addVersion(builder, 7UL)
+        SeriesBundleData.addItems(builder, items)
+        SeriesBundleData.addSeriesId(builder, ids.series.toFlatBufferUuid(builder))
+        builder.finish(SeriesBundleData.endSeriesBundleData(builder))
+        return LibraryFlatBuffers.parseSeriesPayload(builder.sizedByteArray().wrap(), expectedSeriesId = ids.series.toString()).getOrThrow()
     }
 
     private inner class Ids {

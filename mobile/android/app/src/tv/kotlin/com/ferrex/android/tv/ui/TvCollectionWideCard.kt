@@ -20,7 +20,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.browse.BrowseMediaPresentation
-import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.tv.ui.foundation.TvActionRole
@@ -33,7 +32,8 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 internal fun TvCollectionWideCard(
     card: TvPosterEntry,
     presentation: BrowseMediaPresentation?,
-    images: Map<ImageRequestKey, ImageResolution>,
+    posterResolution: ImageResolution?,
+    backdropResolution: ImageResolution?,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     detailsRequester: FocusRequester?,
@@ -49,6 +49,8 @@ internal fun TvCollectionWideCard(
     detailsEnabled: Boolean = true,
     semanticTitle: String = card.title,
 ) {
+    // Per-entry resolutions (not the whole map) keep this card skippable when other cards resolve.
+    val images = rememberEntryImages(card, posterResolution, backdropResolution)
     var hasFocus by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier.onFocusChanged { hasFocus = it.hasFocus },

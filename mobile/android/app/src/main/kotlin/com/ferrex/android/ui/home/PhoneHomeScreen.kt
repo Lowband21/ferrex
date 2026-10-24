@@ -66,6 +66,7 @@ import com.ferrex.android.core.browse.BrowseViewMode
 import com.ferrex.android.core.browse.LayoutChoice
 import com.ferrex.android.core.browse.LayoutView
 import com.ferrex.android.core.detail.DetailPageMapper
+import com.ferrex.android.core.detail.displayTitle
 import com.ferrex.android.core.detail.DetailPageActionKind
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -253,7 +254,8 @@ internal fun PhoneHomeScreen(
     onRetryConnection: () -> Unit,
     onPlaybackSessionInvalidated: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
-    onCollectionNavigationObserved: (String) -> Unit = {},
+    /** Debug QA journals only; when null no navigation observation is composed at all. */
+    onCollectionNavigationObserved: ((String) -> Unit)? = null,
     onOpenTvAuthorization: (() -> Unit)? = null,
     globalWatchPort: com.ferrex.android.core.watch.GlobalWatchPresentationPort? = watchRepository?.globalWatch,
 ) {
@@ -849,11 +851,16 @@ internal fun PhoneHomeScreen(
     LaunchedEffect(browseQuery.controls, currentLibraryOrder, libraryGridVisibleKeys, browseVisible) {
         if (browseVisible) browseQuery.loadVisible(libraryGridVisibleKeys)
     }
-    // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
-    val collectionNavigationObservation = "${selectedDestination.name}|${selectedDetailRoute?.stableKey ?: "browse"}|${appliedBrowseQuery.identityKey}|${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}|${collectionGridState.firstVisibleItemIndex},${collectionGridState.firstVisibleItemScrollOffset}|${selectedTab.name}|${selectedMovieLibraryId}|${selectedSeriesLibraryId}"
-    SideEffect { onCollectionNavigationObserved(collectionNavigationObservation) }
-    val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, detailHydrations.toMap()) {
-        selectedDetailRoute?.let { route -> detailHydrations[route] ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
+    onCollectionNavigationObserved?.let { observer ->
+        PhoneCollectionNavigationObservation(selectedDestination.name, selectedDetailRoute?.stableKey ?: "browse",
+            appliedBrowseQuery.identityKey, libraryGridState, collectionGridState, selectedTab.name,
+            selectedMovieLibraryId, selectedSeriesLibraryId, observer)
+    }
+    // The result reads only this route's hydration, so that entry (not a copy of the whole map)
+    // is the key; DetailCache.resolve then reruns only when one of its own inputs changes.
+    val selectedDetailHydration = selectedDetailRoute?.let { detailHydrations[it] }
+    val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, selectedDetailHydration) {
+        selectedDetailRoute?.let { route -> selectedDetailHydration ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
     }
     val followDetailVisit = routes.selectedDetailVisit
     val followDetailCaller = routes.captureDetailCaller()
@@ -916,7 +923,8 @@ internal fun PhoneHomeScreen(
     }
     var stagedCollectionImageKeys by remember(collectionAuthoringBinding) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
     val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
-        (BrowseViewportDemand.imageKeys(homeFeature.cards) + BrowseViewportDemand.imageKeys(activeGridCardsForImages) +
+        // Phone Home draws backdrops only on Continue Watching cards and its theater-plate stage.
+        (HomeImageDemand.keys(homeFeature, includeStageCandidates = true) + BrowseViewportDemand.imageKeys(activeGridCardsForImages) +
             BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys).toSet()
     }
     val visibleImageState = rememberVisibleImageResolutionState(
@@ -1520,6 +1528,18 @@ internal fun PhoneHomeScreen(
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
             callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:" + selectedDetailRoute!!.stableKey) {
+            // Resolving the caller decodes its cached bundle; its title only changes with these inputs.
+            // The content-access check below stays live on every composition and still runs first,
+            // so a caller that is not permitted is never resolved.
+            val callerRoute = routes.selectedDetailCaller
+            val callerHydration = callerRoute?.let { detailHydrations[it] }
+            val callerTitle = remember(callerRoute, repositoryState, hydratedDetail, callerHydration) {
+                lazy(LazyThreadSafetyMode.NONE) {
+                    callerRoute?.let { parent ->
+                        (callerHydration ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)).displayTitle
+                    }
+                }
+            }
             val displayedNotice = playbackNotice
             val displayedNoticeVisit = playbackNoticeVisit
             val recoveryCallerCurrent = routes.captureDetailCaller()
@@ -1579,12 +1599,9 @@ internal fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.openNestedDetail(it) },
-                callerLabel = routes.selectedDetailCaller?.takeIf { parent ->
+                callerLabel = callerRoute?.takeIf { parent ->
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
-                }?.let { parent ->
-                    val loaded = detailHydrations[parent] ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)
-                    if (loaded is DetailLoadResult.Missing) "Details" else DetailPageMapper.toPage(loaded).title
-                } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
+                }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
                 seriesFollow = loadedSeriesFollow,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
@@ -1930,6 +1947,32 @@ private fun SearchDetailTarget.toMediaRouteArgs(): MediaRouteArgs? {
     )
 }
 
+
+/**
+ * Debug QA navigation journal (scripts/collection-save-qa.py and phone-detail-qa.py parse it
+ * positionally by '|').
+ *
+ * Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
+ * Reading it in this leaf keeps scrolled frames from recomposing the PhoneHomeScreen root on its
+ * behalf. It is never skipped: like the former root SideEffect, it reports again on every root
+ * recomposition.
+ */
+@Composable
+@androidx.compose.runtime.NonSkippableComposable
+private fun PhoneCollectionNavigationObservation(
+    destination: String,
+    detailKey: String,
+    queryIdentity: String,
+    libraryGridState: LazyGridState,
+    collectionGridState: LazyGridState,
+    tab: String,
+    selectedMovieLibraryId: String?,
+    selectedSeriesLibraryId: String?,
+    onObserved: (String) -> Unit,
+) {
+    val collectionNavigationObservation = "${destination}|${detailKey}|${queryIdentity}|${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}|${collectionGridState.firstVisibleItemIndex},${collectionGridState.firstVisibleItemScrollOffset}|${tab}|${selectedMovieLibraryId}|${selectedSeriesLibraryId}"
+    SideEffect { onObserved(collectionNavigationObservation) }
+}
 
 /** View objects stay in composition; the retained owner stores only bounded position primitives. */
 @Composable

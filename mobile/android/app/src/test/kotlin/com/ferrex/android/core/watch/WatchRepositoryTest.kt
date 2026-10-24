@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -128,6 +129,61 @@ class WatchRepositoryTest {
         assertFalse(status.pendingMutation)
     }
 
+    @Test
+    fun successfulSeriesStatusSuppliesNextEpisodeWithoutASecondRequest() = runTest {
+        val next = WatchNextEpisode(WatchEpisodeKey(42, 1, 2), "file-2", "next_unwatched")
+        for (carried in listOf(next, null)) {
+            val transport = FakeWatchStateTransport()
+            val repository = WatchRepository(transport, WatchStateInvalidationBus(), UnconfinedTestDispatcher(testScheduler))
+            transport.seriesStatus = ApiResult.Success(WatchSeriesStatus(42, 2, 1, 0, emptyMap(), carried))
+            transport.nextEpisode = ApiResult.Success(WatchNextEpisode(WatchEpisodeKey(42, 9, 9), null, "must_not_be_read"))
+
+            val state = repository.refreshSeries(42)
+
+            assertEquals(1, transport.statusReads)
+            assertEquals(0, transport.nextReads)
+            assertEquals(carried, state.series[42]!!.nextEpisode)
+            assertTrue(state.nextEpisodes.containsKey(42))
+            assertEquals(state.series[42]!!.nextEpisode, state.nextEpisodes[42])
+            assertNull(state.lastError)
+        }
+    }
+
+    @Test
+    fun seriesNextFallsBackToItsOwnRequestOnlyWhenStatusCannotAnswer() = runTest {
+        val next = WatchNextEpisode(WatchEpisodeKey(42, 1, 2), "file-2", "next_unwatched")
+        val failed = FakeWatchStateTransport().apply {
+            seriesStatus = ApiResult.NetworkError("offline")
+            nextEpisode = ApiResult.Success(next)
+        }
+        val failedState = WatchRepository(failed, WatchStateInvalidationBus(), UnconfinedTestDispatcher(testScheduler)).refreshSeries(42)
+        assertEquals(1, failed.nextReads)
+        assertEquals(next, failedState.nextEpisodes[42])
+        assertFalse(failedState.series.containsKey(42))
+        assertTrue(failedState.lastError!!.contains("offline"))
+
+        val mismatched = FakeWatchStateTransport().apply {
+            seriesStatus = ApiResult.Success(WatchSeriesStatus(7, 2, 1, 0, emptyMap(), null))
+            nextEpisode = ApiResult.Success(next)
+        }
+        val mismatchedState = WatchRepository(mismatched, WatchStateInvalidationBus(), UnconfinedTestDispatcher(testScheduler)).refreshSeries(42)
+        assertEquals(1, mismatched.nextReads)
+        assertEquals(next, mismatchedState.nextEpisodes[42])
+        assertFalse(mismatchedState.series.containsKey(42))
+        assertEquals("Series watch identity changed", mismatchedState.lastError)
+
+        // A carried episode for another series is rejected exactly as a mismatched /next reply was.
+        val foreign = WatchNextEpisode(WatchEpisodeKey(7, 1, 1), null, "next_unwatched")
+        val carriedMismatch = FakeWatchStateTransport().apply {
+            seriesStatus = ApiResult.Success(WatchSeriesStatus(42, 2, 1, 0, emptyMap(), foreign))
+        }
+        val carriedState = WatchRepository(carriedMismatch, WatchStateInvalidationBus(), UnconfinedTestDispatcher(testScheduler)).refreshSeries(42)
+        assertEquals(0, carriedMismatch.nextReads)
+        assertFalse(carriedState.nextEpisodes.containsKey(42))
+        assertEquals(foreign, carriedState.series[42]!!.nextEpisode)
+        assertEquals("Next episode identity changed", carriedState.lastError)
+    }
+
     private class FakeWatchStateTransport : WatchStateTransport {
         var mediaProgress: ApiResult<WatchMediaProgress?> = ApiResult.Success(null)
         var watchState: ApiResult<WatchStateSnapshot> = ApiResult.Success(WatchStateSnapshot())
@@ -142,8 +198,11 @@ class WatchRepositoryTest {
 
         override suspend fun fetchMediaProgress(mediaId: String): ApiResult<WatchMediaProgress?> = mediaProgress
         override suspend fun fetchWatchState(): ApiResult<WatchStateSnapshot> = watchState
-        override suspend fun fetchSeriesWatchStatus(tmdbSeriesId: Long): ApiResult<WatchSeriesStatus> = seriesStatus
-        override suspend fun fetchSeriesNextEpisode(tmdbSeriesId: Long): ApiResult<WatchNextEpisode?> = nextEpisode
+        var statusReads = 0
+        var nextReads = 0
+
+        override suspend fun fetchSeriesWatchStatus(tmdbSeriesId: Long): ApiResult<WatchSeriesStatus> { statusReads++; return seriesStatus }
+        override suspend fun fetchSeriesNextEpisode(tmdbSeriesId: Long): ApiResult<WatchNextEpisode?> { nextReads++; return nextEpisode }
         override suspend fun clearProgress(mediaId: String): ApiResult<Unit> = clearProgressMutation
         override suspend fun markMovieWatched(mediaId: String, watched: Boolean): ApiResult<Unit> = movieMutation
         override suspend fun markEpisodeWatched(mediaId: String, watched: Boolean): ApiResult<Unit> = episodeMutation

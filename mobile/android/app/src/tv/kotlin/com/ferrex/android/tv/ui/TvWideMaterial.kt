@@ -21,7 +21,7 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.fillMaxSize(), placeholderLabel = if (entry.artworkNotLoaded) "Artwork not loaded" else "No backdrop",
-                shape = RectangleShape)
+                shape = RectangleShape, aspect = 16f / 9f) // exactly this Box's ratio: no subcomposition
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
                     drawRect(ModernBrowseTheme.DetailsAction); drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
@@ -29,6 +29,7 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
             }
         }
         Box(Modifier.fillMaxWidth()) {
+            // The reflection fills a text-height slot, not 16:9, so it keeps the measured aspect.
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
             Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = .72f)))

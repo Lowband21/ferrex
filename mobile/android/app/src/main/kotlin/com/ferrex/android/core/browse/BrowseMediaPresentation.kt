@@ -1,6 +1,13 @@
 package com.ferrex.android.core.browse
 
-/** Optional facts already present in the admitted library cache; never fetched per displayed card. */
+import androidx.compose.runtime.Immutable
+
+/**
+ * Optional facts already present in the admitted library cache; never fetched per displayed card.
+ * Immutable: every producer builds [genres] once (buildList/map/orEmpty) and never mutates it, so
+ * Compose may compare presentations by equality and skip unchanged Wide cards.
+ */
+@Immutable
 data class BrowseMediaPresentation(
     val year: String? = null,
     val runtimeMinutes: Int? = null,

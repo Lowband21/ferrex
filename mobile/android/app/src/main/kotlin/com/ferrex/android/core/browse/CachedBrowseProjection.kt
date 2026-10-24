@@ -74,6 +74,7 @@ class BrowseViewportIndex<T>(private val items: List<T>, key: (T) -> String) {
 }
 
 object BrowseViewportDemand {
-    fun imageKeys(cards: List<LibraryMediaCard>): Set<ImageRequestKey> =
-        cards.flatMap { listOfNotNull(it.imageKey, it.backdropKey) }.toSet()
+    /** [includeBackdrops] is false only for a surface that draws these cards as posters alone. */
+    fun imageKeys(cards: List<LibraryMediaCard>, includeBackdrops: Boolean = true): Set<ImageRequestKey> =
+        cards.flatMap { listOfNotNull(it.imageKey, it.backdropKey?.takeIf { includeBackdrops }) }.toSet()
 }

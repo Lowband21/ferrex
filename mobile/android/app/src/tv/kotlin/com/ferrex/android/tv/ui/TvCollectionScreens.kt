@@ -88,7 +88,8 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
 internal fun TvCollectionActions(actions: List<TvCollectionAction>, restorer: TvFocusRestorer, surface: String, autoFocus: Boolean, modifier: Modifier=Modifier) {
     val keys=actions.filter { it.enabled }.map { it.id }
     val requesters=remember(keys) { keys.associateWith { FocusRequester() } }
-    val target=keys.firstOrNull()?.let { restorer.restoreItem(surface,keys,it) }
+    // Derived so a focus record elsewhere on this screen recomposes these actions only when their own target changes.
+    val target=remember(restorer,surface,keys) { derivedStateOf { keys.firstOrNull()?.let { restorer.restoreItem(surface,keys,it) } } }.value
     val allowed=LocalTvFocusAllowed.current
     LaunchedEffect(allowed,autoFocus,target,keys) { if (allowed && autoFocus && target!=null) requesters[target]?.requestFocus() }
     FlowRow(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -120,7 +121,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     val error = if (inspection != null) inspection.error else directoryPreview?.error
     val previewTitle = state.destinations.firstOrNull { it.identity.id == directoryPreview?.collectionId }?.title
     val members = snapshot?.members.orEmpty()
-    val last=restorer.restorationState.lastTarget(restorer.screen)
+    // Only the last focused surface drives this screen's autofocus choices. Deriving it keeps in-grid
+    // D-pad moves (same surface) from recomposing the whole screen; read once so effects capture it.
+    val lastSurface=remember(restorer) { derivedStateOf { restorer.restorationState.lastTarget(restorer.screen)?.surface } }.value
     var rememberedWide by rememberSaveable { mutableStateOf(true) }
     val showWide = wide ?: rememberedWide
     val toolbarEntry = remember { FocusRequester() }
@@ -146,7 +149,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             TvCompactText(inspection?.title ?: "Collections",TvCompactTextRole.Heading, Modifier.weight(1f), maxLines=1)
             TvCollectionActions(listOf(TvCollectionAction("back","Back",select=onBack),TvCollectionAction("refresh","Refresh") {
                 if (controller.state.value.authority==state.authority) { if (inspection==null) controller.loadDirectory() else if (controller.state.value.inspection?.id==inspection.id) controller.refreshInspection() }
-            }),restorer,"header",last?.surface=="header" || (inspection!=null && members.isEmpty()),Modifier.widthIn(max=160.dp))
+            }),restorer,"header",lastSurface=="header" || (inspection!=null && members.isEmpty()),Modifier.widthIn(max=160.dp))
         }
         }
         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.directoryGap)) {
@@ -158,8 +161,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             val entries=state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
                 state.operations.asReversed().map { op -> TvCollectionAction("receipt:${op.id}","${op.target.title} · ${op.destination.title} · ${op.tvStatus()}") { if (controller.state.value.authority==state.authority) controller.reopen(op.id) } }
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
-            val target=keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) };val allowed=LocalTvFocusAllowed.current
-            LaunchedEffect(allowed,target,keys) { if (allowed && last?.surface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
+            val target=remember(directoryRestorer,keys) { derivedStateOf { keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) } } }.value
+            val allowed=LocalTvFocusAllowed.current
+            LaunchedEffect(allowed,target,keys) { if (allowed && lastSurface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
             LazyColumn(Modifier.weight(1f).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
                 event.type == KeyEventType.KeyDown && when(event.key) {
                     Key.DirectionRight -> runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
@@ -194,7 +198,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             TvButtonRow(actions = listOf(
                 TvButtonAction("wide", "Wide", TvActionRole.Cache, selected=showWide) { rememberedWide = true; onWideChanged(true) },
                 TvButtonAction("posters", "Posters", TvActionRole.Cache, selected=!showWide) { rememberedWide = false; onWideChanged(false) },
-            ), focusRestorer=restorer,surfaceKey="collection-view",autoFocus=last?.surface=="collection-view",compact=true,
+            ), focusRestorer=restorer,surfaceKey="collection-view",autoFocus=lastSurface=="collection-view",compact=true,
                 entryFocusRequester=toolbarEntry,onMoveDown={runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)},onMoveUp=onFocusHeader)
             if (inspection == null && previewTitle != null) TvCompactText(previewTitle,TvCompactTextRole.Section,maxLines=1)
             if (shownCollectionId == null) TvCompactText("Select a collection")
@@ -210,7 +214,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             }
             if (shownCollectionId != null && !loading && members.isEmpty() && error == null) TvCompactText("No members")
             TvCollectionMemberGrid(members,cardForMember,showWide,inspection==null,images,imageLoader,scope,restorer,gridState,
-                autoFocus=last?.surface !in setOf("header","collection-view","directory") && (inspection!=null || last?.surface==TvGridFocusPolicy.SURFACE_CARDS),
+                autoFocus=lastSurface !in setOf("header","collection-view","directory") && (inspection!=null || lastSurface==TvGridFocusPolicy.SURFACE_CARDS),
                 onMember={member -> if(memberAdmitted(member)) onMemberOccurrence(member)},
                 onPlay=onPlayOccurrence?.let { play -> { member -> if(memberAdmitted(member)) play(member) } },
                 presentation=memberPresentation,playable=playable,playLabel=playLabel,

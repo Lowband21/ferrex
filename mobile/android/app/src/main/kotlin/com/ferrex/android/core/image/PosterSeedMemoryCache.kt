@@ -6,6 +6,7 @@ import coil.EventListener
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.decode.Decoder
+import coil.fetch.FetchResult
 import coil.fetch.Fetcher
 import coil.memory.MemoryCache
 import coil.request.ErrorResult
@@ -27,6 +28,7 @@ internal class PosterSeedMemoryCache(
     private val scope: ServerCacheScope,
     val loaderGeneration: Long,
     private val currentLoaderGeneration: () -> Long,
+    private val blobCalls: ImageBlobCallGauge? = null,
 ) : MemoryCache by delegate {
     private val lifetimeLock = Any()
     private val mutableOpen = MutableStateFlow(true)
@@ -91,12 +93,34 @@ internal class PosterSeedMemoryCache(
     fun reflectedEntry(memo: PosterSeedMemo) = reflected.entry(memo)
     fun submitReflected(entry: DerivedArtEntry<PreparedReflectedArt>, source: PosterSeedSource) = reflected.submit(entry, source)
 
+    fun diagnostics(): PosterSeedDiagnostics = counters.snapshot().let { snapshot ->
+        if (blobCalls == null) snapshot
+        else snapshot.copy(blobCallsInFlight = blobCalls.current, maxBlobCallsInFlight = blobCalls.maximum)
+    }
+
+    /**
+     * One listener per request (eventListenerFactory); fetch open/close bookkeeping is
+     * in [PosterSeedFetchTracker]. Counts only: no URLs, tokens or keys are recorded.
+     */
     fun eventListener(): EventListener = object : EventListener {
+        private val fetch = PosterSeedFetchTracker(counters)
         override fun onStart(request: ImageRequest) { counters.request() }
-        override fun fetchStart(request: ImageRequest, fetcher: Fetcher, options: Options) { counters.fetch() }
+        override fun fetchStart(request: ImageRequest, fetcher: Fetcher, options: Options) { fetch.start() }
+        override fun fetchEnd(request: ImageRequest, fetcher: Fetcher, options: Options, result: FetchResult?) {
+            fetch.release()
+        }
         override fun decodeStart(request: ImageRequest, decoder: Decoder, options: Options) { counters.decode() }
-        override fun onSuccess(request: ImageRequest, result: SuccessResult) { counters.success(result.dataSource == DataSource.MEMORY_CACHE) }
-        override fun onError(request: ImageRequest, result: ErrorResult) { counters.error() }
+        override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+            fetch.release()
+            counters.success(when (result.dataSource) {
+                DataSource.MEMORY_CACHE -> PosterSeedLoadSource.MemoryCache
+                DataSource.DISK -> PosterSeedLoadSource.Disk
+                DataSource.NETWORK -> PosterSeedLoadSource.Network
+                else -> PosterSeedLoadSource.Other
+            })
+        }
+        override fun onError(request: ImageRequest, result: ErrorResult) { fetch.release(); counters.error() }
+        override fun onCancel(request: ImageRequest) { fetch.release() }
     }
 }
 
@@ -124,4 +148,4 @@ private class AndroidPosterSeedRead(private val original: Bitmap) : PosterSeedRe
 
 /** Measurement only; does not change an image request or enable sampling. */
 fun ImageLoader.posterSeedDiagnostics(): PosterSeedDiagnostics? =
-    (memoryCache as? PosterSeedMemoryCache)?.counters?.snapshot()
+    (memoryCache as? PosterSeedMemoryCache)?.diagnostics()

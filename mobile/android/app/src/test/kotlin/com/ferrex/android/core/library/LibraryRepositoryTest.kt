@@ -30,6 +30,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertSame
 import org.junit.Rule
@@ -154,11 +157,19 @@ class LibraryRepositoryTest {
             )
         }
 
+        val listingsBefore = fixture.cache.ioCounters.payloadListings.get()
+        val versionsWritesBefore = fixture.cache.ioCounters.versionsWrites.get()
+
         val state = fixture.repository.syncSeriesLibrary(fixture.scope, library)
 
         assertEquals(emptyMap<String, Long>(), fixture.capturedSeriesVersions)
         assertEquals(expectedChunks, fixture.transport.requestedSeriesBundleChunks)
         assertTrue(fixture.transport.requestedSeriesBundleChunks.all { it.size <= LibraryRepository.SERIES_BUNDLE_FETCH_CHUNK_SIZE })
+        // One accessor build per written chunk plus the initial and final completeness reads, and one
+        // versions rewrite per chunk, instead of a rebuild per publish and a rewrite per bundle.
+        assertTrue(fixture.cache.ioCounters.payloadListings.get() - listingsBefore <= expectedChunks.size + 3)
+        assertEquals(expectedChunks.size, fixture.cache.ioCounters.versionsWrites.get() - versionsWritesBefore)
+        assertEquals(versions, fixture.cache.cachedSeriesBundleVersions(fixture.scope, library.id))
         assertEquals(sortedIds, state.seriesAccessor?.seriesIds)
         assertEquals(sortedIds.size, state.seriesAccessor?.bundleCount)
         assertTrue(state.freshness is LibraryFreshness.Fresh)
@@ -281,6 +292,207 @@ class LibraryRepositoryTest {
         assertEquals(32, fixture.cache.cachedSeriesBundleVersions(fixture.scope, library.id).size)
         assertEquals(0, paused.failedBundleCount)
         assertFalse(com.ferrex.android.core.browse.LibraryBrowseModels.libraryStatusCopy(paused).isStale)
+    }
+
+    @Test
+    fun fullSyncOf414BundlesReportsCacheWorkAlongsideAnUntouchedMovieLibrary() = runTest {
+        val fixture = Fixture(StandardTestDispatcher(testScheduler))
+        val movies = movieLibrary()
+        val library = seriesLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 3))
+        val ids = (0 until 414).map { uuid(300 + it).toString() }.sorted()
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(ids, emptyList(), ids.associateWith { 1L })) }
+        // Sampled after every progress publish; identical identities mean the untouched library was not rebuilt.
+        val movieAccessors = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MovieLibraryAccessor, Boolean>())
+        fixture.transport.seriesChunkFetch = { requested ->
+            fixture.repository.state.value.movieLibraries.single().accessor.let(movieAccessors::add)
+            LibrarySyncResult.Success(seriesBundleFetchResponse(requested.map { SeriesBundleSpec(it, 1L, 1) }))
+        }
+        val counters = fixture.cache.ioCounters
+        val listingsBefore = counters.payloadListings.get()
+        val mappedBefore = counters.payloadFilesMapped.get()
+        val versionsBefore = counters.versionsWrites.get()
+        val started = System.nanoTime()
+
+        val state = fixture.repository.syncSeriesLibrary(fixture.scope, library, listOf(movies, library))
+
+        val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+        val chunks = fixture.transport.requestedSeriesBundleChunks.size
+        val listings = counters.payloadListings.get() - listingsBefore
+        val mapped = counters.payloadFilesMapped.get() - mappedBefore
+        val versionsWrites = counters.versionsWrites.get() - versionsBefore
+        println("library-cache-sync-profile bundles=414 chunks=$chunks payloadListings=$listings payloadFilesMapped=$mapped " +
+            "versionsWrites=$versionsWrites distinctUntouchedMovieAccessors=${movieAccessors.size} wallMillis=$elapsedMillis")
+        assertTrue(state.freshness is LibraryFreshness.Fresh)
+        assertEquals(ids, state.seriesAccessor?.seriesIds)
+        assertEquals(3, state.movieLibraries.single().accessor.movieCount)
+        assertEquals(1, movieAccessors.size)
+        assertEquals(chunks, versionsWrites)
+        assertTrue(listings <= chunks + 3)
+    }
+
+    @Test
+    fun untouchedLibraryKeepsAccessorIdentityUntilItsPayloadsChange() = runTest {
+        val fixture = Fixture()
+        val movies = movieLibrary()
+        val series = seriesLibrary()
+        val known = listOf(movies, series)
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        val seriesIds = (0 until LibraryRepository.SERIES_BUNDLE_FETCH_CHUNK_SIZE + 4).map { uuid(500 + it).toString() }.sorted()
+        var serverVersion = 1L
+        fixture.transport.seriesSync = { cached ->
+            LibrarySyncResult.Success(SeriesBundleSyncPlan(seriesIds.filter { cached[it] != serverVersion }, emptyList(), seriesIds.associateWith { serverVersion }))
+        }
+        fixture.transport.seriesChunkFetch = { requested ->
+            LibrarySyncResult.Success(seriesBundleFetchResponse(requested.map { SeriesBundleSpec(it, serverVersion, itemCount = 1) }))
+        }
+        fun movieAccessor() = fixture.repository.state.value.movieLibraries.single().accessor
+
+        val first = fixture.repository.syncSeriesLibrary(fixture.scope, series, known)
+        val untouched = movieAccessor()
+        serverVersion = 2L
+        val resynced = fixture.repository.syncSeriesLibrary(fixture.scope, series, known)
+
+        assertEquals(4, fixture.transport.requestedSeriesBundleChunks.size)
+        assertSame(untouched, movieAccessor())
+        assertNotSame(first.seriesAccessor, resynced.seriesAccessor)
+        assertEquals(seriesIds.associateWith { 2L }, fixture.cache.cachedSeriesBundleVersions(fixture.scope, series.id))
+
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 2, 1L, movieBatchResponse(batchId = 2, version = 1L, movieCount = 1))
+        fixture.repository.syncSeriesLibrary(fixture.scope, series, known)
+        val afterWrite = movieAccessor()
+        assertNotSame(untouched, afterWrite)
+        assertEquals(2, afterWrite.movieCount)
+
+        assertNotNull(fixture.cache.quarantineMovieBatch(fixture.scope, movies.id, 2, "test quarantine"))
+        fixture.repository.syncSeriesLibrary(fixture.scope, series, known)
+        val afterQuarantine = movieAccessor()
+        assertNotSame(afterWrite, afterQuarantine)
+        assertEquals(1, afterQuarantine.movieCount)
+
+        assertTrue(fixture.cache.clearSelectedLibrary(fixture.scope, movies.id).complete)
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        fixture.repository.syncSeriesLibrary(fixture.scope, series, known)
+        assertNotSame(afterQuarantine, movieAccessor())
+    }
+
+    @Test
+    fun scopeClearCalledDirectlyOnTheCacheIsSeenByTheNextPublish() = runTest {
+        val fixture = Fixture()
+        val movies = movieLibrary()
+        val series = seriesLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(emptyList(), emptyList(), emptyMap())) }
+        assertEquals(1, fixture.repository.syncSeriesLibrary(fixture.scope, series, listOf(movies, series)).movieLibraries.size)
+
+        // The connection-reset path clears the scope on the cache without going through the repository.
+        assertTrue(fixture.cache.clearAllForScope(fixture.scope).complete)
+
+        assertTrue(fixture.repository.syncSeriesLibrary(fixture.scope, series, listOf(movies, series)).movieLibraries.isEmpty())
+    }
+
+    @Test
+    fun revokedScopeGetsNoMemoizedAccessors() = runTest {
+        val fixture = Fixture()
+        val movies = movieLibrary()
+        val series = seriesLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, movies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(emptyList(), emptyList(), emptyMap())) }
+        fixture.repository.syncSeriesLibrary(fixture.scope, series, listOf(movies, series))
+        val key = CachedMediaLookupKey(CachedMediaType.Movie, uuid(100).toString())
+        assertNotNull(fixture.repository.resolveCachedMedia(fixture.scope, key))
+
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+
+        assertNull(fixture.repository.resolveCachedMedia(fixture.scope, key))
+        assertEquals(LibraryRepositoryState(), fixture.repository.syncMovieLibrary(fixture.scope, movies))
+    }
+
+    @Test
+    fun corruptBundleWrittenAfterAMemoHitIsStillQuarantinedAndRefetched() = runTest {
+        val fixture = Fixture()
+        val library = seriesLibrary()
+        val good = uuid(220).toString()
+        val corrupt = uuid(221).toString()
+        fixture.cache.writeSeriesBundle(fixture.scope, library.id, good, 5L, seriesBundleFetchResponse(good, version = 5L, itemCount = 1))
+        var serverVersions = mapOf(good to 5L)
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(emptyList(), emptyList(), serverVersions)) }
+        val warm = fixture.repository.syncSeriesLibrary(fixture.scope, library)
+        assertSame(warm.seriesAccessor, fixture.repository.syncSeriesLibrary(fixture.scope, library).seriesAccessor)
+
+        fixture.cache.writeSeriesBundle(fixture.scope, library.id, corrupt, 5L, byteArrayOf(1, 2, 3, 4, 5))
+        serverVersions = mapOf(good to 5L, corrupt to 5L)
+        fixture.transport.seriesFetches[corrupt] = LibrarySyncResult.Success(seriesBundleFetchResponse(corrupt, version = 5L, itemCount = 1))
+        val state = fixture.repository.syncSeriesLibrary(fixture.scope, library)
+
+        assertEquals(1, fixture.cache.quarantinedFiles(fixture.scope).size)
+        assertEquals(listOf(corrupt), fixture.transport.requestedSeriesBundles)
+        assertEquals(listOf(good, corrupt).sorted(), state.seriesAccessor?.seriesIds)
+        assertTrue(state.freshness is LibraryFreshness.Fresh)
+    }
+
+    @Test
+    fun refetchWithAChangedServerVersionReplacesTheMemoizedBundleAndItsVersion() = runTest {
+        val fixture = Fixture()
+        val library = seriesLibrary()
+        val seriesId = uuid(240).toString()
+        fixture.cache.writeSeriesBundle(fixture.scope, library.id, seriesId, 1L, seriesBundleFetchResponse(seriesId, version = 1L, itemCount = 1))
+        var plan = SeriesBundleSyncPlan(emptyList(), emptyList(), mapOf(seriesId to 1L))
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(plan) }
+        assertEquals(1, fixture.repository.syncSeriesLibrary(fixture.scope, library).seriesAccessor?.itemCount)
+
+        plan = SeriesBundleSyncPlan(listOf(seriesId), emptyList(), mapOf(seriesId to 2L))
+        fixture.transport.seriesFetches[seriesId] = LibrarySyncResult.Success(seriesBundleFetchResponse(seriesId, version = 2L, itemCount = 3))
+        val state = fixture.repository.syncSeriesLibrary(fixture.scope, library)
+
+        assertEquals(mapOf(seriesId to 2L), fixture.cache.cachedSeriesBundleVersions(fixture.scope, library.id))
+        assertEquals(3, state.seriesAccessor?.itemCount)
+        assertTrue(state.freshness is LibraryFreshness.Fresh)
+    }
+
+    @Test
+    fun cachedMediaLookupResolvesNonSelectedLibrariesLikeTheDiskPathWithoutRereadingThem() = runTest {
+        val fixture = Fixture()
+        val firstMovies = movieLibrary()
+        val secondMovies = movieLibrary(id = uuid(11).toString())
+        val series = seriesLibrary()
+        val scope = verifiedTestScope("http://ferrex.local/", fixture.scope.userId!!, listOf(firstMovies.id, secondMovies.id, series.id))
+        // Both libraries hold the same movie id; lookups keep the first library in state order.
+        fixture.cache.writeMovieBatch(scope, firstMovies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 2, titlePrefix = "First"))
+        fixture.cache.writeMovieBatch(scope, secondMovies.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1, titlePrefix = "Second"))
+        fixture.cache.writeLibraryList(scope, libraryListBytes(firstMovies, secondMovies, series))
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(emptyList(), emptyList(), emptyMap())) }
+        fixture.repository.syncSeriesLibrary(scope, series, listOf(firstMovies, secondMovies, series))
+        val movieId = uuid(100).toString()
+        val key = CachedMediaLookupKey(CachedMediaType.Movie, movieId)
+        val counters = fixture.cache.ioCounters
+        val listingsBefore = counters.payloadListings.get()
+        val mappedBefore = counters.payloadFilesMapped.get()
+
+        val fromState = fixture.repository.resolveCachedMedia(scope, key)
+        val variant = fixture.repository.resolveCachedMedia(scope, key.copy(id = "  ${movieId.uppercase()}\t"))
+        val onlyInFirst = fixture.repository.resolveCachedMedia(scope, key.copy(id = uuid(101).toString()))
+        val missing = fixture.repository.resolveCachedMedia(scope, key.copy(id = uuid(999).toString()))
+        val wrongType = fixture.repository.resolveCachedMedia(scope, CachedMediaLookupKey(CachedMediaType.Series, movieId))
+
+        assertEquals(listingsBefore, counters.payloadListings.get())
+        assertEquals(mappedBefore, counters.payloadFilesMapped.get())
+        val fromDisk = LibraryRepository(fixture.transport, LibraryDiskCache(fixture.cacheRoot)).resolveCachedMedia(scope, key)
+        assertEquals("First 1-0", fromState?.title)
+        assertEquals(fromDisk, fromState)
+        assertEquals(fromState, variant)
+        assertEquals("First 1-1", onlyInFirst?.title)
+        assertNull(missing)
+        assertNull(wrongType)
+
+        fixture.repository.syncSeriesLibrary(scope, series, listOf(secondMovies, firstMovies, series))
+        assertEquals("Second 1-0", fixture.repository.resolveCachedMedia(scope, key)?.title)
+
+        val otherUser = verifiedTestScope("http://ferrex.local/", "user-${UUID.randomUUID()}", listOf(firstMovies.id, secondMovies.id, series.id))
+        assertNull(fixture.repository.resolveCachedMedia(otherUser, key))
+        assertNull(fixture.repository.resolveCachedMedia(scope, key))
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+        assertNull(fixture.repository.resolveCachedMedia(otherUser, key))
     }
 
     @Test
@@ -596,7 +808,9 @@ class LibraryRepositoryTest {
     private inner class Fixture(ioDispatcher: CoroutineDispatcher = Dispatchers.IO) {
         val cacheRoot = temporaryFolder.newFolder("cache-${System.nanoTime()}")
         val cache = LibraryDiskCache(cacheRoot)
-        val scope = verifiedTestScope("http://ferrex.local/", "user-1", listOf(movieLibrary().id, seriesLibrary().id))
+        // A fresh account per fixture: ContentAccessAuthority remembers the newest revision it admitted
+        // per account, so a test that renews its grant must not fence later fixtures' revision-1 grants.
+        val scope = verifiedTestScope("http://ferrex.local/", "user-${UUID.randomUUID()}", listOf(movieLibrary().id, seriesLibrary().id))
         val transport = FakeLibrarySyncTransport()
         val repository = LibraryRepository(transport, cache, ioDispatcher)
         var capturedMovieVersions: Map<Int, Long> = emptyMap()
@@ -653,10 +867,10 @@ class LibraryRepositoryTest {
 
         private fun ByteArray.wrap() = java.nio.ByteBuffer.wrap(this).order(java.nio.ByteOrder.LITTLE_ENDIAN)
 
-        private fun movieBatchResponse(batchId: Int, version: Long, movieCount: Int): ByteArray {
+        private fun movieBatchResponse(batchId: Int, version: Long, movieCount: Int, titlePrefix: String = "Movie"): ByteArray {
             val builder = FlatBufferBuilder(512)
             val mediaOffsets = (0 until movieCount).map { index ->
-                val title = builder.createString("Movie $batchId-$index")
+                val title = builder.createString("$titlePrefix $batchId-$index")
                 MovieReference.startMovieReference(builder)
                 MovieReference.addBatchId(builder, batchId.toUInt())
                 MovieReference.addTitle(builder, title)

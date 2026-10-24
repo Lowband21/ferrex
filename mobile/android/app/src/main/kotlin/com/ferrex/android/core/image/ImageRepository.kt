@@ -58,15 +58,22 @@ class ImageRepository(
     ): Map<ImageRequestKey, ImageResolution> = withContext(ioDispatcher) {
         if (!ContentAccessAuthority.isCurrent(scope)) return@withContext denied(visibleKeys)
         val distinct = visibleKeys.distinct()
+        // Valid non-Ready records read here let mergeManifest skip rewriting records the
+        // server returns unchanged; Missing/Corrupt keys have no entry and always write.
+        val previous = HashMap<ImageRequestKey, ImageManifestRecord>()
         val retryKeys = distinct.filter { key ->
             if (key.iid.toJavaUuidOrNull() == null) return@filter false
             when (val cached = cache.readManifestEntry(scope, key)) {
-                is ManifestCacheRead.Valid -> cached.record.status !is ManifestImageStatus.Ready
+                is ManifestCacheRead.Valid -> {
+                    val retry = cached.record.status !is ManifestImageStatus.Ready
+                    if (retry) previous[key] = cached.record
+                    retry
+                }
                 is ManifestCacheRead.Corrupt -> true
                 ManifestCacheRead.Missing -> true
             }
         }
-        val refreshed = if (retryKeys.isEmpty()) emptyMap() else refreshManifest(scope, retryKeys, ImageManifestBatchKind.Retry)
+        val refreshed = if (retryKeys.isEmpty()) emptyMap() else refreshManifest(scope, retryKeys, ImageManifestBatchKind.Retry, previous)
         distinct.associateWith { key ->
             if (key.iid.toJavaUuidOrNull() == null) {
                 ImageResolution.Placeholder(key, "Image iid is not a valid UUID")
@@ -85,6 +92,7 @@ class ImageRepository(
         scope: ServerCacheScope,
         keys: Collection<ImageRequestKey>,
         batchKind: ImageManifestBatchKind,
+        previous: Map<ImageRequestKey, ImageManifestRecord>? = null,
     ): Map<ImageRequestKey, ImageResolution> {
         val distinct = keys.distinct()
         if (distinct.isEmpty()) return emptyMap()
@@ -93,7 +101,7 @@ class ImageRepository(
         return when (manifest) {
             is LibrarySyncResult.Success -> {
                 cache.recordManifestBatchSuccess(scope, batchKind, distinct.size, manifest.value)
-                mergeManifest(scope, distinct, manifest.value)
+                mergeManifest(scope, distinct, manifest.value, previous)
             }
             is LibrarySyncResult.Failure -> {
                 cache.recordManifestBatchFailure(scope, batchKind, distinct.size, manifest.error)
@@ -102,10 +110,23 @@ class ImageRepository(
         }
     }
 
+    /**
+     * Persists returned records synchronously before resolving them (cache-clear
+     * readback, quarantine and access clears depend on on-disk state). An identical
+     * record already on disk is not rewritten. No in-memory memo is consulted:
+     * - [previous] == null (resolve path): each entry is compared with a fresh,
+     *   non-quarantining disk read.
+     * - [previous] != null (retry path): it holds the Valid records this retry read
+     *   before its network call. A key absent from it (Missing or Corrupt) always
+     *   writes. If a concurrent resolve rewrites a key between that read and this
+     *   merge and the server returns the record read earlier, the write is skipped
+     *   and the concurrent writer's (equally server-sourced) record stays on disk.
+     */
     private fun mergeManifest(
         scope: ServerCacheScope,
         requestedKeys: Collection<ImageRequestKey>,
         records: List<ImageManifestRecord>,
+        previous: Map<ImageRequestKey, ImageManifestRecord>?,
     ): Map<ImageRequestKey, ImageResolution> {
         val byKey = records.associateBy { it.key }
         cache.clearStaleOffline(scope)
@@ -116,7 +137,12 @@ class ImageRepository(
                     reason = "Image manifest did not include ${key.category.wireName} ${key.iid}",
                     retryable = true,
                 )
-            cache.writeManifestEntry(scope, record)
+            val known = previous?.get(key)
+            when {
+                previous == null -> cache.writeManifestEntryIfChanged(scope, record)
+                known == null -> cache.writeManifestEntry(scope, record)
+                else -> cache.writeManifestEntryIfChanged(scope, record, knownPrevious = known)
+            }
             record.toResolution(scope, stale = false, offlineMessage = null)
         }
     }

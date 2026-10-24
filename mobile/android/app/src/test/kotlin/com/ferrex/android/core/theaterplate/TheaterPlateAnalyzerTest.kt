@@ -15,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class TheaterPlateAnalyzerTest {
     @Test
@@ -243,6 +244,141 @@ class TheaterPlateAnalyzerTest {
         assertNotNull(cache.peek(a))
         assertNull(cache.peek(b))
         assertNotNull(cache.peek(c))
+    }
+
+    @Test
+    fun packedPixelReadsMatchTheReferenceDownsampleForEveryInputPath() {
+        // 780x439 gives fractional region edges on both axes; 1280x720 is the detail-class source.
+        for ((width, height) in listOf(1280 to 720, 780 to 439)) {
+            val argb = alphaFixture(width, height, seed = width * 31L + height)
+            val analysis = TheaterPlateAnalyzer().analyzeArgbPixels(width, height, argb, backdropContext()).expectAnalysis()
+            val reference = referenceDownsample(width, height) { x, y -> argb[y * width + x] }
+
+            // Metrics, palette and grade are unchanged pure functions of the downsample.
+            assertEquals(reference, analysis.downsample)
+            assertEquals(TheaterPlateColor.DefaultStage, analysis.downsample.pixels.first())
+            assertEquals(analysis, TheaterPlateAnalyzer().analyze(rgba8(width, height, argb), backdropContext()).expectAnalysis())
+
+            val opaque = IntArray(argb.size) { argb[it] or (0xff shl 24) }
+            val opaqueAnalysis = TheaterPlateAnalyzer().analyzeArgbPixels(width, height, opaque, backdropContext()).expectAnalysis()
+            val rgb8 = TheaterPlateAnalyzer().analyze(rgb8(width, height, opaque), backdropContext()).expectAnalysis()
+            assertEquals(referenceDownsample(width, height) { x, y -> opaque[y * width + x] }, opaqueAnalysis.downsample)
+            assertEquals(opaqueAnalysis, rgb8)
+            assertEquals(rgb8, TheaterPlateAnalyzer().analyze(rgba8(width, height, opaque), backdropContext()).expectAnalysis())
+        }
+    }
+
+    @Test
+    fun reportsAllocationDeltaAgainstThePerPixelSampleReference() {
+        val width = 1280
+        val height = 720
+        val argb = alphaFixture(width, height, seed = 7L)
+        val analyzer = TheaterPlateAnalyzer()
+        val context = backdropContext()
+        repeat(3) { analyzer.analyzeArgbPixels(width, height, argb, context); referenceDownsample(width, height) { x, y -> argb[y * width + x] } }
+        // The unit-test compile classpath is android.jar, so reach the host JVM's counter reflectively.
+        val allocatedBytes = threadAllocatedBytesOrNull()
+        if (allocatedBytes == null) {
+            println("theater-plate allocation delta: unavailable on this JVM")
+            return
+        }
+        val start = allocatedBytes()
+        analyzer.analyzeArgbPixels(width, height, argb, context)
+        val packed = allocatedBytes() - start
+        val referenceStart = allocatedBytes()
+        referenceDownsample(width, height) { x, y -> argb[y * width + x] }
+        val reference = allocatedBytes() - referenceStart
+        // Printed, not asserted: JIT escape analysis may scalar-replace the reference's samples.
+        println("theater-plate allocation delta ${width}x$height: full analysis=$packed B, reference downsample=$reference B")
+    }
+
+    private fun threadAllocatedBytesOrNull(): (() -> Long)? = runCatching {
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val sunBean = Class.forName("com.sun.management.ThreadMXBean")
+        val read = sunBean.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+        val id = Thread.currentThread().id
+        if (!sunBean.isInstance(bean) || sunBean.getMethod("isThreadAllocatedMemorySupported").invoke(bean) != true) null
+        else { { read.invoke(bean, id) as Long } }
+    }.getOrNull()
+
+    /** ARGB with fully transparent, 1/255, partial and opaque alpha; the top-left region is all alpha 0. */
+    private fun alphaFixture(width: Int, height: Int, seed: Long): IntArray {
+        val random = java.util.Random(seed)
+        return IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            val alpha = when {
+                x < 64 && y < 64 -> 0
+                else -> when (random.nextInt(5)) {
+                    0 -> 0
+                    1 -> 1
+                    2 -> 255
+                    else -> random.nextInt(256)
+                }
+            }
+            (alpha shl 24) or (random.nextInt(1 shl 24))
+        }
+    }
+
+    private fun rgba8(width: Int, height: Int, argb: IntArray): TheaterPlatePixelImage =
+        TheaterPlatePixelImage.rgba8(width, height, ByteArray(argb.size * 4).also { bytes ->
+            argb.forEachIndexed { i, p ->
+                bytes[i * 4] = (p ushr 16).toByte(); bytes[i * 4 + 1] = (p ushr 8).toByte()
+                bytes[i * 4 + 2] = p.toByte(); bytes[i * 4 + 3] = (p ushr 24).toByte()
+            }
+        })
+
+    private fun rgb8(width: Int, height: Int, argb: IntArray): TheaterPlatePixelImage =
+        TheaterPlatePixelImage.rgb8(width, height, ByteArray(argb.size * 3).also { bytes ->
+            argb.forEachIndexed { i, p ->
+                bytes[i * 3] = (p ushr 16).toByte(); bytes[i * 3 + 1] = (p ushr 8).toByte(); bytes[i * 3 + 2] = p.toByte()
+            }
+        })
+
+    /** The pre-change downsample, one PixelSample object per source pixel, kept as the golden reference. */
+    private data class ReferencePixelSample(val r: Int, val g: Int, val b: Int, val a: Int)
+
+    private fun referenceDownsample(width: Int, height: Int, argbAt: (Int, Int) -> Int): TheaterPlateDownsample {
+        val pixelAt = { x: Int, y: Int ->
+            val argb = argbAt(x, y)
+            ReferencePixelSample((argb ushr 16) and 0xff, (argb ushr 8) and 0xff, argb and 0xff, (argb ushr 24) and 0xff)
+        }
+        val maxEdge = 32
+        val (targetWidth, targetHeight) = if (maxOf(width, height) <= maxEdge) width to height else if (width >= height) {
+            maxEdge to ((height.toLong() * maxEdge + width.toLong() / 2L) / width.toLong()).coerceAtLeast(1L).toInt()
+        } else {
+            ((width.toLong() * maxEdge + height.toLong() / 2L) / height.toLong()).coerceAtLeast(1L).toInt() to maxEdge
+        }
+        val pixels = ArrayList<TheaterPlateColor>(targetWidth * targetHeight)
+        for (ty in 0 until targetHeight) {
+            val y0 = ty * height / targetHeight
+            val y1 = (((ty + 1) * height / targetHeight).coerceAtLeast(y0 + 1)).coerceAtMost(height)
+            for (tx in 0 until targetWidth) {
+                val x0 = tx * width / targetWidth
+                val x1 = (((tx + 1) * width / targetWidth).coerceAtLeast(x0 + 1)).coerceAtMost(width)
+                var rSum = 0f
+                var gSum = 0f
+                var bSum = 0f
+                var weightSum = 0f
+                for (y in y0 until y1) {
+                    for (x in x0 until x1) {
+                        val pixel = pixelAt(x, y)
+                        val weight = pixel.a / 255f
+                        if (weight <= 0.000001f) continue
+                        rSum += pixel.r * weight
+                        gSum += pixel.g * weight
+                        bSum += pixel.b * weight
+                        weightSum += weight
+                    }
+                }
+                pixels += if (weightSum <= 0.000001f) TheaterPlateColor.DefaultStage else TheaterPlateColor.rgb(
+                    (rSum / weightSum).roundToInt().coerceIn(0, 255),
+                    (gSum / weightSum).roundToInt().coerceIn(0, 255),
+                    (bSum / weightSum).roundToInt().coerceIn(0, 255),
+                )
+            }
+        }
+        return TheaterPlateDownsample(targetWidth, targetHeight, pixels)
     }
 
     private fun analyze(bitmap: FakeDecodedBitmap): TheaterPlateAnalysis = TheaterPlateAnalyzer()

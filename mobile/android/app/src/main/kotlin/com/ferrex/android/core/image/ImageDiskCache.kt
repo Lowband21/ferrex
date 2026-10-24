@@ -35,6 +35,44 @@ class ImageDiskCache(
     fun writeManifestEntry(scope: ServerCacheScope, record: ImageManifestRecord) {
         check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         ensureScope(scope)
+        writeManifestEntryUnchecked(scope, record)
+    }
+
+    /**
+     * Same postconditions as [writeManifestEntry], but leaves the file untouched when
+     * it already holds an identical record (full data-class equality: key including
+     * backdrop tier, Ready token, Pending retry timing, Failed reason). The only
+     * persisted field outside the record is the write-only `updated_at_millis`.
+     *
+     * The file is re-read now without quarantining; a Corrupt or Missing file is
+     * simply overwritten, exactly as before.
+     */
+    fun writeManifestEntryIfChanged(scope: ServerCacheScope, record: ImageManifestRecord) {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
+        ensureScope(scope)
+        val file = manifestFile(scope, record.key)
+        if (file.exists() && peekManifestRecord(record.key, file) == record) return
+        writeManifestEntryUnchecked(scope, record)
+    }
+
+    /**
+     * As [writeManifestEntryIfChanged], but compares with [knownPrevious], the Valid
+     * record the caller read from this file earlier in the same operation, instead of
+     * re-reading it. A file removed since that read (cache clear) is rewritten.
+     */
+    fun writeManifestEntryIfChanged(
+        scope: ServerCacheScope,
+        record: ImageManifestRecord,
+        knownPrevious: ImageManifestRecord,
+    ) {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
+        ensureScope(scope)
+        if (knownPrevious == record && manifestFile(scope, record.key).exists()) return
+        writeManifestEntryUnchecked(scope, record)
+    }
+
+    /** Caller has run the access check and [ensureScope]. */
+    private fun writeManifestEntryUnchecked(scope: ServerCacheScope, record: ImageManifestRecord) {
         val properties = Properties().apply {
             setProperty("iid", record.key.iid)
             setProperty("category", record.key.category.wireName)
@@ -57,7 +95,11 @@ class ImageDiskCache(
                 }
             }
         }
-        writePropertiesAtomically(manifestFile(scope, record.key), properties)
+        // Manifest entries are re-fetchable cache, so they skip fsync (temp file +
+        // atomic rename is kept). A file left empty or torn by power loss fails
+        // readManifestProperties, is quarantined by readManifestEntry and is
+        // re-fetched like any other Corrupt entry.
+        writePropertiesAtomically(manifestFile(scope, record.key), properties, durable = false)
     }
 
     fun readManifestEntry(scope: ServerCacheScope, key: ImageRequestKey): ManifestCacheRead {
@@ -317,7 +359,8 @@ class ImageDiskCache(
                 }
             }
         }
-        writePropertiesAtomically(file, properties)
+        // Last-batch diagnostics are advisory and rewritten on every batch; no fsync.
+        writePropertiesAtomically(file, properties, durable = false)
     }
 
     private fun LibrarySyncFailure.diagnosticsKind(): String = when (this) {
@@ -329,6 +372,15 @@ class ImageDiskCache(
 
     private fun readProperties(file: File): Properties = Properties().apply {
         FileInputStream(file).use { load(it) }
+    }
+
+    /** Side-effect-free parse used only to detect unchanged records; null when unreadable. */
+    private fun peekManifestRecord(expectedKey: ImageRequestKey, file: File): ImageManifestRecord? = try {
+        readManifestProperties(expectedKey, file)
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: IOException) {
+        null
     }
 
     private fun readManifestProperties(expectedKey: ImageRequestKey, file: File): ImageManifestRecord {
@@ -408,18 +460,24 @@ class ImageDiskCache(
         return target
     }
 
-    private fun writePropertiesAtomically(file: File, properties: Properties) {
+    private fun writePropertiesAtomically(file: File, properties: Properties, durable: Boolean = true) {
         val writer = StringWriter()
         properties.store(writer, null)
-        writeBytesAtomically(file, writer.toString().toByteArray(Charsets.UTF_8))
+        writeBytesAtomically(file, writer.toString().toByteArray(Charsets.UTF_8), durable)
     }
 
-    private fun writeBytesAtomically(file: File, bytes: ByteArray) {
+    /**
+     * Readers never observe a partial file: bytes go to a temp file that is renamed
+     * over [file]. [durable] additionally fsyncs before the rename; only re-fetchable
+     * cache files (manifest entries, last-batch diagnostics) pass false. Scope
+     * markers, quarantine reasons and the stale-offline marker stay durable.
+     */
+    private fun writeBytesAtomically(file: File, bytes: ByteArray, durable: Boolean = true) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
         FileOutputStream(tmp).use { output ->
             output.write(bytes)
-            output.fd.sync()
+            if (durable) output.fd.sync()
         }
         moveFile(tmp, file)
     }

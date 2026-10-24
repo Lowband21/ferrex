@@ -13,6 +13,8 @@ import com.ferrex.android.core.watch.WatchEpisodeState
 import com.ferrex.android.core.watch.WatchEpisodeStatus
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchNextEpisode
+import com.ferrex.android.core.watch.WatchParentResumePhase
+import com.ferrex.android.core.watch.WatchParentResumeRead
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
@@ -459,6 +461,155 @@ class DetailPageModelsTest {
         assertTrue(page.imageKeys.contains(key("guest-profile", BrowseImageCategory.Profile)))
         assertNotNull(page.watchState)
         assertEquals(DetailWatchStateKind.InProgress, page.watchState?.state)
+    }
+
+    @Test
+    fun imageKeysMatchTheBuiltPageKeysInOrderForEveryDetailKind() {
+        val policies = listOf(
+            DetailImagePrefetchPolicy(),
+            DetailImagePrefetchPolicy(visibleRailItemWindow = 5, maxImageKeys = 8),
+            DetailImagePrefetchPolicy(visibleRailItemWindow = 3, maxImageKeys = 10),
+            DetailImagePrefetchPolicy(visibleRailItemWindow = 0, maxImageKeys = 48),
+            DetailImagePrefetchPolicy(visibleRailItemWindow = 12, maxImageKeys = 0),
+            DetailImagePrefetchPolicy(visibleRailItemWindow = 100, maxImageKeys = 1_000),
+        )
+        val fixtures = parityFixtures()
+        assertEquals(DetailImagePrefetchPolicy.DEFAULT_MAX_IMAGE_KEYS, DetailPageMapper.toPage(fixtures.getValue("series")).imageKeys.size)
+        for ((name, result) in fixtures) for (policy in policies) {
+            assertEquals("$name $policy", DetailPageMapper.toPage(result, prefetchPolicy = policy).imageKeys.toList(),
+                DetailPageMapper.imageKeys(result, policy).toList())
+        }
+        assertEquals(DetailPageMapper.toPage(fixtures.getValue("movie")).imageKeys.toList(), DetailCache.imageKeys(fixtures.getValue("movie")).toList())
+        assertTrue(DetailPageMapper.imageKeys(null).isEmpty())
+        assertTrue(DetailPageMapper.imageKeys(fixtures.getValue("missing")).isEmpty())
+    }
+
+    @Test
+    fun playbackActionsMatchTheBuiltPagePlaybackActionsAcrossWatchStates() {
+        val fixtures = parityFixtures()
+        val season = fixtures.getValue("season") as DetailLoadResult.Season
+        val demand = seasonResumeDemand(season.route, season.episodes)
+        val firstPlayable = season.episodes.first { it.fileId != null }
+        val resume = WatchMediaProgress(firstPlayable.id, positionSeconds = 120.0, durationSeconds = 2_400.0)
+        fun seriesStatus(watched: Int, next: WatchNextEpisode?, pending: Boolean = false) = WatchSeriesStatus(
+            tmdbSeriesId = 1234, totalEpisodes = 4, watched = watched, inProgress = if (watched in 1..3) 1 else 0,
+            seasons = mapOf(1 to WatchSeasonStatus(1, 4, watched, 0, watched >= 4,
+                mapOf(2 to WatchEpisodeStatus(WatchEpisodeState.Completed), 3 to WatchEpisodeStatus(WatchEpisodeState.InProgress, 0.3f)))),
+            nextEpisode = next, pendingMutation = pending,
+        )
+        val resumeNext = WatchNextEpisode(WatchEpisodeKey(1234, 1, 3), "file-episode-3", "resume_in_progress")
+        val playNext = WatchNextEpisode(WatchEpisodeKey(1234, 1, 4), null, "next_unwatched")
+        val media = { id: String, progress: WatchMediaProgress -> mapOf(id to progress) }
+        val watchStates = buildList {
+            add(WatchRepositoryState())
+            add(WatchRepositoryState(lastError = "offline"))
+            for (id in listOf("movie", "episode-3", firstPlayable.id)) {
+                add(WatchRepositoryState(media = media(id, WatchMediaProgress(id))))
+                add(WatchRepositoryState(media = media(id, WatchMediaProgress(id, positionSeconds = 300.0, durationSeconds = 1_200.0))))
+                add(WatchRepositoryState(media = media(id, WatchMediaProgress(id, positionSeconds = 300.0, durationSeconds = 1_200.0, pendingMutation = true))))
+                add(WatchRepositoryState(media = media(id, WatchMediaProgress.completed(id))))
+            }
+            add(WatchRepositoryState(series = mapOf(1234L to seriesStatus(0, null))))
+            add(WatchRepositoryState(series = mapOf(1234L to seriesStatus(2, resumeNext))))
+            add(WatchRepositoryState(series = mapOf(1234L to seriesStatus(2, playNext, pending = true))))
+            add(WatchRepositoryState(series = mapOf(1234L to seriesStatus(4, null))))
+            add(WatchRepositoryState(nextEpisodes = mapOf(1234L to resumeNext)))
+            add(WatchRepositoryState(nextEpisodes = mapOf(1234L to playNext)))
+            add(WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Loading)))
+            add(WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Unavailable, message = "Season resume could not be checked.")))
+            add(WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Ready, demand.episodes.map { it.mediaId })))
+            add(WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Ready, listOf(resume.mediaId), resume),
+                media = media(resume.mediaId, resume)))
+            add(WatchRepositoryState(series = mapOf(1234L to seriesStatus(4, null)),
+                parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Ready, demand.episodes.map { it.mediaId })))
+        }
+        val playbackKinds = setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume, DetailPageActionKind.StartOver)
+        var compared = 0
+        for ((name, result) in fixtures) for (watch in watchStates) for ((enabled, message) in listOf(true to null, false to "Reconnect first.", false to null)) {
+            val page = DetailPageMapper.toPage(result, watch, networkActionsEnabled = enabled, networkActionMessage = message)
+            assertEquals("$name $watch $enabled", page.actions.filter { it.kind in playbackKinds },
+                DetailPageMapper.playbackActions(result, watch, enabled, message))
+            compared++
+        }
+        assertTrue(compared > 100)
+
+        // Fixed expectations for the season resume branch, independent of the shared builders. With no
+        // parent series the page adds no fallback series-status RetryWatch, so only the resume branch
+        // decides whether RetryWatch appears.
+        val orphan = DetailLoadResult.Season(season.route, null, season.season, season.episodes)
+        val loading = WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Loading))
+        val checking = DetailPageMapper.playbackActions(orphan, loading, true, null).single()
+        assertEquals(DetailPageActionKind.Play, checking.kind)
+        assertEquals("Checking watch progress…", checking.label)
+        assertFalse(checking.enabled)
+        assertTrue(DetailPageMapper.toPage(orphan, loading).actions.none { it.kind == DetailPageActionKind.RetryWatch })
+        val unavailable = WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Unavailable,
+            message = "Season resume could not be checked."))
+        val failed = DetailPageMapper.playbackActions(orphan, unavailable, true, null).single()
+        assertEquals("Season playback unavailable", failed.label)
+        assertFalse(failed.enabled)
+        assertEquals("Season resume could not be checked.", failed.disabledReason)
+        assertTrue(DetailPageMapper.toPage(orphan, unavailable).actions.any { it.kind == DetailPageActionKind.RetryWatch })
+    }
+
+    /** Detail fixtures with long rails, cross-rail duplicate art, missing art and unplayable items. */
+    private fun parityFixtures(): Map<String, DetailLoadResult> {
+        fun profile(prefix: String, index: Int) = when {
+            index % 6 == 5 -> null
+            index % 5 == 0 -> key("shared-profile-${index % 2}", BrowseImageCategory.Profile)
+            else -> key("$prefix-profile-$index", BrowseImageCategory.Profile)
+        }
+        val cast = (0 until 16).map { castCredit("cast-$it", "Cast $it", "Role $it", profile("cast", it)) }
+        val crew = (0 until 16).map { crewCredit("crew-$it", "Crew $it", "Job $it", profile("crew", it)) }
+        val related = listOf(DetailRelatedMediaRef(1, "Related"))
+        val movie = movieDetail(progressFile = "movie-file", cast = cast, crew = crew, recommendations = related, similar = related)
+        val episodes = (1..30).map { number ->
+            val images = when (number % 5) {
+                0 -> DetailImageSet()
+                1 -> DetailImageSet(poster = key("episode-poster-$number", BrowseImageCategory.Poster))
+                2 -> DetailImageSet(still = key("still-${number % 7}", BrowseImageCategory.Episode))
+                else -> DetailImageSet(still = key("still-$number", BrowseImageCategory.Episode))
+            }
+            episodeDetail(id = "episode-$number", episodeNumber = number, images = images,
+                guestStars = (0 until number % 3).map { castCredit("guest-$number-$it", "Guest", "Guest role", profile("guest-$number", number + it)) })
+                .copy(seasonNumber = 1 + (number - 1) / 12, fileId = if (number == 1) null else "file-episode-$number")
+        }
+        val seasons = (1..14).map { number ->
+            SeasonDetail("season-$number", number, "Season $number", null, null, null, null,
+                DetailImageSet(poster = when {
+                    number == 3 || number == 13 -> null
+                    number == 2 -> key("poster", BrowseImageCategory.Poster)
+                    else -> key("season-poster-$number", BrowseImageCategory.Poster)
+                }))
+        }
+        val series = seriesDetail(cast = cast.reversed(), crew = crew, recommendations = related)
+        fun bundle(availability: EpisodesAvailability, list: List<EpisodeDetail> = episodes) =
+            SeriesBundleDetail(series, seasons, list.groupBy { it.seasonNumber }.toSortedMap(), availability)
+        val noBackdrop = series.copy(images = DetailImageSet(poster = key("poster", BrowseImageCategory.Poster)))
+        val seasonOne = episodes.filter { it.seasonNumber == 1 }
+        val current = episodes[5].copy(images = DetailImageSet(), guestStars = cast, crew = crew)
+        fun route(type: BrowseMediaType, id: String) = route(type, id, "library")
+        return linkedMapOf(
+            "movie" to DetailLoadResult.Movie(route(BrowseMediaType.Movie, movie.id), movie),
+            "movie-poster-only-no-file" to DetailLoadResult.Movie(route(BrowseMediaType.Movie, movie.id),
+                movie.copy(fileId = null, images = DetailImageSet(poster = key("poster", BrowseImageCategory.Poster)))),
+            "series" to DetailLoadResult.Series(route(BrowseMediaType.Series, series.id), bundle(EpisodesAvailability.Available(episodes.size))),
+            "series-unavailable-episodes" to DetailLoadResult.Series(route(BrowseMediaType.Series, series.id),
+                bundle(EpisodesAvailability.Unavailable("Episodes unavailable."))),
+            "series-unplayable" to DetailLoadResult.Series(route(BrowseMediaType.Series, series.id),
+                bundle(EpisodesAvailability.Available(2), episodes.take(2).map { it.copy(fileId = null) })),
+            "series-no-tmdb" to DetailLoadResult.Series(route(BrowseMediaType.Series, series.id),
+                bundle(EpisodesAvailability.Available(episodes.size)).copy(series = series.copy(tmdbId = null))),
+            "season" to DetailLoadResult.Season(route(BrowseMediaType.Season, "season-1"), series, seasons[0], seasonOne),
+            "season-null-parent-backdrop" to DetailLoadResult.Season(route(BrowseMediaType.Season, "season-3"), noBackdrop, seasons[2], seasonOne),
+            "season-no-parent-no-episodes" to DetailLoadResult.Season(route(BrowseMediaType.Season, "season-2"), null, seasons[1], emptyList()),
+            "season-unplayable" to DetailLoadResult.Season(route(BrowseMediaType.Season, "season-1"), series, seasons[0], seasonOne.take(1)),
+            "episode" to DetailLoadResult.Episode(route(BrowseMediaType.Episode, current.id), current, series, episodes),
+            "episode-null-parent-backdrop" to DetailLoadResult.Episode(route(BrowseMediaType.Episode, current.id), current, noBackdrop, episodes),
+            "episode-no-parent" to DetailLoadResult.Episode(route(BrowseMediaType.Episode, episodes[2].id), episodes[2], null, emptyList()),
+            "episode-unplayable" to DetailLoadResult.Episode(route(BrowseMediaType.Episode, episodes[0].id), episodes[0], series, seasonOne),
+            "missing" to DetailLoadResult.Missing(route(BrowseMediaType.Movie, "missing"), "Missing", "Not cached.", "library"),
+        )
     }
 
     private fun movieDetail(

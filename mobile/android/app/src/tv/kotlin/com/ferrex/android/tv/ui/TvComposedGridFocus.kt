@@ -88,6 +88,24 @@ internal fun RestoreComposedGridFocus(
     }
 }
 
+/**
+ * Reads the derived entry [target] in this small restart scope. Every in-grid D-pad move records
+ * focus, so reading it here re-keys only the restore effect instead of recomposing the grid body.
+ */
+@Composable
+internal fun RestoreDerivedGridFocus(
+    registry: TvComposedGridFocus,
+    grid: LazyGridState,
+    allowed: Boolean,
+    autoFocus: Boolean,
+    target: State<String?>,
+    targetIndex: (String?) -> Int?,
+    restorer: TvFocusRestorer,
+) {
+    val key = target.value
+    RestoreComposedGridFocus(registry, grid, allowed, autoFocus, key, targetIndex(key), restorer)
+}
+
 @Composable
 internal fun ObserveComposedGridFocus(registry: TvComposedGridFocus, members: Int, index: Any) {
     val observer = LocalTvGridFocusObserver.current ?: return

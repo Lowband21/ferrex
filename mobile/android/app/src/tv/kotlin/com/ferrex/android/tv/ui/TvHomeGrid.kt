@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,7 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.tvfocus.TvFocusRestoreState
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
@@ -146,12 +148,20 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Movies -> fullMovieCount
         HomeLibraryTab.Series -> fullSeriesCount
     }
-    val lastGridTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen)
-    val preferredSurface = if (browseQuery.restoreOpener && !browseQuery.open) TvGridFocusPolicy.SURFACE_TOP_CONTROLS else TvGridFocusPolicy.preferredSurface(
-        lastTarget = lastGridTarget,
-        hasCards = cards.isNotEmpty(),
-        openPanelSurface = if (browseQuery.open) TvGridFocusPolicy.SURFACE_MOVIE_CONTROLS_PANEL else openPanel?.surfaceKey,
-    )
+    // Every focus record() changes the history; derive only the preferred surface so this screen
+    // recomposes when that surface changes rather than on every D-pad move inside the grid.
+    val restoreOpenerState = rememberUpdatedState(browseQuery.restoreOpener)
+    val queryOpenState = rememberUpdatedState(browseQuery.open)
+    val hasCardsState = rememberUpdatedState(cards.isNotEmpty())
+    val preferredSurface = remember(focusRestorer) {
+        derivedStateOf {
+            if (restoreOpenerState.value && !queryOpenState.value) TvGridFocusPolicy.SURFACE_TOP_CONTROLS else TvGridFocusPolicy.preferredSurface(
+                lastTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen),
+                hasCards = hasCardsState.value,
+                openPanelSurface = if (queryOpenState.value) TvGridFocusPolicy.SURFACE_MOVIE_CONTROLS_PANEL else openPanel?.surfaceKey,
+            )
+        }
+    }.value
 
     val focusAllowed = LocalTvFocusAllowed.current
     LaunchedEffect(browseQuery.restoreOpener, browseQuery.open, focusRestorer, focusAllowed) {
@@ -588,16 +598,28 @@ internal fun TvBrowseMediaGrid(
 ) {
     val wide = viewMode == BrowseViewMode.Wide
     val index = remember(cards) { TvBrowseGridIndex(cards) }
-    val remembered = focusRestorer.restorationState.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
-    val restoredKey = index.focusTarget(remembered, viewMode) { onPlay != null && playable(it) }
+    val currentOnPlay by rememberUpdatedState(onPlay)
+    val currentPlayable by rememberUpdatedState(playable)
+    // Focus history changes on every D-pad move. Only this derived value reads it, so the grid body
+    // and its composed cells do not recompose unless the resolved entry target itself changes.
+    val restoredKeyState = remember(index, viewMode, focusRestorer) {
+        derivedStateOf {
+            tvBrowseEntryTarget(index, focusRestorer.restorationState, focusRestorer.screen, viewMode) {
+                currentOnPlay != null && currentPlayable(it)
+            }
+        }
+    }
     val focusAllowed = LocalTvFocusAllowed.current
     val lifetime = remember(index, scope, focusRestorer, viewMode) { TvGridCompositionLifetime() }
-    val currentLifetime by rememberUpdatedState(lifetime)
-    val currentAllowed by rememberUpdatedState(focusAllowed)
+    val currentLifetime = rememberUpdatedState(lifetime)
+    val currentAllowed = rememberUpdatedState(focusAllowed)
     val registry = remember(lifetime) { TvComposedGridFocus() }
     DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
-    fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
-    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, index.indexForAction(restoredKey), focusRestorer)
+    // One guard instance per lifetime: cell callbacks capture a stable value and stay memoized.
+    val current: () -> Boolean = remember(lifetime) {
+        { lifetime.attached && currentLifetime.value === lifetime && currentAllowed.value }
+    }
+    RestoreDerivedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKeyState, { index.indexForAction(it) }, focusRestorer)
     ObserveComposedGridFocus(registry, index.items.size, index)
     // Reflow only the cells: occurrence keys, retained scroll and the focus registry keep their lifetime.
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -623,17 +645,25 @@ internal fun TvBrowseMediaGrid(
     ) {
         items(index.items, key = { it.second.focusKey }) { (card, identity) ->
             val itemKey = identity.renderKey
-            val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { itemKey == restoredKey })
+            // A target move flips only the old and new cells; the entry requester stays attached to
+            // the restored cell, which toolbar onMoveDown requests directly.
+            val isEntry by remember(restoredKeyState, itemKey) { derivedStateOf { restoredKeyState.value == itemKey } }
+            val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { isEntry })
+            // LibraryMediaCard is a value; one projection per card keeps the cell's entry param equal.
+            val entry = remember(card) { card.toPosterEntry() }
             if (wide) {
                 val playKey = "$itemKey:play"
                 val canPlay = onPlay != null && playable(card)
-                val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { playKey == restoredKey })
+                val isPlayEntry by remember(restoredKeyState, playKey) { derivedStateOf { restoredKeyState.value == playKey } }
+                val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { isPlayEntry })
                 // Metadata and artwork are projected only for composed cells. Browse keeps its
                 // typed route: this pure presentation never invokes a collection resolver.
+                // presentation(card) reads live cache state, so it is evaluated, not remembered.
                 TvCollectionWideCard(
-                    card = card.toPosterEntry(),
+                    card = entry,
                     presentation = presentation(card),
-                    images = imageResolutions,
+                    posterResolution = imageResolutions.posterResolution(entry),
+                    backdropResolution = imageResolutions.backdropResolution(entry),
                     imageLoader = imageLoader,
                     scope = scope,
                     detailsRequester = requester,
@@ -649,8 +679,9 @@ internal fun TvBrowseMediaGrid(
                     semanticTitle = identity.semanticLabel(card.title),
                 )
             } else TvPosterCard(
-                entry = card.toPosterEntry(),
-                imageResolutions = imageResolutions,
+                entry = entry,
+                posterResolution = imageResolutions.posterResolution(entry),
+                backdropResolution = imageResolutions.backdropResolution(entry),
                 imageLoader = imageLoader,
                 scope = scope,
                 focusRequester = requester,
@@ -665,3 +696,16 @@ internal fun TvBrowseMediaGrid(
     }
     }
 }
+
+/**
+ * The cards-surface entry target: the remembered card action when it is still admitted, otherwise
+ * the first card, using Wide ':play' when that card can play. Toolbar D-pad down and grid entry
+ * restoration both land here; a pending entry reads its captured history via [restoration].
+ */
+internal fun tvBrowseEntryTarget(
+    index: TvBrowseGridIndex,
+    restoration: TvFocusRestoreState,
+    screen: String,
+    viewMode: BrowseViewMode,
+    canPlay: (LibraryMediaCard) -> Boolean,
+): String? = index.focusTarget(restoration.rememberedTarget(screen, TvGridFocusPolicy.SURFACE_CARDS)?.item, viewMode, canPlay)

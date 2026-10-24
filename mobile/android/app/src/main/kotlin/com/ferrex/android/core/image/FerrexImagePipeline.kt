@@ -14,7 +14,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Scope-aware Coil pipeline for manifest-resolved immutable blob URLs.
  *
- * The OkHttp client is the same auth-enabled client used by protected API calls.
+ * The OkHttp client is the same auth-enabled client used by protected API calls
+ * (same dispatcher, interceptors, authenticator and connection pool), plus a
+ * counts-only blob call gauge (see [imageHttpClient]).
  * Disk cache directories sit under the server/user scope so selected/all cache
  * recovery actions can remove image metadata and blobs without an OS app-data wipe.
  */
@@ -26,17 +28,18 @@ class FerrexImagePipeline(
 ) : ScopedImageLoaderClearer {
     private val loaders = ConcurrentHashMap<String, ImageLoader>()
     private val loaderLifetime = Any()
+    private val blobCalls = ImageBlobCallGauge()
+    private val blobHttpClient: OkHttpClient by lazy { imageHttpClient(authenticatedHttpClient, blobCalls) }
     val imageLoaderGenerations: StateFlow<Map<String, Long>> = loaderInvalidations.generations
 
     fun imageLoader(scope: ServerCacheScope): ImageLoader = synchronized(loaderLifetime) {
         check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         loaders.getOrPut(scope.directoryName) {
             val seedCache = PosterSeedMemoryCache(MemoryCache.Builder(context.applicationContext)
-                .maxSizePercent(0.25).build(), scope, loaderInvalidations.generationFor(scope)) {
-                    loaderInvalidations.generationFor(scope)
-                }
+                .maxSizePercent(0.25).build(), scope, loaderInvalidations.generationFor(scope),
+                currentLoaderGeneration = { loaderInvalidations.generationFor(scope) }, blobCalls = blobCalls)
             ImageLoader.Builder(context.applicationContext)
-                .okHttpClient(authenticatedHttpClient)
+                .okHttpClient(blobHttpClient)
                 .memoryCache(seedCache)
                 .eventListenerFactory { seedCache.eventListener() }
                 .diskCache {
@@ -66,5 +69,24 @@ class FerrexImagePipeline(
 
     companion object {
         const val MAX_DISK_CACHE_BYTES: Long = 100L * 1024L * 1024L
+
+        /**
+         * `newBuilder()` keeps the API client's dispatcher, interceptors, auth and
+         * connection pool, so enqueued blob calls share one per-host request budget
+         * with enqueued API calls (e.g. collection card summaries), which wait in that
+         * queue before their call timeout starts. A dedicated, wider blob dispatcher
+         * was tried and reverted after a series-collection regression on device.
+         *
+         * [blobCalls] is inserted as the outermost application interceptor so a call is
+         * counted from the moment the dispatcher promotes it (including time spent in the
+         * auth interceptors) until its response headers return.
+         */
+        internal fun imageHttpClient(
+            authenticatedHttpClient: OkHttpClient,
+            blobCalls: ImageBlobCallGauge = ImageBlobCallGauge(),
+        ): OkHttpClient =
+            authenticatedHttpClient.newBuilder()
+                .apply { interceptors().add(0, blobCalls) }
+                .build()
     }
 }

@@ -115,7 +115,11 @@ internal fun TvHomeContent(
     homeHeaderKeys: List<String> = emptyList(),
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
-    val last = focusRestorer.restorationState.lastTarget(focusRestorer.screen)?.surface
+    // Rail moves record focus on every D-pad step; only a change of focused surface affects Home's
+    // preferred surface, so derive that instead of recomposing every row on each move.
+    val last = remember(focusRestorer) {
+        androidx.compose.runtime.derivedStateOf { focusRestorer.restorationState.lastTarget(focusRestorer.screen)?.surface }
+    }.value
     val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
     val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {
         com.ferrex.android.tv.ui.channels.tvHomeChannelFocusKeys(it).isNotEmpty() } == true }.map { it.surfaceKey }.toSet()
@@ -153,7 +157,8 @@ internal fun TvHomeContent(
                         imageResolutions, imageLoader, scope, focusRestorer, preferred == row.surfaceKey,
                         row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                 } else if (row.kind == HomeRowKind.ContinueWatching) {
-                    val entries = row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) }
+                    // Pure projection of the row items and action availability; equal inputs keep one list instance.
+                    val entries = remember(row.items, homeActions) { row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) } }
                     ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
                         focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
                             if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey) else onDetails(entry)

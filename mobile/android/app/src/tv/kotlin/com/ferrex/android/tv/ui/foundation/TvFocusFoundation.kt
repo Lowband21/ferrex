@@ -95,7 +95,9 @@ class TvFocusRestorer internal constructor(
 ) {
     var state by mutableStateOf(initialState)
         private set
-    private var entry: TvFocusEntryRestoration? = null
+    // Snapshot-backed so derived reads of restorationState/gridRestorationPending observe entry
+    // begin/end even when the focus history itself is unchanged (e.g. a fresh entry over equal history).
+    private var entry by mutableStateOf<TvFocusEntryRestoration?>(null)
     private var recovery by mutableStateOf<TvGridDisappearanceRecovery?>(null)
     private var navigationGeneration = 0L
     private var hadGridCards: Boolean? = null

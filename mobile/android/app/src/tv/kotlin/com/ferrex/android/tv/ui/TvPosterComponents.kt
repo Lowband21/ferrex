@@ -23,7 +23,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,9 +88,11 @@ internal fun TvPosterRow(
     }
     val keys = railItems.map { it.identity.renderKey }
     val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
-    val restoredKey = keys.firstOrNull()?.let { fallback ->
-        focusRestorer.restoreItem(surfaceKey, keys, fallback)
-    }
+    // Focus history changes on every D-pad move anywhere on Home; read it only through this derived
+    // value so the rail recomposes only when its own restore target changes.
+    val restoredKey = remember(focusRestorer, surfaceKey, keys) {
+        derivedStateOf { keys.firstOrNull()?.let { fallback -> focusRestorer.restoreItem(surfaceKey, keys, fallback) } }
+    }.value
     val focusAllowed = LocalTvFocusAllowed.current
     val renderKeysByLazyKey = remember(railItems) { railItems.associate { it.identity.focusKey to it.identity.renderKey } }
     RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
@@ -127,7 +131,8 @@ internal fun TvPosterRow(
                 val itemKey = railItem.identity.renderKey
                 TvPosterCard(
                     entry = entry,
-                    imageResolutions = imageResolutions,
+                    posterResolution = imageResolutions.posterResolution(entry),
+                    backdropResolution = imageResolutions.backdropResolution(entry),
                     imageLoader = imageLoader,
                     scope = scope,
                     focusRequester = requesters[itemKey],
@@ -147,7 +152,8 @@ internal fun TvPosterRow(
 @Composable
 internal fun TvPosterCard(
     entry: TvPosterEntry,
-    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    posterResolution: ImageResolution?,
+    backdropResolution: ImageResolution?,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     focusRequester: FocusRequester?,
@@ -159,6 +165,7 @@ internal fun TvPosterCard(
     testTag: String? = null,
     enabled: Boolean = true,
 ) {
+    val imageResolutions = rememberEntryImages(entry, posterResolution, backdropResolution)
     TvFocusableSurface(
         onClick = onSelect,
         semanticLabel = entry.contentDescription(semanticLabel, entry.actionLabel),
@@ -305,6 +312,36 @@ internal fun PosterPlaceholder(label: String, shape: Shape = TvCompactGeometry.a
     }
 }
 
+/** This entry's own poster resolution; per-cell lookups keep card params independent of the whole map. */
+internal fun Map<ImageRequestKey, ImageResolution>.posterResolution(entry: TvPosterEntry): ImageResolution? =
+    entry.imageKey?.let { this[it] }
+
+/** This entry's own backdrop resolution (Wide/Continue material reads only [TvPosterEntry.backdropKey]). */
+internal fun Map<ImageRequestKey, ImageResolution>.backdropResolution(entry: TvPosterEntry): ImageResolution? =
+    entry.backdropKey?.let { this[it] }
+
+/**
+ * The art composables index their map only by [TvPosterEntry.imageKey] (Poster) and
+ * [TvPosterEntry.backdropKey] (TvBackdrop/TvWideMaterial), so this two-entry view yields identical
+ * lookups. It keeps one instance until this entry's own keys or resolutions change, so a manifest
+ * publish for other cards leaves this card's art subtree skippable.
+ */
+@Composable
+internal fun rememberEntryImages(
+    entry: TvPosterEntry,
+    posterResolution: ImageResolution?,
+    backdropResolution: ImageResolution?,
+): Map<ImageRequestKey, ImageResolution> {
+    val posterKey = entry.imageKey
+    val backdropKey = entry.backdropKey
+    return remember(posterKey, posterResolution, backdropKey, backdropResolution) {
+        buildMap {
+            if (posterKey != null && posterResolution != null) put(posterKey, posterResolution)
+            if (backdropKey != null && backdropResolution != null) put(backdropKey, backdropResolution)
+        }
+    }
+}
+
 internal fun ContinueWatchingCard.toPosterEntry(): TvPosterEntry = TvPosterEntry(
     stableKey = stableKey,
     title = title,
@@ -348,6 +385,11 @@ internal fun runtimeFallback(
     }
 }
 
+/**
+ * Immutable: [badges] always comes from listOf/listOfNotNull/emptyList and is never mutated, and the
+ * other fields are value types, so Compose compares entries by equality and skips unchanged cards.
+ */
+@Immutable
 internal data class TvPosterEntry(
     val stableKey: String,
     val title: String,

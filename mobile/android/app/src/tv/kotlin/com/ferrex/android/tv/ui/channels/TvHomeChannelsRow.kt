@@ -57,7 +57,9 @@ internal fun TvHomeChannelsRow(rowKey: String, title: String, binding: TvHomeCha
     focus: TvFocusRestorer, autoFocus: Boolean, unavailableReason: String? = null) {
     val surface = "home-row:$rowKey"
     val keys = tvHomeChannelFocusKeys(binding)
-    val target = keys.firstOrNull()?.let { focus.restoreItem(surface, keys, it) }
+    // Home focus history changes on every D-pad move; derive this row's restore target so other rails'
+    // moves do not recompose it. The binding still recomposes through its own inputs (ON_RESUME etc.).
+    val target = remember(focus, surface, keys) { derivedStateOf { keys.firstOrNull()?.let { focus.restoreItem(surface, keys, it) } } }.value
     val requesters = remember(binding.ownerKey, keys) { keys.associateWith { FocusRequester() } }
     val allowed = LocalTvFocusAllowed.current
     val onVisible by rememberUpdatedState(binding.onVisibleChannels)

@@ -395,23 +395,10 @@ object DetailPageMapper {
         val seriesStatus = watchState.seriesStatus(series?.tmdbId)
         val seasonStatus = seriesStatus?.seasons?.get(season.seasonNumber)
         val pageKey = "season:${season.id}"
-        val images = DetailImageSet(
-            poster = season.images.poster ?: series?.images?.poster,
-            backdrop = series?.images?.backdrop ?: season.images.backdrop,
-            still = season.images.still,
-            posterFallbackPath = season.images.posterFallbackPath ?: series?.images?.posterFallbackPath,
-            backdropFallbackPath = series?.images?.backdropFallbackPath ?: season.images.backdropFallbackPath,
-            stillFallbackPath = season.images.stillFallbackPath,
-        )
+        val images = seasonHeroImages(series, season)
         val hero = heroFor(pageKey, season.title, images, imageResolutions)
-        val resumeRead = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
-        val resumeReady = resumeRead?.complete == true
-        val resumeEpisode = resumeRead?.resume?.takeIf { resumeReady }?.let { progress -> episodes.firstOrNull { it.id == progress.mediaId } }
-        val firstPlayableEpisode = episodes.firstOrNull { it.playbackTargetId != null }
-        val resumeContract = resumeEpisode?.let { episode ->
-            DetailRouteContracts.episodeResume(episode, resumeRead?.resume, route)
-        }
-        val startOverContract = firstPlayableEpisode?.let { DetailRouteContracts.episodeStartOver(it, route) }
+        val playback = seasonPlayback(route, episodes, seasonStatus, watchState, networkActionsEnabled, networkActionMessage)
+        // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
         val rails = listOf(
             episodesRail(
                 stableKey = "$pageKey:episodes",
@@ -429,24 +416,8 @@ object DetailPageMapper {
             ),
         )
         val actions = buildList {
-            if (firstPlayableEpisode != null && !resumeReady) {
-                val unavailable = resumeRead?.phase == WatchParentResumePhase.Unavailable
-                add(DetailPageAction(kind = DetailPageActionKind.Play,
-                    label = if (unavailable) "Season playback unavailable" else "Checking watch progress…",
-                    role = DetailActionRole.Primary, enabled = false,
-                    disabledReason = resumeRead?.message ?: "Season progress has not been confirmed yet."))
-                if (resumeRead?.phase != WatchParentResumePhase.Loading) add(retryWatchAction(networkActionsEnabled, networkActionMessage))
-            } else addAll(
-                playbackActions(
-                    resumeContract = resumeContract,
-                    startOverContract = startOverContract,
-                    watched = seasonStatus?.isCompleted == true,
-                    playLabel = "Play season",
-                    unavailableCopy = "Playback is unavailable because this season cache does not include a playable episode file.",
-                    networkActionsEnabled = networkActionsEnabled,
-                    networkActionMessage = networkActionMessage,
-                ),
-            )
+            addAll(playback.actions)
+            if (playback.offersRetryWatch) add(retryWatchAction(networkActionsEnabled, networkActionMessage))
             seasonStatus?.let { status ->
                 add(
                     watchToggleAction(
@@ -480,10 +451,249 @@ object DetailPageMapper {
         )
     }
 
+    /**
+     * The same ordered keys as `toPage(result, prefetchPolicy = prefetchPolicy).imageKeys`, without
+     * building the page. Hero and rail art use the same key selectors as [toPage]; only the first
+     * `visibleRailItemWindow` items of each rail, in page rail order, are read. Related-media rails
+     * and missing details carry no artwork and contribute nothing.
+     */
     fun imageKeys(
         result: DetailLoadResult?,
         prefetchPolicy: DetailImagePrefetchPolicy = DetailImagePrefetchPolicy(),
-    ): Set<ImageRequestKey> = result?.let { toPage(it, prefetchPolicy = prefetchPolicy).imageKeys }.orEmpty()
+    ): Set<ImageRequestKey> {
+        val keys = PrefetchKeys(prefetchPolicy)
+        when (result) {
+            is DetailLoadResult.Movie -> {
+                val movie = result.detail
+                keys.hero(movie.images)
+                keys.rail(movie.cast) { profileKey(it) }
+                keys.rail(movie.crew) { profileKey(it) }
+            }
+            is DetailLoadResult.Series -> {
+                val detail = result.detail
+                val series = detail.series
+                keys.hero(series.images)
+                keys.rail(detail.seasons, ::seasonArtKey)
+                if (detail.episodesAvailability !is EpisodesAvailability.Unavailable) keys.rail(detail.episodes, ::episodeArtKey)
+                keys.rail(series.cast) { profileKey(it) }
+                keys.rail(guestStars(detail.episodes).asIterable()) { (_, credit) -> profileKey(credit) }
+                keys.rail(series.crew) { profileKey(it) }
+            }
+            is DetailLoadResult.Season -> {
+                keys.hero(seasonHeroImages(result.series, result.season))
+                keys.rail(result.episodes, ::episodeArtKey)
+            }
+            is DetailLoadResult.Episode -> {
+                val episode = result.detail
+                keys.add(episodeHeroBackgroundKey(result.parentSeries))
+                keys.add(episodeHeroForegroundKey(result.parentSeries, episode.images))
+                keys.rail(seasonSiblings(episode, result.siblingEpisodes), ::episodeArtKey)
+                keys.rail(result.parentSeries?.cast.orEmpty()) { profileKey(it) }
+                keys.rail(episode.guestStars) { profileKey(it) }
+                keys.rail(episode.crew) { profileKey(it) }
+            }
+            is DetailLoadResult.Missing, null -> Unit
+        }
+        return keys.ordered
+    }
+
+    /**
+     * The Play/Resume/StartOver actions that [toPage] puts on this detail, without building the
+     * page: the same per-kind builders, contracts, labels and disabled states.
+     */
+    fun playbackActions(
+        result: DetailLoadResult,
+        watchState: WatchRepositoryState,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+    ): List<DetailPageAction> = when (result) {
+        is DetailLoadResult.Movie -> moviePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
+        is DetailLoadResult.Series -> seriesPlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
+        is DetailLoadResult.Season -> seasonPlayback(
+            route = result.route,
+            episodes = result.episodes,
+            seasonStatus = watchState.seriesStatus(result.series?.tmdbId)?.seasons?.get(result.season.seasonNumber),
+            watchState = watchState,
+            networkActionsEnabled = networkActionsEnabled,
+            networkActionMessage = networkActionMessage,
+        ).actions
+        is DetailLoadResult.Episode -> episodePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
+        is DetailLoadResult.Missing -> emptyList()
+    }
+
+    /** Mirrors [prefetchPlan]: hero keys first, then rail items in page order, deduped and capped. */
+    private class PrefetchKeys(private val policy: DetailImagePrefetchPolicy) {
+        val ordered = LinkedHashSet<ImageRequestKey>()
+        private val full: Boolean get() = ordered.size >= policy.maxImageKeys
+
+        fun add(key: ImageRequestKey?) {
+            if (key != null && !full) ordered.add(key)
+        }
+
+        /** Items without art still occupy their slot in the visible window, as in the page. */
+        fun <T> rail(items: Iterable<T>, key: (T) -> ImageRequestKey?) {
+            var position = 0
+            for (item in items) {
+                if (position++ >= policy.visibleRailItemWindow || full) return
+                add(key(item))
+            }
+        }
+    }
+
+    private fun PrefetchKeys.hero(images: DetailImageSet) {
+        val background = heroBackgroundKey(images)
+        add(background)
+        add(heroForegroundKey(images, background))
+    }
+
+    private fun seasonHeroImages(series: SeriesDetail?, season: SeasonDetail): DetailImageSet = DetailImageSet(
+        poster = season.images.poster ?: series?.images?.poster,
+        backdrop = series?.images?.backdrop ?: season.images.backdrop,
+        still = season.images.still,
+        posterFallbackPath = season.images.posterFallbackPath ?: series?.images?.posterFallbackPath,
+        backdropFallbackPath = series?.images?.backdropFallbackPath ?: season.images.backdropFallbackPath,
+        stillFallbackPath = season.images.stillFallbackPath,
+    )
+
+    private fun heroBackgroundKey(images: DetailImageSet): ImageRequestKey? = images.backdrop ?: images.still ?: images.poster
+
+    private fun heroForegroundKey(images: DetailImageSet, backgroundKey: ImageRequestKey?): ImageRequestKey? =
+        images.poster?.takeIf { it != backgroundKey }
+
+    private fun episodeHeroBackgroundKey(parentSeries: SeriesDetail?): ImageRequestKey? = parentSeries?.images?.backdrop
+
+    private fun episodeHeroForegroundKey(parentSeries: SeriesDetail?, episodeImages: DetailImageSet): ImageRequestKey? =
+        episodeImages.still ?: parentSeries?.images?.poster
+
+    private fun episodeArtKey(episode: EpisodeDetail): ImageRequestKey? = episode.images.still ?: episode.images.poster
+
+    private fun seasonArtKey(season: SeasonDetail): ImageRequestKey? = season.images.poster
+
+    private fun profileKey(credit: DetailCastCredit): ImageRequestKey? = credit.profileImages.profile
+
+    private fun profileKey(credit: DetailCrewCredit): ImageRequestKey? = credit.profileImages.profile
+
+    private fun seasonSiblings(currentEpisode: EpisodeDetail, siblings: List<EpisodeDetail>): List<EpisodeDetail> =
+        siblings.filter { it.seasonNumber == currentEpisode.seasonNumber }
+
+    /** Series guest-cast rail items in page order; lazy so image keys read only the visible window. */
+    private fun guestStars(episodes: List<EpisodeDetail>): Sequence<Pair<EpisodeDetail, DetailCastCredit>> =
+        episodes.asSequence().flatMap { episode -> episode.guestStars.asSequence().map { credit -> episode to credit } }
+
+    private fun moviePlaybackActions(
+        result: DetailLoadResult.Movie,
+        watchState: WatchRepositoryState,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+    ): List<DetailPageAction> {
+        val movie = result.detail
+        val progress = watchState.mediaProgress(movie.id)
+        return playbackActionsFor(
+            resumeContract = DetailRouteContracts.movieResume(movie, progress, result.route),
+            startOverContract = DetailRouteContracts.movieStartOver(movie, result.route),
+            watched = progress?.isCompleted == true,
+            playLabel = if (progress?.isCompleted == true) "Play again" else "Play",
+            unavailableCopy = "Playback is unavailable because this movie does not have a playable file in the cache.",
+            networkActionsEnabled = networkActionsEnabled,
+            networkActionMessage = networkActionMessage,
+        )
+    }
+
+    private fun seriesPlaybackActions(
+        result: DetailLoadResult.Series,
+        watchState: WatchRepositoryState,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+    ): List<DetailPageAction> {
+        val detail = result.detail
+        val series = detail.series
+        val seriesStatus = watchState.seriesStatus(series.tmdbId)
+        val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }
+        val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route)
+        val startOverContract = DetailRouteContracts.seriesStartOver(detail, result.route)
+        val resumeNext = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
+        return playbackActionsFor(
+            resumeContract = nextContract.takeIf { resumeNext },
+            startOverContract = if (resumeNext) startOverContract else nextContract ?: startOverContract,
+            watched = seriesStatus?.isCompleted == true,
+            playLabel = when {
+                resumeNext -> "Resume next"
+                nextEpisode != null -> "Play next"
+                else -> "Play series"
+            },
+            unavailableCopy = "Playback is unavailable because this series cache does not include a playable episode file.",
+            networkActionsEnabled = networkActionsEnabled,
+            networkActionMessage = networkActionMessage,
+        )
+    }
+
+    /** Season playback plus whether the unconfirmed-resume branch also offers Retry watch state. */
+    private class SeasonPlayback(val actions: List<DetailPageAction>, val offersRetryWatch: Boolean)
+
+    private fun seasonPlayback(
+        route: MediaRouteArgs,
+        episodes: List<EpisodeDetail>,
+        seasonStatus: WatchSeasonStatus?,
+        watchState: WatchRepositoryState,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+    ): SeasonPlayback {
+        val resumeRead = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
+        val resumeReady = resumeRead?.complete == true
+        val firstPlayableEpisode = episodes.firstOrNull { it.playbackTargetId != null }
+        if (firstPlayableEpisode != null && !resumeReady) {
+            val unavailable = resumeRead?.phase == WatchParentResumePhase.Unavailable
+            val play = DetailPageAction(kind = DetailPageActionKind.Play,
+                label = if (unavailable) "Season playback unavailable" else "Checking watch progress…",
+                role = DetailActionRole.Primary, enabled = false,
+                disabledReason = resumeRead?.message ?: "Season progress has not been confirmed yet.")
+            return SeasonPlayback(listOf(play), offersRetryWatch = resumeRead?.phase != WatchParentResumePhase.Loading)
+        }
+        val resumeEpisode = resumeRead?.resume?.takeIf { resumeReady }?.let { progress -> episodes.firstOrNull { it.id == progress.mediaId } }
+        val resumeContract = resumeEpisode?.let { episode ->
+            DetailRouteContracts.episodeResume(episode, resumeRead?.resume, route)
+        }
+        val startOverContract = firstPlayableEpisode?.let { DetailRouteContracts.episodeStartOver(it, route) }
+        val actions = playbackActionsFor(
+            resumeContract = resumeContract,
+            startOverContract = startOverContract,
+            watched = seasonStatus?.isCompleted == true,
+            playLabel = "Play season",
+            unavailableCopy = "Playback is unavailable because this season cache does not include a playable episode file.",
+            networkActionsEnabled = networkActionsEnabled,
+            networkActionMessage = networkActionMessage,
+        )
+        return SeasonPlayback(actions, offersRetryWatch = false)
+    }
+
+    private fun episodeSeriesStatus(result: DetailLoadResult.Episode, watchState: WatchRepositoryState): WatchSeriesStatus? =
+        watchState.series.values.firstOrNull { status ->
+            status.tmdbSeriesId == result.detail.tmdbSeriesId
+        } ?: result.parentSeries?.tmdbId?.let(watchState::seriesStatus)
+
+    /** Episode watched flag: direct progress wins, then the series aggregate's episode state. */
+    private fun episodeWatched(progress: WatchMediaProgress?, episodeStatus: WatchEpisodeStatus?): Boolean =
+        progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed)
+
+    private fun episodePlaybackActions(
+        result: DetailLoadResult.Episode,
+        watchState: WatchRepositoryState,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+    ): List<DetailPageAction> {
+        val episode = result.detail
+        val progress = watchState.mediaProgress(episode.id)
+        val episodeStatus = episodeSeriesStatus(result, watchState)?.episodeStatus(episode.seasonNumber, episode.episodeNumber)
+        return playbackActionsFor(
+            resumeContract = DetailRouteContracts.episodeResume(episode, progress, result.route),
+            startOverContract = DetailRouteContracts.episodeStartOver(episode, result.route),
+            watched = episodeWatched(progress, episodeStatus),
+            playLabel = "Play episode",
+            unavailableCopy = "Playback is unavailable because this episode does not have a playable file in the cache.",
+            networkActionsEnabled = networkActionsEnabled,
+            networkActionMessage = networkActionMessage,
+        )
+    }
 
     private fun moviePage(
         result: DetailLoadResult.Movie,
@@ -496,8 +706,6 @@ object DetailPageMapper {
     ): DetailPageModel {
         val movie = result.detail
         val progress = watchState.mediaProgress(movie.id)
-        val resumeContract = DetailRouteContracts.movieResume(movie, progress, result.route)
-        val startOverContract = DetailRouteContracts.movieStartOver(movie, result.route)
         val hero = heroFor("movie:${movie.id}", movie.title, movie.images, imageResolutions)
         return page(
             stableKey = "movie:${movie.id}",
@@ -511,17 +719,7 @@ object DetailPageMapper {
             facts = movieFacts(movie),
             watchState = mediaWatchState(movie.id, "Movie watch state", progress, watchState.lastError),
             actions = buildList {
-                addAll(
-                    playbackActions(
-                        resumeContract = resumeContract,
-                        startOverContract = startOverContract,
-                        watched = progress?.isCompleted == true,
-                        playLabel = if (progress?.isCompleted == true) "Play again" else "Play",
-                        unavailableCopy = "Playback is unavailable because this movie does not have a playable file in the cache.",
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                    ),
-                )
+                addAll(moviePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
                 addAll(
                     mediaWatchActions(
                         mediaId = movie.id,
@@ -534,6 +732,7 @@ object DetailPageMapper {
                 )
             },
             recovery = recoveryState(result.route, libraryFreshness),
+            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
             rails = listOf(
                 castRail("movie:${movie.id}:cast", "Cast", DetailRailKind.Cast, movie.cast, imageResolutions),
                 crewRail("movie:${movie.id}:crew", movie.crew, imageResolutions),
@@ -556,9 +755,6 @@ object DetailPageMapper {
         val detail = result.detail
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
-        val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }
-        val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route)
-        val startOverContract = DetailRouteContracts.seriesStartOver(detail, result.route)
         val hero = heroFor("series:${series.id}", series.title, series.images, imageResolutions)
         return page(
             stableKey = "series:${series.id}",
@@ -572,25 +768,7 @@ object DetailPageMapper {
             facts = seriesFacts(series),
             watchState = seriesWatchState(series, seriesStatus, watchState.lastError),
             actions = buildList {
-                addAll(
-                    playbackActions(
-                        resumeContract = nextContract.takeIf { nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true) },
-                        startOverContract = if (nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)) {
-                            startOverContract
-                        } else {
-                            nextContract ?: startOverContract
-                        },
-                        watched = seriesStatus?.isCompleted == true,
-                        playLabel = when {
-                            nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true) -> "Resume next"
-                            nextEpisode != null -> "Play next"
-                            else -> "Play series"
-                        },
-                        unavailableCopy = "Playback is unavailable because this series cache does not include a playable episode file.",
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                    ),
-                )
+                addAll(seriesPlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
                 if (series.tmdbId != null) {
                     seriesStatus?.let { status ->
                         add(
@@ -606,6 +784,7 @@ object DetailPageMapper {
                 }
             },
             recovery = recoveryState(result.route, libraryFreshness),
+            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
             rails = listOf(
                 seasonsRail("series:${series.id}:seasons", result.route, detail.seasons, seriesStatus, imageResolutions),
                 episodesRail(
@@ -619,7 +798,7 @@ object DetailPageMapper {
                     imageResolutions = imageResolutions,
                 ),
                 castRail("series:${series.id}:cast", "Cast", DetailRailKind.Cast, series.cast, imageResolutions),
-                guestCastRail("series:${series.id}:guest-cast", detail.episodes, imageResolutions),
+                guestCastRail("series:${series.id}:guest-cast", guestStars(detail.episodes).toList(), imageResolutions),
                 crewRail("series:${series.id}:crew", series.crew, imageResolutions),
                 relatedRail("series:${series.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, series.recommendations, imageResolutions),
                 relatedRail("series:${series.id}:similar", "Similar", DetailRailKind.Similar, series.similar, imageResolutions),
@@ -639,12 +818,8 @@ object DetailPageMapper {
     ): DetailPageModel {
         val episode = result.detail
         val progress = watchState.mediaProgress(episode.id)
-        val seriesStatus = watchState.series.values.firstOrNull { status ->
-            status.tmdbSeriesId == episode.tmdbSeriesId
-        } ?: result.parentSeries?.tmdbId?.let(watchState::seriesStatus)
+        val seriesStatus = episodeSeriesStatus(result, watchState)
         val episodeStatus = seriesStatus?.episodeStatus(episode.seasonNumber, episode.episodeNumber)
-        val resumeContract = DetailRouteContracts.episodeResume(episode, progress, result.route)
-        val startOverContract = DetailRouteContracts.episodeStartOver(episode, result.route)
         val hero = episodeHeroFor(
             pageKey = "episode:${episode.id}",
             title = episode.title,
@@ -665,22 +840,12 @@ object DetailPageMapper {
             facts = episodeFacts(episode),
             watchState = episodeWatchState(episode, progress, episodeStatus, watchState.lastError),
             actions = buildList {
-                addAll(
-                    playbackActions(
-                        resumeContract = resumeContract,
-                        startOverContract = startOverContract,
-                        watched = progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed),
-                        playLabel = "Play episode",
-                        unavailableCopy = "Playback is unavailable because this episode does not have a playable file in the cache.",
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                    ),
-                )
+                addAll(episodePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
                 addAll(
                     mediaWatchActions(
                         mediaId = episode.id,
                         progress = progress,
-                        watched = progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed),
+                        watched = episodeWatched(progress, episodeStatus),
                         pending = progress?.pendingMutation == true,
                         networkActionsEnabled = networkActionsEnabled,
                         networkActionMessage = networkActionMessage,
@@ -688,6 +853,7 @@ object DetailPageMapper {
                 )
             },
             recovery = recoveryState(result.route, libraryFreshness),
+            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
             rails = listOf(
                 siblingEpisodesRail(
                     stableKey = "episode:${episode.id}:siblings",
@@ -867,7 +1033,7 @@ object DetailPageMapper {
         )
     }
 
-    private fun playbackActions(
+    private fun playbackActionsFor(
         resumeContract: PlaybackRouteContract?,
         startOverContract: PlaybackRouteContract?,
         watched: Boolean,
@@ -1018,7 +1184,7 @@ object DetailPageMapper {
         images: DetailImageSet,
         imageResolutions: Map<ImageRequestKey, ImageResolution>,
     ): DetailHero {
-        val backgroundKey = images.backdrop ?: images.still ?: images.poster
+        val backgroundKey = heroBackgroundKey(images)
         val backgroundFallback = images.fallbackPathFor(backgroundKey)
         val background = artFor(
             key = backgroundKey,
@@ -1029,7 +1195,7 @@ object DetailPageMapper {
             imageResolutions = imageResolutions,
             grounding = MediaArtGrounding.Flat,
         )
-        val foregroundKey = images.poster?.takeIf { it != backgroundKey }
+        val foregroundKey = heroForegroundKey(images, backgroundKey)
         val foreground = foregroundKey?.let { key ->
             artFor(
                 key = key,
@@ -1051,7 +1217,7 @@ object DetailPageMapper {
         episodeImages: DetailImageSet,
         imageResolutions: Map<ImageRequestKey, ImageResolution>,
     ): DetailHero {
-        val backgroundKey = parentSeries?.images?.backdrop
+        val backgroundKey = episodeHeroBackgroundKey(parentSeries)
         val background = if (backgroundKey != null) {
             artFor(
                 key = backgroundKey,
@@ -1068,7 +1234,7 @@ object DetailPageMapper {
                 reason = "Episode backdrop is unavailable; Theater Plate uses a generated fallback while the episode still remains foreground.",
             )
         }
-        val foregroundKey = episodeImages.still ?: parentSeries?.images?.poster
+        val foregroundKey = episodeHeroForegroundKey(parentSeries, episodeImages)
         val foreground = foregroundKey?.let { key ->
             val stillForeground = key == episodeImages.still
             artFor(
@@ -1187,7 +1353,7 @@ object DetailPageMapper {
                     badge = status?.let(::seasonBadge),
                     progress = status?.let { if (it.total > 0) it.watched.toFloat() / it.total.toFloat() else 0f },
                     art = artFor(
-                        key = season.images.poster,
+                        key = seasonArtKey(season),
                         fallbackPath = season.images.posterFallbackPath,
                         label = "${season.title} poster",
                         surfaceKey = stableKey,
@@ -1261,7 +1427,7 @@ object DetailPageMapper {
         seriesStatus: WatchSeriesStatus?,
         imageResolutions: Map<ImageRequestKey, ImageResolution>,
     ): DetailRail {
-        val seasonSiblings = siblings.filter { it.seasonNumber == currentEpisode.seasonNumber }
+        val seasonSiblings = seasonSiblings(currentEpisode, siblings)
         if (seasonSiblings.isEmpty()) {
             return DetailRail(
                 stableKey = stableKey,
@@ -1316,7 +1482,7 @@ object DetailPageMapper {
             },
             progress = ratio,
             art = artFor(
-                key = episode.images.still ?: episode.images.poster,
+                key = episodeArtKey(episode),
                 fallbackPath = episode.images.stillFallbackPath ?: episode.images.posterFallbackPath,
                 label = "${episode.title} still",
                 surfaceKey = stableKey,
@@ -1363,7 +1529,7 @@ object DetailPageMapper {
                     badge = credit.knownForDepartment,
                     progress = null,
                     art = artFor(
-                        key = credit.profileImages.profile,
+                        key = profileKey(credit),
                         fallbackPath = credit.profileImages.profileFallbackPath,
                         label = "${credit.name} profile",
                         surfaceKey = stableKey,
@@ -1377,12 +1543,9 @@ object DetailPageMapper {
 
     private fun guestCastRail(
         stableKey: String,
-        episodes: List<EpisodeDetail>,
+        guestStars: List<Pair<EpisodeDetail, DetailCastCredit>>,
         imageResolutions: Map<ImageRequestKey, ImageResolution>,
     ): DetailRail {
-        val guestStars = episodes.flatMap { episode ->
-            episode.guestStars.map { credit -> episode to credit }
-        }
         if (guestStars.isEmpty()) {
             return DetailRail(
                 stableKey = stableKey,
@@ -1410,7 +1573,7 @@ object DetailPageMapper {
                     badge = credit.knownForDepartment,
                     progress = null,
                     art = artFor(
-                        key = credit.profileImages.profile,
+                        key = profileKey(credit),
                         fallbackPath = credit.profileImages.profileFallbackPath,
                         label = "${credit.name} profile",
                         surfaceKey = stableKey,
@@ -1454,7 +1617,7 @@ object DetailPageMapper {
                     badge = credit.department,
                     progress = null,
                     art = artFor(
-                        key = credit.profileImages.profile,
+                        key = profileKey(credit),
                         fallbackPath = credit.profileImages.profileFallbackPath,
                         label = "${credit.name} profile",
                         surfaceKey = stableKey,

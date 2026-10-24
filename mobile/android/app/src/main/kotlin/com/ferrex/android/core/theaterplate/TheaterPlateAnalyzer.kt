@@ -183,37 +183,32 @@ class TheaterPlateAnalyzer(
     }
 }
 
-private data class PixelSample(
-    val r: Int,
-    val g: Int,
-    val b: Int,
-    val a: Int,
-)
-
+/**
+ * Source pixels are read as packed ARGB ints (`a shl 24 | r shl 16 | g shl 8 | b`, Android Bitmap
+ * ordering) so the per-pixel loop allocates nothing: a 1280x720 backdrop is 921,600 reads.
+ */
 private interface PixelReader {
     val width: Int
     val height: Int
-    fun pixelAt(x: Int, y: Int): PixelSample
+    fun argbAt(x: Int, y: Int): Int
 }
 
 private class ByteArrayPixelReader(
-    private val image: TheaterPlatePixelImage,
+    image: TheaterPlatePixelImage,
 ) : PixelReader {
     override val width: Int = image.width
     override val height: Int = image.height
+    private val pixels: ByteArray = image.pixels
+    private val bytesPerPixel: Int = image.pixelFormat.bytesPerPixel
+    private val hasAlpha: Boolean = image.pixelFormat == TheaterPlatePixelFormat.Rgba8
 
-    override fun pixelAt(x: Int, y: Int): PixelSample {
-        val bpp = image.pixelFormat.bytesPerPixel
-        val offset = (y * image.width + x) * bpp
-        val r = image.pixels[offset].unsigned()
-        val g = image.pixels[offset + 1].unsigned()
-        val b = image.pixels[offset + 2].unsigned()
-        val a = if (image.pixelFormat == TheaterPlatePixelFormat.Rgba8) {
-            image.pixels[offset + 3].unsigned()
-        } else {
-            255
-        }
-        return PixelSample(r, g, b, a)
+    override fun argbAt(x: Int, y: Int): Int {
+        val offset = (y * width + x) * bytesPerPixel
+        val r = pixels[offset].unsigned()
+        val g = pixels[offset + 1].unsigned()
+        val b = pixels[offset + 2].unsigned()
+        val a = if (hasAlpha) pixels[offset + 3].unsigned() else 255
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 }
 
@@ -222,15 +217,7 @@ private class ArgbPixelReader(
     override val height: Int,
     private val pixels: IntArray,
 ) : PixelReader {
-    override fun pixelAt(x: Int, y: Int): PixelSample {
-        val argb = pixels[y * width + x]
-        return PixelSample(
-            r = (argb ushr 16) and 0xff,
-            g = (argb ushr 8) and 0xff,
-            b = argb and 0xff,
-            a = (argb ushr 24) and 0xff,
-        )
-    }
+    override fun argbAt(x: Int, y: Int): Int = pixels[y * width + x]
 }
 
 private data class Metrics(
@@ -298,12 +285,13 @@ private fun averageRegion(
 
     for (y in y0 until y1) {
         for (x in x0 until x1) {
-            val pixel = reader.pixelAt(x, y)
-            val weight = pixel.a / 255f
+            // Unpacked inline; the Int channel * Float weight arithmetic and order are unchanged.
+            val argb = reader.argbAt(x, y)
+            val weight = ((argb ushr 24) and 0xff) / 255f
             if (weight <= ALPHA_EPSILON) continue
-            rSum += pixel.r * weight
-            gSum += pixel.g * weight
-            bSum += pixel.b * weight
+            rSum += ((argb ushr 16) and 0xff) * weight
+            gSum += ((argb ushr 8) and 0xff) * weight
+            bSum += (argb and 0xff) * weight
             weightSum += weight
         }
     }

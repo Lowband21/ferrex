@@ -131,7 +131,8 @@ internal fun TvHomeScreen(
     onOpenDiagnostics: () -> Unit = {},
     collectionSaveController: CollectionSaveController? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
-    onCollectionNavigationObserved: (String) -> Unit = {},
+    /** Debug QA journals only; when null no navigation observation is composed at all. */
+    onCollectionNavigationObserved: ((String) -> Unit)? = null,
     searchPresentationProvider: com.ferrex.android.tv.ui.search.TvSearchPresentationProvider? = null,
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
@@ -159,7 +160,9 @@ internal fun TvHomeScreen(
     val collectionState = observedCollectionState.takeIf { collectionAuthority != null && it.authority == collectionAuthority } ?: CollectionSaveState()
     val artworkController = com.ferrex.android.tv.ui.channels.rememberTvArtworkController(collectionAuthority, artworkTransport)
     val artworkDemand = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<com.ferrex.android.core.image.ImageRequestKey, Int>() }
-    val artworkImageKeys = artworkDemand.keys.take(96).toSet()
+    // Derived so demand-count updates that keep the same first 96 keys do not recompose the root.
+    // The map itself is the SnapshotStateMap; a plain remember of its keys would freeze them.
+    val artworkImageKeys by remember(artworkDemand) { derivedStateOf { artworkDemand.keys.take(96).toSet() } }
     var collectionActionId by remember { mutableStateOf<String?>(null) }
     var collectionActionBusy by remember { mutableStateOf(false) }
     var collectionActionError by remember { mutableStateOf<String?>(null) }
@@ -554,8 +557,15 @@ internal fun TvHomeScreen(
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
 
     val detailScreen = childScreen as? TvHomeChild.Detail
-    val resolvedDetail = detailScreen?.route?.let { route ->
-        detailHydrations[route] ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route)
+    val detailRoute = detailScreen?.route
+    val routeHydration = detailRoute?.let { detailHydrations[it] }
+    // DetailCache.resolve decodes the full cached bundle (a series includes every episode and its
+    // credits). It is a pure read of the immutable repository snapshot, so it only needs to rerun
+    // when the snapshot, route or a hydration for this route changes, not on every recomposition.
+    val resolvedDetail = remember(repositoryState, detailRoute, hydratedDetail, routeHydration) {
+        detailRoute?.let { route ->
+            routeHydration ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route)
+        }
     }
     var detailHydrationRetry by remember(detailScreen?.focusScope, collectionAuthority) { mutableStateOf(0) }
     var detailHydrationFailed by remember(detailScreen?.focusScope, collectionAuthority) { mutableStateOf(false) }
@@ -599,10 +609,14 @@ internal fun TvHomeScreen(
     val gridCardsForImages = remember(gridDemandIndex, libraryGridVisibleKeys, childScreen) {
         if (childScreen is TvHomeChild.Grid) gridDemandIndex.window(libraryGridVisibleKeys).map { it.first } else emptyList()
     }
-    val channelImageKeys = remember(channelPresentation?.board, channelForecastList.layoutInfo, channelVisible) {
+    // Only the visible turn keys matter; reading layoutInfo here would recompose the root per scrolled frame.
+    val channelForecastVisibleTurns by remember(channelForecastList) {
+        derivedStateOf { channelForecastList.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
+    }
+    val channelImageKeys = remember(channelPresentation?.board, channelForecastVisibleTurns, channelVisible) {
         if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>() else {
             val board = channelPresentation?.board?.board
-            val visibleTurns = channelForecastList.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
+            val visibleTurns = channelForecastVisibleTurns
             (board?.current?.items.orEmpty() + board?.future.orEmpty().filter { it.key in visibleTurns }.flatMap { it.items })
                 .mapNotNull { item -> item.posterId?.let { com.ferrex.android.core.image.ImageRequestKey(it,
                     com.ferrex.android.core.image.BrowseImageCategory.Poster) } }.toSet()
@@ -619,8 +633,11 @@ internal fun TvHomeScreen(
             !modalVisible && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
             collectionSaveController?.state?.value?.chooser == null && collectionSaveController?.state?.value?.visibleOperation == null },
         onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } })
-    val imageKeys = remember(homeFeature, gridCardsForImages, collectionCards, detailResult, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
-        BrowseViewportDemand.imageKeys(homeFeature.cards) + BrowseViewportDemand.imageKeys(gridCardsForImages) +
+    // Posters mode draws grid cells as posters alone, and TV Home draws backdrops only on its
+    // Continue Watching rows; keys for artwork that is never drawn are not requested.
+    val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
+        HomeImageDemand.keys(homeFeature, includeStageCandidates = false) +
+            BrowseViewportDemand.imageKeys(gridCardsForImages, includeBackdrops = browseMode == BrowseViewMode.Wide) +
             BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys
     }
     val visibleImageState = rememberVisibleImageResolutionState(
@@ -873,10 +890,13 @@ internal fun TvHomeScreen(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>?) = size > 128
         }
     }
+    // Grid cells ask this for every playable/playLabel call; the membership is indexed once per
+    // live order instance instead of scanning the whole admitted order per call.
+    val browseOrderMembership = remember { TvBrowseOrderMembership() }
     fun browseCardCurrent(card: LibraryMediaCard): Boolean {
         val order = queryOwner.controls?.state?.value?.order ?: return false
-        return browseViewCurrent() && browseEditorVisit == null && queryOwner.controls.admitted(order) && order.items.any {
-            it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
+        return browseOrderMembership.contains(order, card.route) {
+            browseViewCurrent() && browseEditorVisit == null && queryOwner.controls.admitted(order)
         }
     }
     fun openBrowseDetail(card: LibraryMediaCard, tab: HomeLibraryTab) {
@@ -1071,10 +1091,11 @@ internal fun TvHomeScreen(
     val currentDetailFocus = currentDetail?.let { detailFocus.getOrPut(it.focusScope) { TvFocusRestorer("detail:${it.focusScope}") } }
     val currentDetailScroll = currentDetail?.let { detailScroll.getOrPut(it.focusScope) { ScrollState(0) } }
     val focus = when(childScreen) { is TvHomeChild.Detail -> currentDetailFocus; TvHomeChild.Collections -> currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Channels -> channelFocus; TvHomeChild.Account -> null; null -> homeFocusRestorer }
-    val target = focus?.state?.lastTarget(focus.screen)
-    val navigation = listOf(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; is TvHomeChild.Grid -> "grid:${c.tab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; null -> "home" },
-        target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",appliedBrowseQuery.identityKey,"query-v1",if (modalVisible) modalFocus else "").joinToString("|")
-    SideEffect { onCollectionNavigationObserved(navigation) }
+    onCollectionNavigationObserved?.let { observer ->
+        TvCollectionNavigationObservation(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; is TvHomeChild.Grid -> "grid:${c.tab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; null -> "home" },
+            focus, libraryGridState, currentCollectionGrid, currentDetailScroll, appliedBrowseQuery.identityKey,
+            if (modalVisible) modalFocus else "", observer)
+    }
     com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
@@ -1284,6 +1305,32 @@ internal fun TvHomeScreen(
     }
     }
     }
+}
+
+/**
+ * Debug QA navigation journal (scripts/collection-save-qa.py parses it positionally by '|').
+ *
+ * The focus, grid scroll and detail scroll reads happen here, so a scrolled frame or a D-pad
+ * move recomposes only this leaf instead of the whole TvHomeScreen root. It is never skipped:
+ * like the former root SideEffect, it reports again on every root recomposition, so the QA
+ * journal still records collection state that changes without a navigation change.
+ */
+@Composable
+@androidx.compose.runtime.NonSkippableComposable
+private fun TvCollectionNavigationObservation(
+    destination: String,
+    focus: TvFocusRestorer?,
+    libraryGrid: LazyGridState,
+    collectionGrid: LazyGridState,
+    detailScroll: ScrollState?,
+    queryIdentity: String,
+    modalFocus: String,
+    onObserved: (String) -> Unit,
+) {
+    val target = focus?.state?.lastTarget(focus.screen)
+    val navigation = listOf(destination,
+        target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGrid.firstVisibleItemIndex},${libraryGrid.firstVisibleItemScrollOffset}","${collectionGrid.firstVisibleItemIndex},${collectionGrid.firstVisibleItemScrollOffset}","${detailScroll?.value ?: 0}",queryIdentity,"query-v1",modalFocus).joinToString("|")
+    SideEffect { onObserved(navigation) }
 }
 
 /** Save UI visit admission only; live controls/transport still authorize every action. */

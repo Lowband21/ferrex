@@ -364,7 +364,15 @@ class WatchRepository(
         try {
             val status = transport.fetchSeriesWatchStatus(tmdbSeriesId)
             if (!synchronized(readLock) { current() }) return@withContext _state.value
-            val next = transport.fetchSeriesNextEpisode(tmdbSeriesId)
+            // The server's /next handler returns exactly this status aggregate's next_episode, so a
+            // successful status for the requested series already answers it; /next is only the
+            // fallback when status failed or carried another identity. The carried episode still
+            // goes through the same identity check below.
+            val next = if (status is ApiResult.Success && status.data.tmdbSeriesId == tmdbSeriesId) {
+                ApiResult.Success(status.data.nextEpisode)
+            } else {
+                transport.fetchSeriesNextEpisode(tmdbSeriesId)
+            }
             synchronized(readLock) {
                 if (!current()) return@synchronized _state.value
                 val state = _state.value

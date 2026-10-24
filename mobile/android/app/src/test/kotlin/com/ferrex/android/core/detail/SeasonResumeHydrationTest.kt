@@ -188,7 +188,8 @@ class SeasonResumeHydrationTest {
         repository.refreshSeries(42)
         gate.complete(Unit); old.join()
         assertEquals(1, repository.state.value.series[42]!!.watched)
-        assertEquals(1, transport.nextReads)
+        // The newer status carries next_episode, so neither read issues /next.
+        assertEquals(0, transport.nextReads)
         assertEquals(0, transport.commands)
     }
 

@@ -18,6 +18,9 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Requested paths were checked after this clear; a later sync may populate them again. */
 data class CacheClearReadback(
@@ -107,6 +110,37 @@ class LibraryDiskCache(
         rootDir.mkdirs()
     }
 
+    /** Test-visible I/O tallies; this class is final, so tests read these instead of subclassing. */
+    internal val ioCounters = LibraryDiskCacheIoCounters()
+
+    private val generationRoot: String = rootDir.absoluteFile.normalize().path
+
+    /**
+     * In-process change stamp for one library's movie batches or series bundles.
+     *
+     * Every method below that changes those payload files (writes, deletes, quarantines,
+     * selected-library and whole-scope clears) advances it after touching disk, in a
+     * `finally` so a partly failed write or clear still counts as a change. A caller may
+     * therefore reuse an accessor it built from these files for as long as the stamp it read
+     * before building is still current. Clears that bypass [LibraryRepository] (for example
+     * the connection-reset clear) are covered because the stamp lives here. Stamps are
+     * process-wide per cache root, so separate instances over one root stay coherent;
+     * nothing else in the process writes these directories.
+     */
+    internal fun payloadGeneration(scope: ServerCacheScope, libraryId: String, kind: CachedPayloadKind): Long = maxOf(
+        generationStamps[PayloadGenerationKey(generationRoot, scope.directoryName)] ?: 0L,
+        generationStamps[PayloadGenerationKey(generationRoot, scope.directoryName, safeName(libraryId), kind)] ?: 0L,
+    )
+
+    private fun advancePayloadGeneration(scope: ServerCacheScope, libraryId: String?, kind: CachedPayloadKind?) {
+        val key = PayloadGenerationKey(generationRoot, scope.directoryName, libraryId?.let(::safeName), kind)
+        // Stamps come from one sequence and only move forward, so a stale stamp never reappears.
+        generationStamps.merge(key, generationSequence.incrementAndGet(), ::maxOf)
+    }
+
+    private inline fun <T> advancingGeneration(scope: ServerCacheScope, libraryId: String, kind: CachedPayloadKind, change: () -> T): T =
+        try { change() } finally { advancePayloadGeneration(scope, libraryId, kind) }
+
     fun writeLibraryList(scope: ServerCacheScope, bytes: ByteArray) {
         check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         ensureScope(scope)
@@ -131,15 +165,18 @@ class LibraryDiskCache(
 
     fun writeMovieBatch(scope: ServerCacheScope, libraryId: String, batchId: Int, version: Long, bytes: ByteArray) {
         check(ContentAccessAuthority.permits(scope, libraryId)) { "Library is outside verified account scope" }
-        ensureScope(scope)
-        writeBytesAtomically(movieBatchFile(scope, libraryId, batchId), bytes)
-        val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
-        versions[batchId] = version
-        writeVersions(movieVersionsFile(scope, libraryId), versions.mapKeys { it.key.toString() })
+        advancingGeneration(scope, libraryId, CachedPayloadKind.MovieBatches) {
+            ensureScope(scope)
+            writeBytesAtomically(movieBatchFile(scope, libraryId, batchId), bytes)
+            val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
+            versions[batchId] = version
+            writeVersions(movieVersionsFile(scope, libraryId), versions.mapKeys { it.key.toString() })
+        }
     }
 
     fun readMovieBatchPayloads(scope: ServerCacheScope, libraryId: String): List<CachedPayload<Int>> {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return emptyList()
+        ioCounters.payloadListings.incrementAndGet()
         val versions = cachedMovieBatchVersions(scope, libraryId)
         val dir = movieBatchDir(scope, libraryId)
         if (!dir.exists()) return emptyList()
@@ -155,37 +192,63 @@ class LibraryDiskCache(
     fun deleteMovieBatches(scope: ServerCacheScope, libraryId: String, batchIds: Collection<Int>) {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return
         if (batchIds.isEmpty()) return
-        val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
-        batchIds.forEach { batchId ->
-            movieBatchFile(scope, libraryId, batchId).delete()
-            versions.remove(batchId)
+        advancingGeneration(scope, libraryId, CachedPayloadKind.MovieBatches) {
+            val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
+            batchIds.forEach { batchId ->
+                movieBatchFile(scope, libraryId, batchId).delete()
+                versions.remove(batchId)
+            }
+            writeVersions(movieVersionsFile(scope, libraryId), versions.mapKeys { it.key.toString() })
         }
-        writeVersions(movieVersionsFile(scope, libraryId), versions.mapKeys { it.key.toString() })
     }
 
     fun quarantineMovieBatch(scope: ServerCacheScope, libraryId: String, batchId: Int, reason: String): File? {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return null
         val file = movieBatchFile(scope, libraryId, batchId)
         if (!file.exists()) return null
-        val quarantined = quarantineFile(scope, "movie-batch", libraryId, batchId.toString(), file, reason)
-        deleteMovieBatches(scope, libraryId, listOf(batchId))
-        return quarantined
+        return advancingGeneration(scope, libraryId, CachedPayloadKind.MovieBatches) {
+            val quarantined = quarantineFile(scope, "movie-batch", libraryId, batchId.toString(), file, reason)
+            deleteMovieBatches(scope, libraryId, listOf(batchId))
+            quarantined
+        }
     }
 
     fun cachedSeriesBundleVersions(scope: ServerCacheScope, libraryId: String): Map<String, Long> =
         if (ContentAccessAuthority.permits(scope, libraryId)) readVersions(seriesVersionsFile(scope, libraryId)) else emptyMap()
 
-    fun writeSeriesBundle(scope: ServerCacheScope, libraryId: String, seriesId: String, version: Long, bytes: ByteArray) {
+    fun writeSeriesBundle(scope: ServerCacheScope, libraryId: String, seriesId: String, version: Long, bytes: ByteArray) =
+        writeSeriesBundles(scope, libraryId, listOf(SeriesBundleWrite(seriesId, version, bytes)))
+
+    /**
+     * Writes each bundle file, then records every written version with one versions.properties
+     * read-modify-write instead of one fsynced rewrite per bundle. If a later bundle fails
+     * (I/O or a revoked grant), the versions of the files already written are still recorded,
+     * matching the former per-bundle writes.
+     */
+    fun writeSeriesBundles(scope: ServerCacheScope, libraryId: String, bundles: List<SeriesBundleWrite>) {
         check(ContentAccessAuthority.permits(scope, libraryId)) { "Library is outside verified account scope" }
-        ensureScope(scope)
-        writeBytesAtomically(seriesBundleFile(scope, libraryId, seriesId), bytes)
-        val versions = cachedSeriesBundleVersions(scope, libraryId).toMutableMap()
-        versions[seriesId] = version
-        writeVersions(seriesVersionsFile(scope, libraryId), versions)
+        if (bundles.isEmpty()) return
+        advancingGeneration(scope, libraryId, CachedPayloadKind.SeriesBundles) {
+            ensureScope(scope)
+            val versionsFile = seriesVersionsFile(scope, libraryId)
+            val versions = readVersions(versionsFile).toMutableMap()
+            var written = false
+            try {
+                for (bundle in bundles) {
+                    check(ContentAccessAuthority.permits(scope, libraryId)) { "Library is outside verified account scope" }
+                    writeBytesAtomically(seriesBundleFile(scope, libraryId, bundle.seriesId), bundle.bytes)
+                    versions[bundle.seriesId] = bundle.version
+                    written = true
+                }
+            } finally {
+                if (written) writeVersions(versionsFile, versions)
+            }
+        }
     }
 
     fun readSeriesBundlePayloads(scope: ServerCacheScope, libraryId: String): List<CachedPayload<String>> {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return emptyList()
+        ioCounters.payloadListings.incrementAndGet()
         val versions = cachedSeriesBundleVersions(scope, libraryId)
         val dir = seriesBundleDir(scope, libraryId)
         if (!dir.exists()) return emptyList()
@@ -198,21 +261,25 @@ class LibraryDiskCache(
     fun deleteSeriesBundles(scope: ServerCacheScope, libraryId: String, seriesIds: Collection<String>) {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return
         if (seriesIds.isEmpty()) return
-        val versions = cachedSeriesBundleVersions(scope, libraryId).toMutableMap()
-        seriesIds.forEach { seriesId ->
-            seriesBundleFile(scope, libraryId, seriesId).delete()
-            versions.remove(seriesId)
+        advancingGeneration(scope, libraryId, CachedPayloadKind.SeriesBundles) {
+            val versions = cachedSeriesBundleVersions(scope, libraryId).toMutableMap()
+            seriesIds.forEach { seriesId ->
+                seriesBundleFile(scope, libraryId, seriesId).delete()
+                versions.remove(seriesId)
+            }
+            writeVersions(seriesVersionsFile(scope, libraryId), versions)
         }
-        writeVersions(seriesVersionsFile(scope, libraryId), versions)
     }
 
     fun quarantineSeriesBundle(scope: ServerCacheScope, libraryId: String, seriesId: String, reason: String): File? {
         if (!ContentAccessAuthority.permits(scope, libraryId)) return null
         val file = seriesBundleFile(scope, libraryId, seriesId)
         if (!file.exists()) return null
-        val quarantined = quarantineFile(scope, "series-bundle", libraryId, seriesId, file, reason)
-        deleteSeriesBundles(scope, libraryId, listOf(seriesId))
-        return quarantined
+        return advancingGeneration(scope, libraryId, CachedPayloadKind.SeriesBundles) {
+            val quarantined = quarantineFile(scope, "series-bundle", libraryId, seriesId, file, reason)
+            deleteSeriesBundles(scope, libraryId, listOf(seriesId))
+            quarantined
+        }
     }
 
     fun markStaleOffline(scope: ServerCacheScope, libraryId: String?, message: String) {
@@ -230,14 +297,23 @@ class LibraryDiskCache(
 
     fun clearSelectedLibrary(scope: ServerCacheScope, libraryId: String): CacheClearReadback {
         val target = libraryDir(scope, libraryId)
-        return checkedCacheClear(scope, target, libraryId) { target.deleteRecursively() }
+        return try {
+            checkedCacheClear(scope, target, libraryId) { target.deleteRecursively() }
+        } finally {
+            advancePayloadGeneration(scope, libraryId, CachedPayloadKind.MovieBatches)
+            advancePayloadGeneration(scope, libraryId, CachedPayloadKind.SeriesBundles)
+        }
     }
 
     fun clearAllForScope(scope: ServerCacheScope): CacheClearReadback {
         val target = scopeDir(scope)
-        val readback = checkedCacheClear(scope, target, scopeMarkerAllowed = true) { target.deleteRecursively() }
-        ensureScope(scope)
-        return readback
+        return try {
+            val readback = checkedCacheClear(scope, target, scopeMarkerAllowed = true) { target.deleteRecursively() }
+            ensureScope(scope)
+            readback
+        } finally {
+            advancePayloadGeneration(scope, libraryId = null, kind = null)
+        }
     }
 
     fun debugScopeDir(scope: ServerCacheScope): File {
@@ -348,6 +424,7 @@ class LibraryDiskCache(
 
     private fun memoryMap(file: File): ByteBuffer {
         if (file.length() <= 0L) throw IOException("Cache file is empty: ${file.name}")
+        ioCounters.payloadFilesMapped.incrementAndGet()
         FileInputStream(file).use { input ->
             val channel = input.channel
             return channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
@@ -366,6 +443,7 @@ class LibraryDiskCache(
     }
 
     private fun writeVersions(file: File, versions: Map<String, Long>) {
+        ioCounters.versionsWrites.incrementAndGet()
         val properties = Properties()
         versions.toSortedMap().forEach { (id, version) -> properties.setProperty(id, version.toString()) }
         writePropertiesAtomically(file, properties)
@@ -406,9 +484,33 @@ class LibraryDiskCache(
     private fun <K> Map<String, Long>.mapKeysNotNull(transform: (String) -> K?): Map<K, Long> =
         entries.mapNotNull { (key, value) -> transform(key)?.let { it to value } }.toMap()
 
+    /** A library's payload set, or the whole scope when [libraryDirectoryName] and [kind] are null. */
+    private data class PayloadGenerationKey(
+        val root: String,
+        val scopeDirectoryName: String,
+        val libraryDirectoryName: String? = null,
+        val kind: CachedPayloadKind? = null,
+    )
+
     companion object {
+        private val generationSequence = AtomicLong()
+        private val generationStamps = ConcurrentHashMap<PayloadGenerationKey, Long>()
+
         fun fromContext(context: Context): LibraryDiskCache = LibraryDiskCache(File(context.filesDir, "library_cache"))
     }
+}
+
+internal enum class CachedPayloadKind { MovieBatches, SeriesBundles }
+
+/** One fetched series bundle to persist; [bytes] is the fetch response that contains it. */
+class SeriesBundleWrite(val seriesId: String, val version: Long, val bytes: ByteArray)
+
+internal class LibraryDiskCacheIoCounters {
+    /** Per-library payload directory listings (each one maps and parses every file in it). */
+    val payloadListings = AtomicInteger()
+    val payloadFilesMapped = AtomicInteger()
+    /** Atomic, fsynced rewrites of a versions.properties file. */
+    val versionsWrites = AtomicInteger()
 }
 
 data class LibraryDiskCacheDiagnostics(
