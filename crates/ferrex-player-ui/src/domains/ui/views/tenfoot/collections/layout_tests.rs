@@ -652,3 +652,131 @@ async fn d6_collections_native_long_title_actions_reflow_and_return_keep_identit
         cache = ui.into_cache();
     }
 }
+
+fn assert_scene_count(state: &State, label: &str) -> usize {
+    let built = super::super::scene(state).targets.len();
+    assert_eq!(super::super::scene_target_count(state), built, "{label}");
+    built
+}
+
+fn published_members(
+    state: &mut State,
+    id: CollectionId,
+) -> &mut Vec<CollectionMember> {
+    &mut tab_mut(state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap()
+        .published
+        .as_mut()
+        .unwrap()
+        .members
+}
+
+#[tokio::test]
+async fn scene_target_count_matches_every_detail_and_directory_scene() {
+    use ferrex_core::{
+        api::types::collections::CollectionPageInfo,
+        player_prelude::{EpisodeID, MovieID, SeasonID, SeriesID},
+    };
+    let (mut state, id) = fixture(8).await;
+    {
+        let members = published_members(&mut state, id);
+        members[0].media_id =
+            MediaID::Season(SeasonID(uuid::Uuid::from_u128(1)));
+        members[1].availability.status = Availability::Unavailable;
+        members[2].media_id =
+            MediaID::Episode(EpisodeID(uuid::Uuid::from_u128(2)));
+        members[3].media_id =
+            MediaID::Series(SeriesID(uuid::Uuid::from_u128(3)));
+        members[4].media_id = MediaID::Movie(MovieID(uuid::Uuid::from_u128(4)));
+    }
+    let page = |cursor: Option<&str>| CollectionPageInfo {
+        next_cursor: cursor.map(Into::into),
+        limit: 50,
+        total: 100,
+    };
+    let item_states = [
+        None,
+        Some(CollectionItemsState {
+            page: Some(page(Some("next"))),
+            load_state: CollectionItemsLoadState::Loaded,
+            ..Default::default()
+        }),
+        Some(CollectionItemsState {
+            page: Some(page(Some("next"))),
+            load_state: CollectionItemsLoadState::LoadingMore,
+            ..Default::default()
+        }),
+        Some(CollectionItemsState {
+            page: Some(page(Some("next"))),
+            load_state: CollectionItemsLoadState::Error("offline".into()),
+            ..Default::default()
+        }),
+        Some(CollectionItemsState {
+            page: Some(page(None)),
+            load_state: CollectionItemsLoadState::Error("offline".into()),
+            ..Default::default()
+        }),
+    ];
+    state.domains.ui.state.view =
+        ViewState::CollectionDetail { collection_id: id };
+    let mut layouts = [false; 2];
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        library_surface::retained_mut(&mut state)
+            .preferences
+            .collections = mode;
+        for (width, height, scale) in [
+            (1440.0, 900.0, 1.0),
+            (960.0, 540.0, 3.0),
+            (600.0, 260.0, 1.0),
+        ] {
+            resize(&mut state, width, height, scale);
+            layouts[usize::from(constrained(&state))] = true;
+            for items in &item_states {
+                match items {
+                    Some(items) => tab_mut(&mut state)
+                        .item_states
+                        .insert(id, items.clone()),
+                    None => tab_mut(&mut state).item_states.remove(&id),
+                };
+                assert_scene_count(
+                    &state,
+                    &format!("{mode:?} {width}x{height}"),
+                );
+            }
+        }
+    }
+    assert_eq!(layouts, [true, true], "constrained and roomy detail");
+    // Detail definition not loaded yet: Retry and Back only.
+    let loaded = tab_mut(&mut state).detail_states.remove(&id).unwrap();
+    for detail in [
+        None,
+        Some(CollectionDetailLoadState::Loading),
+        Some(CollectionDetailLoadState::Error("offline".into())),
+    ] {
+        if let Some(detail) = detail {
+            tab_mut(&mut state).detail_states.insert(id, detail);
+        }
+        assert_eq!(assert_scene_count(&state, "detail loading"), 2);
+    }
+    tab_mut(&mut state).detail_states.insert(id, loaded);
+    // Directory with and without summaries.
+    state.domains.ui.state.view = ViewState::Library;
+    resize(&mut state, 1440.0, 900.0, 1.0);
+    assert_scene_count(&state, "directory");
+    let summaries = std::mem::take(&mut tab_mut(&mut state).summaries);
+    assert_eq!(assert_scene_count(&state, "empty directory"), 3);
+    tab_mut(&mut state).summaries = summaries;
+
+    // A large collection in roomy Wide registers three targets per title.
+    let (mut state, id) = fixture(500).await;
+    state.domains.ui.state.view =
+        ViewState::CollectionDetail { collection_id: id };
+    library_surface::retained_mut(&mut state)
+        .preferences
+        .collections = ViewMode::Wide;
+    resize(&mut state, 1440.0, 900.0, 1.0);
+    assert!(!constrained(&state));
+    assert!(assert_scene_count(&state, "500 members") >= 1500);
+}

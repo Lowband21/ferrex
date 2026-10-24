@@ -12,7 +12,7 @@ use crate::{
         shader_widgets::poster::{
             PosterFace,
             animation::{AnimatedPosterBounds, PosterAnimationType},
-            font_atlas::FontAtlas,
+            font_atlas::{FontAtlas, shared_font_atlas},
             render_pipeline::{
                 create_batch_instance, create_placeholder_instance,
             },
@@ -236,7 +236,7 @@ pub struct PosterBatchState {
     groups_back: Vec<PosterGroup>,
     logical_slots: Vec<LogicalBatchSlot>,
     // Font atlas for SDF text rendering
-    font_atlas: Option<FontAtlas>,
+    font_atlas: Option<Arc<FontAtlas>>,
     font_atlas_texture: Option<wgpu::Texture>,
     font_atlas_view: Option<wgpu::TextureView>,
     font_atlas_uploaded: bool,
@@ -962,9 +962,12 @@ impl PrimitiveBatchState for PosterBatchState {
                 ..wgpu::SamplerDescriptor::default()
             }));
 
-        // Generate font atlas for SDF text rendering
+        // Font atlas for SDF text rendering. Usually prewarmed by State::new on
+        // a background thread; otherwise generated here once per process. The
+        // four shader modules above (and pipelines, built lazily in prepare)
+        // are still compiled in the first poster frame.
         let (font_atlas, font_atlas_texture, font_atlas_view) =
-            match FontAtlas::generate() {
+            match shared_font_atlas() {
                 Ok(atlas) => {
                     let texture =
                         device.create_texture(&wgpu::TextureDescriptor {

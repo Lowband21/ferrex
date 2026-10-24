@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     api::types::collection_authoring::*,
-    application::lab_selection::canonical_hash,
+    application::lab_selection::{canonical_hash, canonical_hash_media_ids},
     database::repositories::query_expression::connection::evaluate_on,
     query::{expression::library_expression, types::*},
 };
@@ -138,7 +138,7 @@ pub(super) async fn observe_on(
     let observation = BrowseCollectionObservation {
         query_hash: canonical_hash(query)?,
         authority: authority(corpus),
-        ordered_membership_hash: canonical_hash(&ids)?,
+        ordered_membership_hash: canonical_hash_media_ids(&ids)?,
         member_count: ids.len(),
     };
     Ok((observation, ids))

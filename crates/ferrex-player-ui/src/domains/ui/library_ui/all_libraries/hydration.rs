@@ -41,7 +41,12 @@ pub(crate) fn ensure(state: &mut State) -> Task<DomainMessage> {
     {
         match library_surface::card_summaries::support(state) {
             Some(false) => {}
-            _ => return library_surface::card_summaries::ensure_browse(state),
+            // Supported Wide demand is owned by the reducer tail
+            // (`update.rs` calls `card_summaries::ensure_browse` right before
+            // `all_libraries::reconcile`, after every reducer, including
+            // `retry`/`loaded` here). Re-issuing it from this owner only
+            // repeated the same visible-window scan in the same tail pass.
+            _ => return Task::none(),
         }
     }
     if state.domains.ui.state.scope != Scope::BrowseAll

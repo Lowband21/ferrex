@@ -323,6 +323,12 @@ impl<R: ReadCap> Accessor<R> {
         sort_order: SortOrder,
     ) -> RepositoryResult<Vec<Uuid>> {
         self.with_repo(|repo| {
+            // Library load and server position mapping rebuild the canonical
+            // Title/Asc index often; read archived titles without
+            // materializing every reference (same sources, order and errors).
+            if sort_by == SortBy::Title && sort_order == SortOrder::Ascending {
+                return repo.title_ascending_index_internal(library_id);
+            }
             // Server-provided indices are not authoritative for every requested
             // sort field, so sort repository items locally with a stable fallback.
             let mut items = repo.get_library_media_internal(library_id)?;
@@ -2014,5 +2020,154 @@ mod catalogue_tests {
             carts.iter().all(|cart| cart.upgrade().is_none()),
             "retirement released both runtime and matching legacy carts"
         );
+    }
+
+    /// The b5e41c90 Title/Asc path: materialize, sort with the generic
+    /// comparator and fallback, then de-duplicate UUIDs.
+    fn legacy_title_index<R>(
+        access: &Accessor<R>,
+        library_id: &LibraryId,
+    ) -> RepositoryResult<Vec<Uuid>> {
+        access.with_repo(|repo| {
+            let mut items = repo.get_library_media_internal(library_id)?;
+            items.sort_by(|a, b| {
+                match compare_media(a, b, SortBy::Title, SortOrder::Ascending) {
+                    Some(ord) if ord != Ordering::Equal => ord,
+                    _ => a.media_id().to_uuid().cmp(&b.media_id().to_uuid()),
+                }
+            });
+            let mut seen = HashSet::new();
+            Ok(items
+                .into_iter()
+                .map(|media| media.media_id().to_uuid())
+                .filter(|uuid| seen.insert(*uuid))
+                .collect())
+        })
+    }
+
+    #[test]
+    fn title_ascending_index_matches_materialized_sort_through_overlay_changes()
+    {
+        let libraries = vec![library("Titles"), library("Other")];
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let lib = libraries[0].id;
+        let other = libraries[1].id;
+        let current = |access: &Accessor<ReadWrite>| {
+            let fast = access
+                .get_sorted_index_by_library(
+                    &lib,
+                    SortBy::Title,
+                    SortOrder::Ascending,
+                )
+                .unwrap();
+            assert_eq!(fast, legacy_title_index(access, &lib).unwrap());
+            fast
+        };
+        let batch_id = MovieBatchId::new(1).unwrap();
+        // Case-only ties are ordered by UUID; distinct case orders by the
+        // lowercased title, independent of batch position.
+        let titles = [
+            "beta", "Alpha", "ALPHA", "alpha", "Gamma", "gamma", "Ärger",
+            "zulu", "Beta",
+        ];
+        let movies = titles
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let mut movie =
+                    movie_reference(lib, batch_id, (titles.len() - i) as u64);
+                movie.title = MovieTitle::from(*title);
+                movie
+            })
+            .collect::<Vec<_>>();
+        let renamed = movies[0].clone();
+        let deleted = movies[4].id;
+        access
+            .install_movie_reference_batch(
+                lib,
+                batch_id,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: lib,
+                    batch_id,
+                    movies,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        for (uuid, title, library_id) in [
+            (Uuid::from_u128(30_001), "alpha", lib),
+            (Uuid::from_u128(30_002), "Delta", lib),
+            (Uuid::from_u128(30_003), "Aardvark", other),
+        ] {
+            let series = series(library_id, uuid, title);
+            access
+                .install_series_bundle(
+                    library_id,
+                    series.id,
+                    rkyv::to_bytes::<Error>(&SeriesBundleResponse {
+                        library_id,
+                        series_id: series.id,
+                        series,
+                        seasons: vec![],
+                        episodes: vec![],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let installed = current(&access);
+        assert_eq!(installed.len(), titles.len() + 2);
+        assert!(!installed.contains(&Uuid::from_u128(30_003)));
+
+        // Runtime additions (including a Season, keyed as an empty title)
+        // and a renamed archived movie through the modification overlay.
+        let mut added = movie_reference(lib, batch_id, 500);
+        added.id = MovieID(Uuid::from_u128(40_000));
+        added.title = MovieTitle::from("aLPHA");
+        access
+            .upsert(Media::Movie(Box::new(added.clone())), &lib)
+            .unwrap();
+        let season = nested_bundle_fixture(lib).seasons[0].clone();
+        let season_id = season.id;
+        access
+            .upsert(Media::Season(Box::new(season)), &lib)
+            .unwrap();
+        let mut moved = renamed.clone();
+        moved.title = MovieTitle::from("Omega");
+        access.upsert(Media::Movie(Box::new(moved)), &lib).unwrap();
+        let upserted = current(&access);
+        assert_eq!(upserted[0], season_id.to_uuid(), "empty title first");
+        assert!(upserted.contains(&added.id.to_uuid()));
+        assert_ne!(upserted, installed);
+
+        // Deletion hides archived and runtime IDs; results stay fresh.
+        access.delete(&MediaID::Movie(deleted)).unwrap();
+        access.delete(&MediaID::Movie(added.id)).unwrap();
+        let removed = current(&access);
+        assert!(!removed.contains(&deleted.to_uuid()));
+        assert!(!removed.contains(&added.id.to_uuid()));
+
+        // A replacement batch install is visible to the next read.
+        let mut replacement = movie_reference(lib, batch_id, 900);
+        replacement.title = MovieTitle::from("aaa first");
+        access
+            .install_movie_reference_batch(
+                lib,
+                batch_id,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: lib,
+                    batch_id,
+                    movies: vec![replacement.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let replaced = current(&access);
+        assert!(replaced.contains(&replacement.id.to_uuid()));
+        access.clear_modifications().unwrap();
+        current(&access);
     }
 }

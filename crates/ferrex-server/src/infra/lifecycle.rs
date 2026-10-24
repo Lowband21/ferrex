@@ -81,6 +81,24 @@ where
     axum::body::Body::from_stream(stream)
 }
 
+/// [`stream_body`] with an explicit read size per body frame, for bodies whose
+/// size makes the 4 KiB `ReaderStream` default needlessly chatty. Shutdown
+/// semantics are identical.
+pub(crate) fn stream_body_with_capacity<R>(
+    reader: R,
+    shutdown: CancellationToken,
+    capacity: usize,
+) -> axum::body::Body
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let stream = futures::StreamExt::take_until(
+        tokio_util::io::ReaderStream::with_capacity(reader, capacity),
+        shutdown.cancelled_owned(),
+    );
+    axum::body::Body::from_stream(stream)
+}
+
 #[cfg(test)]
 mod response_tests {
     use super::*;

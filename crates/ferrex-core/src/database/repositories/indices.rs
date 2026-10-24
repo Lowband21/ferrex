@@ -88,6 +88,7 @@ async fn admit_catalog_read(
     timeout_code: &'static str,
 ) -> Result<(CatalogReadConnection, AllLibraryIndexStamp)> {
     let mut observed_preparing = false;
+    let mut retries = 0u32;
     loop {
         let exhausted = MediaError::Conflict(
             if observed_preparing {
@@ -153,10 +154,22 @@ async fn admit_catalog_read(
             return Err(MediaError::Conflict(CATALOG_INDEX_PREPARING.into()));
         }
         tokio::time::sleep_until(
-            (now + std::time::Duration::from_millis(5)).min(admission_deadline),
+            (now + preparing_retry_delay(retries)).min(admission_deadline),
         )
         .await;
+        retries = retries.saturating_add(1);
     }
+}
+
+/// Wait before the next fenced attempt while the catalog is Preparing: 5, 10
+/// then 20 ms (the cap), each stretched by up to 25% of jitter so concurrent
+/// requests do not retry in lockstep. The first attempt is never delayed and
+/// the caller still clamps every wait to the remaining admission deadline.
+fn preparing_retry_delay(retries: u32) -> std::time::Duration {
+    let base_us = 5_000u64 << retries.min(2);
+    std::time::Duration::from_micros(
+        base_us + rand::random_range(0..=base_us / 4),
+    )
 }
 
 #[derive(Debug)]
@@ -798,4 +811,25 @@ fn rows_to_indices(rows: Vec<MovieIndexRow>) -> Vec<u32> {
 
 fn rating_bound(value: RatingValue) -> f32 {
     value as f32 / 10f32.powi(RATING_DECIMAL_SCALE as i32)
+}
+
+#[cfg(test)]
+mod preparing_retry_tests {
+    use super::preparing_retry_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn preparing_retries_back_off_to_a_capped_jittered_delay() {
+        for _ in 0..200 {
+            for (retries, base) in [(0, 5), (1, 10), (2, 20), (3, 20), (50, 20)]
+            {
+                let delay = preparing_retry_delay(retries);
+                assert!(
+                    delay >= Duration::from_millis(base)
+                        && delay <= Duration::from_micros(base * 1250),
+                    "retry {retries}: {delay:?}"
+                );
+            }
+        }
+    }
 }

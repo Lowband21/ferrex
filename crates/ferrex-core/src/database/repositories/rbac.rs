@@ -37,14 +37,41 @@ impl PostgresRbacRepository {
     }
 }
 
+/// Role grants first, then user overrides on top, independent of row order.
+/// Duplicate role grants collapse exactly like the former `SELECT DISTINCT`.
+fn fold_permission_grants(
+    grants: Vec<(String, bool, i32)>,
+) -> HashMap<String, bool> {
+    let mut permissions = HashMap::new();
+    let mut overrides = Vec::new();
+    for (name, granted, priority) in grants {
+        if priority == 0 {
+            permissions.insert(name, true);
+        } else {
+            overrides.push((name, granted));
+        }
+    }
+    for (name, granted) in overrides {
+        permissions.insert(name, granted);
+    }
+    permissions
+}
+
 #[async_trait]
 impl RbacRepository for PostgresRbacRepository {
-    /// Get all permissions for a user (from roles + overrides)
+    /// Get all permissions for a user (from roles + overrides).
+    ///
+    /// Runs on one pooled connection with two statements: the user's roles and
+    /// a combined grant list where role grants (priority 0) and per-user
+    /// overrides (priority 1) are tagged so the fold below reproduces the
+    /// historical rules exactly: every role permission is granted, and a user
+    /// override always wins, including `granted = false` revoking a role grant.
     async fn get_user_permissions(
         &self,
         user_id: Uuid,
     ) -> Result<UserPermissions> {
-        // First, get all roles for the user
+        let mut connection = self.acquire().await?;
+
         let roles: Vec<Role> = sqlx::query_as!(
             Role,
             r#"
@@ -57,59 +84,36 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             user_id
         )
-        .fetch_all(&mut *self.acquire().await?)
+        .fetch_all(&mut *connection)
         .await?;
 
-        // Get all permissions from roles
-        let role_permissions: Vec<(String, bool)> = sqlx::query!(
+        // `priority` tags each row as a role grant (0) or a per-user
+        // override (1) for the fold.
+        let grants: Vec<(String, bool, i32)> = sqlx::query!(
             r#"
-            SELECT DISTINCT p.name, true as granted
+            SELECT p.name AS "name!", true AS "granted!", 0 AS "priority!"
             FROM permissions p
             INNER JOIN role_permissions rp ON p.id = rp.permission_id
             INNER JOIN user_roles ur ON rp.role_id = ur.role_id
             WHERE ur.user_id = $1
-            "#,
-            user_id
-        )
-        .fetch_all(&mut *self.acquire().await?)
-        .await?
-        .into_iter()
-        .map(|row| (row.name, row.granted.unwrap_or(true)))
-        .collect();
-
-        // Get user-specific permission overrides
-        let user_overrides: Vec<(String, bool)> = sqlx::query!(
-            r#"
-            SELECT p.name, up.granted
+            UNION ALL
+            SELECT p.name, up.granted, 1
             FROM user_permissions up
             INNER JOIN permissions p ON up.permission_id = p.id
             WHERE up.user_id = $1
             "#,
             user_id
         )
-        .fetch_all(&mut *self.acquire().await?)
+        .fetch_all(&mut *connection)
         .await?
         .into_iter()
-        .map(|row| (row.name, row.granted))
+        .map(|row| (row.name, row.granted, row.priority))
         .collect();
-
-        // Build the final permissions map
-        let mut permissions = HashMap::new();
-
-        // First add all role permissions
-        for (name, granted) in role_permissions {
-            permissions.insert(name, granted);
-        }
-
-        // Then apply user overrides (these take precedence)
-        for (name, granted) in user_overrides {
-            permissions.insert(name, granted);
-        }
 
         Ok(UserPermissions {
             user_id,
             roles,
-            permissions,
+            permissions: fold_permission_grants(grants),
             permission_details: None, // We'll populate this if needed
         })
     }

@@ -187,87 +187,11 @@ pub fn subscription_with_keyboard(
         && !tenfoot_playback_surface_active
     {
         if keyboard_enabled {
-            subscriptions.push(event::listen().map(|ev| match ev {
-                RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
-                    key,
-                    modifiers,
-                    ..
-                }) => {
-                    if modifiers.control()
-                        || modifiers.alt()
-                        || modifiers.logo()
-                    {
-                        return DomainMessage::NoOp;
-                    }
-                    use iced::keyboard::key::Named;
-                    match key {
-                        Key::Named(Named::ArrowRight) => {
-                            if modifiers.shift() {
-                                DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                    VCM::NextPageActive,
-                                ))
-                            } else {
-                                // Disable kinetic hold: step by one item with snap
-                                DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                    VCM::NextItemActive,
-                                ))
-                            }
-                        }
-                        Key::Named(Named::ArrowLeft) => {
-                            if modifiers.shift() {
-                                DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                    VCM::PrevPageActive,
-                                ))
-                            } else {
-                                // Disable kinetic hold: step by one item with snap
-                                DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                    VCM::PrevItemActive,
-                                ))
-                            }
-                        }
-                        Key::Named(Named::Shift) => {
-                            DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::SetBoostActive(true),
-                            ))
-                        }
-                        _ => DomainMessage::NoOp,
-                    }
-                }
-                RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
-                    key,
-                    modifiers,
-                    ..
-                }) => {
-                    if modifiers.control()
-                        || modifiers.alt()
-                        || modifiers.logo()
-                    {
-                        return DomainMessage::NoOp;
-                    }
-                    use iced::keyboard::key::Named;
-                    match key {
-                        // With kinetic hold disabled for carousels, ignore Arrow releases
-                        Key::Named(Named::ArrowRight) => DomainMessage::NoOp,
-                        Key::Named(Named::ArrowLeft) => DomainMessage::NoOp,
-                        Key::Named(Named::Shift) => {
-                            DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::SetBoostActive(false),
-                            ))
-                        }
-                        _ => DomainMessage::NoOp,
-                    }
-                }
-                _ => DomainMessage::NoOp,
-            }));
+            subscriptions.push(event::listen_with(carousel_key_handler));
         }
 
         // Track mouse movement globally to gate hover-driven focus switches
-        subscriptions.push(event::listen().map(|ev| match ev {
-            RuntimeEvent::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
-                DomainMessage::Ui(InteractionMessage::MouseMoved.into())
-            }
-            _ => DomainMessage::NoOp,
-        }));
+        subscriptions.push(event::listen_with(mouse_moved_handler));
     }
 
     // All tab focus navigation (Up/Down to move between carousels)
@@ -277,28 +201,7 @@ pub fn subscription_with_keyboard(
         && matches!(state.domains.ui.state.scope, Scope::Home)
         && matches!(state.tab_manager.active_tab_id(), TabId::Home);
     if keyboard_enabled && in_all_curated {
-        subscriptions.push(event::listen().map(|ev| match ev {
-            RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                modifiers,
-                ..
-            }) => {
-                if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                    return DomainMessage::NoOp;
-                }
-                use iced::keyboard::key::Named;
-                match key {
-                    Key::Named(Named::ArrowDown) => DomainMessage::Ui(
-                        InteractionMessage::HomeFocusNext.into(),
-                    ),
-                    Key::Named(Named::ArrowUp) => DomainMessage::Ui(
-                        InteractionMessage::HomeFocusPrev.into(),
-                    ),
-                    _ => DomainMessage::NoOp,
-                }
-            }
-            _ => DomainMessage::NoOp,
-        }));
+        subscriptions.push(event::listen_with(home_focus_key_handler));
     }
 
     #[cfg(feature = "debug-cache-overlay")]
@@ -433,6 +336,137 @@ pub fn subscription_with_keyboard(
     }
 
     Subscription::batch(subscriptions)
+}
+
+// The three handlers below replace `event::listen().map(..)` subscriptions.
+// `listen()` forwarded only `EventStatus::Ignored` events, and each closure
+// mapped every forwarded event it did not match (other keys, modified
+// presses, arrow and other key releases, mouse buttons, wheel and window
+// events, and cursor motion in the two keyboard closures) to
+// `DomainMessage::NoOp`, so one event could yield up to three NoOps, each
+// running the full post-reducer tail and a view rebuild. Each handler keeps
+// the same Ignored-only filter and returns `Some` only for arms that produced
+// a real message before; everything else is discarded by the subscription.
+//
+// A NoOp did no reducer work, so its tail pass only mattered to tail work
+// that is time-throttled and can skip a pass whose demand changed. That is
+// `home_rows::runtime::prefetch` and `wide_images::prefetch`: each skips
+// work within 33 ms of its last demand.
+// - Home (desktop only; these handlers are never subscribed in ten-foot):
+//   `wide_images::prefetch` is inert (`browse_controls::active` is false).
+//   `home_rows` demand is the `desktop_visible` report minus loaded images,
+//   sized by the poster-quality setting and display pixel ratio.
+//   The visible set only changes through a real `LayoutVisible` message,
+//   published by the slot observer widget whenever its report or context key
+//   (snapshot, visit, input generation, window size, scale) changes, and
+//   installing an accepted report clears `image_at`, so that pass is never
+//   throttled. Carousel and home-focus motion keeps `FrameTick`s running
+//   until it settles, and image loads (real `UnifiedImageLoaded` messages)
+//   only remove entries. Input and visibility changes therefore never relied
+//   on a NoOp pass. A pixel-ratio or poster-quality message whose pass is
+//   throttled waits for the next real message; before, an incidental
+//   uncaptured event could have run that pass sooner.
+// - Desktop `Scope::Library` / `Scope::BrowseAll` in Wide mode:
+//   `wide_images` demand follows the scroll offset, and only a new display
+//   pixel ratio resets its throttle. Library Up/Down releases are real
+//   `KineticScroll(Stop)` messages and kinetic motion keeps `FrameTick`s
+//   running; a NoOp from the same event saw the same state and throttle
+//   window as the real message. A scroll change whose pass is throttled
+//   waits for the next real message (frame tick, image load, `MouseMoved`,
+//   scroll or input). An incidental uncaptured event after the scroll, such
+//   as an unrelated key release, no longer re-runs the tail; it never
+//   provided a timed trailing pass either.
+
+/// Virtual-carousel arrows and boost outside the grid and ten-foot surfaces.
+fn carousel_key_handler(
+    event: RuntimeEvent,
+    status: EventStatus,
+    _window: window::Id,
+) -> Option<DomainMessage> {
+    if !matches!(status, EventStatus::Ignored) {
+        return None;
+    }
+    let message = match event {
+        RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            ..
+        }) => {
+            if modifiers.control() || modifiers.alt() || modifiers.logo() {
+                return None;
+            }
+            match key {
+                // Kinetic hold is disabled: step by one item with snap.
+                Key::Named(Named::ArrowRight) if modifiers.shift() => {
+                    VCM::NextPageActive
+                }
+                Key::Named(Named::ArrowRight) => VCM::NextItemActive,
+                Key::Named(Named::ArrowLeft) if modifiers.shift() => {
+                    VCM::PrevPageActive
+                }
+                Key::Named(Named::ArrowLeft) => VCM::PrevItemActive,
+                Key::Named(Named::Shift) => VCM::SetBoostActive(true),
+                _ => return None,
+            }
+        }
+        RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
+            key: Key::Named(Named::Shift),
+            modifiers,
+            ..
+        }) => {
+            if modifiers.control() || modifiers.alt() || modifiers.logo() {
+                return None;
+            }
+            // Arrow releases are ignored while kinetic hold is disabled.
+            VCM::SetBoostActive(false)
+        }
+        _ => return None,
+    };
+    Some(DomainMessage::Ui(UiMessage::VirtualCarousel(message)))
+}
+
+/// Global pointer movement gates hover-driven focus switches.
+fn mouse_moved_handler(
+    event: RuntimeEvent,
+    status: EventStatus,
+    _window: window::Id,
+) -> Option<DomainMessage> {
+    if !matches!(status, EventStatus::Ignored) {
+        return None;
+    }
+    matches!(
+        event,
+        RuntimeEvent::Mouse(iced::mouse::Event::CursorMoved { .. })
+    )
+    .then(|| DomainMessage::Ui(InteractionMessage::MouseMoved.into()))
+}
+
+/// Home curated-row focus (Up/Down moves between carousels).
+fn home_focus_key_handler(
+    event: RuntimeEvent,
+    status: EventStatus,
+    _window: window::Id,
+) -> Option<DomainMessage> {
+    if !matches!(status, EventStatus::Ignored) {
+        return None;
+    }
+    let RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    let message = match key {
+        Key::Named(Named::ArrowDown) => InteractionMessage::HomeFocusNext,
+        Key::Named(Named::ArrowUp) => InteractionMessage::HomeFocusPrev,
+        _ => return None,
+    };
+    Some(DomainMessage::Ui(message.into()))
 }
 
 fn tenfoot_spatial_action_for_key(
@@ -681,4 +715,213 @@ fn main_window_grid_key_handler(
     }
 }
 
-// No standalone handler needed; we capture the key with event::listen().
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::keyboard::{Location, Modifiers, key::Physical};
+
+    fn press(key: Key, modifiers: Modifiers) -> RuntimeEvent {
+        RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+    fn release(key: Key, modifiers: Modifiers) -> RuntimeEvent {
+        RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: Location::Standard,
+            modifiers,
+        })
+    }
+    fn moved() -> RuntimeEvent {
+        RuntimeEvent::Mouse(iced::mouse::Event::CursorMoved {
+            position: iced::Point::new(4.0, 2.0),
+        })
+    }
+    fn carousel(message: Option<DomainMessage>) -> Option<VCM> {
+        match message? {
+            DomainMessage::Ui(UiMessage::VirtualCarousel(message)) => {
+                Some(message)
+            }
+            _ => panic!("carousel handler produced a non-carousel message"),
+        }
+    }
+    fn interaction(
+        message: Option<DomainMessage>,
+    ) -> Option<InteractionMessage> {
+        match message? {
+            DomainMessage::Ui(UiMessage::Interaction(message)) => Some(message),
+            _ => panic!("handler produced a non-interaction message"),
+        }
+    }
+    type Handler =
+        fn(RuntimeEvent, EventStatus, window::Id) -> Option<DomainMessage>;
+    const HANDLERS: [Handler; 3] = [
+        carousel_key_handler,
+        mouse_moved_handler,
+        home_focus_key_handler,
+    ];
+
+    #[test]
+    fn pointer_motion_only_produces_mouse_moved_when_uncaptured() {
+        let window = window::Id::unique();
+        assert!(matches!(
+            interaction(mouse_moved_handler(
+                moved(),
+                EventStatus::Ignored,
+                window
+            )),
+            Some(InteractionMessage::MouseMoved)
+        ));
+        assert!(
+            mouse_moved_handler(moved(), EventStatus::Captured, window)
+                .is_none()
+        );
+        assert!(
+            carousel_key_handler(moved(), EventStatus::Ignored, window)
+                .is_none()
+        );
+        assert!(
+            home_focus_key_handler(moved(), EventStatus::Ignored, window)
+                .is_none()
+        );
+        let unrelated = press(Key::Named(Named::Space), Modifiers::empty());
+        assert!(
+            mouse_moved_handler(unrelated, EventStatus::Ignored, window)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn carousel_keys_keep_their_messages_and_drop_everything_else() {
+        let window = window::Id::unique();
+        let right = || press(Key::Named(Named::ArrowRight), Modifiers::empty());
+        let handle = |event, status| {
+            carousel(carousel_key_handler(event, status, window))
+        };
+        assert!(matches!(
+            handle(right(), EventStatus::Ignored),
+            Some(VCM::NextItemActive)
+        ));
+        assert!(handle(right(), EventStatus::Captured).is_none());
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowRight), Modifiers::SHIFT),
+                EventStatus::Ignored
+            ),
+            Some(VCM::NextPageActive)
+        ));
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowLeft), Modifiers::empty()),
+                EventStatus::Ignored
+            ),
+            Some(VCM::PrevItemActive)
+        ));
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowLeft), Modifiers::SHIFT),
+                EventStatus::Ignored
+            ),
+            Some(VCM::PrevPageActive)
+        ));
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::Shift), Modifiers::SHIFT),
+                EventStatus::Ignored
+            ),
+            Some(VCM::SetBoostActive(true))
+        ));
+        assert!(matches!(
+            handle(
+                release(Key::Named(Named::Shift), Modifiers::empty()),
+                EventStatus::Ignored
+            ),
+            Some(VCM::SetBoostActive(false))
+        ));
+        for ignored in [
+            press(Key::Named(Named::Space), Modifiers::empty()),
+            press(Key::Named(Named::ArrowRight), Modifiers::CTRL),
+            release(Key::Named(Named::ArrowRight), Modifiers::empty()),
+            release(Key::Named(Named::ArrowLeft), Modifiers::empty()),
+            release(Key::Named(Named::Shift), Modifiers::ALT),
+        ] {
+            assert!(handle(ignored, EventStatus::Ignored).is_none());
+        }
+    }
+
+    #[test]
+    fn home_focus_keys_keep_their_messages_and_drop_everything_else() {
+        let window = window::Id::unique();
+        let handle = |event, status| {
+            interaction(home_focus_key_handler(event, status, window))
+        };
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowDown), Modifiers::empty()),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::HomeFocusNext)
+        ));
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowUp), Modifiers::empty()),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::HomeFocusPrev)
+        ));
+        assert!(
+            handle(
+                press(Key::Named(Named::ArrowDown), Modifiers::empty()),
+                EventStatus::Captured
+            )
+            .is_none()
+        );
+        assert!(
+            handle(
+                press(Key::Named(Named::ArrowDown), Modifiers::LOGO),
+                EventStatus::Ignored
+            )
+            .is_none()
+        );
+        assert!(
+            handle(
+                press(Key::Named(Named::Space), Modifiers::empty()),
+                EventStatus::Ignored
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn non_input_events_never_become_messages() {
+        let window = window::Id::unique();
+        let events = || {
+            [
+                RuntimeEvent::Window(iced::window::Event::Focused),
+                RuntimeEvent::Keyboard(keyboard::Event::ModifiersChanged(
+                    Modifiers::SHIFT,
+                )),
+                RuntimeEvent::Mouse(iced::mouse::Event::CursorLeft),
+            ]
+        };
+        for handler in HANDLERS {
+            for event in events() {
+                for status in [EventStatus::Ignored, EventStatus::Captured] {
+                    assert!(handler(event.clone(), status, window).is_none());
+                }
+            }
+        }
+    }
+}

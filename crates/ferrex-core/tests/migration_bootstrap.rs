@@ -41,7 +41,7 @@ impl Fixture {
             .await
             .unwrap();
         let mut url = url::Url::parse(&admin).unwrap();
-        url.set_path(&format!("/{name}"));
+        select_database(&mut url, &name);
         Self {
             url: url.to_string(),
             name,
@@ -49,7 +49,7 @@ impl Fixture {
         }
     }
     async fn pool(&self) -> PgPool {
-        PgPoolOptions::new()
+        let pool = PgPoolOptions::new()
             .max_connections(3)
             .after_connect(|c, _| {
                 Box::pin(async move {
@@ -61,10 +61,29 @@ impl Fixture {
             })
             .connect(&self.url)
             .await
-            .unwrap()
+            .unwrap();
+        self.assert_own_database(&pool).await;
+        pool
     }
     async fn database(&self) -> PostgresDatabase {
-        PostgresDatabase::new(&self.url, None).await.unwrap()
+        let db = PostgresDatabase::new(&self.url, None).await.unwrap();
+        self.assert_own_database(db.pool()).await;
+        db
+    }
+    /// Every test runs destructive DDL right after connecting, so a URL that
+    /// selected any database other than the owned one must stop it first.
+    /// Names only the databases, never the URL, to keep credentials out.
+    async fn assert_own_database(&self, pool: &PgPool) {
+        let actual: String =
+            sqlx::query_scalar("SELECT current_database()::text")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(
+            actual == self.name,
+            "fixture URL selected database {actual:?} instead of its own {:?}",
+            self.name
+        );
     }
     async fn cleanup(self) {
         let mut c = PgConnection::connect(&self.admin).await.unwrap();
@@ -73,6 +92,36 @@ impl Fixture {
             .await
             .unwrap();
     }
+}
+/// Points `url` at `database_name`. sqlx applies a `dbname` query parameter
+/// after the URL path, and the socket-style URLs that
+/// `scripts/dev/sqlx-db.sh` writes carry one, so it must be dropped or the
+/// new path is silently ignored. Rewriting the remaining pairs may re-encode
+/// their values (e.g. `,` as `%2C`); sqlx decodes them to the same values.
+fn select_database(url: &mut url::Url, database_name: &str) {
+    if url.query_pairs().any(|(key, _)| key == "dbname") {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "dbname")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            url.query_pairs_mut().clear().extend_pairs(kept);
+        }
+    }
+    // A fresh database does not inherit the `search_path` that the dev cluster
+    // scopes to the shared `ferrex` database (`ALTER ROLE .. IN DATABASE`), and
+    // the migrations and queries use unqualified names in the `ferrex` schema.
+    let has_search_path = url
+        .query_pairs()
+        .any(|(key, value)| key == "options" && value.contains("search_path"));
+    if !has_search_path {
+        url.query_pairs_mut()
+            .append_pair("options", "-csearch_path=ferrex,public");
+    }
+    url.set_path(&format!("/{database_name}"));
 }
 fn predecessor() -> Migrator {
     Migrator {

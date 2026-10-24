@@ -2195,3 +2195,327 @@ async fn home_management_projection_is_complete_scoped_and_current_beside_origin
     );
     Ok(())
 }
+
+/// Committed values of the Home system rows that reads must keep repaired,
+/// plus each row's xmin (unchanged xmin means no tuple was rewritten).
+async fn system_rows(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<(serde_json::Value, Vec<String>)> {
+    let state: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+            'definition', (SELECT to_jsonb(d) - 'updated_at' FROM collection_definitions d WHERE d.id=$1),
+            'rule', (SELECT to_jsonb(r) - 'updated_at' FROM collection_dynamic_rules r WHERE r.collection_id=$1),
+            'placements', (SELECT jsonb_agg(to_jsonb(p) - 'updated_at' - 'id' - 'created_at' - 'pinned_at' || jsonb_build_object('pinned_at_set', p.pinned_at IS NOT NULL) ORDER BY p.shelf_key) FROM collection_shelf_placements p WHERE p.collection_id=$1),
+            'materializations', (SELECT jsonb_agg(jsonb_build_object('rule_hash', m.rule_hash, 'state', m.state) ORDER BY m.id) FROM collection_materializations m WHERE m.collection_id=$1)
+        )"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    let xmins: Vec<String> = sqlx::query_scalar(
+        "SELECT xmin::text FROM collection_definitions WHERE id=$1 UNION ALL SELECT xmin::text FROM collection_dynamic_rules WHERE collection_id=$1 UNION ALL (SELECT xmin::text FROM collection_shelf_placements WHERE collection_id=$1 ORDER BY id)",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok((state, xmins))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn warm_reads_skip_current_system_rows_and_repair_any_drift(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let lib = library(&pool).await?;
+    let visible = movie(&pool, lib, "Visible", 91, 0).await?;
+    let c = restrict(&pool, &c, vec![lib]).await?;
+    let repo = HomeRepository::new(pool.clone(), catalog(true));
+    let keys = ["fixture_movies", "fixture_series"];
+    let (repo_ref, c_ref) = (&repo, &c);
+    let read = move || async move {
+        let mut rows = repo_ref.evaluate_many(c_ref, &keys, 20).await?;
+        let (id, _, members) = rows.remove("fixture_movies").unwrap();
+        assert_eq!(
+            members.iter().map(|m| m.media_id).collect::<Vec<_>>(),
+            vec![visible]
+        );
+        Ok::<_, anyhow::Error>(id.0)
+    };
+    let id = read().await?;
+    let (canonical, seeded) = system_rows(&pool, id).await?;
+    assert_eq!(seeded.len(), 3, "{canonical:#}");
+    // Warm reads write nothing: no definition, rule or placement tuple changes.
+    for _ in 0..2 {
+        assert_eq!(read().await?, id);
+        assert_eq!(
+            system_rows(&pool, id).await?,
+            (canonical.clone(), seeded.clone())
+        );
+    }
+    let other = repo.evaluate(&c, "fixture_series", 20).await?.0.0;
+    let other_rows = system_rows(&pool, other).await?;
+    assert_eq!(repo.evaluate(&c, "fixture_series", 20).await?.0.0, other);
+    assert_eq!(system_rows(&pool, other).await?, other_rows);
+
+    for drift in [
+        "UPDATE collection_shelf_placements SET hidden_at=now() WHERE collection_id=$1",
+        "UPDATE collection_definitions SET archived_at=now() WHERE id=$1",
+        "UPDATE collection_definitions SET deleted_at=now() WHERE id=$1",
+        "UPDATE collection_definitions SET title='Drifted', description=NULL WHERE id=$1",
+        r#"UPDATE collection_definitions SET artwork='{"presentation":{"kind":"drifted"}}' WHERE id=$1"#,
+        "UPDATE collection_definitions SET owner_display_name='Someone' WHERE id=$1",
+        "UPDATE collection_dynamic_rules SET enabled=false WHERE collection_id=$1",
+        "UPDATE collection_dynamic_rules SET last_validation_error='drifted' WHERE collection_id=$1",
+        "UPDATE collection_shelf_placements SET pinned=NOT pinned, pinned_at=CASE WHEN pinned THEN NULL ELSE now() END WHERE collection_id=$1",
+        "UPDATE collection_shelf_placements SET position=position+7, position_key=position_key+7 WHERE collection_id=$1",
+        "UPDATE collection_shelf_placements SET metadata='{}'::jsonb WHERE collection_id=$1",
+        "DELETE FROM collection_shelf_placements WHERE collection_id=$1",
+        "DELETE FROM collection_dynamic_rules WHERE collection_id=$1",
+    ] {
+        sqlx::query(drift).bind(id).execute(&pool).await?;
+        assert_ne!(system_rows(&pool, id).await?.0, canonical, "{drift}");
+        assert_eq!(read().await?, id, "{drift}");
+        let (repaired, _) = system_rows(&pool, id).await?;
+        let strip = |mut v: serde_json::Value| {
+            // A recreated placement or rule gets a fresh created_at/id.
+            if let Some(rule) = v["rule"].as_object_mut() {
+                rule.remove("created_at");
+            }
+            v
+        };
+        assert_eq!(strip(repaired), strip(canonical.clone()), "{drift}");
+    }
+
+    // A changed rule is restored and its other-hash materializations go stale.
+    sqlx::query(r#"UPDATE collection_dynamic_rules SET rule_json=rule_json||'{"drifted":true}', rule_hash='drifted' WHERE collection_id=$1"#)
+        .bind(id).execute(&pool).await?;
+    sqlx::query("INSERT INTO collection_materializations(collection_id,rule_hash,state,evaluated_at) VALUES($1,'drifted','ready',now())")
+        .bind(id).execute(&pool).await?;
+    read().await?;
+    let (repaired, _) = system_rows(&pool, id).await?;
+    assert_eq!(
+        repaired["rule"]["rule_hash"],
+        canonical["rule"]["rule_hash"]
+    );
+    assert_eq!(
+        repaired["rule"]["rule_json"],
+        canonical["rule"]["rule_json"]
+    );
+    assert_eq!(
+        repaired["materializations"],
+        serde_json::json!([{"rule_hash": "drifted", "state": "stale"}])
+    );
+    // Current again: further reads leave every tuple alone.
+    let settled = system_rows(&pool, id).await?;
+    read().await?;
+    assert_eq!(system_rows(&pool, id).await?, settled);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_card_fields_match_full_media_reference_per_member(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        database::{
+            repositories::{
+                home::HomeMediaFields,
+                media_references::PostgresMediaReferencesRepository,
+            },
+            repository_ports::media_references::MediaReferencesRepository,
+        },
+        types::{EpisodeID, Media, SeasonID, SeriesID},
+    };
+    use serde_json::json;
+    let lib = library(&pool).await?;
+    let shows = LibraryId(Uuid::now_v7());
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'tvshows',ARRAY[$2])").bind(shows.0).bind(shows.0.to_string()).execute(&pool).await?;
+    let image = |kind: &'static str, media: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,$4::media_type,600,900,0,0)")
+                .bind(id).bind(format!("/{id}.jpg")).bind(media).bind(kind).execute(&pool).await?;
+            Ok::<_, anyhow::Error>(id)
+        }
+    };
+    let snapshot = |kind: &'static str,
+                    media: Uuid,
+                    extra: serde_json::Value| {
+        let pool = pool.clone();
+        async move {
+            let mut payload = json!({"id":1,"title":"Snapshot title","name":"Snapshot name","images":{"posters":[],"backdrops":[],"logos":[],"stills":[]},"cast":[],"crew":[],"external_ids":{}});
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES($1,$2,1,$3,now())")
+                .bind(kind).bind(media).bind(payload).execute(&pool).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    let movie_metadata = |movie: Uuid, poster: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,release_date,runtime,vote_average,primary_poster_image_id,primary_backdrop_image_id) VALUES($1,$2,1,1,'Normalized','1999-03-31',136,8.7,$3,$3)")
+                .bind(movie).bind(lib.0).bind(poster).execute(&pool).await?;
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    let series = |title: &'static str, tmdb: i64| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,$3,$4)").bind(id).bind(shows.0).bind(tmdb).bind(title).execute(&pool).await?;
+            Ok::<_, anyhow::Error>(id)
+        }
+    };
+
+    // Snapshot with a null poster while normalized metadata has one: null wins.
+    let null_poster = movie(&pool, lib, "Null poster", 1, 0).await?;
+    let p = image("movie", *null_poster.as_uuid()).await?;
+    movie_metadata(*null_poster.as_uuid(), p).await?;
+    snapshot("movie", *null_poster.as_uuid(), json!({"primary_poster_iid":null,"primary_backdrop_iid":p,"release_date":"2020-02-02","runtime":101})).await?;
+    // No snapshot: every field comes from normalized columns.
+    let normalized = movie(&pool, lib, "Normalized movie", 2, 0).await?;
+    let p = image("movie", *normalized.as_uuid()).await?;
+    movie_metadata(*normalized.as_uuid(), p).await?;
+    // A non-date release string and a vote that is not exact in f32.
+    let odd = movie(&pool, lib, "Odd values", 3, 0).await?;
+    snapshot(
+        "movie",
+        *odd.as_uuid(),
+        json!({"release_date":"not-a-date","vote_average":7.123,"runtime":0}),
+    )
+    .await?;
+    // Unavailable file, and no snapshot plus no metadata: both NotFound.
+    let unavailable = movie(&pool, lib, "Unavailable", 4, 0).await?;
+    snapshot("movie", *unavailable.as_uuid(), json!({})).await?;
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id=$1")
+        .bind(*unavailable.as_uuid())
+        .execute(&pool)
+        .await?;
+    let bare = movie(&pool, lib, "Bare", 5, 0).await?;
+    // A snapshot invalid in a field Home reads fails on both paths.
+    let bad_runtime = movie(&pool, lib, "Bad runtime", 6, 0).await?;
+    snapshot("movie", *bad_runtime.as_uuid(), json!({"runtime":"long"}))
+        .await?;
+    // An empty stored title fails both paths as Internal, even with a snapshot.
+    let empty_title = movie(&pool, lib, "", 9, 0).await?;
+    snapshot(
+        "movie",
+        *empty_title.as_uuid(),
+        json!({"release_date":"2020-02-02","runtime":101}),
+    )
+    .await?;
+    let series_normalized = series("Normalized series", 71).await?;
+    let p = image("series", series_normalized).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,first_air_date,vote_average,primary_poster_image_id) VALUES($1,7,'Ignored name','2008-01-20',9.5,$2)").bind(series_normalized).bind(p).execute(&pool).await?;
+    let series_snapshot = series("Snapshot series", 72).await?;
+    snapshot("series", series_snapshot, json!({"first_air_date":"2011-04-17","vote_average":8.4,"runtime":55,"release_date":"ignored"})).await?;
+    let series_bare = series("Bare series", 73).await?;
+    let members = [
+        null_poster,
+        normalized,
+        odd,
+        unavailable,
+        bare,
+        bad_runtime,
+        empty_title,
+        MediaID::Series(SeriesID(series_normalized)),
+        MediaID::Series(SeriesID(series_snapshot)),
+        MediaID::Series(SeriesID(series_bare)),
+        MediaID::Season(SeasonID(Uuid::now_v7())),
+        MediaID::Episode(EpisodeID(Uuid::now_v7())),
+    ];
+    let cards = HomeRepository::new(pool.clone(), catalog(false))
+        .media_card_fields(&members)
+        .await?;
+    // Season and Episode members stay on the full reference read.
+    assert_eq!(cards.len(), 10);
+    let full = PostgresMediaReferencesRepository::new(pool.clone());
+    for member in &members[..10] {
+        let card = &cards[member];
+        match (full.get_media_reference(member).await, card) {
+            (Ok(Media::Movie(m)), Ok(card)) => assert_eq!(
+                *card,
+                HomeMediaFields {
+                    title: m.title.to_string(),
+                    poster_iid: m.details.primary_poster_iid,
+                    backdrop_iid: m.details.primary_backdrop_iid,
+                    release_date: m.details.release_date,
+                    runtime_minutes: m.details.runtime,
+                    vote_average: m.details.vote_average,
+                    library_id: m.library_id,
+                },
+                "{member:?}"
+            ),
+            (Ok(Media::Series(s)), Ok(card)) => assert_eq!(
+                *card,
+                HomeMediaFields {
+                    title: s.title.to_string(),
+                    poster_iid: s.details.primary_poster_iid,
+                    backdrop_iid: s.details.primary_backdrop_iid,
+                    release_date: s.details.first_air_date,
+                    runtime_minutes: None,
+                    vote_average: s.details.vote_average,
+                    library_id: s.library_id,
+                },
+                "{member:?}"
+            ),
+            (Err(_), Err(_)) => {}
+            (full, card) => {
+                panic!("{member:?}: full ok={} vs {card:?}", full.is_ok())
+            }
+        }
+    }
+    let ok = |id: &MediaID| cards[id].as_ref().unwrap().clone();
+    assert_eq!(ok(&null_poster).poster_iid, None);
+    assert!(ok(&null_poster).backdrop_iid.is_some());
+    assert_eq!(ok(&normalized).release_date.as_deref(), Some("1999-03-31"));
+    assert_eq!(ok(&normalized).runtime_minutes, Some(136));
+    assert_eq!(ok(&odd).release_date.as_deref(), Some("not-a-date"));
+    assert_eq!(ok(&odd).vote_average, Some(7.123_f32));
+    assert_eq!(ok(&odd).runtime_minutes, Some(0));
+    for missing in [unavailable, bare, MediaID::Series(SeriesID(series_bare))] {
+        assert!(
+            matches!(
+                cards[&missing],
+                Err(ferrex_core::error::MediaError::NotFound(_))
+            ),
+            "{missing:?}"
+        );
+    }
+    assert!(cards[&bad_runtime].is_err());
+    let empty_title_error = |error: &ferrex_core::error::MediaError| {
+        matches!(
+            error,
+            ferrex_core::error::MediaError::Internal(message)
+                if message.contains("Invalid stored movie title")
+        )
+    };
+    let old = full.get_media_reference(&empty_title).await.err();
+    assert!(old.as_ref().is_some_and(empty_title_error), "{old:?}");
+    let card = cards[&empty_title].as_ref().err();
+    assert!(card.is_some_and(empty_title_error), "{card:?}");
+    let s = ok(&MediaID::Series(SeriesID(series_normalized)));
+    assert_eq!(
+        (s.title.as_str(), s.release_date.as_deref(), s.library_id),
+        ("Normalized series", Some("2008-01-20"), shows)
+    );
+
+    // Named delta: a snapshot invalid only in fields Home never reads (here a
+    // missing required `cast`) fails the full read but not the card.
+    let partial = movie(&pool, lib, "Partial snapshot", 8, 0).await?;
+    sqlx::query(r#"INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,8,'{"release_date":"2001-01-01"}',now())"#).bind(*partial.as_uuid()).execute(&pool).await?;
+    assert!(full.get_media_reference(&partial).await.is_err());
+    let cards = HomeRepository::new(pool.clone(), catalog(false))
+        .media_card_fields(&[partial])
+        .await?;
+    assert_eq!(
+        cards[&partial].as_ref().unwrap().release_date.as_deref(),
+        Some("2001-01-01")
+    );
+    Ok(())
+}

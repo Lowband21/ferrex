@@ -26,8 +26,8 @@ use crate::{
         },
         tabs::{TabId, TabState},
         views::library_surface::{
-            self, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId, ViewMode,
-            index::BrowseIndex,
+            self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
+            ViewMode, index::BrowseIndex,
         },
         widgets::keyboard_action::keyboard_action_with_id,
     },
@@ -348,33 +348,42 @@ pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
         gap,
     }
 }
-pub fn count(state: &State, id: LibraryId) -> Option<usize> {
-    if !permitted(state, id) {
-        return None;
-    }
-    scoped_indices::keys(state, id).map(<[_]>::len).or_else(|| {
-        let TabState::Library(tab) =
-            state.tab_manager.get_tab(TabId::Library(id))?
-        else {
-            return None;
-        };
-        tab.query
-            .applied
-            .as_ref()
-            .filter(|query| query.authority.is_current(state))
-            .map(|_| tab.cached_index_ids.len())
-    })
+/// The current concrete-library title order: the server-owned scoped index
+/// when one is applied, otherwise the tab's accepted query projection. One
+/// authority capture serves every title of a scene instead of one per title.
+enum Titles<'a> {
+    Keys(&'a [MediaKey]),
+    Cached(&'a [uuid::Uuid], LibraryType),
 }
-pub fn media_at(
-    state: &State,
-    id: LibraryId,
-    index: usize,
-) -> Option<MediaKey> {
+impl Titles<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Keys(keys) => keys.len(),
+            Self::Cached(ids, _) => ids.len(),
+        }
+    }
+    fn get(&self, id: LibraryId, index: usize) -> Option<MediaKey> {
+        match self {
+            Self::Keys(keys) => keys.get(index).copied(),
+            Self::Cached(ids, library_type) => {
+                let uuid = *ids.get(index)?;
+                Some(MediaKey {
+                    library_id: id,
+                    media_id: match library_type {
+                        LibraryType::Movies => MediaID::Movie(MovieID(uuid)),
+                        LibraryType::Series => MediaID::Series(SeriesID(uuid)),
+                    },
+                })
+            }
+        }
+    }
+}
+fn titles(state: &State, id: LibraryId) -> Option<Titles<'_>> {
     if !permitted(state, id) {
         return None;
     }
     if let Some(keys) = scoped_indices::keys(state, id) {
-        return keys.get(index).copied();
+        return Some(Titles::Keys(keys));
     }
     let TabState::Library(tab) =
         state.tab_manager.get_tab(TabId::Library(id))?
@@ -385,14 +394,17 @@ pub fn media_at(
         .applied
         .as_ref()
         .filter(|query| query.authority.is_current(state))?;
-    let uuid = *tab.cached_index_ids.get(index)?;
-    Some(MediaKey {
-        library_id: id,
-        media_id: match tab.library_type {
-            LibraryType::Movies => MediaID::Movie(MovieID(uuid)),
-            LibraryType::Series => MediaID::Series(SeriesID(uuid)),
-        },
-    })
+    Some(Titles::Cached(&tab.cached_index_ids, tab.library_type))
+}
+pub fn count(state: &State, id: LibraryId) -> Option<usize> {
+    titles(state, id).map(|titles| titles.len())
+}
+pub fn media_at(
+    state: &State,
+    id: LibraryId,
+    index: usize,
+) -> Option<MediaKey> {
+    titles(state, id)?.get(id, index)
 }
 pub fn poster_key(media: MediaKey) -> PosterInstanceKey {
     PosterInstanceKey::standalone(*media.media_id.as_uuid()).with_item_identity(
@@ -1221,64 +1233,80 @@ pub fn scene(state: &State) -> Scene {
         .preferences
         .mode(SurfaceId::Library(id));
     let geometry = geometry(state, mode, state.window_size.width);
-    let count = count(state, id).unwrap_or(0);
+    let titles = titles(state, id);
+    let count = titles.as_ref().map_or(0, Titles::len);
+    // `scene` reads an immutable `State`, so everything below is invariant
+    // across titles; hoisting it removes the per-title authority captures,
+    // status scans and layout queries. Float expressions keep their original
+    // left-to-right evaluation so every rect is bit-identical.
+    let card_top = content_top(state) + 8.0;
+    let constrained = constrained(state);
+    let details_height = if constrained {
+        compact_primary_height(state)
+    } else {
+        (geometry.card_height - 64.0 * scale).max(1.0)
+    };
+    let wide_play = mode == ViewMode::Wide && !constrained;
+    let region = format!("browse:{id}");
+    // Same key as `media_focus`; reuses the scene's region string when the
+    // title belongs to this library (always true for validated indices).
+    let focus_key = |media: MediaKey, item: &ItemKey, action: &str| {
+        if media.library_id == id {
+            nav::key(region.clone(), item.0.clone(), action)
+        } else {
+            media_focus(media, action)
+        }
+    };
+    targets.reserve(count * if wide_play { 3 } else { 2 });
     for index in 0..count {
-        let Some(media) = media_at(state, id, index) else {
+        let Some(media) = titles.as_ref().and_then(|t| t.get(id, index)) else {
             continue;
         };
+        let item = BrowseIndex::key(media);
+        let details = focus_key(media, &item, "details");
         let x = (index % geometry.columns) as f32
             * (geometry.card_width + geometry.gap);
         let top = (index / geometry.columns) as f32 * geometry.row_height;
+        let row_end = index % geometry.columns + 1 == geometry.columns
+            || index + 1 == count;
         let mut target = Target::new(
-            media_focus(media, "details"),
+            details.clone(),
             FocusRect::new(
                 x,
-                content_top(state) + 8.0 + top,
+                card_top + top,
                 geometry.card_width,
-                if constrained(state) {
-                    compact_primary_height(state)
-                } else {
-                    (geometry.card_height - 64.0 * scale).max(1.0)
-                },
+                details_height,
             ),
             media_action(media, Action::Details),
         );
         target.subject = Some(Subject::Browse(media));
-        target.item = Some(BrowseIndex::key(media));
         target.menu = Some(menu(media));
         target.scroll = Some((top, geometry.card_height));
-        target.horizontal_ends = Some((
-            index % geometry.columns == 0,
-            index % geometry.columns + 1 == geometry.columns
-                || index + 1 == count,
-        ));
+        target.horizontal_ends = Some((index % geometry.columns == 0, row_end));
+        target.item = Some(item.clone());
         targets.push(target.clone());
-        target.node.id = media_focus(media, "menu");
-        target.parent = Some(media_focus(media, "details"));
+        target.node.id = focus_key(media, &item, "menu");
+        target.parent = Some(details);
         target.node.rect = FocusRect::new(
             x,
-            content_top(state) + 8.0 + top + geometry.card_height
-                - 56.0 * scale,
+            card_top + top + geometry.card_height - 56.0 * scale,
             geometry.card_width,
             48.0 * scale,
         );
         target.action =
             UiMessage::PosterMenu(PosterMenuMessage::Open(poster_key(media)));
-        targets.push(target.clone());
-        if mode == ViewMode::Wide && !constrained(state) {
-            targets.last_mut().unwrap().horizontal_ends = Some((
-                false,
-                index % geometry.columns + 1 == geometry.columns
-                    || index + 1 == count,
-            ));
-            target.node.id = media_focus(media, "play");
+        if wide_play {
+            let mut menu_target = target.clone();
+            menu_target.horizontal_ends = Some((false, row_end));
+            targets.push(menu_target);
+            target.node.id = focus_key(media, &item, "play");
             target.node.rect.width = 120.0 * scale;
             target.node.rect.x += 8.0 * scale;
             target.action = media_action(media, Action::Play);
             target.horizontal_ends =
                 Some((index % geometry.columns == 0, false));
-            targets.push(target);
         }
+        targets.push(target);
     }
     Scene {
         id: format!("browse:{id}"),
@@ -1302,4 +1330,536 @@ pub fn menu_message(
         .filter_map(|target| target.menu)
         .find(|menu| menu.poster == *poster)?
         .message(button)
+}
+
+#[cfg(test)]
+mod scene_tests {
+    //! The hoisted scene must register exactly the targets of the b5e41c90
+    //! per-title construction. The golden values below (per-layout target
+    //! counts and signature hashes, a verbatim target sample, `count` /
+    //! `media_at` results and the Down focus walk) were captured once from
+    //! the b5e41c90 implementation on these fixtures; the captured values
+    //! were identical in two separate test processes.
+    use super::*;
+    use crate::{
+        domains::ui::library_ui::{
+            all_libraries::{self, AppliedIndex},
+            query_state::AcceptedQuery,
+        },
+        infra::{
+            constants::layout::{calculations::ScaledLayout, grid},
+            design_tokens::{ScalingContext, SizeProvider},
+        },
+        state::InterfaceMode,
+    };
+    use ferrex_core::{
+        api::types::catalog_indices::*, player_prelude::Library,
+    };
+    use std::sync::Arc;
+
+    fn signature(scene: &Scene) -> Vec<String> {
+        scene
+            .targets
+            .iter()
+            .map(|t| {
+                let r = t.node.rect;
+                format!(
+                    "{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                    t.node.id,
+                    [r.x, r.y, r.width, r.height].map(f32::to_bits),
+                    t.node.enabled,
+                    t.horizontal_ends,
+                    t.scroll.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                    t.parent,
+                    t.item,
+                    t.subject,
+                    t.menu.as_ref().map(|m| (
+                        &m.poster,
+                        format!("{:?}", m.play),
+                        format!("{:?}", m.details),
+                        format!("{:?}", m.save)
+                    )),
+                    t.action,
+                    t.reveal.map(|(id, h, o)| (id, h, o.to_bits())),
+                )
+            })
+            .collect()
+    }
+
+    async fn fixture() -> (State, LibraryId) {
+        use ferrex_model::LibraryLikeMut;
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        let id =
+            state.content_access.as_ref().unwrap().permitted_library_ids[0];
+        let mut library =
+            Library::new("Movies".into(), LibraryType::Movies, vec![]);
+        library.id = id;
+        state.domains.library.state.libraries = vec![library];
+        state
+            .tab_manager
+            .set_libraries(&state.domains.library.state.libraries);
+        state.tab_manager.get_or_create_tab(TabId::Library(id));
+        state.tab_manager.set_active_tab(TabId::Library(id));
+        state.domains.ui.state.scope = Scope::Library(id);
+        state.interface_mode = InterfaceMode::TenFoot;
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        (state, id)
+    }
+    fn movie(library_id: LibraryId, i: usize) -> MediaKey {
+        MediaKey {
+            library_id,
+            media_id: MediaID::Movie(MovieID(uuid::Uuid::from_u128(
+                700 + i as u128,
+            ))),
+        }
+    }
+    fn install_scoped(state: &mut State, id: LibraryId, keys: Vec<MediaKey>) {
+        let authority = ContentTaskAuthority::capture(state).unwrap();
+        let grant = authority.snapshot.clone().unwrap();
+        let count = keys.len();
+        let applied = AppliedIndex {
+            authority,
+            request: uuid::Uuid::new_v4(),
+            filters: all_libraries::draft_spec(state),
+            stamp: AllLibraryIndexStamp {
+                account_id: grant.account_id,
+                server_id: grant.server_id,
+                policy_revision: grant.policy_revision,
+                corpus_revision: grant.corpus_revision,
+                catalog_sequence: 7,
+                watch_sequence: 8,
+            },
+            counts: CatalogPartitionCounts {
+                movies: CatalogPartitionCount {
+                    total: count,
+                    matched: count,
+                },
+                series: CatalogPartitionCount {
+                    total: 0,
+                    matched: 0,
+                },
+            },
+            normalized_query: None,
+            observation: None,
+            index: BrowseIndex {
+                movies: keys,
+                series: vec![],
+            },
+        };
+        library_surface::retained_mut(state)
+            .scoped_indices
+            .insert(id, Arc::new(applied));
+    }
+    fn install_cached(state: &mut State, id: LibraryId, count: usize) {
+        library_surface::retained_mut(state).scoped_indices.clear();
+        let authority = ContentTaskAuthority::capture(state).unwrap();
+        let filters = all_libraries::draft_spec(state);
+        let Some(TabState::Library(tab)) =
+            state.tab_manager.get_tab_mut(TabId::Library(id))
+        else {
+            panic!("library tab fixture");
+        };
+        tab.query.applied = Some(AcceptedQuery {
+            request: uuid::Uuid::new_v4(),
+            filters,
+            authority,
+        });
+        tab.cached_index_ids = (0..count)
+            .map(|i| *movie(id, i).media_id.as_uuid())
+            .collect();
+    }
+    fn resize(state: &mut State, width: f32, height: f32, scale: f32) {
+        state.window_size = iced::Size::new(width, height);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(scale, grid::EFFECTIVE_SPACING);
+    }
+    /// FNV-1a 64 over the signature lines, so golden hashes stay stable
+    /// across Rust releases (unlike `DefaultHasher`).
+    fn signature_hash(lines: &[String]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for line in lines {
+            for byte in line.bytes().chain(std::iter::once(b'\n')) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// (case, mode, width, height, scale, constrained, targets, signature
+    /// hash) in the order `assert_matrix` visits them, captured from the
+    /// b5e41c90 scene.
+    #[rustfmt::skip]
+    const MATRIX_GOLDEN: [(&str, ViewMode, f32, f32, f32, bool, usize, u64); 80] = [
+        ("no index", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 6, 0x1e93d30e816fa2aa),
+        ("no index", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 6, 0x74f56c3604966077),
+        ("no index", ViewMode::Posters, 960.0, 540.0, 3.0, true, 6, 0x5589b06c21922751),
+        ("no index", ViewMode::Posters, 700.0, 260.0, 1.0, true, 6, 0x1e93d30e816fa2aa),
+        ("no index", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 6, 0x1e93d30e816fa2aa),
+        ("no index", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 6, 0x74f56c3604966077),
+        ("no index", ViewMode::Wide, 960.0, 540.0, 3.0, true, 6, 0x5589b06c21922751),
+        ("no index", ViewMode::Wide, 700.0, 260.0, 1.0, true, 6, 0x1e93d30e816fa2aa),
+        ("scoped 0", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 6, 0x1e93d30e816fa2aa),
+        ("scoped 0", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 6, 0x74f56c3604966077),
+        ("scoped 0", ViewMode::Posters, 960.0, 540.0, 3.0, true, 6, 0x5589b06c21922751),
+        ("scoped 0", ViewMode::Posters, 700.0, 260.0, 1.0, true, 6, 0x1e93d30e816fa2aa),
+        ("scoped 0", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 6, 0x1e93d30e816fa2aa),
+        ("scoped 0", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 6, 0x74f56c3604966077),
+        ("scoped 0", ViewMode::Wide, 960.0, 540.0, 3.0, true, 6, 0x5589b06c21922751),
+        ("scoped 0", ViewMode::Wide, 700.0, 260.0, 1.0, true, 6, 0x1e93d30e816fa2aa),
+        ("accepted tab 0", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 6, 0xa9fa739c367f4f29),
+        ("accepted tab 0", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 6, 0x1c26a4b3d985c190),
+        ("accepted tab 0", ViewMode::Posters, 960.0, 540.0, 3.0, true, 6, 0xdf9eedc6ac05f3f9),
+        ("accepted tab 0", ViewMode::Posters, 700.0, 260.0, 1.0, true, 6, 0xa9fa739c367f4f29),
+        ("accepted tab 0", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 6, 0xa9fa739c367f4f29),
+        ("accepted tab 0", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 6, 0x1c26a4b3d985c190),
+        ("accepted tab 0", ViewMode::Wide, 960.0, 540.0, 3.0, true, 6, 0xdf9eedc6ac05f3f9),
+        ("accepted tab 0", ViewMode::Wide, 700.0, 260.0, 1.0, true, 6, 0xa9fa739c367f4f29),
+        ("scoped 1", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 8, 0x680d550d64e808ae),
+        ("scoped 1", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 8, 0x55bf0237c35d5122),
+        ("scoped 1", ViewMode::Posters, 960.0, 540.0, 3.0, true, 8, 0x7c60a5dd6ca01dd0),
+        ("scoped 1", ViewMode::Posters, 700.0, 260.0, 1.0, true, 8, 0xf72310bceec5001e),
+        ("scoped 1", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 9, 0x028d125e975fa064),
+        ("scoped 1", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 9, 0x83b7d485ef9b28d1),
+        ("scoped 1", ViewMode::Wide, 960.0, 540.0, 3.0, true, 8, 0x7c60a5dd6ca01dd0),
+        ("scoped 1", ViewMode::Wide, 700.0, 260.0, 1.0, true, 8, 0xf72310bceec5001e),
+        ("accepted tab 1", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 8, 0x28ea56db6901e8a3),
+        ("accepted tab 1", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 8, 0xa4395babb519c987),
+        ("accepted tab 1", ViewMode::Posters, 960.0, 540.0, 3.0, true, 8, 0xe8241d1282f10d68),
+        ("accepted tab 1", ViewMode::Posters, 700.0, 260.0, 1.0, true, 8, 0xab0c351d677bc163),
+        ("accepted tab 1", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 9, 0x6fa3db43010a0ff1),
+        ("accepted tab 1", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 9, 0x60aa2a6a71328234),
+        ("accepted tab 1", ViewMode::Wide, 960.0, 540.0, 3.0, true, 8, 0xe8241d1282f10d68),
+        ("accepted tab 1", ViewMode::Wide, 700.0, 260.0, 1.0, true, 8, 0xab0c351d677bc163),
+        ("scoped 7", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 20, 0xc529e7c36a15ae20),
+        ("scoped 7", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 20, 0x4c0cb94abd495f0d),
+        ("scoped 7", ViewMode::Posters, 960.0, 540.0, 3.0, true, 20, 0x9c14794cdae48119),
+        ("scoped 7", ViewMode::Posters, 700.0, 260.0, 1.0, true, 20, 0x1e861349142457ae),
+        ("scoped 7", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 27, 0x13e436a9484156eb),
+        ("scoped 7", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 27, 0x00330f9e0b14be56),
+        ("scoped 7", ViewMode::Wide, 960.0, 540.0, 3.0, true, 20, 0x9c14794cdae48119),
+        ("scoped 7", ViewMode::Wide, 700.0, 260.0, 1.0, true, 20, 0x1e861349142457ae),
+        ("accepted tab 7", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 20, 0x8f79738a40b58301),
+        ("accepted tab 7", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 20, 0x411c0946a3544098),
+        ("accepted tab 7", ViewMode::Posters, 960.0, 540.0, 3.0, true, 20, 0x38142a7c187b9821),
+        ("accepted tab 7", ViewMode::Posters, 700.0, 260.0, 1.0, true, 20, 0xf2b2b5af34b7c24f),
+        ("accepted tab 7", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 27, 0xb6909fcce274bd90),
+        ("accepted tab 7", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 27, 0x1bcc0389f9d4ec7b),
+        ("accepted tab 7", ViewMode::Wide, 960.0, 540.0, 3.0, true, 20, 0x38142a7c187b9821),
+        ("accepted tab 7", ViewMode::Wide, 700.0, 260.0, 1.0, true, 20, 0xf2b2b5af34b7c24f),
+        ("scoped 41", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 88, 0x320464d523b70b60),
+        ("scoped 41", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 88, 0x1f67c08c5a74f827),
+        ("scoped 41", ViewMode::Posters, 960.0, 540.0, 3.0, true, 88, 0xd00745e8f8638737),
+        ("scoped 41", ViewMode::Posters, 700.0, 260.0, 1.0, true, 88, 0x13e41a8a8fd0001e),
+        ("scoped 41", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 129, 0xc971a8ee73a7bb27),
+        ("scoped 41", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 129, 0x4e1ea4a7026e7ce8),
+        ("scoped 41", ViewMode::Wide, 960.0, 540.0, 3.0, true, 88, 0xd00745e8f8638737),
+        ("scoped 41", ViewMode::Wide, 700.0, 260.0, 1.0, true, 88, 0x13e41a8a8fd0001e),
+        ("accepted tab 41", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 88, 0xba8c79e5b920e6b9),
+        ("accepted tab 41", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 88, 0xba959bacacff080a),
+        ("accepted tab 41", ViewMode::Posters, 960.0, 540.0, 3.0, true, 88, 0x49581de24901ca2f),
+        ("accepted tab 41", ViewMode::Posters, 700.0, 260.0, 1.0, true, 88, 0x570edd2821f9efeb),
+        ("accepted tab 41", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 129, 0xdf61e181252211c4),
+        ("accepted tab 41", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 129, 0x1439fc063fb4ef2d),
+        ("accepted tab 41", ViewMode::Wide, 960.0, 540.0, 3.0, true, 88, 0x49581de24901ca2f),
+        ("accepted tab 41", ViewMode::Wide, 700.0, 260.0, 1.0, true, 88, 0x570edd2821f9efeb),
+        ("foreign key and status", ViewMode::Posters, 1440.0, 900.0, 1.0, false, 12, 0x0be791b685e2c0ef),
+        ("foreign key and status", ViewMode::Posters, 1280.0, 720.0, 1.5, false, 12, 0x58604561933680ea),
+        ("foreign key and status", ViewMode::Posters, 960.0, 540.0, 3.0, true, 12, 0x6f694e60e77913ef),
+        ("foreign key and status", ViewMode::Posters, 700.0, 260.0, 1.0, true, 12, 0x4889d9bc248730e0),
+        ("foreign key and status", ViewMode::Wide, 1440.0, 900.0, 1.0, false, 15, 0x128d5e1f3fb813af),
+        ("foreign key and status", ViewMode::Wide, 1280.0, 720.0, 1.5, false, 15, 0xb5fd62f87224f15e),
+        ("foreign key and status", ViewMode::Wide, 960.0, 540.0, 3.0, true, 12, 0x6f694e60e77913ef),
+        ("foreign key and status", ViewMode::Wide, 700.0, 260.0, 1.0, true, 12, 0x4889d9bc248730e0),
+    ];
+
+    /// (action, rect bits, horizontal ends, scroll bits, parent action) of
+    /// the first title's targets, verbatim from the b5e41c90 scene.
+    type Sample = (
+        &'static str,
+        [u32; 4],
+        Option<(bool, bool)>,
+        Option<(u32, u32)>,
+        Option<&'static str>,
+    );
+    const ROOMY_WIDE_FIRST_TITLE: [Sample; 3] = [
+        (
+            "details",
+            [0, 1125646336, 1143268966, 1136918528],
+            Some((true, true)),
+            Some((0, 1139015680)),
+            None,
+        ),
+        (
+            "menu",
+            [0, 1141506048, 1143268966, 1111490560],
+            Some((false, true)),
+            Some((0, 1139015680)),
+            Some("details"),
+        ),
+        (
+            "play",
+            [1090519040, 1141506048, 1123024896, 1111490560],
+            Some((true, false)),
+            Some((0, 1139015680)),
+            Some("details"),
+        ),
+    ];
+    const CONSTRAINED_POSTERS_FIRST_TITLE: [Sample; 2] = [
+        (
+            "details",
+            [0, 1125646336, 1143128064, 1119879168],
+            Some((true, true)),
+            Some((0, 1125908480)),
+            None,
+        ),
+        (
+            "menu",
+            [0, 1132199936, 1143128064, 1111490560],
+            Some((true, true)),
+            Some((0, 1125908480)),
+            Some("details"),
+        ),
+    ];
+    fn assert_sample(
+        scene: &Scene,
+        media: MediaKey,
+        expected: &[Sample],
+        label: &str,
+    ) {
+        let actual = scene
+            .targets
+            .iter()
+            .filter(|t| t.subject == Some(Subject::Browse(media)))
+            .map(|t| {
+                let r = t.node.rect;
+                assert_eq!(t.item, Some(BrowseIndex::key(media)), "{label}");
+                (
+                    t.node.id.clone(),
+                    [r.x, r.y, r.width, r.height].map(f32::to_bits),
+                    t.horizontal_ends,
+                    t.scroll.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                    t.parent.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected = expected
+            .iter()
+            .map(|(action, rect, ends, scroll, parent)| {
+                (
+                    media_focus(media, action),
+                    *rect,
+                    *ends,
+                    *scroll,
+                    parent.map(|parent| media_focus(media, parent)),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{label}");
+    }
+
+    fn assert_matrix(
+        state: &mut State,
+        id: LibraryId,
+        label: &str,
+        golden: &mut std::slice::Iter<
+            '_,
+            (&str, ViewMode, f32, f32, f32, bool, usize, u64),
+        >,
+        expected_count: Option<usize>,
+        expected_media: [Option<MediaKey>; 5],
+    ) -> [bool; 2] {
+        let mut seen = [false; 2];
+        for mode in [ViewMode::Posters, ViewMode::Wide] {
+            library_surface::retained_mut(state)
+                .preferences
+                .libraries
+                .insert(id, mode);
+            for (width, height, scale) in [
+                (1440.0, 900.0, 1.0),
+                (1280.0, 720.0, 1.5),
+                (960.0, 540.0, 3.0),
+                (700.0, 260.0, 1.0),
+            ] {
+                resize(state, width, height, scale);
+                let case = format!("{label} {mode:?} {width}x{height}@{scale}");
+                let &(
+                    g_label,
+                    g_mode,
+                    g_width,
+                    g_height,
+                    g_scale,
+                    g_constrained,
+                    g_targets,
+                    g_hash,
+                ) = golden.next().expect("golden row per case");
+                assert_eq!(
+                    (g_label, g_mode, g_width, g_height, g_scale),
+                    (label, mode, width, height, scale),
+                    "golden table order"
+                );
+                assert_eq!(constrained(state), g_constrained, "{case}");
+                seen[usize::from(constrained(state))] = true;
+                let actual = scene(state);
+                assert_eq!(actual.id, format!("browse:{id}"), "{case}");
+                assert_eq!(
+                    actual.surface,
+                    Some(SurfaceId::Library(id)),
+                    "{case}"
+                );
+                assert!(actual.modal_close.is_none(), "{case}");
+                let signature = signature(&actual);
+                assert_eq!(signature.len(), g_targets, "{case}");
+                assert_eq!(signature_hash(&signature), g_hash, "{case}");
+                assert_eq!(count(state, id), expected_count, "{case}");
+                for (index, expected) in
+                    [0, 1, 6, 40, 41].into_iter().zip(expected_media)
+                {
+                    assert_eq!(media_at(state, id, index), expected, "{case}");
+                }
+                if label == "scoped 1" {
+                    let media = movie(id, 0);
+                    match (mode, width as u32) {
+                        (ViewMode::Wide, 1440) => assert_sample(
+                            &actual,
+                            media,
+                            &ROOMY_WIDE_FIRST_TITLE,
+                            &case,
+                        ),
+                        (ViewMode::Posters, 700) => assert_sample(
+                            &actual,
+                            media,
+                            &CONSTRAINED_POSTERS_FIRST_TITLE,
+                            &case,
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn hoisted_scene_registers_the_b5e41c90_targets_for_every_layout() {
+        let (mut state, id) = fixture().await;
+        let mut golden = MATRIX_GOLDEN.iter();
+        let mut seen = [false; 2];
+        let mut merge = |more: [bool; 2]| {
+            seen[0] |= more[0];
+            seen[1] |= more[1];
+        };
+        // No index yet: only the library/control rows.
+        merge(assert_matrix(
+            &mut state,
+            id,
+            "no index",
+            &mut golden,
+            None,
+            [None; 5],
+        ));
+        for titles in [0, 1, 7, 41] {
+            let media =
+                [0, 1, 6, 40, 41].map(|i| (i < titles).then(|| movie(id, i)));
+            install_scoped(
+                &mut state,
+                id,
+                (0..titles).map(|i| movie(id, i)).collect(),
+            );
+            merge(assert_matrix(
+                &mut state,
+                id,
+                &format!("scoped {titles}"),
+                &mut golden,
+                Some(titles),
+                media,
+            ));
+            install_cached(&mut state, id, titles);
+            merge(assert_matrix(
+                &mut state,
+                id,
+                &format!("accepted tab {titles}"),
+                &mut golden,
+                Some(titles),
+                media,
+            ));
+        }
+        // A foreign-library key (rejected by index validation in production)
+        // keeps its own focus region, plus a title status row that moves the
+        // content top.
+        let other = LibraryId(uuid::Uuid::from_u128(99));
+        install_scoped(
+            &mut state,
+            id,
+            vec![movie(id, 0), movie(other, 1), movie(id, 2)],
+        );
+        library_surface::retained_mut(&mut state)
+            .browse_actions
+            .error = Some((movie(id, 0), "Title could not be opened".into()));
+        merge(assert_matrix(
+            &mut state,
+            id,
+            "foreign key and status",
+            &mut golden,
+            Some(3),
+            [Some(movie(id, 0)), Some(movie(other, 1)), None, None, None],
+        ));
+        assert!(golden.next().is_none(), "every golden row visited");
+        assert_eq!(seen, [true, true], "both constrained and roomy layouts");
+    }
+
+    #[tokio::test]
+    async fn moving_focus_uses_the_same_targets_without_cloning_the_scene() {
+        let (mut state, id) = fixture().await;
+        install_scoped(&mut state, id, (0..12).map(|i| movie(id, i)).collect());
+        library_surface::retained_mut(&mut state)
+            .preferences
+            .libraries
+            .insert(id, ViewMode::Wide);
+        resize(&mut state, 1440.0, 900.0, 1.0);
+        let ids = scene(&state)
+            .targets
+            .into_iter()
+            .map(|t| t.node.id)
+            .collect::<Vec<_>>();
+        // Focus after each Down step, captured from the b5e41c90 scene
+        // through the same navigator: the sort control, then the Play action
+        // two titles (one roomy Wide row) further each step, stopping on the
+        // last row.
+        let mut expected =
+            vec![nav::key("browse-controls", "sort", "activate")];
+        expected.extend(
+            [0, 2, 4, 6, 8, 10, 10, 10, 10, 10, 10]
+                .map(|i| media_focus(movie(id, i), "play")),
+        );
+        let mut visited = vec![];
+        for _ in 0..12 {
+            let down = SpatialAction::Move(
+                crate::common::focus::SpatialDirection::Down,
+            );
+            drop(input(&mut state, down));
+            let focused = state
+                .domains
+                .ui
+                .state
+                .tenfoot_library
+                .focus
+                .focused()
+                .cloned()
+                .expect("registered focus");
+            assert!(ids.contains(&focused), "focus stays on a scene target");
+            visited.push(focused);
+        }
+        assert_eq!(visited, expected, "b5e41c90 focus walk");
+        assert!(
+            visited
+                .iter()
+                .any(|key| key.region == format!("browse:{id}")),
+            "Down reaches the title grid"
+        );
+    }
 }

@@ -332,7 +332,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         Self::finish_evaluation(normalized, report, candidates)
     }
 
-    fn checked_rule(
+    pub(super) fn checked_rule(
         &self,
         rule: &DynamicCollectionRule,
     ) -> Result<(DynamicCollectionRule, CollectionRuleValidationReport)> {

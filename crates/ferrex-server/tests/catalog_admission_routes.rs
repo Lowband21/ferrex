@@ -349,7 +349,14 @@ async fn persistent_dirty_http_admission_is_bounded_and_does_not_publish(
         )
         .fetch_one(&pool)
         .await?;
+        println!(
+            "ADMISSION_PREPARING_EVIDENCE {}",
+            json!({"endpoint":format!("{endpoint:?}"),"attempts":attempts,"elapsed_ms":elapsed.as_secs_f64() * 1000.0})
+        );
         assert!(attempts >= 2, "admission did not actually retry");
+        // The pre-backoff 5 ms cadence could not exceed ~100 attempts in the
+        // 500 ms window; backoff only ever lowers that.
+        assert!(attempts <= 100, "admission retried too eagerly: {attempts}");
         let after: (i64,i64) = sqlx::query_as("SELECT (SELECT sequence FROM catalog_index_state),(SELECT count(*) FROM catalog_index_journal)").fetch_one(&pool).await?;
         assert_eq!(before, after);
         assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM catalog_index_dirty WHERE library_id=$1) AND NOT EXISTS(SELECT 1 FROM catalog_index_staging WHERE library_id=$1)").bind(f.library).fetch_one(&pool).await?);

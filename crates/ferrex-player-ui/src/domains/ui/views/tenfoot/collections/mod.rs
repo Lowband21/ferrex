@@ -96,10 +96,13 @@ fn actionable(member: &CollectionMember) -> bool {
     member.availability.status == Availability::Available
         && !matches!(member.media_id, MediaID::Season(_))
 }
+/// Members that get a poster menu (and, in roomy Wide, a standalone Play).
+fn has_menu(member: &CollectionMember) -> bool {
+    actionable(member)
+        && matches!(member.media_id, MediaID::Movie(_) | MediaID::Series(_))
+}
 fn menu(id: CollectionId, member: &CollectionMember) -> Option<MenuActions> {
-    if !actionable(member)
-        || !matches!(member.media_id, MediaID::Movie(_) | MediaID::Series(_))
-    {
+    if !has_menu(member) {
         return None;
     }
     Some(MenuActions {
@@ -1390,6 +1393,62 @@ pub fn scene(state: &State) -> Scene {
         surface: Some(SurfaceId::Collections),
         modal_close: None,
     }
+}
+/// `scene(state).targets.len()` without building any target, key or message.
+/// Mirrors every branch of `scene` above and shares its member predicates, so
+/// the layout observer can key on the focus graph size cheaply.
+fn scene_target_count(state: &State) -> usize {
+    let tab = collections::collections_tab(state);
+    if let ViewState::CollectionDetail { collection_id: id } =
+        state.domains.ui.state.view
+    {
+        if !tab
+            .and_then(|t| t.detail_states.get(&id))
+            .is_some_and(|detail| {
+                matches!(detail, CollectionDetailLoadState::Loaded(_))
+            })
+        {
+            // Retry and Back.
+            return 2;
+        }
+        let constrained = layout::constrained(state);
+        // `layout::title_targets`: one reading page each when constrained.
+        let mut count = if constrained {
+            layout::pages(state, id)
+        } else {
+            0
+        } + toolbar_actions(state, id).len();
+        let mode = library_surface::retained(state)
+            .preferences
+            .mode(SurfaceId::Collection(id));
+        if let Some(input) = tab
+            .and_then(|t| t.workspaces.get(&id))
+            .and_then(|w| w.library_input())
+        {
+            let play = usize::from(mode == ViewMode::Wide && !constrained);
+            for member in input.rows.iter().filter(|m| actionable(m)) {
+                count += 1 + if has_menu(member) { 1 + play } else { 0 };
+            }
+            if tab
+                .and_then(|t| t.item_states.get(&id))
+                .is_some_and(|items| has_more_action(items))
+            {
+                count += 1;
+            }
+        }
+        if tab
+            .and_then(|t| t.item_states.get(&id))
+            .is_some_and(|items| {
+                matches!(items.load_state, CollectionItemsLoadState::Error(_))
+            })
+        {
+            count += 1;
+        }
+        return count;
+    }
+    let summaries = tab.map_or(0, |tab| tab.summaries.len());
+    // Refresh, the empty-state pair, then one card per summary.
+    1 + if summaries == 0 { 2 } else { 0 } + summaries
 }
 pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
     let scene = scene(state);

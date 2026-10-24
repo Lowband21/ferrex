@@ -340,3 +340,242 @@ async fn archives_publish_changed_sources_atomically_and_reuse_warm_restart_byte
     assert!(reset[0].version > final_state.version);
     Ok(())
 }
+
+/// Counts `sqlx::query` statement events issued while a future is polled
+/// inside a `statement_probe` span (cache calls run in-process).
+mod statement_probe {
+    use std::future::Future;
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing::{Instrument, Subscriber};
+    use tracing_subscriber::{
+        Layer,
+        layer::{Context, SubscriberExt},
+        registry::LookupSpan,
+    };
+
+    static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+    struct CountStatements;
+    impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for CountStatements {
+        fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+            if event.metadata().target() == "sqlx::query"
+                && ctx.event_scope(event).is_some_and(|mut scope| {
+                    scope.any(|span| span.name() == "statement_probe")
+                })
+            {
+                STATEMENTS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn install() {
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(CountStatements),
+            )
+            .expect("statement probe owns the test binary subscriber");
+        });
+    }
+
+    pub async fn count<F: Future>(future: F) -> (F::Output, usize) {
+        install();
+        let before = STATEMENTS.load(Ordering::SeqCst);
+        let output = future
+            .instrument(tracing::info_span!("statement_probe"))
+            .await;
+        (output, STATEMENTS.load(Ordering::SeqCst) - before)
+    }
+}
+
+/// Detail child rows (crew, cast, genres...) have no stored order, so compare
+/// them as sets; Season/Episode order and every scalar stay exact.
+fn canonical(value: &mut Value, inside_details: bool) {
+    match value {
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                canonical(item, inside_details);
+            }
+            if inside_details {
+                items.sort_by_key(|item| item.to_string());
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                canonical(item, inside_details || key == "details");
+            }
+        }
+        _ => {}
+    }
+}
+
+fn decoded_series_bundles(bytes: &[u8]) -> Result<Vec<Value>> {
+    use ferrex_core::api::types::{
+        SeriesBundleBundleResponse, SeriesBundleResponse,
+    };
+    let mut aligned = rkyv::util::AlignedVec::<16>::new();
+    aligned.extend_from_slice(bytes);
+    let bundle = rkyv::from_bytes::<
+        SeriesBundleBundleResponse,
+        rkyv::rancor::Error,
+    >(&aligned)?;
+    bundle
+        .bundles
+        .iter()
+        .map(|(blob, _version)| {
+            let mut aligned = rkyv::util::AlignedVec::<16>::new();
+            aligned.extend_from_slice(&blob.bytes);
+            let dto = rkyv::from_bytes::<
+                SeriesBundleResponse,
+                rkyv::rancor::Error,
+            >(&aligned)?;
+            let mut value = serde_json::to_value(&dto)?;
+            canonical(&mut value, false);
+            Ok(value)
+        })
+        .collect()
+}
+
+/// The historical per-series hydration (the former fewer-than-32 branch).
+async fn per_series_bundles(
+    uow: &ferrex_core::application::unit_of_work::AppUnitOfWork,
+    library: LibraryId,
+    ids: &[SeriesID],
+) -> Result<Vec<Value>> {
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut series = uow.media_refs.get_series_reference(id).await?;
+        let mut seasons = uow.media_refs.get_series_seasons(id).await?;
+        let mut episodes = uow.media_refs.get_series_episodes(id).await?;
+        seasons.sort_by_key(|s| (s.season_number.value(), s.id.to_uuid()));
+        episodes.sort_by_key(|e| {
+            (
+                e.season_number.value(),
+                e.episode_number.value(),
+                e.id.to_uuid(),
+            )
+        });
+        series.details.available_seasons = Some(seasons.len() as u16);
+        series.details.available_episodes = Some(episodes.len() as u16);
+        // Round-trip through the archive encoding (which stores timestamps at
+        // whole-second precision) so only hydration differences can fail.
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(
+            &ferrex_core::api::types::SeriesBundleResponse {
+                library_id: library,
+                series_id: *id,
+                series,
+                seasons,
+                episodes,
+            },
+        )?;
+        let dto = rkyv::from_bytes::<
+            ferrex_core::api::types::SeriesBundleResponse,
+            rkyv::rancor::Error,
+        >(&bytes)?;
+        let mut value = serde_json::to_value(&dto)?;
+        canonical(&mut value, false);
+        out.push(value);
+    }
+    Ok(out)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn series_bundle_builds_match_per_series_hydration_and_stay_warm(
+    pool: PgPool,
+) -> Result<()> {
+    statement_probe::install();
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (_router, state, _temp) = app.into_parts();
+    let libs = fixture::Libraries::new();
+    fixture::seed(&pool, libs, 0, 40, false).await?;
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) SELECT lpad(to_hex(600000+n),32,'0')::uuid,'poster','/bulk-series-'||n,lpad(to_hex(n),32,'0')::uuid,'series',100,100,0,0 FROM generate_series(1,40) n").execute(&pool).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,overview,primary_poster_image_id) SELECT id,tmdb_id,title,'Overview '||title,lpad(to_hex(600000+tmdb_id-1000000),32,'0')::uuid FROM series WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
+    sqlx::query("INSERT INTO series_genres(series_id,genre_id,name) SELECT id,g,'Genre '||g FROM series CROSS JOIN generate_series(1,3) g WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
+    sqlx::query("INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) SELECT id,tmdb_series_id+100,'Season',lpad(to_hex(600000+tmdb_series_id-1000000),32,'0')::uuid FROM season_references WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,season_number,episode_number,name) SELECT e.id,tmdb_series_id+100+episode_number,season_number,episode_number,'Episode '||episode_number FROM episode_references e JOIN series s ON s.id=e.series_id WHERE s.library_id=$1").bind(libs.series).execute(&pool).await?;
+    sqlx::query("UPDATE season_references SET created_at='2021-01-01'::timestamptz WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
+    sqlx::query("UPDATE episode_references e SET created_at='2021-01-01'::timestamptz FROM series s WHERE s.id=e.series_id AND s.library_id=$1").bind(libs.series).execute(&pool).await?;
+
+    let uow = state.unit_of_work();
+    let library = LibraryId(libs.series);
+    let cache = SeriesBundlesCache::new();
+    let mut all = (1..=40)
+        .map(|n| SeriesID(fixture::id(n)))
+        .collect::<Vec<_>>();
+    all.sort_by_key(|id| id.to_uuid());
+
+    // Every series invalidated (the former whole-library branch).
+    let (bundle, cold_all) = statement_probe::count(
+        cache.get_library_bundle(Arc::clone(&uow), library),
+    )
+    .await;
+    let bundle = bundle.map_err(|s| anyhow::anyhow!("{s}"))?;
+    assert_eq!(
+        decoded_series_bundles(&bundle)?,
+        per_series_bundles(&uow, library, &all).await?
+    );
+    // Before figures: the former whole-library branch's three loaders and the
+    // former per-series branch for 16 series (manifest/publish excluded).
+    let (former_library, former_library_statements) =
+        statement_probe::count(async {
+            let (s, se, e) = tokio::join!(
+                uow.media_refs.get_library_series(&library),
+                uow.media_refs.get_library_seasons(&library),
+                uow.media_refs.get_library_episodes(&library)
+            );
+            Ok::<_, ferrex_core::error::MediaError>((
+                s?.len(),
+                se?.len(),
+                e?.len(),
+            ))
+        })
+        .await;
+    assert_eq!(former_library?, (40, 40, 120));
+
+    // Sixteen invalidated (the former per-series branch), fetched by id.
+    let dirty = all.iter().step_by(2).take(16).copied().collect::<Vec<_>>();
+    sqlx::query("UPDATE series_metadata SET overview='Changed '||name WHERE series_id=ANY($1)")
+        .bind(dirty.iter().map(|id| id.to_uuid()).collect::<Vec<_>>())
+        .execute(&pool)
+        .await?;
+    let (_, former_subset_hydration) =
+        statement_probe::count(per_series_bundles(&uow, library, &dirty)).await;
+    let (subset, cold_subset) =
+        statement_probe::count(cache.get_series_bundle_subset(
+            Arc::clone(&uow),
+            library,
+            dirty.clone(),
+        ))
+        .await;
+    let subset = subset.map_err(|s| anyhow::anyhow!("{s}"))?;
+    assert_eq!(
+        decoded_series_bundles(&subset)?,
+        per_series_bundles(&uow, library, &dirty).await?
+    );
+    let (warm, warm_subset) =
+        statement_probe::count(cache.get_series_bundle_subset(
+            Arc::clone(&uow),
+            library,
+            dirty.clone(),
+        ))
+        .await;
+    assert_eq!(warm.map_err(|s| anyhow::anyhow!("{s}"))?, subset);
+    let bundle = cache
+        .get_library_bundle(Arc::clone(&uow), library)
+        .await
+        .map_err(|s| anyhow::anyhow!("{s}"))?;
+    assert_eq!(
+        decoded_series_bundles(&bundle)?,
+        per_series_bundles(&uow, library, &all).await?
+    );
+    println!(
+        "STATEMENTS series library bundle cold (40 dirty)={cold_all} [former library hydration alone={former_library_statements}] subset cold (16 dirty)={cold_subset} [former per-series hydration alone={former_subset_hydration}] subset warm (16)={warm_subset} [former warm=2: reconcile + manifest]"
+    );
+    // A warm subset is one manifest read: no reconcile write, no payload loads.
+    assert_eq!(warm_subset, 1);
+    Ok(())
+}

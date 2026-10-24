@@ -45,7 +45,15 @@ pub fn select_next_episode_for_season_with_repo(
     select_next_from_ordered_episodes(watch_state, &episodes)
 }
 
-fn select_next_from_ordered_episodes(
+/// Choose the first in-progress episode, else the first unwatched episode,
+/// else the first episode of `episodes`.
+///
+/// `episodes` must already be in canonical play order: for a season, sorted
+/// by episode number; for a series, the per-season lists concatenated and
+/// stably sorted by (season number, episode number), as
+/// `ordered_series_episodes` builds them. Callers that already hold such a
+/// list use this directly instead of re-reading the repository.
+pub fn select_next_from_ordered_episodes(
     watch_state: Option<&UserWatchState>,
     episodes: &[ferrex_core::player_prelude::EpisodeReference],
 ) -> Option<EpisodeID> {

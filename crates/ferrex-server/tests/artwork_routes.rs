@@ -161,6 +161,17 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
     bytes.assert_status_ok();
     bytes.assert_header("cache-control", "private, no-store");
     assert_eq!(image::load_from_memory(bytes.as_bytes())?.width(), 24);
+    bytes.assert_header("content-type", "image/jpeg");
+    // Custom artwork is answered before any catalog validator handling.
+    let validated = server
+        .get(&blob)
+        .add_header("Authorization", &auth)
+        .add_header("if-none-match", format!("\"{token}\""))
+        .await;
+    validated.assert_status_ok();
+    validated.assert_header("content-type", "image/jpeg");
+    validated.assert_header("cache-control", "private, no-store");
+    assert_eq!(validated.as_bytes(), bytes.as_bytes());
     // A second authorized client can read a shared custom cover without acquiring
     // permission to any underlying catalog media; reset immediately revokes it.
     sqlx::query(

@@ -339,3 +339,196 @@ fn browse_modes_and_scopes_scale_profile() {
     }
     println!("BROWSE_MODE_PROFILE {report}");
 }
+
+fn median_ms(mut samples: Vec<f64>) -> f64 {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    samples[samples.len() / 2]
+}
+fn write_profile(name: &str, results: serde_json::Value) {
+    let report = json!({"profile":name,"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap_or_default(),"build_profile":std::env::var("FERREX_BROWSE_BUILD_PROFILE").unwrap_or_else(|_| "cargo test debug".into()),"rich_metadata":std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some(),"limits":["CPU reducer/scene/index work only; no draw, GPU, frame pacing or physical input latency claim","Debug build: compare relative numbers only"],"results":results});
+    if let Some(path) = std::env::var_os("FERREX_BROWSE_PROFILE_JSON") {
+        fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+    println!("BROWSE_PROFILE {name} {report}");
+}
+
+/// Full post-reducer tail cost of the messages a pointer storm used to emit.
+fn reducer_tail_profile() -> serde_json::Value {
+    use crate::domains::ui::interaction_ui::InteractionMessage;
+    const MESSAGES: usize = 1000;
+    let (mut state, id, _) = setup(10_000, "All");
+    state.domains.ui.state.library_surfaces.preferences.browse = ViewMode::Wide;
+    set_viewport(&mut state, id, Size::new(1440., 900.), 0.);
+    drop(crate::update::update(&mut state, DomainMessage::NoOp));
+    let messages: [(&str, fn() -> DomainMessage); 2] = [
+        ("NoOp", || DomainMessage::NoOp),
+        ("MouseMoved", || {
+            DomainMessage::Ui(InteractionMessage::MouseMoved.into())
+        }),
+    ];
+    let mut per_message = serde_json::Map::new();
+    for (name, message) in messages {
+        let start = Instant::now();
+        for _ in 0..MESSAGES {
+            drop(crate::update::update(&mut state, message()));
+        }
+        per_message.insert(
+            name.into(),
+            json!(start.elapsed().as_secs_f64() * 1e6 / MESSAGES as f64),
+        );
+    }
+    json!({"scope":"All","mode":"Wide","titles":10_000,"messages":MESSAGES,"reducer_tail_us_per_message":per_message})
+}
+
+/// Ten-foot concrete-library scene construction and one D-pad move.
+fn tenfoot_scene_profile(titles: usize) -> serde_json::Value {
+    use crate::{
+        common::focus::{SpatialAction, SpatialDirection},
+        domains::ui::{
+            library_ui::all_libraries::{self, AppliedIndex},
+            views::{
+                library_surface::{MediaKey, index::BrowseIndex},
+                tenfoot::browse,
+            },
+        },
+    };
+    use ferrex_core::api::types::catalog_indices::{
+        CatalogPartitionCount, CatalogPartitionCounts,
+    };
+    let (mut state, id, _) = setup(titles, "Movies");
+    let SurfaceId::Library(library) = id else {
+        unreachable!()
+    };
+    let all = all_libraries::applied(&state).unwrap();
+    let movies = all
+        .index
+        .movies
+        .iter()
+        .copied()
+        .filter(|key| key.library_id == library)
+        .collect::<Vec<MediaKey>>();
+    assert_eq!(movies.len(), titles);
+    // Accepted server-owned scoped order, as the scoped index reducer installs.
+    let scoped = AppliedIndex {
+        authority: all.authority.clone(),
+        request: uuid::Uuid::new_v4(),
+        filters: all.filters.clone(),
+        stamp: all.stamp.clone(),
+        counts: CatalogPartitionCounts {
+            movies: CatalogPartitionCount {
+                total: titles,
+                matched: titles,
+            },
+            series: CatalogPartitionCount {
+                total: 0,
+                matched: 0,
+            },
+        },
+        normalized_query: None,
+        observation: None,
+        index: BrowseIndex {
+            movies,
+            series: vec![],
+        },
+    };
+    let surfaces = &mut state.domains.ui.state.library_surfaces;
+    surfaces
+        .scoped_indices
+        .insert(library, std::sync::Arc::new(scoped));
+    surfaces
+        .preferences
+        .libraries
+        .insert(library, ViewMode::Wide);
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    let targets = browse::scene(&state).targets.len();
+    assert!(targets >= 2 * titles, "scene must register every title");
+    let mut scene_ms = vec![];
+    for _ in 0..10 {
+        let start = Instant::now();
+        drop(browse::scene(&state));
+        scene_ms.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    let mut input_ms = vec![];
+    for _ in 0..10 {
+        let start = Instant::now();
+        drop(browse::input(
+            &mut state,
+            SpatialAction::Move(SpatialDirection::Down),
+        ));
+        input_ms.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    json!({"titles":titles,"mode":"Wide","targets":targets,"scene_ms_median":median_ms(scene_ms.clone()),"scene_ms":scene_ms,"input_move_down_ms_median":median_ms(input_ms.clone()),"input_move_down_ms":input_ms})
+}
+
+#[test]
+#[ignore = "explicit native CPU profile with isolated XDG"]
+fn browse_input_tail_and_tenfoot_scene_profile() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let tail = reducer_tail_profile();
+    println!("BROWSE_INPUT_CASE {tail}");
+    let scenes = [1000, 10_000]
+        .map(|titles| {
+            let case = tenfoot_scene_profile(titles);
+            println!("BROWSE_INPUT_CASE {case}");
+            case
+        })
+        .to_vec();
+    write_profile(
+        "browse_input_tail_and_tenfoot_scene",
+        json!({"reducer_tail":tail,"tenfoot_browse":scenes}),
+    );
+}
+
+/// Canonical Title/Asc index rebuilds during library load and server positions.
+#[test]
+#[ignore = "explicit native CPU profile with isolated XDG"]
+fn browse_title_index_refresh_profile() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let mut results = vec![];
+    for titles in [10_000, 50_000] {
+        let (mut state, id, _) = setup(titles, "Movies");
+        let SurfaceId::Library(library) = id else {
+            unreachable!()
+        };
+        let positions: Vec<_> = (0..titles as u32).rev().collect();
+        let TabState::Library(tab) = state
+            .tab_manager
+            .get_tab_mut(TabId::Library(library))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let mut apply_ms = vec![];
+        for _ in 0..5 {
+            let start = Instant::now();
+            assert!(tab.apply_sorted_positions(&positions, None));
+            apply_ms.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        let reversed = tab.cached_index_ids.clone();
+        let mut refresh_ms = vec![];
+        for _ in 0..5 {
+            tab.needs_refresh = true;
+            let start = Instant::now();
+            tab.refresh_from_repo();
+            refresh_ms.push(start.elapsed().as_secs_f64() * 1000.);
+            assert!(!tab.needs_refresh);
+        }
+        assert_eq!(tab.cached_index_ids.len(), titles);
+        assert_eq!(
+            tab.cached_index_ids
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<_>>(),
+            reversed,
+            "reversed server positions over the canonical Title/Asc index"
+        );
+        let case = json!({"titles":titles,"apply_sorted_positions_ms_median":median_ms(apply_ms.clone()),"apply_sorted_positions_ms":apply_ms,"refresh_from_repo_ms_median":median_ms(refresh_ms.clone()),"refresh_from_repo_ms":refresh_ms});
+        println!("BROWSE_INDEX_CASE {case}");
+        results.push(case);
+    }
+    write_profile("browse_title_index_refresh", json!(results));
+}

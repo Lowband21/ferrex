@@ -6,9 +6,11 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    domain::content_access::AuthorizedCorpus,
     domain::users::{
         auth::domain::{
-            services::AuthenticationError, value_objects::SessionScope,
+            services::{AuthenticationError, ValidatedSession},
+            value_objects::SessionScope,
         },
         rbac::UserPermissions,
         user::User,
@@ -76,12 +78,39 @@ pub async fn remote_auth_middleware(
     Ok(next.run(request).await)
 }
 
-pub async fn auth_middleware(
-    State(state): State<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    let token = extract_bearer_token(&request)?;
+/// Identity every content-reading route needs: a validated session that may
+/// use this route, its active user and that user's freshly resolved corpus.
+struct ContentAuthentication {
+    session: ValidatedSession,
+    user: User,
+    corpus: AuthorizedCorpus,
+}
+
+impl ContentAuthentication {
+    fn insert_into(self, request: &mut Request) {
+        let extensions = request.extensions_mut();
+        extensions.insert(ValidatedAuthSessionContext {
+            session_id: self.session.session_id,
+        });
+        extensions.insert(self.corpus);
+        extensions.insert(self.user);
+        extensions.insert(self.session.device_session_id);
+        extensions.insert(self.session.scope);
+    }
+}
+
+/// Shared by [`auth_middleware`] and [`content_auth_middleware`] so the two
+/// cannot drift on bearer, PIN scope, account or content-access semantics.
+/// Nothing here is cached across requests: a revoked grant or deactivated
+/// account takes effect on the very next request.
+///
+/// Takes `&mut Request` only so the future stays `Send` (`Body` is not
+/// `Sync`); the request is read, never modified.
+async fn authenticate_content_request(
+    state: &AppState,
+    request: &mut Request,
+) -> Result<ContentAuthentication, StatusCode> {
+    let token = extract_bearer_token(request)?;
 
     let session = state
         .auth_service()
@@ -130,6 +159,40 @@ pub async fn auth_middleware(
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         })?;
+
+    Ok(ContentAuthentication {
+        session,
+        user,
+        corpus,
+    })
+}
+
+/// Authentication for content routes whose handlers only read the session,
+/// user and [`AuthorizedCorpus`] (image manifest, blob, iid and events).
+///
+/// Identical to [`auth_middleware`] except that it does not load
+/// [`UserPermissions`]: none of the path-specific RBAC/policy checks in
+/// `auth_middleware` match `/api/v1/images/*`, and no image handler extracts
+/// permissions. The one bounded difference is that an RBAC query failure can
+/// no longer turn an image request into a 500.
+pub async fn content_auth_middleware(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let auth = authenticate_content_request(&state, &mut request).await?;
+    auth.insert_into(&mut request);
+    Ok(next.run(request).await)
+}
+
+pub async fn auth_middleware(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let auth = authenticate_content_request(&state, &mut request).await?;
+    let user = &auth.user;
+    let corpus = &auth.corpus;
 
     let permissions = state
         .unit_of_work()
@@ -200,16 +263,8 @@ pub async fn auth_middleware(
         }
     }
 
-    request
-        .extensions_mut()
-        .insert(ValidatedAuthSessionContext {
-            session_id: session.session_id,
-        });
-    request.extensions_mut().insert(corpus);
-    request.extensions_mut().insert(user);
+    auth.insert_into(&mut request);
     request.extensions_mut().insert(permissions);
-    request.extensions_mut().insert(session.device_session_id);
-    request.extensions_mut().insert(session.scope);
 
     Ok(next.run(request).await)
 }

@@ -5,7 +5,13 @@ use super::{
     collections::PostgresCollectionRepository,
 };
 use crate::{
-    api::types::{collections::*, home::*},
+    api::types::{
+        collections::*,
+        home::*,
+        system_collections::{
+            SYSTEM_DISCOVERY_GENERATOR, SystemCollectionDefinition,
+        },
+    },
     application::lab_selection::canonical_hash,
     database::repository_ports::collections::{
         CollectionRepository, CollectionSourceSnapshot,
@@ -19,7 +25,9 @@ use crate::{
         },
     },
     error::MediaError,
+    types::{LibraryId, MediaID, MovieID, SeriesID, ids::MovieBatchId},
 };
+use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
@@ -625,15 +633,10 @@ impl HomeRepository {
         // Home has its own stable-key namespace: its all-title recency must not
         // overwrite legacy Explore's exclusion of completed titles.
         let system = def.system_definition(c.account_id(), c.server_id());
-        PostgresCollectionRepository::new(self.pool.clone())
-            .ensure_system_collections(&[system.clone()])
+        let ids = self
+            .ensure_current_system_collections(std::slice::from_ref(&system))
             .await?;
-        let id = sqlx::query_scalar!(
-            "SELECT id FROM collection_definitions WHERE stable_key=$1 AND deleted_at IS NULL",
-            system.stable_key,
-        )
-        .fetch_one(&self.pool)
-        .await?;
+        let id = *ids.get(&system.stable_key).ok_or(HomeError::NotFound)?;
         let hash = def.rule(c.account_id()).rule_hash()?;
         if c.library_ids().is_empty() {
             self.begin(c).await?.commit().await?;
@@ -676,15 +679,7 @@ impl HomeRepository {
             .iter()
             .map(|def| def.system_definition(c.account_id(), c.server_id()))
             .collect::<Vec<_>>();
-        PostgresCollectionRepository::new(self.pool.clone())
-            .ensure_system_collections(&systems)
-            .await?;
-        let stable_keys = systems
-            .iter()
-            .map(|system| system.stable_key.clone())
-            .collect::<Vec<_>>();
-        let ids = sqlx::query_as::<_, (String, Uuid)>("SELECT stable_key,id FROM collection_definitions WHERE stable_key=ANY($1) AND deleted_at IS NULL")
-            .bind(&stable_keys).fetch_all(&self.pool).await?.into_iter().collect::<HashMap<_, _>>();
+        let ids = self.ensure_current_system_collections(&systems).await?;
         let members = if c.library_ids().is_empty() {
             vec![vec![]; definitions.len()]
         } else {
@@ -724,6 +719,286 @@ impl HomeRepository {
                 ))
             })
             .collect()
+    }
+    /// Seeds Home's system collections and returns their ids by stable key.
+    ///
+    /// `ensure_system_collections` rewrites every definition, rule and
+    /// placement tuple on each call even when nothing changed. Reads first run
+    /// one probe and upsert only keys whose stored rows differ from what the
+    /// upserts would write, so a missing row or any drift is still repaired on
+    /// the next read. For an unchanged key the upserts would only advance
+    /// `updated_at` on its rule and placement, which no reader orders or
+    /// compares by (it is only echoed in `ShelfPlacement`); the definition's
+    /// own `updated_at` already stays put. The skipped upserts' triggers are
+    /// no-ops for a current row: the rule-owner guard only locks and checks
+    /// `definition_engine` (probed), and artwork cleanup has nothing to drop
+    /// because system collections never accept artwork uploads.
+    async fn ensure_current_system_collections(
+        &self,
+        systems: &[SystemCollectionDefinition],
+    ) -> Result<HashMap<String, Uuid>> {
+        // Same rejection `ensure_system_collections` makes, kept for keys the
+        // probe finds current.
+        for system in systems {
+            if !system.rule.validation_report().valid {
+                return Err(HomeError::Core(MediaError::InvalidMedia(
+                    format!(
+                        "invalid system collection rule for {}",
+                        system.stable_key
+                    ),
+                )));
+            }
+        }
+        let mut ids = self.current_system_collections(systems).await?;
+        let dirty = systems
+            .iter()
+            .filter(|system| !ids.contains_key(&system.stable_key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if dirty.is_empty() {
+            return Ok(ids);
+        }
+        PostgresCollectionRepository::new(self.pool.clone())
+            .ensure_system_collections(&dirty)
+            .await?;
+        let stable_keys = dirty
+            .iter()
+            .map(|system| system.stable_key.clone())
+            .collect::<Vec<_>>();
+        ids.extend(
+            sqlx::query_as::<_, (String, Uuid)>("SELECT stable_key,id FROM collection_definitions WHERE stable_key=ANY($1) AND deleted_at IS NULL")
+                .bind(&stable_keys).fetch_all(&self.pool).await?,
+        );
+        Ok(ids)
+    }
+
+    /// Ids of the systems whose definition, rule and placement already hold
+    /// every column value the three system upserts write (the upserts'
+    /// literals and the same encodings bound from `system`), and that have no
+    /// non-stale materialization of another rule hash for the rule upsert to
+    /// mark stale. Scope and surface use their serde names, which equal the
+    /// repository's column encodings (the warm-read xmin tests fail if a
+    /// probe value ever stops matching what the upserts store).
+    ///
+    /// KEEP IN SYNC: `ExpectedSystemCollection` and the SQL below mirror the
+    /// columns and encodings written by `upsert_system_collection_definition`,
+    /// `upsert_rule_in_connection` and `upsert_system_shelf_placement` in
+    /// `collections.rs`. Any column one of those upserts starts writing must
+    /// also be compared here; otherwise drift in that column will silently
+    /// stop being repaired on reads, because the probe keeps reporting the
+    /// row as current and the upserts are skipped.
+    async fn current_system_collections(
+        &self,
+        systems: &[SystemCollectionDefinition],
+    ) -> Result<HashMap<String, Uuid>> {
+        if systems.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut expected = Vec::with_capacity(systems.len());
+        for system in systems {
+            let placement = &system.placement;
+            // An out-of-range position stays dirty; its upsert reports it.
+            let Ok(position) = i32::try_from(placement.position) else {
+                continue;
+            };
+            expected.push(ExpectedSystemCollection {
+                stable_key: &system.stable_key,
+                title: &system.title,
+                description: system.description(),
+                scope: system.scope,
+                library_id: system.library_id().map(|id| id.to_uuid()),
+                media_scope: &system.media_scope,
+                artwork: CollectionArtwork::default(),
+                theme: CollectionTheme::default(),
+                provenance: system.provenance(),
+                rule_json: &system.rule,
+                rule_hash: system.rule.rule_hash()?,
+                rule_schema_version: i32::from(system.rule.schema_version),
+                surface: placement.surface,
+                shelf_key: &placement.shelf_key,
+                placement_scope: placement.scope.placement_scope(),
+                placement_scope_key: placement.scope.placement_scope_key(),
+                scope_user_id: placement.scope.user_id(),
+                scope_library_id: placement
+                    .scope
+                    .library_id()
+                    .map(|id| id.to_uuid()),
+                pinned: placement.pinned,
+                position,
+                position_key: placement.position.to_string(),
+                // Built exactly as `upsert_system_shelf_placement` builds it.
+                metadata: json!({
+                    "generated_by": SYSTEM_DISCOVERY_GENERATOR,
+                    "collection_stable_key": &system.stable_key,
+                    "discovery_section_id": &system.section_id,
+                    "layout_hint": system.layout_hint,
+                }),
+            });
+        }
+        let rows = sqlx::query_as::<_, (String, Uuid)>(
+            r#"
+            SELECT d.stable_key, d.id
+            FROM jsonb_to_recordset($1::jsonb) AS x(
+                stable_key text, title text, description text, scope text,
+                library_id uuid, media_scope jsonb, artwork jsonb, theme jsonb,
+                provenance jsonb, rule_json jsonb, rule_hash text,
+                rule_schema_version integer, surface text, shelf_key text,
+                placement_scope text, placement_scope_key text,
+                scope_user_id uuid, scope_library_id uuid, pinned boolean,
+                position integer, position_key text, metadata jsonb
+            )
+            JOIN collection_definitions d ON d.stable_key = x.stable_key
+            JOIN collection_dynamic_rules r ON r.collection_id = d.id
+            JOIN collection_shelf_placements sp
+              ON sp.surface = x.surface
+             AND sp.shelf_key = x.shelf_key
+             AND sp.placement_scope = x.placement_scope
+             AND sp.placement_scope_key = x.placement_scope_key
+             AND sp.collection_id = d.id
+            WHERE d.title IS NOT DISTINCT FROM x.title
+              AND d.description IS NOT DISTINCT FROM x.description
+              AND d.kind = 'system'
+              AND d.source = 'system'
+              AND d.owner_type = 'system'
+              AND d.owner_user_id IS NULL
+              AND d.owner_device_id IS NULL
+              AND d.owner_display_name IS NOT DISTINCT FROM 'Ferrex'
+              AND d.scope IS NOT DISTINCT FROM x.scope
+              AND d.library_id IS NOT DISTINCT FROM x.library_id
+              AND d.visibility = 'system'
+              AND d.presentation = 'shelf'
+              AND d.media_scope IS NOT DISTINCT FROM x.media_scope
+              AND d.duplicate_policy = 'deduplicate_media'
+              AND d.artwork IS NOT DISTINCT FROM x.artwork
+              AND d.theme IS NOT DISTINCT FROM x.theme
+              AND d.provenance IS NOT DISTINCT FROM x.provenance
+              AND d.archived_at IS NULL
+              AND d.deleted_at IS NULL
+              AND d.etag IS NOT NULL
+              AND d.definition_engine = 'legacy'
+              AND r.rule_json IS NOT DISTINCT FROM x.rule_json
+              AND r.rule_hash IS NOT DISTINCT FROM x.rule_hash
+              AND r.rule_schema_version IS NOT DISTINCT FROM x.rule_schema_version
+              AND r.enabled
+              AND r.last_validation_error IS NULL
+              AND sp.collection_stable_key IS NOT DISTINCT FROM x.stable_key
+              AND sp.scope_user_id IS NOT DISTINCT FROM x.scope_user_id
+              AND sp.scope_library_id IS NOT DISTINCT FROM x.scope_library_id
+              AND sp.visibility = 'system'
+              AND sp.presentation = 'shelf'
+              AND sp.pinned IS NOT DISTINCT FROM x.pinned
+              AND (sp.pinned_at IS NOT NULL) IS NOT DISTINCT FROM x.pinned
+              AND sp.position IS NOT DISTINCT FROM x.position
+              -- The column is numeric(38,19), so it stores 10 as 10.000...0 and
+              -- the upsert's text cast rounds to that scale; compare the same.
+              AND sp.position_key IS NOT DISTINCT FROM x.position_key::numeric(38,19)
+              AND sp.hidden_at IS NULL
+              AND sp.metadata IS NOT DISTINCT FROM x.metadata
+              AND NOT EXISTS (
+                  SELECT 1 FROM collection_materializations m
+                  WHERE m.collection_id = d.id
+                    AND m.rule_hash <> x.rule_hash
+                    AND m.state <> 'stale'
+              )
+            "#,
+        )
+        .bind(serde_json::to_value(&expected)?)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Card fields for many Movie and Series members in one statement.
+    ///
+    /// Resolves each member the way `get_media_reference` does for the fields
+    /// Home reads: a Movie needs an available file, its library is
+    /// `movie_references.library_id` (the value `get_movie` hydrates), and its
+    /// batch id must be valid; the title comes from the reference row and must
+    /// not be empty; when a metadata snapshot row exists it supplies every
+    /// detail field, nulls included, and normalized metadata is read only
+    /// when it does not; with neither the member is `NotFound`. Detail values
+    /// are converted exactly as the full loaders convert them. Only the
+    /// snapshot fields read here are deserialized, so a snapshot that is
+    /// invalid solely in fields Home never reads no longer fails its row.
+    /// Season and Episode ids are skipped and absent from the result.
+    pub async fn media_card_fields(
+        &self,
+        ids: &[MediaID],
+    ) -> Result<
+        HashMap<MediaID, std::result::Result<HomeMediaFields, MediaError>>,
+    > {
+        let mut kinds = Vec::with_capacity(ids.len());
+        let mut uuids = Vec::with_capacity(ids.len());
+        for id in ids {
+            let kind = match id {
+                MediaID::Movie(_) => "movie",
+                MediaID::Series(_) => "series",
+                MediaID::Season(_) | MediaID::Episode(_) => continue,
+            };
+            kinds.push(kind.to_string());
+            uuids.push(*id.as_uuid());
+        }
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query_as::<_, MediaCardRow>(
+            r#"
+            SELECT
+                m.kind,
+                m.id,
+                ref.title,
+                ref.library_id,
+                ref.batch_id,
+                CASE WHEN snap.media_id IS NOT NULL THEN jsonb_build_object(
+                    'primary_poster_iid', snap.payload->'primary_poster_iid',
+                    'primary_backdrop_iid', snap.payload->'primary_backdrop_iid',
+                    'date', CASE m.kind
+                        WHEN 'movie' THEN snap.payload->'release_date'
+                        ELSE snap.payload->'first_air_date'
+                    END,
+                    'runtime', CASE WHEN m.kind = 'movie'
+                        THEN snap.payload->'runtime'
+                    END,
+                    'vote_average', snap.payload->'vote_average'
+                ) END AS snapshot,
+                md.poster,
+                md.backdrop,
+                md.date,
+                md.runtime,
+                md.vote_average
+            FROM unnest($1::text[], $2::uuid[]) WITH ORDINALITY AS m(kind, id, ord)
+            LEFT JOIN LATERAL (
+                SELECT mr.title::text AS title, mr.library_id, mr.batch_id
+                FROM movie_references mr
+                JOIN media_files mf ON mr.file_id = mf.id
+                WHERE m.kind = 'movie' AND mr.id = m.id AND mf.is_available = TRUE
+                UNION ALL
+                SELECT s.title::text, s.library_id, NULL::bigint
+                FROM series s
+                WHERE m.kind = 'series' AND s.id = m.id
+            ) ref ON TRUE
+            LEFT JOIN media_metadata_snapshots snap
+              ON snap.media_kind = m.kind AND snap.media_id = m.id
+            LEFT JOIN LATERAL (
+                SELECT primary_poster_image_id AS poster,
+                       primary_backdrop_image_id AS backdrop,
+                       release_date AS date, runtime, vote_average
+                FROM movie_metadata
+                WHERE m.kind = 'movie' AND movie_id = m.id
+                UNION ALL
+                SELECT primary_poster_image_id, primary_backdrop_image_id,
+                       first_air_date, NULL::integer, vote_average
+                FROM series_metadata
+                WHERE m.kind = 'series' AND series_id = m.id
+            ) md ON TRUE
+            ORDER BY m.ord
+            "#,
+        )
+        .bind(&kinds)
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(media_card_fields_from_row).collect())
     }
     pub async fn copy(
         &self,
@@ -831,6 +1106,160 @@ impl HomeRepository {
             collection_revision: Some(revision),
         })
     }
+}
+
+/// One system collection as the three system upserts would store it. See
+/// the KEEP IN SYNC note on `current_system_collections`.
+#[derive(serde::Serialize)]
+struct ExpectedSystemCollection<'a> {
+    stable_key: &'a str,
+    title: &'a str,
+    description: String,
+    scope: CollectionScope,
+    library_id: Option<Uuid>,
+    media_scope: &'a CollectionMediaScope,
+    artwork: CollectionArtwork,
+    theme: CollectionTheme,
+    provenance: CollectionProvenance,
+    rule_json: &'a DynamicCollectionRule,
+    rule_hash: String,
+    rule_schema_version: i32,
+    surface: ShelfSurface,
+    shelf_key: &'a str,
+    placement_scope: &'static str,
+    placement_scope_key: String,
+    scope_user_id: Option<Uuid>,
+    scope_library_id: Option<Uuid>,
+    pinned: bool,
+    position: i32,
+    position_key: String,
+    metadata: serde_json::Value,
+}
+
+/// The fields of one Movie or Series that a Home card shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HomeMediaFields {
+    pub title: String,
+    pub poster_iid: Option<Uuid>,
+    pub backdrop_iid: Option<Uuid>,
+    /// Movie release date or Series first-air date.
+    pub release_date: Option<String>,
+    /// Movies only; Series cards never carry a runtime.
+    pub runtime_minutes: Option<u32>,
+    pub vote_average: Option<f32>,
+    pub library_id: LibraryId,
+}
+
+type MediaCardRow = (
+    String,
+    Uuid,
+    Option<String>,
+    Option<Uuid>,
+    Option<i64>,
+    Option<serde_json::Value>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<chrono::NaiveDate>,
+    Option<i32>,
+    Option<f32>,
+);
+
+/// Snapshot fields typed as in `EnhancedMovieDetails`/`EnhancedSeriesDetails`,
+/// so serde accepts and rejects exactly what the full deserialization does
+/// for them. Absent and null keys both read as `None`.
+#[derive(serde::Deserialize)]
+struct SnapshotCardFields {
+    primary_poster_iid: Option<Uuid>,
+    primary_backdrop_iid: Option<Uuid>,
+    date: Option<String>,
+    runtime: Option<u32>,
+    vote_average: Option<f32>,
+}
+
+fn media_card_fields_from_row(
+    row: MediaCardRow,
+) -> (MediaID, std::result::Result<HomeMediaFields, MediaError>) {
+    let (
+        kind,
+        id,
+        title,
+        library_id,
+        batch_id,
+        snapshot,
+        poster,
+        backdrop,
+        date,
+        runtime,
+        vote_average,
+    ) = row;
+    let movie = kind == "movie";
+    let media_id = if movie {
+        MediaID::Movie(MovieID(id))
+    } else {
+        MediaID::Series(SeriesID(id))
+    };
+    let fields = (|| -> std::result::Result<HomeMediaFields, MediaError> {
+        let (Some(title), Some(library_id)) = (title, library_id) else {
+            return Err(MediaError::NotFound(format!("{kind} {id} not found")));
+        };
+        if movie {
+            MovieBatchId::new(batch_id.unwrap_or_default() as u32).map_err(
+                |e| {
+                    MediaError::Internal(format!(
+                        "Invalid movie batch id for movie {id}: {e}"
+                    ))
+                },
+            )?;
+        }
+        let (poster_iid, backdrop_iid, release_date, runtime, vote_average) =
+            match snapshot {
+                Some(snapshot) => {
+                    let fields: SnapshotCardFields =
+                        serde_json::from_value(snapshot).map_err(|e| {
+                            MediaError::Internal(format!(
+                                "Invalid stored rich metadata: {e}"
+                            ))
+                        })?;
+                    (
+                        fields.primary_poster_iid,
+                        fields.primary_backdrop_iid,
+                        fields.date,
+                        fields.runtime,
+                        fields.vote_average,
+                    )
+                }
+                // primary_poster_image_id is NOT NULL: None means no row.
+                None => match poster {
+                    Some(poster) => (
+                        Some(poster),
+                        backdrop,
+                        date.map(|d| d.to_string()),
+                        runtime.map(|r| r as u32),
+                        vote_average,
+                    ),
+                    None => {
+                        return Err(MediaError::NotFound(format!(
+                            "{kind} metadata {id} not found"
+                        )));
+                    }
+                },
+            };
+        if title.is_empty() {
+            return Err(MediaError::Internal(format!(
+                "Invalid stored {kind} title for {id}"
+            )));
+        }
+        Ok(HomeMediaFields {
+            title,
+            poster_iid,
+            backdrop_iid,
+            release_date,
+            runtime_minutes: if movie { runtime } else { None },
+            vote_average,
+            library_id: LibraryId(library_id),
+        })
+    })();
+    (media_id, fields)
 }
 
 fn valid_channel_ids(ids: &[Uuid]) -> bool {

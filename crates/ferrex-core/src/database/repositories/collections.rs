@@ -1203,6 +1203,58 @@ impl PostgresCollectionRepository {
         Ok(row)
     }
 
+    /// The definition-only rejections an authorized detail read raises before
+    /// it lists any member: a stored browse query outside its private owner or
+    /// the caller's libraries (`browse_items`), and a rule anchored to another
+    /// account's watch state or otherwise unevaluable (`checked_rule`). Member
+    /// listing, artwork projection and the post-read revision fences add only
+    /// races and storage errors, so shelf visibility skips them.
+    async fn ensure_definition_readable(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        summary: &CollectionSummary,
+    ) -> Result<()> {
+        let id = summary.identity.id;
+        // Same order as `browse_items`: owner/private header, stored query,
+        // then scope, so each failure surfaces exactly as it does there.
+        if self.is_browse(id).await? {
+            if summary.owner.owner_type != CollectionOwnerType::User
+                || summary.owner.user_id != Some(corpus.account_id())
+                || summary.visibility
+                    != crate::api::types::collections::CollectionVisibility::Private
+            {
+                return Err(MediaError::NotFound("Collection".into()));
+            }
+            let mut connection = self.pool.acquire().await?;
+            let query = browse_query::stored_on(&mut connection, id)
+                .await?
+                .ok_or_else(|| {
+                    MediaError::NotFound("Collection query".into())
+                })?;
+            return browse_query::check_scope(&query, corpus);
+        }
+        if !Self::kind_uses_dynamic_materialization(summary.kind) {
+            return Ok(());
+        }
+        let rules: Vec<(Value,)> = sqlx::query_as(
+            "SELECT rule_json FROM collection_dynamic_rules WHERE collection_id=$1 AND enabled",
+        )
+        .bind(id.to_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        let evaluator =
+            DynamicCollectionEvaluator::authorized(&self.pool, corpus);
+        for (rule,) in rules {
+            evaluator.checked_rule(
+                &Self::from_json::<DynamicCollectionRule>(
+                    rule,
+                    "collection rule",
+                )?,
+            )?;
+        }
+        Ok(())
+    }
+
     async fn get_current_revision(
         &self,
         id: CollectionId,
@@ -3071,6 +3123,22 @@ impl CollectionRepository for PostgresCollectionRepository {
             items_preview,
             shelf_placements,
         }))
+    }
+
+    /// Same authorized definition row (library scope, visibility, system
+    /// placement) as `get_collection_detail`, without its member projection.
+    async fn visible_summary(
+        &self,
+        id: CollectionId,
+    ) -> Result<Option<CollectionSummary>> {
+        let Some(row) = self.load_definition_row(id).await? else {
+            return Ok(None);
+        };
+        let summary = Self::map_definition_row(row)?;
+        if let Some(corpus) = &self.corpus {
+            self.ensure_definition_readable(corpus, &summary).await?;
+        }
+        Ok(Some(summary))
     }
 
     async fn list_collections(

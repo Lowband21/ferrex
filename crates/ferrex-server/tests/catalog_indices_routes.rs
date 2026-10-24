@@ -99,6 +99,8 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     assert_eq!(initial.series.len(), 414);
     assert_eq!(initial.counts.movies.total, 2796);
     assert_eq!(initial.counts.series.total, 414);
+    assert_eq!(initial.counts.movies.matched, 2796);
+    assert_eq!(initial.counts.series.matched, 414);
     assert_eq!(initial.items[0].media_id, MediaID::Movie(MovieID(id(1))));
     assert_eq!(
         initial.items[2796].media_id,
@@ -194,6 +196,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         }
     }
     let filters = [
+        json!({"media_type":"movie"}),
         json!({"media_type":"series"}),
         json!({"genres":["Action"]}),
         json!({"year_range":{"min":2001,"max":2001}}),
@@ -202,7 +205,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         json!({"search":"space voyage"}),
         json!({"search":"%"}),
     ];
-    let expected = [414, 1605, 161, 642, 1605, 3210, 0];
+    let expected = [2796, 414, 1605, 161, 642, 1605, 3210, 0];
     for (filter, expected) in filters.into_iter().zip(expected) {
         let mut q = request();
         for (key, value) in filter.as_object().unwrap() {
@@ -210,7 +213,16 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         }
         let r = browse(&pool, &server, &auth, &q).await;
         assert_eq!(r.items.len(), expected, "{filter}");
-        assert_eq!(r.counts.movies.total + r.counts.series.total, 3210);
+        // Partition totals stay scope totals for every filtered shape.
+        assert_eq!(r.counts.movies.total, 2796, "{filter}");
+        assert_eq!(r.counts.series.total, 414, "{filter}");
+        assert_eq!(r.counts.movies.matched, r.movies.len(), "{filter}");
+        assert_eq!(r.counts.series.matched, r.series.len(), "{filter}");
+        match filter["media_type"].as_str() {
+            Some("movie") => assert_eq!(r.counts.series.matched, 0),
+            Some("series") => assert_eq!(r.counts.movies.matched, 0),
+            _ => {}
+        }
     }
     // Movie/Series UUID collision must not share watch state; Series completion
     // derives only from its typed Episode children or typed Series completion.

@@ -4,7 +4,7 @@ use crate::{
         FilterIndicesRequest, catalog_indices::*, collection_authoring::*,
         media_cards::*,
     },
-    application::lab_selection::canonical_hash,
+    application::lab_selection::{canonical_hash, canonical_hash_media_ids},
     domain::{content_access::AuthorizedCorpus, watch::WatchStatusFilter},
     error::{MediaError, Result},
     query::types::*,
@@ -228,6 +228,31 @@ struct Count {
     kind: String,
     total: i64,
 }
+/// True when no filter or search can drop a ready entry of the scope. Sorting
+/// only reorders rows (the watch join is a LEFT JOIN), and a present-but-blank
+/// search still constrains matches, so `search` must be absent.
+fn matches_whole_scope(query: &CollectionBrowseQuery) -> bool {
+    let f = &query.filters;
+    f.media_type.is_none()
+        && f.genres.is_empty()
+        && f.year_range.is_none()
+        && f.rating_range.is_none()
+        && f.resolution_range.is_none()
+        && f.watch_status.is_none()
+        && query.search.is_none()
+}
+fn scope_total(
+    totals: &Option<Vec<Count>>,
+    kind: &str,
+    matched: usize,
+) -> usize {
+    totals.as_ref().map_or(matched, |totals| {
+        totals
+            .iter()
+            .find(|v| v.kind == kind)
+            .map_or(0, |v| v.total as usize)
+    })
+}
 pub async fn entries_on(
     connection: &mut PgConnection,
     corpus: &AuthorizedCorpus,
@@ -345,7 +370,7 @@ pub fn observation(
             policy_revision: corpus.policy_revision(),
             corpus_revision: corpus.corpus_revision(),
         },
-        ordered_membership_hash: canonical_hash(
+        ordered_membership_hash: canonical_hash_media_ids(
             &items.iter().map(|v| v.media_id).collect::<Vec<_>>(),
         )?,
         member_count: items.len(),
@@ -375,7 +400,13 @@ pub(super) async fn all_prepared_on(
     if request.expected.as_ref().is_some_and(|v| *v != stamp) {
         return Err(MediaError::Conflict("index_changed".into()));
     }
-    let totals=sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?;
+    // An unrestricted query matches every ready entry of its scope, so the
+    // per-kind scope totals are the matched counts and need no second scan.
+    let totals = if matches_whole_scope(&query) {
+        None
+    } else {
+        Some(sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?)
+    };
     let items = entries_on(connection, corpus, &query).await?;
     let mut movies = vec![];
     let mut series = vec![];
@@ -387,17 +418,11 @@ pub(super) async fn all_prepared_on(
     }
     let counts = CatalogPartitionCounts {
         movies: CatalogPartitionCount {
-            total: totals
-                .iter()
-                .find(|v| v.kind == "movie")
-                .map_or(0, |v| v.total as usize),
+            total: scope_total(&totals, "movie", movies.len()),
             matched: movies.len(),
         },
         series: CatalogPartitionCount {
-            total: totals
-                .iter()
-                .find(|v| v.kind == "series")
-                .map_or(0, |v| v.total as usize),
+            total: scope_total(&totals, "series", series.len()),
             matched: series.len(),
         },
     };

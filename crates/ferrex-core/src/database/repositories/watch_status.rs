@@ -378,8 +378,8 @@ impl PostgresWatchStatusRepository {
         &self,
         user_id: Uuid,
         library_id: LibraryId,
+        policy: &WatchResumePolicy,
     ) -> Result<Vec<LibrarySeriesContinueRow>> {
-        let policy = Self::watch_policy();
         let rows = sqlx::query!(
             r#"
             SELECT
@@ -455,8 +455,8 @@ impl PostgresWatchStatusRepository {
         user_id: Uuid,
         library_id: LibraryId,
         candidate: LibrarySeriesContinueRow,
+        policy: &WatchResumePolicy,
     ) -> Result<Option<SeriesContinueWatchingItem>> {
-        let policy = Self::watch_policy();
         if let Some(row) = sqlx::query!(
             r#"
             SELECT
@@ -646,6 +646,53 @@ impl PostgresWatchStatusRepository {
             poster_iid,
         }))
     }
+
+    /// Builds the library's series continue row, newest activity first.
+    ///
+    /// Candidates arrive ordered `last_watched DESC` and every built item
+    /// carries its candidate's `last_watched`, so build order is already
+    /// non-increasing in activity. Once `limit` items exist, any later
+    /// candidate with strictly older activity sorts after all of them and
+    /// cannot enter the truncated result; candidates tied with the
+    /// `limit`-th item are still built because the title/id tie-break below
+    /// decides which of them survive.
+    async fn library_series_continue_watching(
+        &self,
+        user_id: Uuid,
+        library_id: LibraryId,
+        limit: usize,
+        policy: &WatchResumePolicy,
+    ) -> Result<Vec<SeriesContinueWatchingItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let candidates = self
+            .load_library_series_continue_rows(user_id, library_id, policy)
+            .await?;
+        let mut items: Vec<SeriesContinueWatchingItem> = Vec::new();
+
+        for candidate in candidates {
+            if items.len() >= limit
+                && candidate.last_watched < items[limit - 1].last_watched
+            {
+                break;
+            }
+            if let Some(item) = self
+                .build_library_series_continue_watching_item(
+                    user_id, library_id, candidate, policy,
+                )
+                .await?
+            {
+                items.push(item);
+            }
+        }
+
+        Self::sort_series_continue_watching_items(&mut items);
+        items.truncate(limit);
+
+        Ok(items)
+    }
 }
 
 fn compare_series_continue_titles(
@@ -701,6 +748,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         limit: usize,
     ) -> Result<Vec<ContinueWatchingItem>> {
         self.ensure_current_corpus(corpus).await?;
+        let policy = Self::watch_policy();
         let ids: Vec<Uuid> =
             corpus.library_ids().iter().map(|id| id.0).collect();
         let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
@@ -708,7 +756,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         for row in rows {
             let position = row.position;
             let duration = row.duration;
-            if !Self::is_resume_eligible(position, duration) {
+            if !policy.is_resume_eligible(position, duration) {
                 continue;
             }
             let media_id = row.id;
@@ -729,10 +777,11 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         }
         for library_id in corpus.library_ids() {
             for row in self
-                .get_library_series_continue_watching(
+                .library_series_continue_watching(
                     corpus.account_id(),
                     *library_id,
                     limit,
+                    &policy,
                 )
                 .await?
             {
@@ -1068,30 +1117,13 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         library_id: LibraryId,
         limit: usize,
     ) -> Result<Vec<SeriesContinueWatchingItem>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let candidates = self
-            .load_library_series_continue_rows(user_id, library_id)
-            .await?;
-        let mut items = Vec::new();
-
-        for candidate in candidates {
-            if let Some(item) = self
-                .build_library_series_continue_watching_item(
-                    user_id, library_id, candidate,
-                )
-                .await?
-            {
-                items.push(item);
-            }
-        }
-
-        Self::sort_series_continue_watching_items(&mut items);
-        items.truncate(limit);
-
-        Ok(items)
+        self.library_series_continue_watching(
+            user_id,
+            library_id,
+            limit,
+            &Self::watch_policy(),
+        )
+        .await
     }
 
     async fn list_library_series_ids_with_meaningful_watch_state(

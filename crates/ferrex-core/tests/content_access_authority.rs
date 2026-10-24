@@ -4,13 +4,18 @@ use ferrex_core::{
     api::types::content_access::UpdateContentAccessRequest,
     database::{
         repositories::content_access::PostgresContentAccessRepository,
-        repository_ports::content_access::ContentAccessRepository,
+        repository_ports::content_access::{
+            BlobAuthorization, ContentAccessRepository,
+        },
     },
+    domain::content_access::AuthorizedCorpus,
     error::MediaError,
     infra::cache::ImageFileStore,
     types::{LibraryId, MediaID, MovieID},
 };
+use ferrex_model::{EpisodeID, SeasonID, SeriesID};
 use sqlx::PgPool;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 async fn user(pool: &PgPool, name: &str) -> Uuid {
@@ -306,5 +311,214 @@ async fn watch_history_and_resume_cards_never_reveal_hidden_library_media(
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Series with one season and one episode. `season_library` and
+/// `file_library` let a fixture break the library coherence the single-item
+/// checks require.
+async fn episode(
+    pool: &PgPool,
+    series_library: LibraryId,
+    season_library: LibraryId,
+    file_library: LibraryId,
+    tmdb: i64,
+) -> (MediaID, MediaID, MediaID) {
+    let (series, season, episode, file) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,$3,'Batch series')").bind(series).bind(series_library.0).bind(tmdb).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO season_references(id,series_id,library_id,season_number,tmdb_series_id) VALUES($1,$2,$3,1,$4)").bind(season).bind(series).bind(season_library.0).bind(tmdb).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode',$4,$4,10)").bind(file).bind(file_library.0).bind(episode).bind(format!("/fixtures/{episode}.mkv")).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,$5)").bind(episode).bind(series).bind(season).bind(file).bind(tmdb).execute(pool).await.unwrap();
+    (
+        MediaID::Series(SeriesID(series)),
+        MediaID::Season(SeasonID(season)),
+        MediaID::Episode(EpisodeID(episode)),
+    )
+}
+
+/// An attached custom upload readable by `owner` through a private collection.
+async fn custom_artwork(pool: &PgPool, owner: Uuid) -> (Uuid, String) {
+    let (collection, upload, iid) =
+        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let token = format!("{:064x}", iid.as_u128());
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,visibility,artwork) VALUES($1,$2,'Batch artwork','user',$3,'private',jsonb_build_object('presentation',jsonb_build_object('poster',jsonb_build_object('iid',$4::text))))")
+        .bind(collection).bind(format!("batch-art:{collection}")).bind(owner).bind(iid).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO artwork_uploads(id,owner_id,iid,input_hash,token,jpeg,width,height,collection_id) VALUES($1,$2,$3,'batch',$4,$5,1,1,$6)")
+        .bind(upload).bind(owner).bind(iid).bind(&token).bind(vec![0xFF_u8, 0xD8, 0xFF, 0xE0]).bind(collection).execute(pool).await.unwrap();
+    (iid, token)
+}
+
+/// Both batch primitives must equal a loop over their single-item checks.
+async fn batch_parity(
+    repo: &PostgresContentAccessRepository,
+    corpus: &AuthorizedCorpus,
+    media: &[MediaID],
+    images: &[Uuid],
+) -> (HashSet<MediaID>, HashSet<Uuid>) {
+    let mut media_loop = HashSet::new();
+    for &id in media {
+        if repo.ensure_media_access(corpus, id).await.unwrap() {
+            media_loop.insert(id);
+        }
+    }
+    let mut image_loop = HashSet::new();
+    for &iid in images {
+        if repo.ensure_image_access(corpus, iid).await.unwrap() {
+            image_loop.insert(iid);
+        }
+    }
+    let media_batch =
+        repo.ensure_media_access_many(corpus, media).await.unwrap();
+    let image_batch = repo.ensure_images_access(corpus, images).await.unwrap();
+    assert_eq!(media_batch, media_loop);
+    assert_eq!(image_batch, image_loop);
+    (media_batch, image_batch)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn batched_authority_matches_single_item_checks_and_stale_corpora(
+    pool: PgPool,
+) {
+    let admin = user(&pool, "owner").await;
+    let child = user(&pool, "batched").await;
+    let allowed = library(&pool, "allowed").await;
+    let hidden = library(&pool, "hidden").await;
+    let public = movie(&pool, allowed, "batch-public", 61).await;
+    let private = movie(&pool, hidden, "batch-private", 62).await;
+    let (series, season, episode_id) =
+        episode(&pool, allowed, allowed, allowed, 63).await;
+    let (hidden_series, hidden_season, hidden_episode) =
+        episode(&pool, hidden, hidden, hidden, 64).await;
+    // Season row in an allowed library under a hidden series.
+    let (_, incoherent_season, _) =
+        episode(&pool, hidden, allowed, hidden, 65).await;
+    // Episode of an allowed series whose file lives in a hidden library.
+    let (_, _, incoherent_episode) =
+        episode(&pool, allowed, allowed, hidden, 66).await;
+    let (artwork, artwork_token) = custom_artwork(&pool, child).await;
+    let repo = PostgresContentAccessRepository::new(pool.clone());
+    repo.update_policy(
+        child,
+        admin,
+        UpdateContentAccessRequest {
+            expected_revision: 1,
+            all_libraries: false,
+            library_ids: vec![allowed],
+        },
+    )
+    .await
+    .unwrap();
+    let corpus = repo.resolve_corpus(child).await.unwrap();
+    let unknown = MediaID::Movie(MovieID(Uuid::new_v4()));
+    // A movie id presented as another kind is not that kind.
+    let mismatched = MediaID::Series(SeriesID(*public.0.as_uuid()));
+    let media = vec![
+        public.0,
+        private.0,
+        series,
+        season,
+        episode_id,
+        hidden_series,
+        hidden_season,
+        hidden_episode,
+        incoherent_season,
+        incoherent_episode,
+        unknown,
+        mismatched,
+        public.0,
+    ];
+    let mut images =
+        vec![public.2, private.2, Uuid::new_v4(), artwork, public.2];
+    let (media_allowed, images_allowed) =
+        batch_parity(&repo, &corpus, &media, &images).await;
+    assert_eq!(
+        media_allowed,
+        HashSet::from([public.0, series, season, episode_id])
+    );
+    assert_eq!(images_allowed, HashSet::from([public.2, artwork]));
+    // More than one statement chunk still yields the same set.
+    images.extend((0..1100).map(|_| Uuid::new_v4()));
+    images.push(private.2);
+    assert_eq!(
+        repo.ensure_images_access(&corpus, &images).await.unwrap(),
+        HashSet::from([public.2, artwork])
+    );
+    assert!(
+        repo.ensure_images_access(&corpus, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        repo.ensure_media_access_many(&corpus, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The single blob statement agrees with ensure_blob_access and keeps the
+    // artwork-before-catalog precedence.
+    let unknown_token = "0".repeat(64);
+    for (token, expected) in [
+        (public.3.as_str(), BlobAuthorization::Catalog),
+        (private.3.as_str(), BlobAuthorization::Denied),
+        (
+            artwork_token.as_str(),
+            BlobAuthorization::Artwork(vec![0xFF, 0xD8, 0xFF, 0xE0]),
+        ),
+        (unknown_token.as_str(), BlobAuthorization::Denied),
+    ] {
+        let decision = repo.authorize_blob(&corpus, token).await.unwrap();
+        assert_eq!(
+            decision != BlobAuthorization::Denied,
+            repo.ensure_blob_access(&corpus, token).await.unwrap()
+        );
+        assert_eq!(decision, expected);
+    }
+
+    // A policy revision bump (same grants) makes the old corpus stale.
+    repo.update_policy(
+        child,
+        admin,
+        UpdateContentAccessRequest {
+            expected_revision: 2,
+            all_libraries: false,
+            library_ids: vec![allowed],
+        },
+    )
+    .await
+    .unwrap();
+    let (stale_media, stale_images) =
+        batch_parity(&repo, &corpus, &media, &images[..5]).await;
+    assert!(stale_media.is_empty() && stale_images.is_empty());
+    for token in [public.3.as_str(), artwork_token.as_str()] {
+        assert_eq!(
+            repo.authorize_blob(&corpus, token).await.unwrap(),
+            BlobAuthorization::Denied
+        );
+        assert!(!repo.ensure_blob_access(&corpus, token).await.unwrap());
+    }
+    let current = repo.resolve_corpus(child).await.unwrap();
+    let (fresh_media, fresh_images) =
+        batch_parity(&repo, &current, &media, &images[..5]).await;
+    assert_eq!(fresh_media, media_allowed);
+    assert_eq!(fresh_images, images_allowed);
+
+    // Deactivating the account makes even a freshly resolved corpus stale.
+    sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+        .bind(child)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (inactive_media, inactive_images) =
+        batch_parity(&repo, &current, &media, &images[..5]).await;
+    assert!(inactive_media.is_empty() && inactive_images.is_empty());
+    assert_eq!(
+        repo.authorize_blob(&current, &public.3).await.unwrap(),
+        BlobAuthorization::Denied
     );
 }

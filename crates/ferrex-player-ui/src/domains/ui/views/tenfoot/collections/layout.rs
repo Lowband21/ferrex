@@ -276,7 +276,7 @@ pub(super) fn observe<'a>(
                     .state
                     .tenfoot_library
                     .collection_title_measure,
-                super::scene(state).targets.len()
+                super::scene_target_count(state)
             )
         },
     );

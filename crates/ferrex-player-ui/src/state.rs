@@ -190,6 +190,10 @@ impl State {
 
         let api_client = ApiClient::new(server_url.clone());
 
+        // Generate the poster SDF font atlas off the UI thread so the first
+        // frame containing a poster does not pay for it (process-global).
+        crate::infra::shader_widgets::poster::font_atlas::prewarm_shared_font_atlas();
+
         let (image_service, receiver) = UnifiedImageService::new(128);
         let image_service_arc = Arc::new(image_service);
 
@@ -197,7 +201,14 @@ impl State {
             &server_url,
             PlayerDiskImageCacheLimits::defaults(),
         ) {
-            Ok(cache) => Some(Arc::new(cache)),
+            Ok(cache) => {
+                let cache = Arc::new(cache);
+                // The first index walk and evictions run on the runtime, not
+                // before the first frame. Every construction (startup and
+                // endpoint replacement) goes through this State factory.
+                cache.spawn_initial_cleanup();
+                Some(cache)
+            }
             Err(e) => {
                 log::warn!(
                     "Failed to initialize disk image cache; continuing without it: {e}"

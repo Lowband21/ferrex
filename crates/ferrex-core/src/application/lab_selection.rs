@@ -7,7 +7,7 @@ use ferrex_model::MediaID;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::{collections::HashSet, io};
 use uuid::Uuid;
 
 fn invalid(message: impl Into<String>) -> MediaError {
@@ -41,6 +41,27 @@ pub fn canonical_hash<T: Serialize>(value: &T) -> Result<String> {
     hash.update(b"ferrex-lab-v1\0");
     hash.update(bytes);
     Ok(format!("v1:{:x}", hash.finalize()))
+}
+/// `io::Write` sink that feeds serialized bytes straight into a digest.
+struct DigestWriter(Sha256);
+impl io::Write for DigestWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// `canonical_hash` of an ordered media-id list without the intermediate
+/// `serde_json::Value` tree. `MediaID` serializes to single-key objects and
+/// strings, so key sorting is a no-op and the streamed bytes are identical to
+/// the canonical encoding; the same versioned prefix keeps hashes equal.
+pub fn canonical_hash_media_ids(ids: &[MediaID]) -> Result<String> {
+    let mut writer = DigestWriter(Sha256::new());
+    writer.0.update(b"ferrex-lab-v1\0");
+    serde_json::to_writer(&mut writer, ids)?;
+    Ok(format!("v1:{:x}", writer.0.finalize()))
 }
 fn kind(id: MediaID) -> Result<MediaKind> {
     match id {
@@ -723,7 +744,27 @@ pub fn validate_fork(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrex_model::{LibraryId, MovieID, SeriesID};
+    use ferrex_model::{EpisodeID, LibraryId, MovieID, SeasonID, SeriesID};
+
+    #[test]
+    fn streamed_media_id_hash_equals_canonical_hash() {
+        let id = Uuid::from_u128;
+        let mixed = vec![
+            MediaID::Movie(MovieID(id(1))),
+            MediaID::Series(SeriesID(id(2))),
+            MediaID::Season(SeasonID(id(3))),
+            MediaID::Episode(EpisodeID(id(4))),
+            MediaID::Movie(MovieID(id(5))),
+        ];
+        for ids in [Vec::new(), mixed[..1].to_vec(), mixed] {
+            assert_eq!(
+                canonical_hash_media_ids(&ids).unwrap(),
+                canonical_hash(&ids).unwrap(),
+                "{ids:?}"
+            );
+        }
+    }
+
     fn fixture() -> (Uuid, Snapshot, Recipe, CandidateCheckpoint) {
         let owner = Uuid::new_v4();
         let rows = (0..6)

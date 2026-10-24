@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::api::types::collections::{
     ArchiveCollectionRequest, ArchiveCollectionResponse, CollectionDetail,
     CollectionId, CollectionMemberAvailability, CollectionMemberKey,
-    CollectionPageInfo, CreateCollectionRequest,
+    CollectionPageInfo, CollectionSummary, CreateCollectionRequest,
     CreateManualCollectionOnceRequest, CreateManualCollectionOnceResponse,
     DeleteCollectionRequest, DeleteCollectionResponse,
     GetCollectionDetailRequest, ListCollectionItemsRequest,
@@ -184,6 +184,26 @@ pub trait CollectionRepository: Send + Sync {
         request: GetCollectionDetailRequest,
         mode: CollectionReadMode,
     ) -> Result<Option<CollectionDetail>>;
+
+    /// Definition-level visibility for shelf filters: `Ok(None)`/`NotFound`
+    /// exactly when a default `get_collection_detail` would hide the
+    /// collection, without listing members or projecting artwork. Only the
+    /// definition fields (owner, visibility, archive state, media scope) are
+    /// meaningful; item counts and artwork are unprojected. The default is
+    /// that full read, so custom repositories keep their current behavior.
+    async fn visible_summary(
+        &self,
+        id: CollectionId,
+    ) -> Result<Option<CollectionSummary>> {
+        Ok(self
+            .get_collection_detail(
+                id,
+                GetCollectionDetailRequest::default(),
+                CollectionReadMode::Normal,
+            )
+            .await?
+            .map(|detail| detail.summary))
+    }
 
     async fn list_collections(
         &self,

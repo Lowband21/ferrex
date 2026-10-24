@@ -18,7 +18,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 pub(super) const AUTOMATIC_CANDIDATES: u16 = 16;
@@ -498,6 +498,22 @@ impl PostgresArtworkRepository {
     pub async fn manifest(&self, iid: Uuid) -> Result<Option<(String, u64)>> {
         let row:Option<(String,i32)>=sqlx::query_as("SELECT token,octet_length(jpeg) FROM artwork_uploads WHERE iid=$1 AND (channel_id IS NOT NULL OR collection_id IS NOT NULL)").bind(iid).fetch_optional(&self.pool).await?;
         Ok(row.map(|(token, len)| (token, len as u64)))
+    }
+    /// [`Self::manifest`] for many iids in one statement (`iid` is unique);
+    /// absent iids have no delivered upload. Same precondition: pass only
+    /// already-authorized iids.
+    pub async fn manifest_many(
+        &self,
+        iids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (String, u64)>> {
+        if iids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String, i32)> = sqlx::query_as("SELECT iid,token,octet_length(jpeg) FROM artwork_uploads WHERE iid = ANY($1) AND (channel_id IS NOT NULL OR collection_id IS NOT NULL)").bind(iids).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(iid, token, len)| (iid, (token, len as u64)))
+            .collect())
     }
     pub async fn blob(
         &self,

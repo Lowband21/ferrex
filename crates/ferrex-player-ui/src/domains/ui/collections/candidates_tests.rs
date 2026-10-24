@@ -391,7 +391,9 @@ fn seed_http_fixture_scoped(
             catalog_sequence: 3,
             watch_sequence: 4,
         };
-        for _ in 0..4 {
+        // One capabilities negotiation per login (the desktop client memoizes it),
+        // then the index read and the card summary resolve.
+        for _ in 0..3 {
             let (mut socket, _) = loop {
                 match listener.accept() {
                     Ok(socket) => break socket,
@@ -665,7 +667,14 @@ async fn cold_mixed_seed_uses_bounded_canonical_summaries_and_returns_to_exact_c
             .iter()
             .all(|(path, _)| !path.contains("references:resolve"))
     );
-    assert_eq!(journal.len(), 4);
+    assert_eq!(journal.len(), 3);
+    assert!(
+        journal[0].0.ends_with("/indices/capabilities")
+            && journal[1].0.ends_with("/indices/all")
+            && journal[2].0.ends_with("cards:resolve"),
+        "{:?}",
+        journal.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -797,7 +806,8 @@ async fn native_logout_after_seed_read_before_completion_cannot_publish_candidat
             completions.push(message);
         }
     }
-    assert_eq!(server.join().unwrap().len(), 4);
+    // Capabilities are negotiated once per login, then the index read and the resolve.
+    assert_eq!(server.join().unwrap().len(), 3);
     assert_eq!(completions.len(), 1);
     client.set_token(None).await;
     for message in completions {
@@ -1274,7 +1284,14 @@ async fn candidate_media_type_cold_seed_filters_series_before_summary_bound_and_
     );
     assert_eq!(w.published(), original.published());
     let journal = server.join().unwrap();
-    assert_eq!(journal.len(), 4);
+    assert_eq!(journal.len(), 3);
+    assert!(
+        journal[0].0.ends_with("/indices/capabilities")
+            && journal[1].0.ends_with("/indices/all")
+            && journal[2].0.ends_with("cards:resolve"),
+        "{:?}",
+        journal.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+    );
     assert!(
         journal
             .iter()

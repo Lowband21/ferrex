@@ -1608,9 +1608,19 @@ pub fn content_input(
             result
         }
         Some(Route::Detail) => {
-            if matches!(action, SpatialAction::Move(direction) if tenfoot::detail::at_header_boundary(state, direction))
-            {
-                return update(state, Message::FocusHeader);
+            if let SpatialAction::Move(direction) = action {
+                // One detail build and plan solve serve both the header
+                // boundary check and the move; neither reads state the other
+                // changes before the move runs.
+                let frame = tenfoot::detail::TenFootDetailFrame::new(state);
+                if tenfoot::detail::at_header_boundary_with(
+                    state, &frame, direction,
+                ) {
+                    return update(state, Message::FocusHeader);
+                }
+                return tenfoot::detail::move_tenfoot_detail_focus(
+                    state, frame, direction,
+                );
             }
             update_tenfoot_detail(
                 state,

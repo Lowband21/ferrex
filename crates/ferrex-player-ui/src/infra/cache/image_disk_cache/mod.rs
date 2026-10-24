@@ -78,6 +78,23 @@ impl IndexedUsageBytes {
     }
 }
 
+/// What the construction-time eviction pass would have seen, kept until the
+/// deferred first pass runs so that pass decides exactly as it did when it ran
+/// synchronously inside construction.
+#[derive(Debug)]
+struct InitialPassInputs {
+    /// Wall-clock time at construction; TTL ages are measured against it.
+    now_ms: u64,
+    /// Limits in force at construction (a later `set_limits_and_enforce`
+    /// schedules its own pass, as before).
+    ttl_ms: u64,
+    max_bytes: u64,
+    /// Second, untouched load of the persisted access index. Reads served
+    /// before the first pass touch the live index, which must not rescue an
+    /// entry the construction-time pass would already have evicted.
+    access_index: AccessIndex,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ImageCacheNamespace(String);
 
@@ -121,6 +138,8 @@ pub struct PlayerDiskImageCache {
     access_index: Mutex<AccessIndex>,
     access_index_flush_lock: Mutex<()>,
     stats: PlayerDiskImageCacheStats,
+    /// `Some` until the first cleanup pass has run; see [`InitialPassInputs`].
+    initial_pass: std::sync::Mutex<Option<InitialPassInputs>>,
 }
 
 impl PlayerDiskImageCache {
@@ -140,31 +159,32 @@ impl PlayerDiskImageCache {
         let root_path = root.as_path();
         std::fs::create_dir_all(root_path)?;
 
+        // Construction stays cheap: no cacache index walk (one SHA-256 per
+        // key) and no evictions here. Callers run the first pass off the UI
+        // thread via `spawn_initial_cleanup`; it scores entries against the
+        // construction-time inputs captured below, so its eviction outcome is
+        // the one this constructor used to produce synchronously.
+        //
+        // Until that pass stores the absolute total, usage counts only this
+        // session's writes from 0. Consequences (timing only): `write_bytes`'
+        // over-budget check cannot fire spuriously, the pressure-driven access
+        // index flush cadence sees no pressure, and the debug overlay shows
+        // this session's bytes. With a runtime the window is one index walk;
+        // without one it lasts until the periodic cleanup subscription ticks.
         let now_ms = unix_ms_now();
         let access_index_path =
             root_path.join("player-image-access-index-v1.bin");
-        let mut access_index =
-            AccessIndex::load_or_default(access_index_path, now_ms);
-
-        let indexed_usage_bytes = cleanup_sync(
-            root_path,
-            &limits,
-            &mut access_index,
+        let access_index =
+            AccessIndex::load_or_default(access_index_path.clone(), now_ms);
+        let initial_pass = InitialPassInputs {
             now_ms,
-        )
-        .unwrap_or_else(|e| {
-            log::warn!(
-                "disk image cache init cleanup failed; root={}, err={e}",
-                root_path.display()
-            );
-            compute_indexed_usage_bytes_sync(root_path).unwrap_or_else(|e| {
-                log::warn!(
-                    "disk image cache init usage probe failed; root={}, err={e}",
-                    root_path.display()
-                );
-                0
-            })
-        });
+            ttl_ms: limits.ttl.as_millis().min(u128::from(u64::MAX)) as u64,
+            max_bytes: limits.max_bytes.as_bytes(),
+            access_index: AccessIndex::load_or_default(
+                access_index_path,
+                now_ms,
+            ),
+        };
 
         Ok(Self {
             blob_store: ImageBlobStore::new(root),
@@ -184,10 +204,11 @@ impl PlayerDiskImageCache {
             ),
             last_touch: DashMap::new(),
             cleanup_lock: Mutex::new(()),
-            current_usage_bytes: IndexedUsageBytes::new(indexed_usage_bytes),
+            current_usage_bytes: IndexedUsageBytes::new(0),
             access_index: Mutex::new(access_index),
             access_index_flush_lock: Mutex::new(()),
             stats: PlayerDiskImageCacheStats::default(),
+            initial_pass: std::sync::Mutex::new(Some(initial_pass)),
         })
     }
 
@@ -220,7 +241,23 @@ impl PlayerDiskImageCache {
         limits: PlayerDiskImageCacheLimits,
     ) {
         self.set_limits(limits);
+        self.spawn_cleanup();
+    }
 
+    /// Run the first TTL/size eviction pass, which also establishes the
+    /// absolute indexed usage, on the current Tokio runtime. Call it once
+    /// after construction.
+    ///
+    /// Whichever [`Self::cleanup_once`] runs first performs that pass with
+    /// the construction-time semantics and logs of the former synchronous
+    /// pass (per-key `init eviction failed` warnings, no summary line, no
+    /// cleanup stats). Without a runtime (plain unit tests) the spawn is
+    /// skipped silently; the periodic cleanup subscription is the backstop.
+    pub fn spawn_initial_cleanup(self: &Arc<Self>) {
+        self.spawn_cleanup();
+    }
+
+    fn spawn_cleanup(self: &Arc<Self>) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let cache = Arc::clone(self);
             handle.spawn(async move {
@@ -327,6 +364,162 @@ impl PlayerDiskImageCache {
     pub async fn cleanup_once(&self) {
         let _guard = self.cleanup_lock.lock().await;
 
+        let initial = self
+            .initial_pass
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(initial) = initial {
+            self.initial_pass_locked(initial).await;
+            // A write in the window may have pushed usage over the cap; the
+            // write itself would have triggered a regular pass before.
+            let max_bytes = self.max_bytes.load(Ordering::Relaxed);
+            if !(max_bytes > 0 && self.current_usage_bytes.load() > max_bytes) {
+                return;
+            }
+        }
+
+        self.periodic_pass_locked().await;
+    }
+
+    /// The first pass, deferred from construction. Same algorithm, inputs and
+    /// log lines as the former synchronous construction-time pass; entries
+    /// written after construction are left to later passes, exactly as they
+    /// were when that pass ran before any write. Caller holds `cleanup_lock`.
+    async fn initial_pass_locked(&self, initial: InitialPassInputs) {
+        let InitialPassInputs {
+            now_ms,
+            ttl_ms,
+            max_bytes,
+            access_index: frozen_index,
+        } = initial;
+
+        let root = self.root().as_path().to_path_buf();
+        let root_for_ls = root.clone();
+        let candidates: Vec<cacache::index::Metadata> =
+            match tokio::task::spawn_blocking(move || {
+                let mut out = Vec::new();
+                for entry in cacache::index::ls(&root_for_ls) {
+                    match entry {
+                        Ok(m) => out.push(m),
+                        Err(e) => log::warn!(
+                            "disk image cache index ls entry error: {e}"
+                        ),
+                    }
+                }
+                out
+            })
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    log::warn!("disk image cache index ls join error: {e}");
+                    return;
+                }
+            };
+
+        if candidates.is_empty() {
+            let maybe_snapshot = {
+                let mut guard = self.access_index.lock().await;
+                guard.prepare_flush(now_ms)
+            };
+            self.persist_initial_access_index(maybe_snapshot).await;
+            self.current_usage_bytes.store(0);
+            return;
+        }
+
+        let mut present_digests: HashSet<KeyDigest> =
+            HashSet::with_capacity(candidates.len());
+        let mut infos = Vec::with_capacity(candidates.len());
+        let mut written_since_construction_bytes = 0u64;
+        for e in candidates.iter() {
+            let digest = KeyDigest::from_key_str(&e.key);
+            present_digests.insert(digest);
+            if u128_to_u64(e.time) > now_ms {
+                // Written after construction: the synchronous pass never saw
+                // it. Keep it (and its access record), count its bytes.
+                written_since_construction_bytes =
+                    written_since_construction_bytes
+                        .saturating_add(e.size as u64);
+                continue;
+            }
+            let last_access_ms = frozen_index
+                .last_access_ms(&digest)
+                .unwrap_or_else(|| u128_to_u64(e.time));
+            infos.push(eviction::CacheEntryInfo {
+                key: ImageCacheKey::new(e.key.clone()),
+                digest,
+                size_bytes: e.size as u64,
+                last_access_ms,
+            });
+        }
+        drop(frozen_index);
+
+        let plan = plan_evictions(infos, now_ms, ttl_ms, max_bytes);
+        let mut total_bytes = plan.total_bytes_before;
+        let mut removed_digests: Vec<KeyDigest> =
+            Vec::with_capacity(plan.planned.len());
+        let remover = cacache::index::RemoveOpts::new().remove_fully(true);
+        for e in plan.planned {
+            if let Err(err) =
+                remover.clone().remove(&root, e.key.as_str()).await
+            {
+                log::warn!(
+                    "disk image cache init eviction failed; key={}, err={err}",
+                    e.key.as_str()
+                );
+                continue;
+            }
+            total_bytes = total_bytes.saturating_sub(e.size_bytes);
+            removed_digests.push(e.digest);
+        }
+
+        let maybe_snapshot = {
+            let mut guard = self.access_index.lock().await;
+            for d in removed_digests.iter() {
+                let _ = guard.remove(d);
+            }
+            let _ = guard.prune_not_in_set(&present_digests);
+            guard.prepare_flush(now_ms)
+        };
+        self.persist_initial_access_index(maybe_snapshot).await;
+
+        // Writes completing between the listing and this store are not
+        // counted until the next pass (timing only; the next pass stores the
+        // absolute total again).
+        self.current_usage_bytes.store(
+            total_bytes.saturating_add(written_since_construction_bytes),
+        );
+    }
+
+    /// Persist the first pass's access index snapshot with the former
+    /// construction-time warning (no flush stats, as before).
+    async fn persist_initial_access_index(
+        &self,
+        maybe_snapshot: Option<(PathBuf, Vec<u8>)>,
+    ) {
+        let Some((path, bytes)) = maybe_snapshot else {
+            return;
+        };
+        let _flush_guard = self.access_index_flush_lock.lock().await;
+        let path_for_write = path.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            write_snapshot_sync(&path_for_write, &bytes)
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("join failed: {e}")));
+        if let Err(err) = result {
+            log::warn!(
+                "disk image cache init access index persist failed; path={}, err={err}",
+                path.display()
+            );
+            self.access_index.lock().await.mark_dirty();
+        }
+    }
+
+    /// Regular TTL/size pass (periodic subscription, limit changes, writes
+    /// over budget). Caller holds `cleanup_lock`.
+    async fn periodic_pass_locked(&self) {
         let start = Instant::now();
         let ttl_ms = self.ttl_ms.load(Ordering::Relaxed);
         let max_bytes = self.max_bytes.load(Ordering::Relaxed);
@@ -641,82 +834,6 @@ fn compute_indexed_usage_bytes_sync(
     Ok(total)
 }
 
-fn cleanup_sync(
-    root: &std::path::Path,
-    limits: &PlayerDiskImageCacheLimits,
-    access_index: &mut AccessIndex,
-    now_ms: u64,
-) -> anyhow::Result<u64> {
-    let ttl_ms = limits.ttl.as_millis().min(u128::from(u64::MAX)) as u64;
-    let max_bytes = limits.max_bytes.as_bytes();
-
-    let mut candidates: Vec<cacache::Metadata> = Vec::new();
-    for entry in cacache::index::ls(root) {
-        match entry {
-            Ok(m) => candidates.push(m),
-            Err(e) => log::warn!("disk image cache index ls entry error: {e}"),
-        }
-    }
-
-    if candidates.is_empty() {
-        if let Some((path, bytes)) = access_index.prepare_flush(now_ms)
-            && let Err(err) = write_snapshot_sync(&path, &bytes)
-        {
-            log::warn!(
-                "disk image cache init access index persist failed; path={}, err={err}",
-                path.display()
-            );
-            access_index.mark_dirty();
-        }
-        return Ok(0);
-    }
-
-    let mut present_digests: HashSet<KeyDigest> =
-        HashSet::with_capacity(candidates.len());
-    let mut infos = Vec::with_capacity(candidates.len());
-    for e in candidates.iter() {
-        let digest = KeyDigest::from_key_str(&e.key);
-        present_digests.insert(digest);
-        let last_access_ms = access_index
-            .last_access_ms(&digest)
-            .unwrap_or_else(|| u128_to_u64(e.time));
-        infos.push(eviction::CacheEntryInfo {
-            key: ImageCacheKey::new(e.key.clone()),
-            digest,
-            size_bytes: e.size as u64,
-            last_access_ms,
-        });
-    }
-
-    let plan = plan_evictions(infos, now_ms, ttl_ms, max_bytes);
-    let mut total_bytes = plan.total_bytes_before;
-    let remover = cacache::index::RemoveOpts::new().remove_fully(true);
-    for e in plan.planned {
-        if let Err(err) = remover.clone().remove_sync(root, e.key.as_str()) {
-            log::warn!(
-                "disk image cache init eviction failed; key={}, err={err}",
-                e.key.as_str()
-            );
-            continue;
-        }
-        total_bytes = total_bytes.saturating_sub(e.size_bytes);
-        let _ = access_index.remove(&e.digest);
-    }
-
-    let _ = access_index.prune_not_in_set(&present_digests);
-    if let Some((path, bytes)) = access_index.prepare_flush(now_ms)
-        && let Err(err) = write_snapshot_sync(&path, &bytes)
-    {
-        log::warn!(
-            "disk image cache init access index persist failed; path={}, err={err}",
-            path.display()
-        );
-        access_index.mark_dirty();
-    }
-
-    Ok(total_bytes)
-}
-
 fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -794,6 +911,146 @@ mod tests {
 
         assert!(cache2.current_usage_bytes().await.as_bytes() <= 600);
         assert!(cache2.read_bytes(&req_a).await.is_some());
+    }
+
+    fn poster_request() -> ferrex_model::ImageRequest {
+        ferrex_model::ImageRequest::new(
+            Uuid::now_v7(),
+            ImageSize::Poster(PosterSize::W185),
+        )
+    }
+
+    /// Writes `sizes` oldest-first (5 ms apart) into a fresh cache at `root`,
+    /// persists the access index and drops the cache.
+    async fn seed_entries(
+        root: &ImageCacheRoot,
+        limits: &PlayerDiskImageCacheLimits,
+        sizes: &[usize],
+    ) -> Vec<ferrex_model::ImageRequest> {
+        let cache = PlayerDiskImageCache::try_new_for_root(
+            root.clone(),
+            limits.clone(),
+        )
+        .unwrap();
+        let mut requests = Vec::new();
+        for len in sizes {
+            let request = poster_request();
+            cache.write_bytes(&request, &vec![7u8; *len]).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            requests.push(request);
+        }
+        cache.flush_access_index_for_tests().await;
+        requests
+    }
+
+    fn unbounded_limits() -> PlayerDiskImageCacheLimits {
+        let mut limits = PlayerDiskImageCacheLimits::defaults();
+        limits.touch_interval = std::time::Duration::from_secs(0);
+        limits.ttl = std::time::Duration::from_secs(365 * 24 * 60 * 60);
+        limits.max_bytes = crate::infra::units::ByteSize::from_bytes(0);
+        limits
+    }
+
+    async fn present(
+        root: &ImageCacheRoot,
+        request: &ferrex_model::ImageRequest,
+    ) -> bool {
+        let key = super::image_cache_key_for(request.iid, request.size);
+        cacache::metadata(root.as_path(), key.as_str())
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn construction_defers_first_pass_and_awaited_cleanup_evicts_lru() {
+        let dir = tempdir().unwrap();
+        let root = ImageCacheRoot::new(dir.path().join("images"));
+        let limits = unbounded_limits();
+        let requests = seed_entries(&root, &limits, &[500, 700, 300]).await;
+
+        let mut limits2 = limits.clone();
+        limits2.max_bytes = crate::infra::units::ByteSize::from_bytes(1000);
+        let cache2 =
+            PlayerDiskImageCache::try_new_for_root(root.clone(), limits2)
+                .unwrap();
+
+        // Construction neither walks nor evicts: usage starts at 0 and every
+        // entry is still present (checked without touching access times).
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 0);
+        for request in &requests {
+            assert!(present(&root, request).await);
+        }
+
+        // Reading the construction-time LRU victim before the deferred pass
+        // must not rescue it: the synchronous pass evicted it before any read.
+        assert!(cache2.read_bytes(&requests[0]).await.is_some());
+
+        // The first pass evicts least-recently-used until under the cap,
+        // with the construction-time semantics (no cleanup stats).
+        cache2.cleanup_once().await;
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 1000);
+        assert!(!present(&root, &requests[0]).await);
+        assert!(present(&root, &requests[1]).await);
+        assert!(present(&root, &requests[2]).await);
+        assert_eq!(cache2.stats_snapshot().cleanup_runs, 0);
+
+        // Later passes are regular passes.
+        cache2.cleanup_once().await;
+        assert_eq!(cache2.stats_snapshot().cleanup_runs, 1);
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 1000);
+    }
+
+    #[tokio::test]
+    async fn read_before_deferred_first_pass_does_not_rescue_ttl_expired_entry()
+    {
+        let dir = tempdir().unwrap();
+        let root = ImageCacheRoot::new(dir.path().join("images"));
+        let mut limits = unbounded_limits();
+        limits.ttl = std::time::Duration::from_millis(100);
+        let requests = seed_entries(&root, &limits, &[128]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let cache2 =
+            PlayerDiskImageCache::try_new_for_root(root.clone(), limits)
+                .unwrap();
+        // Read (and touch) the expired entry before the first pass runs.
+        assert!(cache2.read_bytes(&requests[0]).await.is_some());
+        cache2.cleanup_once().await;
+
+        assert!(!present(&root, &requests[0]).await);
+        assert!(cache2.read_bytes(&requests[0]).await.is_none());
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn writes_after_construction_are_counted_and_left_to_regular_pass() {
+        let dir = tempdir().unwrap();
+        let root = ImageCacheRoot::new(dir.path().join("images"));
+        let limits = unbounded_limits();
+        let requests = seed_entries(&root, &limits, &[500, 500]).await;
+
+        // Pre-existing entries fit the cap exactly; a write after
+        // construction pushes usage over it.
+        let mut limits2 = limits.clone();
+        limits2.max_bytes = crate::infra::units::ByteSize::from_bytes(1000);
+        let cache2 =
+            PlayerDiskImageCache::try_new_for_root(root.clone(), limits2)
+                .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let late = poster_request();
+        cache2.write_bytes(&late, &[9u8; 300]).await;
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 300);
+
+        // As before: the construction-time pass keeps both pre-existing
+        // entries, then the over-budget write triggers a regular pass that
+        // evicts the LRU entry.
+        cache2.cleanup_once().await;
+        assert!(!present(&root, &requests[0]).await);
+        assert!(present(&root, &requests[1]).await);
+        assert!(present(&root, &late).await);
+        assert_eq!(cache2.current_usage_bytes().await.as_bytes(), 800);
+        assert_eq!(cache2.stats_snapshot().cleanup_runs, 1);
     }
 
     #[tokio::test]

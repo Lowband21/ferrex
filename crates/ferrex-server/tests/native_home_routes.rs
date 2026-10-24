@@ -1440,3 +1440,300 @@ async fn home_management_http_exposes_complete_own_config_and_current_replay_pro
         .assert_status(StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+/// Counts `sqlx::query` events emitted on the current test thread.
+#[derive(Clone, Default)]
+struct StatementCounter(Arc<std::sync::atomic::AtomicUsize>);
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCounter {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+impl StatementCounter {
+    fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Visible rows reduced to what a projection change could alter.
+fn home_items(body: &Value) -> Value {
+    Value::Array(
+        body["data"]["rows"]
+            .as_array()
+            .expect("home rows")
+            .iter()
+            .map(|row| {
+                json!({
+                    "row_key": row["row_key"],
+                    "state": row["state"],
+                    "unavailable_reason": row["unavailable_reason"],
+                    "items": row["items"],
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The item with `id` in the row `row_key` of a `home_items` value.
+fn home_item<'a>(rows: &'a Value, row_key: &str, id: &str) -> &'a Value {
+    rows.as_array()
+        .and_then(|rows| rows.iter().find(|row| row["row_key"] == row_key))
+        .and_then(|row| row["items"].as_array())
+        .and_then(|items| items.iter().find(|item| item["id"] == id))
+        .unwrap_or_else(|| panic!("{row_key} has no {id}: {rows:#}"))
+}
+
+const MEASURED_CATALOG_ROWS: &[&str] = &[
+    "resume_progress",
+    "recently_added_movies",
+    "recently_released_movies",
+    "audience_rating_picks",
+    "continue_series",
+    "unwatched_series",
+    "recently_added_series",
+    "recently_released_series",
+];
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_catalog_rows_project_mixed_sources_and_measure_warm_reads(
+    pool: PgPool,
+) -> Result<()> {
+    use home_fixture::{Libraries, episode, id};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "home-measured").await?;
+    let bearer = format!("Bearer {token}");
+    let libraries = Libraries::new();
+    home_fixture::seed(&pool, libraries, 6, 4, false).await?;
+    // Deterministic art so before/after item JSON can be compared byte-for-byte.
+    let art = |n: u128| Uuid::from_u128(0xa000_0000 + n);
+    let image = |image: Uuid,
+                 variant: &'static str,
+                 kind: &'static str,
+                 media: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,$2::image_variant,$3,$4,$5::media_type,600,900,0,0)")
+                .bind(image).bind(variant).bind(format!("/{image}.jpg")).bind(media).bind(kind).execute(&pool).await
+        }
+    };
+    // Snapshot art for movie 1 and series 1; vote with float8/f32 rounding.
+    image(art(1), "poster", "movie", id(1)).await?;
+    image(art(2), "backdrop", "movie", id(1)).await?;
+    image(art(3), "poster", "series", id(1)).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('primary_poster_iid',$2::uuid,'primary_backdrop_iid',$3::uuid,'vote_average',7.123) WHERE media_kind='movie' AND media_id=$1")
+        .bind(id(1)).bind(art(1)).bind(art(2)).execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('primary_poster_iid',$2::uuid) WHERE media_kind='series' AND media_id=$1")
+        .bind(id(1)).bind(art(3)).execute(&pool).await?;
+    // Normalized-only movie 3 and series 3: no snapshot, metadata columns win.
+    image(art(4), "poster", "movie", id(3)).await?;
+    image(art(5), "backdrop", "movie", id(3)).await?;
+    image(art(6), "poster", "series", id(3)).await?;
+    sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_id=$1")
+        .bind(id(3))
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,release_date,runtime,vote_average,primary_poster_image_id,primary_backdrop_image_id) VALUES($1,$2,1,3,'Normalized title','1999-03-31',136,8.7,$3,$4)")
+        .bind(id(3)).bind(libraries.movies).bind(art(4)).bind(art(5)).execute(&pool).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,first_air_date,vote_average,primary_poster_image_id) VALUES($1,1000003,'Normalized series','2008-01-20',9.5,$2)")
+        .bind(id(3)).bind(art(6)).execute(&pool).await?;
+    // Snapshot poster is null while normalized metadata has one: the snapshot wins.
+    image(art(7), "poster", "movie", id(2)).await?;
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,runtime,primary_poster_image_id) VALUES($1,$2,1,2,'Ignored normalized',999,$3)")
+        .bind(id(2)).bind(libraries.movies).bind(art(7)).execute(&pool).await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('primary_poster_iid',NULL) WHERE media_kind='movie' AND media_id=$1")
+        .bind(id(2)).execute(&pool).await?;
+    // Resume row: one movie and one episode member (Episode stays on the full path).
+    home_fixture::movie_progress(&pool, owner, id(1), 500., 1000., 1000, 1)
+        .await?;
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,air_date,runtime) VALUES($1,7001,'Measured episode','2024-02-03',42)")
+        .bind(episode(1, 1)).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,50,100,2000000,2000000)")
+        .bind(owner).bind(episode(1, 1)).execute(&pool).await?;
+    // The fixture's private-library movie has no metadata; this admin could
+    // reach it, so keep it out of every catalog row.
+    sqlx::query("UPDATE media_files SET is_available=FALSE WHERE id=(SELECT file_id FROM movie_references WHERE title='PRIVATE HOME TITLE')")
+        .execute(&pool)
+        .await?;
+    home_fixture::refresh(&pool).await?;
+
+    // Shows exactly the named catalog rows; every other Collection row hides.
+    let show = |rows: Option<&'static [&'static str]>| {
+        let (server, bearer) = (&server, bearer.as_str());
+        async move {
+            let offered = server
+                .get("/api/v1/home?include_hidden=true")
+                .add_header("authorization", bearer)
+                .await
+                .json::<ApiResponse<HomeResponse>>()
+                .data
+                .unwrap();
+            let visible = offered
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.kind == HomeRowKind::Collection
+                        && rows.is_none_or(|rows| {
+                            rows.contains(&r.row_key.as_str())
+                        })
+                })
+                .count();
+            server
+                .put(v1::home::LAYOUT)
+                .add_header("authorization", bearer)
+                .json(&HomeLayoutRequest {
+                    schema_version: 1,
+                    mutation_id: Uuid::now_v7(),
+                    expected_revision: offered.layout_revision,
+                    expected_catalog_revision: offered.catalog_revision,
+                    rows: offered
+                        .rows
+                        .iter()
+                        .map(|r| HomePreference {
+                            row_key: r.row_key.clone(),
+                            hidden: r.kind == HomeRowKind::Collection
+                                && rows.is_some_and(|rows| {
+                                    !rows.contains(&r.row_key.as_str())
+                                }),
+                            pinned: r.pinned,
+                            position: r.position,
+                        })
+                        .collect(),
+                    suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+                })
+                .await
+                .assert_status_ok();
+            visible
+        }
+    };
+    let get = || {
+        server
+            .get("/api/v1/home?limit=20")
+            .add_header("authorization", bearer.as_str())
+    };
+    // Every tuple version of Home's system rows; warm reads must not rewrite any.
+    let system_xmins = || {
+        sqlx::query_scalar::<_, String>("SELECT string_agg(t.v, ',' ORDER BY t.v) FROM (SELECT d.stable_key||':d:'||d.xmin::text AS v FROM collection_definitions d WHERE d.stable_key LIKE 'system:native-home:%' UNION ALL SELECT d.stable_key||':r:'||r.xmin::text FROM collection_dynamic_rules r JOIN collection_definitions d ON d.id=r.collection_id WHERE d.stable_key LIKE 'system:native-home:%' UNION ALL SELECT p.collection_stable_key||':p:'||p.xmin::text FROM collection_shelf_placements p WHERE p.collection_stable_key LIKE 'system:native-home:%') t")
+            .fetch_one(&pool)
+    };
+    let counter = StatementCounter::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(counter.clone()),
+    );
+    let mut dump = serde_json::Map::new();
+    let mut phases = Vec::new();
+    for (phase, rows) in [("eight", Some(MEASURED_CATALOG_ROWS)), ("all", None)]
+    {
+        let catalog_rows = show(rows).await;
+        let cold = get().await;
+        cold.assert_status_ok();
+        let cold = home_items(&cold.json());
+        let seeded = system_xmins().await?;
+        let mut warm = Vec::new();
+        for sample in 1..=3 {
+            counter.take();
+            let started = std::time::Instant::now();
+            let response = get().await;
+            let elapsed = started.elapsed();
+            response.assert_status_ok();
+            let statements = counter.take();
+            eprintln!(
+                "HOME_READ_MEASUREMENT phase={phase} catalog_rows={catalog_rows} sample={sample} statements={statements} elapsed_us={}",
+                elapsed.as_micros()
+            );
+            assert!(statements > 0, "statement events were not captured");
+            warm.push(home_items(&response.json()));
+        }
+        // Written before the assertions so a baseline run still records it.
+        dump.insert(phase.into(), cold.clone());
+        phases.push((catalog_rows, cold, warm, seeded, system_xmins().await?));
+    }
+    if let Ok(path) = std::env::var("FERREX_HOME_ITEMS_DUMP") {
+        std::fs::write(path, serde_json::to_vec_pretty(&dump)?)?;
+    }
+    assert_eq!(phases[0].0, MEASURED_CATALOG_ROWS.len());
+    for (catalog_rows, cold, warm, seeded, after) in &phases {
+        assert!(warm.iter().all(|items| items == cold), "{cold:#}");
+        assert_eq!(after, seeded, "warm reads rewrote system rows");
+        for kind in [":d:", ":r:", ":p:"] {
+            assert_eq!(seeded.matches(kind).count(), *catalog_rows);
+        }
+        let rows = cold.as_array().unwrap();
+        // Continue watching plus every visible catalog row.
+        assert_eq!(rows.len(), catalog_rows + 1, "{cold:#}");
+        for row in rows {
+            assert_ne!(row["state"], "unavailable", "{row:#}");
+        }
+        // The seeded values reach the response from each source shape.
+        let art_json = |n| json!(art(n).to_string());
+        let audience = |item: &Value| {
+            item["ratings"]["audience"].as_f64().map(|v| v as f32)
+        };
+        let movie = |n| {
+            home_item(
+                cold,
+                "recently_added_movies",
+                &format!("movie:{}", id(n)),
+            )
+        };
+        let series = |n| {
+            home_item(
+                cold,
+                "recently_added_series",
+                &format!("series:{}", id(n)),
+            )
+        };
+        // Movie 1: snapshot art and an f32-rounded vote.
+        let m1 = movie(1);
+        assert_eq!(m1["title"], "Alpha", "{m1:#}");
+        assert_eq!(m1["poster_iid"], art_json(1), "{m1:#}");
+        assert_eq!(m1["backdrop_iid"], art_json(2), "{m1:#}");
+        assert_eq!(audience(m1), Some(7.123_f32), "{m1:#}");
+        assert_eq!(m1["release_date"], "2024-01-02", "{m1:#}");
+        assert_eq!(m1["runtime_minutes"], 81, "{m1:#}");
+        // Movie 2: snapshot null poster and runtime beat normalized art/999.
+        let m2 = movie(2);
+        assert_eq!(m2["title"], "alpha", "{m2:#}");
+        assert_eq!(m2["poster_iid"], Value::Null, "{m2:#}");
+        assert_eq!(m2["runtime_minutes"], 82, "{m2:#}");
+        // Movie 3: no snapshot, so normalized columns supply every detail; the
+        // title still comes from the reference row.
+        let m3 = movie(3);
+        assert_eq!(m3["title"], "Movie 00003", "{m3:#}");
+        assert_eq!(m3["poster_iid"], art_json(4), "{m3:#}");
+        assert_eq!(m3["backdrop_iid"], art_json(5), "{m3:#}");
+        assert_eq!(m3["release_date"], "1999-03-31", "{m3:#}");
+        assert_eq!(m3["runtime_minutes"], 136, "{m3:#}");
+        assert_eq!(audience(m3), Some(8.7_f32), "{m3:#}");
+        // Series 1 uses snapshot art; series 3 is normalized-only.
+        let s1 = series(1);
+        assert_eq!(s1["poster_iid"], art_json(3), "{s1:#}");
+        let s3 = series(3);
+        assert_eq!(s3["title"], "Series 00003", "{s3:#}");
+        assert_eq!(s3["poster_iid"], art_json(6), "{s3:#}");
+        assert_eq!(s3["release_date"], "2008-01-20", "{s3:#}");
+        assert_eq!(audience(s3), Some(9.5_f32), "{s3:#}");
+        // The episode resume member keeps its full-path metadata.
+        let ep = home_item(
+            cold,
+            "resume_progress",
+            &format!("episode:{}", episode(1, 1)),
+        );
+        assert_eq!(ep["title"], "Measured episode", "{ep:#}");
+        assert_eq!(ep["release_date"], "2024-02-03", "{ep:#}");
+        assert_eq!(ep["runtime_minutes"], 42, "{ep:#}");
+    }
+    Ok(())
+}

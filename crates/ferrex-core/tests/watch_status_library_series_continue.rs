@@ -1,24 +1,35 @@
 //! DB-backed library-scoped series continue-watching repository coverage.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
+    future::Future,
     net::TcpListener,
     path::PathBuf,
     process::{Child, Command, Stdio},
     str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use ferrex_core::{
     database::{
-        repositories::watch_status::PostgresWatchStatusRepository,
-        repository_ports::watch_status::WatchStatusRepository,
+        repositories::{
+            content_access::PostgresContentAccessRepository,
+            watch_status::PostgresWatchStatusRepository,
+        },
+        repository_ports::{
+            content_access::ContentAccessRepository,
+            watch_status::WatchStatusRepository,
+        },
     },
-    domain::watch::ContinueWatchingActionHint,
+    domain::watch::{ContinueWatchingActionHint, ContinueWatchingItem},
 };
-use ferrex_model::LibraryId;
+use ferrex_model::{LibraryId, VideoMediaType};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -107,6 +118,8 @@ impl TestDatabase {
                     display_database_url(&database_url)
                 )
             })?;
+
+        ensure_connected_to(&pool, &database_name).await?;
 
         ferrex_core::MIGRATOR.run(&pool).await.with_context(|| {
             "failed to migrate isolated test database; ensure the PostgreSQL server has the pg_uuidv7 extension available"
@@ -325,8 +338,54 @@ fn database_url_with_database(
     let mut url = Url::parse(admin_database_url).with_context(|| {
         format!("invalid PostgreSQL URL: {admin_database_url}")
     })?;
-    url.set_path(&format!("/{database_name}"));
+    select_database(&mut url, database_name);
     Ok(url.to_string())
+}
+
+/// Fails unless `pool` is connected to `expected`. The message names only
+/// the databases, never the URL, so credentials cannot reach test output.
+async fn ensure_connected_to(pool: &PgPool, expected: &str) -> Result<()> {
+    let actual: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(pool)
+        .await
+        .context("failed to read current_database()")?;
+    if actual != expected {
+        bail!(
+            "isolated test database URL selected database {actual:?} instead of the requested {expected:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Points `url` at `database_name`. sqlx applies a `dbname` query parameter
+/// after the URL path, and the socket-style URLs that
+/// `scripts/dev/sqlx-db.sh` writes carry one, so it must be dropped or the
+/// new path is silently ignored. Rewriting the remaining pairs may re-encode
+/// their values (e.g. `,` as `%2C`); sqlx decodes them to the same values.
+fn select_database(url: &mut Url, database_name: &str) {
+    if url.query_pairs().any(|(key, _)| key == "dbname") {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "dbname")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            url.query_pairs_mut().clear().extend_pairs(kept);
+        }
+    }
+    // A fresh database does not inherit the `search_path` that the dev cluster
+    // scopes to the shared `ferrex` database (`ALTER ROLE .. IN DATABASE`), and
+    // the migrations and queries use unqualified names in the `ferrex` schema.
+    let has_search_path = url
+        .query_pairs()
+        .any(|(key, value)| key == "options" && value.contains("search_path"));
+    if !has_search_path {
+        url.query_pairs_mut()
+            .append_pair("options", "-csearch_path=ferrex,public");
+    }
+    url.set_path(&format!("/{database_name}"));
 }
 
 fn temp_admin_database_url(requested_url: &Url, port: u16) -> Result<String> {
@@ -336,7 +395,7 @@ fn temp_admin_database_url(requested_url: &Url, port: u16) -> Result<String> {
     url.set_port(Some(port)).map_err(|_| {
         anyhow::anyhow!("failed to set temporary PostgreSQL port")
     })?;
-    url.set_path("/postgres");
+    select_database(&mut url, "postgres");
     Ok(url.to_string())
 }
 
@@ -876,5 +935,501 @@ async fn library_series_meaningful_watch_state_ids_scope_and_filter_noise()
     drop(repo);
     database.cleanup().await?;
 
+    Ok(())
+}
+
+async fn seed_movie_library(pool: &PgPool, id: Uuid, name: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO libraries (id, name, library_type, paths) VALUES ($1, $2, 'movies', ARRAY['/tmp'])",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn seed_movie(
+    pool: &PgPool,
+    library_id: Uuid,
+    movie_id: Uuid,
+    file_id: Uuid,
+    tmdb_id: i64,
+    title: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO media_files (id, library_id, media_id, media_type, file_path, filename, file_size) VALUES ($1, $2, $3, 'movie', $4, $5, 100)")
+        .bind(file_id)
+        .bind(library_id)
+        .bind(movie_id)
+        .bind(format!("/tmp/{library_id}/{movie_id}.mkv"))
+        .bind(format!("{movie_id}.mkv"))
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO movie_references (id, library_id, file_id, tmdb_id, title, batch_id) VALUES ($1, $2, $3, $4, $5, 1)")
+        .bind(movie_id)
+        .bind(library_id)
+        .bind(file_id)
+        .bind(tmdb_id)
+        .bind(title)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn seed_movie_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    media_uuid: Uuid,
+    position: f32,
+    duration: f32,
+    last_watched: i64,
+) -> Result<()> {
+    sqlx::query("INSERT INTO user_watch_progress (user_id, media_uuid, media_type, position, duration, last_watched, updated_at) VALUES ($1, $2, 0, $3, $4, $5, $5)")
+        .bind(user_id)
+        .bind(media_uuid)
+        .bind(position)
+        .bind(duration)
+        .bind(last_watched)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn continue_item_value(item: &ContinueWatchingItem) -> serde_json::Value {
+    serde_json::to_value(item).expect("continue item serializes")
+}
+
+/// Every library's bounded build must equal the matching prefix of its full,
+/// never-truncated build (the pre-cutoff algorithm: build all, sort, truncate),
+/// and the authorized row must equal the full row restricted to the movies plus
+/// each library's admitted series prefix (stable global sort of a subsequence).
+#[tokio::test]
+async fn continue_watching_bounded_build_matches_full_build_prefixes()
+-> Result<()> {
+    use ContinueWatchingActionHint::{NextEpisode, Resume};
+
+    let database = TestDatabase::create().await?;
+    let pool = database.pool.clone();
+    let id = Uuid::from_u128;
+
+    let user_id = id(4);
+    seed_user(&pool, user_id).await?;
+    let library_a = id(40);
+    let library_b = id(41);
+    let library_movies = id(42);
+    seed_library(&pool, library_a, "continue-a").await?;
+    seed_library(&pool, library_b, "continue-b").await?;
+    seed_movie_library(&pool, library_movies, "continue-movies").await?;
+
+    // (library, series, tmdb, title, episodes, states(ep, pos, dur, last, done))
+    type State = (i16, f32, f32, i64, bool);
+    let series: Vec<(Uuid, u128, i64, &str, u128, Vec<State>)> = vec![
+        // Resume-eligible.
+        (
+            library_a,
+            4_001,
+            41_001,
+            "Resume Early",
+            2,
+            vec![(1, 200.0, 1_000.0, 9_000, false)],
+        ),
+        // Fully watched with no next episode: a candidate that builds nothing.
+        (
+            library_a,
+            4_002,
+            41_002,
+            "Done Show",
+            1,
+            vec![(1, 1_000.0, 1_000.0, 8_900, true)],
+        ),
+        // At the completion threshold but not completed: candidate, no item.
+        (
+            library_a,
+            4_003,
+            41_003,
+            "Threshold Show",
+            2,
+            vec![(1, 990.0, 1_000.0, 8_800, false)],
+        ),
+        // Completed-only history with a next episode.
+        (
+            library_a,
+            4_004,
+            41_004,
+            "Next Show",
+            2,
+            vec![(1, 1_000.0, 1_000.0, 8_700, true)],
+        ),
+        // Equal activity, case-differing titles: SQL orders these by
+        // LOWER(title), id while Rust orders ALPHA < Alpha < alpha < beta.
+        (
+            library_a,
+            4_010,
+            41_010,
+            "alpha",
+            1,
+            vec![(1, 200.0, 1_000.0, 8_000, false)],
+        ),
+        (
+            library_a,
+            4_011,
+            41_011,
+            "Alpha",
+            1,
+            vec![(1, 200.0, 1_000.0, 8_000, false)],
+        ),
+        (
+            library_a,
+            4_012,
+            41_012,
+            "ALPHA",
+            1,
+            vec![(1, 200.0, 1_000.0, 8_000, false)],
+        ),
+        (
+            library_a,
+            4_013,
+            41_013,
+            "beta",
+            1,
+            vec![(1, 200.0, 1_000.0, 8_000, false)],
+        ),
+        (
+            library_a,
+            4_020,
+            41_020,
+            "Older",
+            1,
+            vec![(1, 200.0, 1_000.0, 7_000, false)],
+        ),
+        // Completed history plus a later-numbered resumable episode.
+        (
+            library_a,
+            4_021,
+            41_021,
+            "Mixed",
+            3,
+            vec![
+                (1, 1_000.0, 1_000.0, 6_000, true),
+                (2, 300.0, 1_000.0, 5_500, false),
+            ],
+        ),
+        // Below every resume threshold: never a candidate.
+        (
+            library_a,
+            4_022,
+            41_022,
+            "Noise",
+            1,
+            vec![(1, 5.0, 1_000.0, 9_500, false)],
+        ),
+        (
+            library_b,
+            4_101,
+            41_101,
+            "Bravo",
+            1,
+            vec![(1, 200.0, 1_000.0, 8_000, false)],
+        ),
+        (
+            library_b,
+            4_102,
+            41_102,
+            "bravo next",
+            2,
+            vec![(1, 1_000.0, 1_000.0, 7_500, true)],
+        ),
+        (
+            library_b,
+            4_103,
+            41_103,
+            "Charlie Threshold",
+            2,
+            vec![(1, 990.0, 1_000.0, 9_100, false)],
+        ),
+        (
+            library_b,
+            4_104,
+            41_104,
+            "Delta",
+            1,
+            vec![(1, 400.0, 1_000.0, 6_900, false)],
+        ),
+    ];
+    for (library, series_id, tmdb, title, episodes, states) in &series {
+        let episode_ids = (0..*episodes)
+            .map(|n| id(series_id * 100 + 10 + n))
+            .collect::<Vec<_>>();
+        seed_series_with_episodes(
+            &pool,
+            *library,
+            id(*series_id),
+            id(series_id * 100 + 1),
+            *tmdb,
+            title,
+            &episode_ids,
+        )
+        .await?;
+        for (episode, position, duration, last, done) in states {
+            seed_episode_state(
+                &pool, user_id, *tmdb, *episode, *position, *duration, *last,
+                *done,
+            )
+            .await?;
+        }
+    }
+    // Logical and file-alias movie progress, including both for one movie.
+    let movie = |n: u128| (id(4_200 + n), id(4_300 + n));
+    for n in 1..=5 {
+        let (movie_id, file_id) = movie(n);
+        seed_movie(
+            &pool,
+            library_movies,
+            movie_id,
+            file_id,
+            42_000 + n as i64,
+            &format!("Movie {n}"),
+        )
+        .await?;
+    }
+    seed_movie_progress(&pool, user_id, movie(1).0, 200.0, 1_000.0, 8_500)
+        .await?;
+    seed_movie_progress(&pool, user_id, movie(2).1, 250.0, 1_000.0, 8_000)
+        .await?;
+    seed_movie_progress(&pool, user_id, movie(3).0, 300.0, 1_000.0, 7_200)
+        .await?;
+    seed_movie_progress(&pool, user_id, movie(3).1, 310.0, 1_000.0, 6_800)
+        .await?;
+    seed_movie_progress(&pool, user_id, movie(4).0, 10.0, 1_000.0, 9_900)
+        .await?;
+    seed_movie_progress(&pool, user_id, movie(5).1, 990.0, 1_000.0, 9_800)
+        .await?;
+
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+    const UNBOUNDED: usize = 1_000;
+    let mut full_by_library = HashMap::new();
+    for library in [library_a, library_b, library_movies] {
+        let full = repo
+            .get_library_series_continue_watching(
+                user_id,
+                LibraryId(library),
+                UNBOUNDED,
+            )
+            .await?;
+        for limit in 0..=full.len() + 1 {
+            let bounded = repo
+                .get_library_series_continue_watching(
+                    user_id,
+                    LibraryId(library),
+                    limit,
+                )
+                .await?;
+            assert_eq!(
+                bounded,
+                full[..limit.min(full.len())],
+                "library {library} limit {limit}"
+            );
+        }
+        full_by_library.insert(library, full);
+    }
+    let shape = |library: Uuid| {
+        full_by_library[&library]
+            .iter()
+            .map(|item| (item.series_id, item.action_hint, item.last_watched))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shape(library_a),
+        vec![
+            (id(4_001), Resume, 9_000),
+            (id(4_004), NextEpisode, 8_700),
+            (id(4_012), Resume, 8_000),
+            (id(4_011), Resume, 8_000),
+            (id(4_010), Resume, 8_000),
+            (id(4_013), Resume, 8_000),
+            (id(4_020), Resume, 7_000),
+            (id(4_021), Resume, 6_000),
+        ]
+    );
+    assert_eq!(
+        full_by_library[&library_a][7].action_episode_id,
+        Some(id(4_021 * 100 + 11)),
+        "resume wins over next-up after completed history"
+    );
+    assert_eq!(
+        shape(library_b),
+        vec![
+            (id(4_101), Resume, 8_000),
+            (id(4_102), NextEpisode, 7_500),
+            (id(4_104), Resume, 6_900),
+        ]
+    );
+    assert!(full_by_library[&library_movies].is_empty());
+
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user_id)
+        .await?;
+    assert_eq!(corpus.library_ids().len(), 3);
+    let full = repo
+        .get_continue_watching_authorized(&corpus, UNBOUNDED)
+        .await?;
+    assert!(full.len() < 100, "fixture must stay below the global cap");
+    assert_eq!(
+        full.iter()
+            .filter(|item| item.media_type == VideoMediaType::Movie)
+            .map(|item| (item.card_media_id, item.last_watched))
+            .collect::<Vec<_>>(),
+        vec![
+            (movie(1).0, 8_500),
+            (movie(2).0, 8_000),
+            (movie(3).0, 7_200),
+            (movie(3).0, 6_800),
+        ],
+        "logical and alias progress resolve to logical movie cards"
+    );
+    for limit in 0..=full.len() + 1 {
+        let admitted = full_by_library
+            .values()
+            .flat_map(|items| items.iter().take(limit))
+            .map(|item| item.series_id)
+            .collect::<HashSet<_>>();
+        let expected = full
+            .iter()
+            .filter(|item| {
+                item.media_type == VideoMediaType::Movie
+                    || admitted.contains(&item.card_media_id)
+            })
+            .take(limit.min(100))
+            .map(continue_item_value)
+            .collect::<Vec<_>>();
+        let actual = repo
+            .get_continue_watching_authorized(&corpus, limit)
+            .await?
+            .iter()
+            .map(continue_item_value)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "authorized limit {limit}");
+    }
+
+    drop(repo);
+    database.cleanup().await?;
+    Ok(())
+}
+
+/// Counts executed sqlx statements on the current thread only.
+struct SqlxStatementCounter(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for SqlxStatementCounter {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(
+        &self,
+        _: &tracing::span::Id,
+        _: &tracing::span::Id,
+    ) {
+    }
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+async fn count_sqlx_statements<F: Future>(future: F) -> (usize, F::Output) {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let dispatch =
+        tracing::Dispatch::new(SqlxStatementCounter(counter.clone()));
+    // #[tokio::test] polls this future on the current thread.
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let output = future.await;
+    (counter.load(Ordering::Relaxed), output)
+}
+
+#[tokio::test]
+async fn continue_watching_statement_count_is_bounded_by_limit() -> Result<()> {
+    let database = TestDatabase::create().await?;
+    let pool = database.pool.clone();
+    let id = Uuid::from_u128;
+    let few = id(5);
+    let many = id(6);
+    seed_user(&pool, few).await?;
+    seed_user(&pool, many).await?;
+    let library = id(50);
+    seed_library(&pool, library, "continue-statements").await?;
+    for n in 0..200u128 {
+        let tmdb = 600_000 + n as i64;
+        seed_series_with_episodes(
+            &pool,
+            library,
+            id(60_000 + n * 10),
+            id(60_000 + n * 10 + 1),
+            tmdb,
+            &format!("Series {n:03}"),
+            &[id(60_000 + n * 10 + 2)],
+        )
+        .await?;
+        for (user, watched) in [(few, n < 10), (many, true)] {
+            if watched {
+                seed_episode_state(
+                    &pool,
+                    user,
+                    tmdb,
+                    1,
+                    200.0,
+                    1_000.0,
+                    10_000 + n as i64,
+                    false,
+                )
+                .await?;
+            }
+        }
+    }
+    let content = PostgresContentAccessRepository::new(pool.clone());
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+    let mut measured = Vec::new();
+    for user in [few, many] {
+        let corpus = content.resolve_corpus(user).await?;
+        let (statements, items) = count_sqlx_statements(
+            repo.get_continue_watching_authorized(&corpus, 20),
+        )
+        .await;
+        measured.push((items?.len(), statements));
+    }
+    println!(
+        "CONTINUE_STATEMENT_EVIDENCE {}",
+        serde_json::json!({
+            "limit": 20,
+            "watched_series_10": {"items": measured[0].0, "statements": measured[0].1},
+            "watched_series_200": {"items": measured[1].0, "statements": measured[1].1},
+        })
+    );
+    assert_eq!(measured[0].0, 10);
+    assert_eq!(measured[1].0, 20);
+    assert!(
+        measured[0].1 > 10,
+        "sqlx statement events were not observed"
+    );
+    // 190 extra watched series may add at most the 10 extra admitted items'
+    // resume statements, never one statement per candidate series.
+    assert!(
+        measured[1].1 <= measured[0].1 + 10,
+        "continue statements grew with candidates: {measured:?}"
+    );
+
+    drop(repo);
+    database.cleanup().await?;
     Ok(())
 }

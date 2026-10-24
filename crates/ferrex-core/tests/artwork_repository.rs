@@ -226,6 +226,8 @@ async fn staged_attachment_replay_conflict_reset_and_cleanup(
     );
     let upload = stage(&repo, f.owner).await?;
     assert!(!can_read(&f.pool, f.owner, upload.iid).await?);
+    assert!(repo.manifest(upload.iid).await?.is_none());
+    assert!(repo.manifest_many(&[upload.iid]).await?.is_empty());
     let update = request(
         0,
         Some(ArtworkSelection::Upload {
@@ -265,6 +267,14 @@ async fn staged_attachment_replay_conflict_reset_and_cleanup(
     ));
     assert!(can_read(&f.pool, f.owner, upload.iid).await?);
     assert!(!can_read(&f.pool, f.other, upload.iid).await?);
+    // The batched lookup answers exactly like the single-item one.
+    let attached = repo.manifest(upload.iid).await?.unwrap();
+    let batched = repo
+        .manifest_many(&[upload.iid, f.image, Uuid::now_v7(), upload.iid])
+        .await?;
+    assert_eq!(batched.len(), 1);
+    assert_eq!(batched.get(&upload.iid), Some(&attached));
+    assert!(repo.manifest_many(&[]).await?.is_empty());
     assert!(repo.cancel(f.owner, upload.upload_id).await.is_err());
     // Retain an uploaded IID through the public readback contract, editing crop.
     let mut retained =
@@ -285,6 +295,7 @@ async fn staged_attachment_replay_conflict_reset_and_cleanup(
     assert_eq!(reset.poster.unwrap().iid, f.image);
     assert!(!can_read(&f.pool, f.owner, upload.iid).await?);
     assert!(repo.manifest(upload.iid).await?.is_none());
+    assert!(repo.manifest_many(&[upload.iid]).await?.is_empty());
     assert!(repo.blob(f.owner, "aabb").await?.is_none());
     let after: Value =
         sqlx::query_scalar("SELECT document FROM channels WHERE id=$1")

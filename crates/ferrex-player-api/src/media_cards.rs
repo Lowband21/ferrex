@@ -160,17 +160,12 @@ impl ApiClient {
         let lineage = self.capture_native_lineage();
         let client = self.clone();
         async move {
-            use ferrex_core::api::routes::v1;
             let lineage = lineage.map_err(mapped)?;
-            let caps: CatalogIndicesCapabilities = tokio::time::timeout(
+            // Same endpoint as the index read; shares its per-login memo.
+            let caps = tokio::time::timeout(
                 Duration::from_secs(MEDIA_CARDS_DEADLINE_SECONDS),
-                client.native_request_bounded(
+                client.index_capabilities(
                     &lineage,
-                    reqwest::Method::GET,
-                    v1::libraries::INDEX_CAPABILITIES,
-                    &[],
-                    None,
-                    false,
                     MEDIA_CARDS_MAX_RESPONSE_BYTES,
                 ),
             )

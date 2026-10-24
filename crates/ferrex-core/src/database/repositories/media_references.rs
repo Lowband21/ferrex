@@ -81,24 +81,6 @@ impl PostgresMediaReferencesRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-    /// Compatibility storage used by existing scan lifecycle readers. Public
-    /// archive identity is owned by archive_publications. This separate write
-    /// holds no publication lock, so it cannot invert scanner lock ordering.
-    /// The current-state predicates make an unchanged manifest a factual no-op.
-    async fn reconcile_archive_versions(
-        &self,
-        library: LibraryId,
-        kind: &str,
-    ) -> Result<()> {
-        if kind == "movie" {
-            sqlx::query("UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)")
-                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
-        } else {
-            sqlx::query("INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash")
-                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
-        }
-        Ok(())
-    }
     async fn visible_reference_owner(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,
@@ -179,12 +161,42 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         library: LibraryId,
         kind: &str,
     ) -> Result<Vec<ArchivePublication>> {
-        self.reconcile_archive_versions(library, kind).await?;
         let rows = sqlx::query_as::<_, PublicationRow>("SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload IS NOT NULL,p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 ORDER BY p.archive_key")
             .bind(library.0).bind(kind).fetch_all(&self.pool).await?;
         rows.into_iter()
             .map(|r| publication_from_row(kind, r))
             .collect()
+    }
+    async fn archive_publications_for(
+        &self,
+        library: LibraryId,
+        kind: &str,
+        keys: &[ArchiveKey],
+    ) -> Result<Vec<ArchivePublication>> {
+        let keys = keys.iter().map(|key| key.storage_key()).collect::<Vec<_>>();
+        let rows = sqlx::query_as::<_, PublicationRow>("SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload IS NOT NULL,p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=ANY($3) ORDER BY p.archive_key")
+            .bind(library.0).bind(kind).bind(&keys).fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|r| publication_from_row(kind, r))
+            .collect()
+    }
+    /// Compatibility storage used by existing scan lifecycle readers. Public
+    /// archive identity is owned by archive_publications. This separate write
+    /// holds no publication lock, so it cannot invert scanner lock ordering.
+    /// The current-state predicates make an unchanged manifest a factual no-op.
+    async fn reconcile_archive_versions(
+        &self,
+        library: LibraryId,
+        kind: &str,
+    ) -> Result<()> {
+        if kind == "movie" {
+            sqlx::query("UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)")
+                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+        } else {
+            sqlx::query("INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash")
+                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+        }
+        Ok(())
     }
     async fn load_published_archive(
         &self,
@@ -474,8 +486,9 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
 
         let repository = TmdbMetadataRepository::new(&self.pool);
 
-        let rows = sqlx::query_as!(
-            SeriesReferenceRow,
+        // created_at falls back to discovered_at exactly as in
+        // get_series_reference, so bulk and per-id hydration agree.
+        let rows = sqlx::query_as::<_, SeriesReferenceRow>(
             r#"
             SELECT
                 sr.id,
@@ -483,14 +496,14 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.tmdb_id,
                 sr.title,
                 sr.theme_color,
-                sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!"
+                sr.discovered_at,
+                COALESCE(sr.created_at, sr.discovered_at) AS created_at
             FROM series sr
             WHERE sr.id = ANY($1)
             ORDER BY LOWER(sr.title), sr.id
             "#,
-            uuids.as_slice()
         )
+        .bind(uuids.as_slice())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
@@ -807,6 +820,94 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         })?;
 
         repository.load_episode_references_bulk(rows).await
+    }
+
+    async fn get_seasons_for_series(
+        &self,
+        series_ids: &[SeriesID],
+    ) -> Result<Vec<SeasonReference>> {
+        if series_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let uuids: Vec<Uuid> =
+            series_ids.iter().map(|id| id.to_uuid()).collect();
+        // Same columns and NULL handling as get_series_seasons.
+        let rows = sqlx::query_as::<_, SeasonReferenceRow>(
+            r#"
+            SELECT
+                id,
+                series_id,
+                season_number,
+                library_id,
+                tmdb_series_id,
+                discovered_at,
+                created_at,
+                theme_color
+            FROM season_references
+            WHERE series_id = ANY($1)
+            "#,
+        )
+        .bind(uuids.as_slice())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!("Failed to get series seasons: {}", e))
+        })?;
+
+        TmdbMetadataRepository::new(&self.pool)
+            .load_season_references_bulk(rows)
+            .await
+    }
+
+    async fn get_episodes_for_series(
+        &self,
+        series_ids: &[SeriesID],
+    ) -> Result<Vec<EpisodeReference>> {
+        if series_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let uuids: Vec<Uuid> =
+            series_ids.iter().map(|id| id.to_uuid()).collect();
+        // Same columns, availability filter and NULL handling as
+        // get_series_episodes.
+        let rows = sqlx::query_as::<_, EpisodeReferenceRow>(
+            r#"
+            SELECT
+                er.id,
+                er.episode_number,
+                er.season_number,
+                er.season_id,
+                er.series_id,
+                er.tmdb_series_id,
+                er.discovered_at AS episode_discovered_at,
+                er.created_at AS episode_created_at,
+                mf.id AS file_id,
+                mf.library_id,
+                mf.file_path,
+                mf.filename,
+                mf.file_size,
+                mf.discovered_at AS file_discovered_at,
+                mf.created_at AS file_created_at,
+                mf.technical_metadata
+            FROM episode_references er
+            JOIN media_files mf ON er.file_id = mf.id
+            WHERE er.series_id = ANY($1)
+              AND mf.is_available = TRUE
+            "#,
+        )
+        .bind(uuids.as_slice())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to get series episodes: {}",
+                e
+            ))
+        })?;
+
+        TmdbMetadataRepository::new(&self.pool)
+            .load_episode_references_bulk(rows)
+            .await
     }
     async fn store_movie_reference(
         &self,

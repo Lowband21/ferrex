@@ -57,7 +57,9 @@ async-trait.workspace = true
 chrono.workspace = true
 log.workspace = true
 parking_lot = "0.12"
-reqwest.workspace = true
+# Desktop-only transparent gzip decoding for large JSON reads. Kept off the
+# workspace entry so server outbound clients keep their identity transport.
+reqwest = { workspace = true, features = ["gzip"] }
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 rkyv.workspace = true

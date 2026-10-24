@@ -35,8 +35,8 @@ use crate::domain::users::auth::domain::aggregates::{
 };
 use crate::domain::users::auth::domain::events::AuthEvent;
 use crate::domain::users::auth::domain::repositories::{
-    AuthEventRepository, AuthSessionRecord, AuthSessionRepository,
-    DeviceSessionRepository, RefreshTokenRepository,
+    AuthEventRepository, AuthSessionLookup, AuthSessionRecord,
+    AuthSessionRepository, DeviceSessionRepository, RefreshTokenRepository,
     UserAuthenticationRepository,
 };
 use crate::domain::users::auth::domain::value_objects::{
@@ -344,7 +344,10 @@ impl AuthenticationService {
     ) -> Result<ValidatedSession, AuthenticationError> {
         let token_hash = self.crypto.hash_token(token);
 
-        let record = self
+        let AuthSessionLookup {
+            record,
+            needs_touch,
+        } = self
             .session_store
             .find_by_hash(&token_hash)
             .await
@@ -359,10 +362,15 @@ impl AuthenticationService {
             return Err(AuthenticationError::SessionExpired);
         }
 
-        self.session_store
-            .touch(record.id)
-            .await
-            .map_err(AuthenticationError::from)?;
+        // The store decided `needs_touch` with the same interval guard the
+        // UPDATE uses; a recently active session would match zero rows, so the
+        // round trip is skipped. Revoked/expired sessions never reach here.
+        if needs_touch {
+            self.session_store
+                .touch(record.id)
+                .await
+                .map_err(AuthenticationError::from)?;
+        }
 
         Ok(ValidatedSession {
             session_id: record.id,

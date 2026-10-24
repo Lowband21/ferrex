@@ -1,3 +1,4 @@
+pub mod compression;
 pub mod csrf;
 pub mod hsts;
 /// Middleware modules for the Ferrex media server
@@ -11,6 +12,7 @@ pub mod hsts;
 pub mod https;
 pub mod rate_limit;
 
+pub use compression::api_compression_layer;
 pub use csrf::{
     CsrfLayer, CsrfMiddleware, ValidateCsrf, create_csrf_cookie,
     extract_csrf_from_cookies, generate_token, hash_token,

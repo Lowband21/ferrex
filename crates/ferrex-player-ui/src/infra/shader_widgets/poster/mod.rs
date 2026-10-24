@@ -109,6 +109,12 @@ impl std::fmt::Debug for Poster {
 }
 
 impl Poster {
+    /// The image handle this poster draws.
+    #[cfg(test)]
+    pub(crate) fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
     /// Creates a new rounded image with a single handle
     pub fn new(handle: Handle, id: Option<u64>) -> Self {
         use crate::infra::constants::layout::poster;

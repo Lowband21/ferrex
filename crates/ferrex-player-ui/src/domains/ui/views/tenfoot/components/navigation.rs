@@ -292,7 +292,9 @@ pub fn input(
                 .find(|menu| menu.poster == *poster)
         })
         .cloned();
-    let mut targets = scene.targets.clone();
+    // Nothing reads `scene.targets` after this point; move instead of cloning
+    // every target (and its messages) on each D-pad input.
+    let mut targets = std::mem::take(&mut scene.targets);
     if let Some(menu) = &menu {
         scene.id = format!("{}:menu:{:?}", scene.id, menu.poster);
         targets = modal_targets(menu);

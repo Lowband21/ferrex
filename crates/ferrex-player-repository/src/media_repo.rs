@@ -1210,6 +1210,124 @@ impl MediaRepo {
         Ok(results)
     }
 
+    /// Canonical `SortBy::Title`/`SortOrder::Ascending` top-level order for a
+    /// library, identical to sorting `get_library_media_internal` with the
+    /// accessor's title comparator and then de-duplicating UUIDs.
+    ///
+    /// It reads exactly the same sources with the same precedence and
+    /// seen-set (runtime additions first, then movie batches and series
+    /// bundles where a deleted ID is skipped and a runtime modification
+    /// overrides the archived payload), but borrows archived batch/bundle
+    /// titles instead of materializing every reference. Runtime entries are
+    /// still deserialized with `?`, so one bad runtime item fails the index
+    /// exactly as before. Archived references only contain strings, numbers,
+    /// options, vectors, UUIDs and infallible wrappers, so skipping their
+    /// `try_to_model` removes no reachable error.
+    ///
+    /// The seen-set makes every key UUID unique, so the legacy comparator
+    /// (lowercased title, then UUID) is a total order and a stable sort over
+    /// the precomputed `(lowercase title, uuid)` keys yields the same order
+    /// regardless of `HashSet` iteration order. Season/Episode runtime
+    /// entries compare as an empty title, as `compare_media` does.
+    pub(super) fn title_ascending_index_internal(
+        &self,
+        library_id: &LibraryId,
+    ) -> RepositoryResult<Vec<Uuid>> {
+        fn runtime_key(
+            entry: &RuntimeMediaEntry,
+        ) -> RepositoryResult<(String, Uuid)> {
+            let media = entry.deserialize()?;
+            let title = match &media {
+                Media::Movie(m) => m.title.as_str(),
+                Media::Series(s) => s.title.as_str(),
+                Media::Season(_) | Media::Episode(_) => "",
+            };
+            Ok((title.to_lowercase(), media.media_id().to_uuid()))
+        }
+
+        let mut keyed = Vec::new();
+        let mut seen = HashSet::new();
+
+        let lib_uuid = library_id.as_uuid();
+        if let Some(ids) = self.modifications.added_by_library.get(lib_uuid) {
+            for media_id in ids {
+                if let Some(media) = self.modifications.added.get(media_id) {
+                    keyed.push(runtime_key(media)?);
+                    seen.insert(*media_id);
+                }
+            }
+        }
+
+        for movie_uuid in self.movie_batches.movie_ids_for_library(library_id) {
+            if seen.contains(&movie_uuid)
+                || self.modifications.is_deleted(&movie_uuid)
+            {
+                continue;
+            }
+            if let Some(modified) = self.modifications.get_entry(&movie_uuid) {
+                keyed.push(runtime_key(modified)?);
+                seen.insert(movie_uuid);
+                continue;
+            }
+            let Some((cart, index)) =
+                self.movie_batches.get_movie_locator(&movie_uuid)
+            else {
+                continue;
+            };
+            let archived = unsafe {
+                rkyv::access_unchecked::<
+                    rkyv::Archived<MovieReferenceBatchResponse>,
+                >(&cart)
+            };
+            let Some(movie) = archived.movies.get(index as usize) else {
+                continue;
+            };
+            keyed.push((
+                AsRef::<str>::as_ref(&movie.title).to_lowercase(),
+                movie.id.to_uuid(),
+            ));
+            seen.insert(movie_uuid);
+        }
+
+        for series_uuid in
+            self.series_bundles.series_ids_for_library(library_id)
+        {
+            if seen.contains(&series_uuid)
+                || self.modifications.is_deleted(&series_uuid)
+            {
+                continue;
+            }
+            if let Some(modified) = self.modifications.get_entry(&series_uuid) {
+                keyed.push(runtime_key(modified)?);
+                seen.insert(series_uuid);
+                continue;
+            }
+            if let Some(cart) =
+                self.series_bundles.get_series_cart(&series_uuid)
+            {
+                let archived = unsafe {
+                    rkyv::access_unchecked::<
+                        rkyv::Archived<
+                            ferrex_core::player_prelude::SeriesBundleResponse,
+                        >,
+                    >(&cart)
+                };
+                keyed.push((
+                    AsRef::<str>::as_ref(&archived.series.title).to_lowercase(),
+                    archived.series.id.to_uuid(),
+                ));
+                seen.insert(series_uuid);
+            }
+        }
+
+        keyed.sort();
+        let mut emitted = HashSet::with_capacity(keyed.len());
+        Ok(keyed
+            .into_iter()
+            .filter_map(|(_, uuid)| emitted.insert(uuid).then_some(uuid))
+            .collect())
+    }
+
     /*
     /// Internal method to get media by ID, checking modifications first
     pub(super) fn get_movie_yokes_by_library_internal(

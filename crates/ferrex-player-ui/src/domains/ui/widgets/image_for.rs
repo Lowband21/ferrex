@@ -37,8 +37,9 @@ use iced::{Color, Element, Length, widget::image::Handle};
 use lucide_icons::Icon;
 use rand::random;
 use std::{
+    collections::HashSet,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
 };
 use uuid::Uuid;
 
@@ -530,6 +531,48 @@ mod tests {
     }
 
     #[test]
+    fn loading_placeholders_share_one_image_id() {
+        let build = |hash: u64| {
+            loading_placeholder_poster(
+                AnimatedPosterBounds::new(120.0, 180.0),
+                4.0,
+                None,
+                hash,
+                None,
+                PosterFace::Front,
+                None,
+                None,
+                PosterLayoutBounds::ReserveEffectsAndText,
+                30.0,
+                Some("Title"),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        // Two view rebuilds (and two different posters) draw the same image
+        // id, so neither re-uploads nor evicts the placeholder.
+        let first = build(1);
+        let second = build(1);
+        let other = build(2);
+        assert_eq!(first.handle().id(), second.handle().id());
+        assert_eq!(first.handle().id(), other.handle().id());
+        assert_eq!(first.handle().id(), loading_placeholder_handle().id());
+    }
+
+    #[test]
+    fn planner_check_is_claimed_once_while_scheduled() {
+        // Unique hash so parallel tests cannot interfere.
+        let hash = 0xD15C_0C4E_C4ED_0001;
+        assert!(claim_planner_check(hash));
+        assert!(!claim_planner_check(hash));
+        release_planner_check(hash);
+        assert!(claim_planner_check(hash));
+        release_planner_check(hash);
+    }
+
+    #[test]
     fn item_identity_participates_in_widget_identity() {
         let media_id = Uuid::from_u128(1);
         let image_id = Uuid::from_u128(2);
@@ -553,11 +596,69 @@ thread_local! {
 }
 
 // Track which requests have already emitted a planner coverage warning to avoid spamming logs
-static PLANNER_WARNED: once_cell::sync::Lazy<
-    std::sync::Mutex<std::collections::HashSet<u64>>,
-> = once_cell::sync::Lazy::new(|| {
-    std::sync::Mutex::new(std::collections::HashSet::new())
-});
+static PLANNER_WARNED: LazyLock<Mutex<HashSet<u64>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Request hashes whose delayed planner-coverage checker is currently asleep.
+///
+/// Every view rebuild of an uncovered `skip_request` poster used to spawn its
+/// own sleeping OS thread, each checking coverage 300 ms after its rebuild.
+/// Checks are now coalesced to the first rebuild's window: while a checker
+/// for a hash is asleep, further rebuilds claim nothing and spawn nothing,
+/// and the first rebuild after it released its claim re-arms the check.
+///
+/// Trade-off: coverage lost after the scheduled checker woke but before a
+/// later rebuild's 300 ms window ended is only reported if another rebuild
+/// follows the release, and a claim refused at the
+/// `PLANNER_CHECK_SCHEDULED_MAX` cap skips that rebuild's check. Either can
+/// suppress a diagnostic warning the per-rebuild checkers would have logged;
+/// no request, load or pixel depends on it. `PLANNER_WARNED` keeps its
+/// warn-once semantics and is never pre-filled.
+static PLANNER_CHECK_SCHEDULED: LazyLock<Mutex<HashSet<u64>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Upper bound on concurrently scheduled checkers (far above any visible grid).
+const PLANNER_CHECK_SCHEDULED_MAX: usize = 1024;
+
+/// Claim the delayed coverage check for `hash`: true when the caller should
+/// spawn the checker, false while one for the same hash is still scheduled
+/// (or the bounded set is full).
+fn claim_planner_check(hash: u64) -> bool {
+    let Ok(mut scheduled) = PLANNER_CHECK_SCHEDULED.lock() else {
+        return false;
+    };
+    scheduled.len() < PLANNER_CHECK_SCHEDULED_MAX && scheduled.insert(hash)
+}
+
+/// Release a claim taken by [`claim_planner_check`] once its checker ran.
+fn release_planner_check(hash: u64) {
+    if let Ok(mut scheduled) = PLANNER_CHECK_SCHEDULED.lock() {
+        scheduled.remove(&hash);
+    }
+}
+
+/// True once `hash` has warned; a later checker could never log again.
+fn planner_already_warned(hash: u64) -> bool {
+    PLANNER_WARNED
+        .lock()
+        .map(|set| set.contains(&hash))
+        .unwrap_or(false)
+}
+
+/// One process-wide 1x1 transparent handle shared by every loading placeholder.
+///
+/// The poster shader renders `PlaceholderSunken` from the theme-colored
+/// backface, and every placeholder used identical pixel data anyway, so one
+/// shared handle draws the same pixels. A fresh `Handle::from_rgba` per view
+/// rebuild minted a new image id each time: an atlas upload counted by the
+/// upload budget, a raster-cache insert, and a full trim dropping the previous
+/// rebuild's copies. Sharing one id keeps a single resident atlas entry.
+static LOADING_PLACEHOLDER: LazyLock<Handle> =
+    LazyLock::new(|| Handle::from_rgba(1, 1, vec![0, 0, 0, 0]));
+
+fn loading_placeholder_handle() -> Handle {
+    LOADING_PLACEHOLDER.clone()
+}
 
 impl<'a> From<ImageFor> for Element<'a, UiMessage> {
     fn from(mut image: ImageFor) -> Self {
@@ -761,10 +862,14 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         let maybe_handle =
                             service_registry::get_image_service();
                         if let Some(svc) = maybe_handle {
-                            // Only schedule if not already loaded/loading/queued
+                            // Only schedule if not already loaded/loading/queued,
+                            // not already warned (it could never log again) and
+                            // no checker for this hash is still asleep.
                             if !svc.is_loaded(&request)
                                 && !svc.is_loading(&request)
                                 && !svc.is_queued(&request)
+                                && !planner_already_warned(instance_hash)
+                                && claim_planner_check(instance_hash)
                             {
                                 let req = request.clone();
                                 let req_hash = instance_hash;
@@ -791,6 +896,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                                             );
                                         }
                                     }
+                                    release_planner_check(req_hash);
                                 });
                             }
                         }
@@ -967,9 +1073,49 @@ fn create_loading_placeholder<'a>(
     on_click: Option<UiMessage>,
     progress: Option<f32>,
 ) -> Element<'a, UiMessage> {
-    // Create a placeholder handle - we'll use a 1x1 transparent pixel
-    // The shader will render the theme color on the backface
-    let placeholder_handle = Handle::from_rgba(1, 1, vec![0, 0, 0, 0]);
+    loading_placeholder_poster(
+        bounds,
+        radius,
+        theme_color,
+        instance_hash,
+        instance_key,
+        face,
+        rotation_override,
+        selected_menu_button,
+        layout_bounds,
+        text_zone_height,
+        title,
+        meta,
+        on_play,
+        on_click,
+        progress,
+    )
+    .into()
+}
+
+/// Builds the loading placeholder poster; split out so tests can inspect the
+/// handle the view actually draws.
+#[allow(clippy::too_many_arguments)]
+fn loading_placeholder_poster(
+    bounds: AnimatedPosterBounds,
+    radius: f32,
+    theme_color: Option<Color>,
+    instance_hash: u64,
+    instance_key: Option<PosterInstanceKey>,
+    face: PosterFace,
+    rotation_override: Option<f32>,
+    selected_menu_button: Option<MenuButton>,
+    layout_bounds: PosterLayoutBounds,
+    text_zone_height: f32,
+    title: Option<&str>,
+    meta: Option<&str>,
+    on_play: Option<UiMessage>,
+    on_click: Option<UiMessage>,
+    progress: Option<f32>,
+) -> Poster {
+    // Shared 1x1 transparent handle; the shader renders the theme color on the
+    // backface. See `LOADING_PLACEHOLDER` for why it must not be re-created.
+    let placeholder_handle = loading_placeholder_handle();
 
     // Use theme color or default
     let color =
@@ -1015,7 +1161,7 @@ fn create_loading_placeholder<'a>(
     if let Some(progress) = progress {
         poster = poster.progress(progress).progress_color(accent());
     }
-    poster.into()
+    poster
 }
 
 /// Extension trait for creating image widgets from media references

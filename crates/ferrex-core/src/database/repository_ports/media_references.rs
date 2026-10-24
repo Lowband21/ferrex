@@ -89,11 +89,35 @@ pub struct PublishedArchive {
 #[async_trait]
 pub trait MediaReferencesRepository: Send + Sync {
     /// Cheap source/publication state; payloads are not loaded by manifest reads.
+    /// A pure read: legacy version rows are synced by `reconcile_archive_versions`.
     async fn archive_publications(
         &self,
         _library: LibraryId,
         _kind: &str,
     ) -> Result<Vec<ArchivePublication>> {
+        Err(crate::error::MediaError::Internal(
+            "archive publication unsupported".into(),
+        ))
+    }
+    /// `archive_publications` restricted to `keys` (all of one `kind`).
+    async fn archive_publications_for(
+        &self,
+        library: LibraryId,
+        kind: &str,
+        keys: &[ArchiveKey],
+    ) -> Result<Vec<ArchivePublication>> {
+        let mut states = self.archive_publications(library, kind).await?;
+        states.retain(|state| keys.contains(&state.key));
+        Ok(states)
+    }
+    /// Copy current publication versions/hashes into the legacy
+    /// `movie_reference_batches` / `series_bundle_versioning` rows read by scan
+    /// lifecycle code. Idempotent; a factual no-op when they already agree.
+    async fn reconcile_archive_versions(
+        &self,
+        _library: LibraryId,
+        _kind: &str,
+    ) -> Result<()> {
         Err(crate::error::MediaError::Internal(
             "archive publication unsupported".into(),
         ))
@@ -275,6 +299,16 @@ pub trait MediaReferencesRepository: Send + Sync {
     async fn get_series_episodes(
         &self,
         series_id: &SeriesID,
+    ) -> Result<Vec<EpisodeReference>>;
+    /// `get_series_seasons` for many series in one bulk hydration (unordered).
+    async fn get_seasons_for_series(
+        &self,
+        series_ids: &[SeriesID],
+    ) -> Result<Vec<SeasonReference>>;
+    /// `get_series_episodes` for many series in one bulk hydration (unordered).
+    async fn get_episodes_for_series(
+        &self,
+        series_ids: &[SeriesID],
     ) -> Result<Vec<EpisodeReference>>;
     async fn get_season_episodes(
         &self,

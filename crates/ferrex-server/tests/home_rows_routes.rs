@@ -851,6 +851,28 @@ async fn home_continue_uses_configured_policy_aliases_and_owned_episode_targets(
         ]
     );
     let members = &result.windows[0].members;
+    // Interior, trailing, past-the-end and counts-only Continue windows all
+    // report the same exact total and the matching slice of the full row.
+    for (start, limit) in
+        [(2u32, 2u16), (5, 20), (6, 20), (60, 20), (0, 0), (4, 0)]
+    {
+        let windowed = read(
+            &server,
+            &auth,
+            &request(vec![window(HomeRowKey::ContinueWatching, start, limit)]),
+        )
+        .await;
+        let row = &windowed.windows[0];
+        assert_eq!(row.total, Some(6), "start {start} limit {limit}");
+        assert_eq!(row.state, HomeRowWindowState::Ready);
+        let from = (start as usize).min(members.len());
+        let to = (from + usize::from(limit)).min(members.len());
+        assert_eq!(
+            row.members,
+            members[from..to],
+            "start {start} limit {limit}"
+        );
+    }
     for (index, s, ep, hint) in [
         (0, 1, 1, DiscoveryPlaybackHint::Resume),
         (1, 2, 1, DiscoveryPlaybackHint::NextEpisode),
@@ -1829,6 +1851,28 @@ async fn home_rows_fifty_thousand_counts_windows_and_set_based_continue_stay_bou
     let counts_ms = started.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(count_result.windows[0].total, Some(50_000));
     assert!(count_result.windows.iter().all(|r| r.members.is_empty()));
+    let mut continue_window_ms = Vec::new();
+    for (start, expected) in [
+        (40u32, (41..=60).map(movie).collect::<Vec<_>>()),
+        (50_000, Vec::new()),
+        (60_000, Vec::new()),
+    ] {
+        let started = Instant::now();
+        let windowed = read(
+            &server,
+            &auth,
+            &request(vec![window(HomeRowKey::ContinueWatching, start, 20)]),
+        )
+        .await;
+        continue_window_ms.push(json!({"start":start,"limit":20,"ms":started.elapsed().as_secs_f64() * 1000.0}));
+        assert_eq!(windowed.windows[0].total, Some(50_000), "start {start}");
+        assert_eq!(ids(&windowed.windows[0]), expected, "start {start}");
+    }
+    // The totals scan unfiltered All Browse used to run beside its entries.
+    let totals_plan: Value = sqlx::query_scalar("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT kind,count(*) AS total FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) GROUP BY kind")
+        .bind(vec![libs.movies, libs.series, libs.empty])
+        .fetch_one(&pool)
+        .await?;
     // Same parameterized production eligibility/order, with a bounded outer
     // projection. Capture plans before deciding whether Home needs an index.
     let recent_sql = "SELECT e.kind,e.media_id,e.library_id,NULL::uuid target_id,NULL::boolean resume,NULL::real position,NULL::real duration,NULL::bigint last_watched FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) AND e.kind=$2 ORDER BY e.home_release_date DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id LIMIT $3 OFFSET $4";
@@ -1848,7 +1892,17 @@ async fn home_rows_fifty_thousand_counts_windows_and_set_based_continue_stay_bou
     let policy = WatchResumePolicy::from_env();
     let continue_plan:Value=sqlx::query_scalar(&format!("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) {continue_sql} SELECT kind,media_id,library_id,target_id,resume,position,duration,last_watched FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8")).bind(owner).bind(vec![libs.movies,libs.series,libs.empty]).bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio).bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold).bind(10i64).bind(45_000i64).fetch_one(&pool).await?;
     assert_eq!(continue_plan[0]["Plan"]["Actual Rows"], 10);
-    let evidence = json!({"source":"Home executor only; accepted warm publication gate not repeated","movie_rows":45000,"series_rows":5000,"continue_total_after_90000_movie_aliases_and_5000_series":50000,"logical_metadata_bytes":logical,"physical_database_bytes":physical,"fixture_seconds":fixture_seconds,"http_8_windows_50_members_ms":http_ms,"counts_only_ms":counts_ms,"serialized_bytes":serde_json::to_vec(&ferrex_core::api::ApiResponse::success(&result))?.len(),"recent_release_window_plan":recent,"set_based_continue_window_plan":continue_plan,"all_rust_membership_materialization":false,"per_series_client_queries":false,"new_home_index_added":false,"native_acceptance":false});
+    // The separate count the executor used to run before every Continue page,
+    // and the single windowed page that now reports the same total.
+    let continue_count_plan:Value=sqlx::query_scalar(&format!("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) {continue_sql} SELECT count(*) FROM continue_items")).bind(owner).bind(vec![libs.movies,libs.series,libs.empty]).bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio).bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold).fetch_one(&pool).await?;
+    let continue_counted_window_plan:Value=sqlx::query_scalar(&format!("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) {continue_sql} SELECT kind,media_id,library_id,target_id,resume,position,duration,last_watched,count(*) OVER () AS total FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8")).bind(owner).bind(vec![libs.movies,libs.series,libs.empty]).bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio).bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold).bind(10i64).bind(45_000i64).fetch_one(&pool).await?;
+    assert_eq!(continue_counted_window_plan[0]["Plan"]["Actual Rows"], 10);
+    let continue_statement_ms = json!({
+        "before_count_ms": continue_count_plan[0]["Execution Time"],
+        "before_page_ms": continue_plan[0]["Execution Time"],
+        "after_counted_page_ms": continue_counted_window_plan[0]["Execution Time"],
+    });
+    let evidence = json!({"source":"Home executor only; accepted warm publication gate not repeated","movie_rows":45000,"series_rows":5000,"continue_total_after_90000_movie_aliases_and_5000_series":50000,"logical_metadata_bytes":logical,"physical_database_bytes":physical,"fixture_seconds":fixture_seconds,"http_8_windows_50_members_ms":http_ms,"counts_only_ms":counts_ms,"continue_window_ms":continue_window_ms,"unfiltered_all_totals_plan":totals_plan,"serialized_bytes":serde_json::to_vec(&ferrex_core::api::ApiResponse::success(&result))?.len(),"recent_release_window_plan":recent,"set_based_continue_window_plan":continue_plan,"continue_statement_ms":continue_statement_ms,"continue_counted_window_plan":continue_counted_window_plan,"all_rust_membership_materialization":false,"per_series_client_queries":false,"new_home_index_added":false,"native_acceptance":false});
     if let Ok(path) = std::env::var("FERREX_HOME_ROWS_EVIDENCE") {
         std::fs::write(path, serde_json::to_vec_pretty(&evidence)?)?;
     }

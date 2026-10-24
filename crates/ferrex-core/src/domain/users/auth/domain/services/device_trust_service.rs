@@ -392,7 +392,7 @@ mod tests {
         DeviceSession, DeviceStatus, UserAuthentication,
     };
     use crate::domain::users::auth::domain::repositories::{
-        AuthAuditEventKind, AuthEventLog, AuthSessionRecord,
+        AuthAuditEventKind, AuthEventLog, AuthSessionLookup, AuthSessionRecord,
         AuthSessionRepository, DevicePinStatus, RefreshTokenRecord,
         RefreshTokenRepository,
     };
@@ -584,7 +584,7 @@ mod tests {
         async fn find_by_hash(
             &self,
             _token_hash: &str,
-        ) -> anyhow::Result<Option<AuthSessionRecord>> {
+        ) -> anyhow::Result<Option<AuthSessionLookup>> {
             Ok(None)
         }
 

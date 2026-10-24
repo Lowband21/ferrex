@@ -159,11 +159,18 @@ pub trait AuthSessionRepository: Send + Sync {
         reason: RevocationReason,
     ) -> Result<()>;
 
+    /// Look up a session by token hash. The returned `needs_touch` is computed
+    /// with the database clock using the same interval guard as [`touch`], so
+    /// callers can skip the no-op UPDATE round trip for recently active sessions.
+    ///
+    /// [`touch`]: AuthSessionRepository::touch
     async fn find_by_hash(
         &self,
         token_hash: &str,
-    ) -> Result<Option<AuthSessionRecord>>;
+    ) -> Result<Option<AuthSessionLookup>>;
 
+    /// Bump `last_activity`; implementations keep the minimum-interval guard
+    /// so a stale `needs_touch` observed by a concurrent request is harmless.
     async fn touch(&self, session_id: Uuid) -> Result<()>;
 
     async fn list_by_user(
@@ -234,6 +241,13 @@ pub struct AuthSessionRecord {
     pub user_agent: Option<String>,
     pub metadata: Value,
     pub revoked: bool,
+}
+
+/// A session row plus whether validating it should refresh `last_activity`.
+#[derive(Debug, Clone)]
+pub struct AuthSessionLookup {
+    pub record: AuthSessionRecord,
+    pub needs_touch: bool,
 }
 
 impl AuthSessionRecord {

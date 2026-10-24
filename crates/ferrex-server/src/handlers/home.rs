@@ -35,9 +35,9 @@ use ferrex_core::{
         },
     },
     error::MediaError,
-    types::Media,
+    types::{Media, MediaID},
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 mod rows;
@@ -66,11 +66,27 @@ fn error(e: HomeError) -> AppError {
 }
 async fn project(
     state: &AppState,
+    repo: &HomeRepository,
     c: &AuthorizedCorpus,
     members: Vec<CollectionMember>,
     reason: &str,
 ) -> AppResult<Vec<DiscoveryItem>> {
     let uow = state.unit_of_work();
+    // One statement resolves every Movie/Series member's card fields; Season
+    // and Episode members keep the full reference read. The walk below still
+    // visits members in order, so the first failure and its consequence (a
+    // conflict, or an unavailable row) are the ones the per-member reads
+    // produced. A failed batch surfaces at the first member that needed it.
+    let batched = members
+        .iter()
+        .map(|member| member.media_id)
+        .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
+        .collect::<Vec<_>>();
+    let mut fields = if batched.is_empty() {
+        Ok(HashMap::new())
+    } else {
+        repo.media_card_fields(&batched).await.map_err(error)
+    };
     let mut items = vec![];
     for member in members {
         if !uow
@@ -80,52 +96,72 @@ async fn project(
         {
             return Err(AppError::conflict("home_authority_changed"));
         }
-        let media =
-            uow.media_refs.get_media_reference(&member.media_id).await?;
         let mut item = DiscoveryItem::new(member.media_id, member.title);
         item.subtitle = member.subtitle;
         item.reason = Some(reason.into());
-        let library = match media {
-            Media::Movie(m) => {
-                item.title = m.title.to_string();
-                item.poster_iid = m.details.primary_poster_iid;
-                item.backdrop_iid = m.details.primary_backdrop_iid;
-                item.release_date = m.details.release_date;
-                item.runtime_minutes = m.details.runtime;
+        let library = match member.media_id {
+            MediaID::Movie(_) | MediaID::Series(_) => {
+                let resolved = match &mut fields {
+                    Ok(resolved) => resolved,
+                    Err(e) => {
+                        return Err(AppError::new(e.status, e.message.clone()));
+                    }
+                };
+                let card = match resolved.remove(&member.media_id) {
+                    Some(Ok(card)) => {
+                        // Keep a clone for a repeated member.
+                        resolved.insert(member.media_id, Ok(card.clone()));
+                        card
+                    }
+                    Some(Err(e)) => return Err(e.into()),
+                    None => {
+                        return Err(MediaError::NotFound(
+                            "home_media_not_found".into(),
+                        )
+                        .into());
+                    }
+                };
+                item.title = card.title;
+                item.poster_iid = card.poster_iid;
+                item.backdrop_iid = card.backdrop_iid;
+                item.release_date = card.release_date;
+                item.runtime_minutes = card.runtime_minutes;
                 item.ratings = DiscoveryRatingSummary {
-                    audience: m.details.vote_average,
+                    audience: card.vote_average,
                     critic: None,
                 };
-                m.library_id
+                card.library_id
             }
-            Media::Series(s) => {
-                item.title = s.title.to_string();
-                item.poster_iid = s.details.primary_poster_iid;
-                item.backdrop_iid = s.details.primary_backdrop_iid;
-                item.release_date = s.details.first_air_date;
-                item.ratings = DiscoveryRatingSummary {
-                    audience: s.details.vote_average,
-                    critic: None,
-                };
-                s.library_id
-            }
-            Media::Season(s) => {
-                item.title = s.details.name;
-                item.poster_iid = s.details.primary_poster_iid;
-                item.release_date = s.details.air_date;
-                item.runtime_minutes = s.details.runtime;
-                s.library_id
-            }
-            Media::Episode(e) => {
-                item.title = e.details.name;
-                item.backdrop_iid = e.details.primary_still_iid;
-                item.release_date = e.details.air_date;
-                item.runtime_minutes = e.details.runtime;
-                item.ratings = DiscoveryRatingSummary {
-                    audience: e.details.vote_average,
-                    critic: None,
-                };
-                e.library_id
+            MediaID::Season(_) | MediaID::Episode(_) => {
+                match uow
+                    .media_refs
+                    .get_media_reference(&member.media_id)
+                    .await?
+                {
+                    Media::Season(s) => {
+                        item.title = s.details.name;
+                        item.poster_iid = s.details.primary_poster_iid;
+                        item.release_date = s.details.air_date;
+                        item.runtime_minutes = s.details.runtime;
+                        s.library_id
+                    }
+                    Media::Episode(e) => {
+                        item.title = e.details.name;
+                        item.backdrop_iid = e.details.primary_still_iid;
+                        item.release_date = e.details.air_date;
+                        item.runtime_minutes = e.details.runtime;
+                        item.ratings = DiscoveryRatingSummary {
+                            audience: e.details.vote_average,
+                            critic: None,
+                        };
+                        e.library_id
+                    }
+                    Media::Movie(_) | Media::Series(_) => {
+                        return Err(AppError::internal(
+                            "home_media_kind_mismatch",
+                        ));
+                    }
+                }
             }
         };
         if !c.permits_library(library) {
@@ -394,7 +430,8 @@ pub async fn read(
                     });
                     if !pref.hidden {
                         row.items =
-                            project(&state, &c, snapshot.items, "").await?;
+                            project(&state, &repo, &c, snapshot.items, "")
+                                .await?;
                     }
                 } else if resume {
                     let watch = state
@@ -443,6 +480,7 @@ pub async fn read(
                     row.definition_revision = Some(hash);
                     row.items = project(
                         &state,
+                        &repo,
                         &c,
                         members,
                         row.reason.as_deref().unwrap_or(""),

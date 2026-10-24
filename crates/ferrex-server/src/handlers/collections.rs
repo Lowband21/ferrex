@@ -1,5 +1,5 @@
 use ferrex_core::domain::content_access::AuthorizedCorpus;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use axum::{
     Extension, Json,
@@ -398,34 +398,39 @@ async fn filter_shelf_placements(
         .resolve_corpus(user_id)
         .await?;
     let repository = state.unit_of_work().collections.authorized(&corpus)?;
+    // Visibility reads only the authorized definition (owner, visibility,
+    // archive state, media scope), never members or artwork, so one
+    // `visible_summary` per distinct collection hides exactly what a full
+    // authorized detail read would.
+    let mut summaries: HashMap<CollectionId, Option<CollectionSummary>> =
+        HashMap::new();
     let mut visible = Vec::with_capacity(response.placements.len());
     for placement in response.placements.drain(..) {
         if !is_admin && placement.surface == ShelfSurface::Admin {
             continue;
         }
-        match repository
-            .get_collection_detail(
-                placement.collection_id,
-                GetCollectionDetailRequest::default(),
-                CollectionReadMode::Normal,
-            )
-            .await
-        {
-            Ok(Some(detail)) => {
-                let summary = detail.summary;
-                let owned = collection_owned_by(&summary, user_id);
-                if collection_visible_to_user(
-                    &summary, user_id, is_admin, is_admin,
-                ) && collection_visible_in_demo(state, &summary)
-                    && (placement.visibility != CollectionVisibility::Private
-                        || owned
-                        || is_admin)
+        let summary = match summaries.entry(placement.collection_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                match repository.visible_summary(placement.collection_id).await
                 {
-                    visible.push(placement);
-                }
-            }
-            Ok(None) | Err(ferrex_core::error::MediaError::NotFound(_)) => {}
-            Err(err) => return Err(err.into()),
+                    Ok(summary) => summary,
+                    Err(ferrex_core::error::MediaError::NotFound(_)) => None,
+                    Err(err) => return Err(err.into()),
+                },
+            ),
+        };
+        let Some(summary) = summary.as_ref() else {
+            continue;
+        };
+        let owned = collection_owned_by(summary, user_id);
+        if collection_visible_to_user(summary, user_id, is_admin, is_admin)
+            && collection_visible_in_demo(state, summary)
+            && (placement.visibility != CollectionVisibility::Private
+                || owned
+                || is_admin)
+        {
+            visible.push(placement);
         }
     }
     response.placements = visible;

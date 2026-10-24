@@ -108,6 +108,9 @@ pub struct ApiClient {
     session_generation: Arc<AtomicU64>,
     companion_epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
+    /// Shared by every clone; keyed by login generation (see catalog_indices).
+    pub(crate) index_capabilities:
+        crate::catalog_indices::IndexCapabilitiesMemo,
 }
 
 /// Process-local login capture. No credentials or caller-supplied identity.
@@ -118,6 +121,9 @@ pub(crate) struct NativeLineage {
     pub(crate) client: Client,
 }
 impl NativeLineage {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.generation == other.generation
             && Arc::ptr_eq(&self.owner, &other.owner)
@@ -206,6 +212,7 @@ impl ApiClient {
             session_generation: Arc::new(AtomicU64::new(0)),
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
+            index_capabilities: Default::default(),
         }
     }
 
@@ -794,6 +801,7 @@ impl ApiClient {
         let mut store = self.token_store.write().await;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
+        self.index_capabilities.invalidate();
         *store = if self.is_retired() { None } else { token };
     }
 

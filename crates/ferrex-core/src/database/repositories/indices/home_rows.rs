@@ -491,6 +491,74 @@ async fn comparator_supported(
         .is_none())
 }
 
+/// A Continue page row carrying the whole row's total next to its member
+/// columns, so one statement answers both the count and the window.
+#[derive(FromRow)]
+struct ContinuePageRow {
+    #[sqlx(flatten)]
+    member: MemberRow,
+    total: i64,
+}
+
+async fn continue_total(
+    connection: &mut CatalogReadConnection,
+    window: &Window,
+    account: Uuid,
+    policy: WatchResumePolicy,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(&format!(
+        "{CONTINUE_SQL} SELECT count(*) FROM continue_items"
+    ))
+    .bind(account)
+    .bind(&window.scope)
+    .bind(policy.resume_min_position_seconds)
+    .bind(policy.resume_min_progress_ratio)
+    .bind(policy.resume_min_remaining_seconds)
+    .bind(policy.completion_threshold)
+    .fetch_one(&mut **connection)
+    .await?)
+}
+
+/// Continue is the one row whose count and page share the expensive
+/// `continue_items` chain, so the page statement also reports the total with
+/// `count(*) OVER ()` (evaluated before ORDER BY/LIMIT/OFFSET, hence the
+/// full-row count). A page past the end returns no rows and carries no total;
+/// that case and `limit == 0` use the count-only statement.
+async fn continue_count_and_window(
+    connection: &mut CatalogReadConnection,
+    window: &Window,
+    account: Uuid,
+    policy: WatchResumePolicy,
+    deadline: Instant,
+) -> Result<(i64, Vec<MemberRow>)> {
+    let (start, limit) = (window.request.start, window.request.limit);
+    if limit > 0 {
+        connection.statement_budget(deadline).await?;
+        let rows = sqlx::query_as::<_,ContinuePageRow>(&format!("{CONTINUE_SQL} SELECT kind,media_id,library_id,target_id,resume,position,duration,last_watched,count(*) OVER () AS total FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8"))
+            .bind(account).bind(&window.scope)
+            .bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio)
+            .bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold)
+            .bind(i64::from(limit)).bind(i64::from(start))
+            .fetch_all(&mut **connection).await?;
+        if let Some(first) = rows.first() {
+            let total = first.total;
+            return Ok((
+                total,
+                rows.into_iter().map(|row| row.member).collect(),
+            ));
+        }
+        if start == 0 {
+            // An empty first page is an empty row.
+            return Ok((0, Vec::new()));
+        }
+    }
+    connection.statement_budget(deadline).await?;
+    Ok((
+        continue_total(connection, window, account, policy).await?,
+        Vec::new(),
+    ))
+}
+
 async fn count_and_window(
     connection: &mut CatalogReadConnection,
     window: &Window,
@@ -499,26 +567,20 @@ async fn count_and_window(
     deadline: Instant,
 ) -> Result<(u32, Vec<MemberRow>)> {
     let account = corpus.account_id();
-    let continuing = window.request.row_key == HomeRowKey::ContinueWatching;
+    if window.request.row_key == HomeRowKey::ContinueWatching {
+        let (count, members) = continue_count_and_window(
+            connection, window, account, policy, deadline,
+        )
+        .await?;
+        let total =
+            u32::try_from(count).map_err(|_| invalid(HOME_ROW_FAILED))?;
+        return Ok((total, members));
+    }
     connection.statement_budget(deadline).await?;
-    let count: i64 = if continuing {
-        sqlx::query_scalar(&format!(
-            "{CONTINUE_SQL} SELECT count(*) FROM continue_items"
-        ))
-        .bind(account)
-        .bind(&window.scope)
-        .bind(policy.resume_min_position_seconds)
-        .bind(policy.resume_min_progress_ratio)
-        .bind(policy.resume_min_remaining_seconds)
-        .bind(policy.completion_threshold)
+    let count: i64 = projection_query("count(*)", window, account)
+        .build_query_scalar()
         .fetch_one(&mut **connection)
-        .await?
-    } else {
-        projection_query("count(*)", window, account)
-            .build_query_scalar()
-            .fetch_one(&mut **connection)
-            .await?
-    };
+        .await?;
     let total = u32::try_from(count).map_err(|_| invalid(HOME_ROW_FAILED))?;
     let total = if recent_kind(window.request.row_key).is_some() {
         total.min(50)
@@ -531,32 +593,24 @@ async fn count_and_window(
     let limit =
         u32::from(window.request.limit).min(total - window.request.start);
     connection.statement_budget(deadline).await?;
-    let members = if continuing {
-        sqlx::query_as::<_,MemberRow>(&format!("{CONTINUE_SQL} SELECT kind,media_id,library_id,target_id,resume,position,duration,last_watched FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8"))
-            .bind(account).bind(&window.scope)
-            .bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio)
-            .bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold)
-            .bind(i64::from(limit)).bind(i64::from(window.request.start))
-            .fetch_all(&mut **connection).await?
+    let mut q = projection_query(IDENTITY_COLUMNS, window, account);
+    q.push(" ORDER BY ");
+    if let Some(query) = &window.request.query {
+        q.push(library_order(query));
     } else {
-        let mut q = projection_query(IDENTITY_COLUMNS, window, account);
-        q.push(" ORDER BY ");
-        if let Some(query) = &window.request.query {
-            q.push(library_order(query));
-        } else {
-            q.push(match window.request.row_key {
-                HomeRowKey::RecentlyAddedMovies|HomeRowKey::RecentlyAddedSeries => "e.discovered_at DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
-                _ => "e.home_release_date DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
-            });
-        }
-        q.push(" LIMIT ")
-            .push_bind(i64::from(limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(window.request.start));
-        q.build_query_as::<MemberRow>()
-            .fetch_all(&mut **connection)
-            .await?
-    };
+        q.push(match window.request.row_key {
+            HomeRowKey::RecentlyAddedMovies|HomeRowKey::RecentlyAddedSeries => "e.discovered_at DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
+            _ => "e.home_release_date DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
+        });
+    }
+    q.push(" LIMIT ")
+        .push_bind(i64::from(limit))
+        .push(" OFFSET ")
+        .push_bind(i64::from(window.request.start));
+    let members = q
+        .build_query_as::<MemberRow>()
+        .fetch_all(&mut **connection)
+        .await?;
     Ok((total, members))
 }
 

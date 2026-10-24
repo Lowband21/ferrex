@@ -9,6 +9,7 @@ pub use ferrex_player_media::selectors::{
     select_first_episode_for_series_with_repo,
     select_next_episode_for_season_with_repo,
     select_next_episode_for_series_with_repo,
+    select_next_from_ordered_episodes,
 };
 
 /// For a series: choose the first in-progress episode, else the first
@@ -22,6 +23,20 @@ pub fn select_next_episode_for_series(
         &state.domains.ui.state.repo_accessor,
         state.domains.media.state.get_watch_state().as_ref(),
         series_id,
+    )
+}
+
+/// Same choice as [`select_next_episode_for_series`] or
+/// [`select_next_episode_for_season`] for a caller that already holds the
+/// episodes in that selector's canonical order (see
+/// [`select_next_from_ordered_episodes`]), so the repository is not re-read.
+pub fn select_next_episode_from_ordered(
+    state: &State,
+    episodes: &[ferrex_core::player_prelude::EpisodeReference],
+) -> Option<EpisodeID> {
+    select_next_from_ordered_episodes(
+        state.domains.media.state.get_watch_state().as_ref(),
+        episodes,
     )
 }
 

@@ -4,6 +4,7 @@
 //! for high-quality text rendering in the poster backface menu shader.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Once, OnceLock};
 
 /// Shared native Inter font; GPU placement uses this atlas's proportional metrics.
 const EMBEDDED_FONT: &[u8] =
@@ -277,6 +278,47 @@ impl FontAtlas {
     }
 }
 
+/// Process-wide atlas. Generation is a brute-force SDF (tens of millions of
+/// inner iterations) that is pure in the embedded font, so one result serves
+/// every poster batch state. `OnceLock` makes a concurrent second caller wait
+/// for the first instead of generating again.
+///
+/// Assumptions to revisit if they stop holding:
+/// - The atlas depends only on the embedded font. If poster fonts ever become
+///   user- or locale-configurable, this static must be keyed by the font
+///   source (or dropped) or posters will keep drawing the first font.
+/// - The outcome is cached for the life of the process, including a failed
+///   generation. A failure is therefore not retried until restart.
+static SHARED_FONT_ATLAS: OnceLock<Result<Arc<FontAtlas>, String>> =
+    OnceLock::new();
+
+/// The shared atlas, generating it on first use.
+pub fn shared_font_atlas() -> Result<Arc<FontAtlas>, String> {
+    SHARED_FONT_ATLAS
+        .get_or_init(|| {
+            FontAtlas::generate()
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+}
+
+/// Start generating the shared atlas on a background thread (once per
+/// process). If the thread cannot start, the first poster frame generates it.
+pub fn prewarm_shared_font_atlas() {
+    static STARTED: Once = Once::new();
+    if SHARED_FONT_ATLAS.get().is_some() {
+        return;
+    }
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("font-atlas-prewarm".into())
+            .spawn(|| {
+                let _ = shared_font_atlas();
+            });
+    });
+}
+
 /// Pack a string into an array of u32s for GPU upload.
 /// Each u32 contains 4 character indices (8 bits each).
 /// Returns (packed_data, actual_char_count).
@@ -410,3 +452,47 @@ impl std::fmt::Display for FontAtlasError {
 }
 
 impl std::error::Error for FontAtlasError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stable digest of everything the GPU consumes from the atlas.
+    fn atlas_digest(atlas: &FontAtlas) -> String {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(atlas.width.to_le_bytes());
+        hasher.update(atlas.height.to_le_bytes());
+        hasher.update(&atlas.texture_data);
+        hasher.update(atlas.line_height.to_bits().to_le_bytes());
+        for ch in ATLAS_CHARS.chars() {
+            let g = atlas.get_glyph(ch);
+            for v in g.uv.iter().chain(&[
+                g.advance,
+                g.bearing_x,
+                g.bearing_y,
+                g.width,
+                g.height,
+            ]) {
+                hasher.update(v.to_bits().to_le_bytes());
+            }
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Pins the generated SDF texture and glyph metrics, so sharing or
+    /// prewarming the atlas cannot silently change what posters draw.
+    const GOLDEN_DIGEST: &str =
+        "f9ced22269f29aaaec6062400baabdf69db2ba66a54ded90d689cda73a068455";
+
+    #[test]
+    fn shared_atlas_matches_golden_and_is_generated_once() {
+        let shared = shared_font_atlas().unwrap();
+        assert_eq!(atlas_digest(&shared), GOLDEN_DIGEST);
+        assert!(Arc::ptr_eq(&shared, &shared_font_atlas().unwrap()));
+    }
+}

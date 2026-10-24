@@ -1175,6 +1175,9 @@ impl TestDatabase {
                     display_database_url(&database_url)
                 )
             })?;
+        // Migrations, fixtures and cleanup below all assume a private
+        // database, so a URL that lands anywhere else must fail first.
+        ensure_connected_to(&pool, &database_name).await?;
         ferrex_core::MIGRATOR.run(&pool).await.with_context(|| {
             "failed to migrate isolated test database; ensure pg_uuidv7 is available"
         })?;
@@ -1381,6 +1384,21 @@ async fn connect_pool(
         })
 }
 
+/// Fails unless `pool` is connected to `expected`. The message names only
+/// the databases, never the URL, so credentials cannot reach test output.
+async fn ensure_connected_to(pool: &PgPool, expected: &str) -> Result<()> {
+    let actual: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(pool)
+        .await
+        .context("failed to read current_database()")?;
+    if actual != expected {
+        bail!(
+            "isolated test database URL selected database {actual:?} instead of the requested {expected:?}"
+        );
+    }
+    Ok(())
+}
+
 fn database_url_with_database(
     admin_database_url: &str,
     database_name: &str,
@@ -1388,7 +1406,7 @@ fn database_url_with_database(
     let mut url = Url::parse(admin_database_url).with_context(|| {
         format!("invalid PostgreSQL URL: {admin_database_url}")
     })?;
-    url.set_path(&format!("/{database_name}"));
+    select_database(&mut url, database_name);
     Ok(url.to_string())
 }
 
@@ -1399,8 +1417,39 @@ fn temp_admin_database_url(requested_url: &Url, port: u16) -> Result<String> {
     url.set_port(Some(port)).map_err(|_| {
         anyhow::anyhow!("failed to set temporary PostgreSQL port")
     })?;
-    url.set_path("/postgres");
+    select_database(&mut url, "postgres");
     Ok(url.to_string())
+}
+
+/// Points `url` at `database_name`. sqlx applies a `dbname` query parameter
+/// after the URL path, and the socket-style URLs that
+/// `scripts/dev/sqlx-db.sh` writes carry one, so it must be dropped or the
+/// new path is silently ignored. Rewriting the remaining pairs may re-encode
+/// their values (e.g. `,` as `%2C`); sqlx decodes them to the same values.
+fn select_database(url: &mut Url, database_name: &str) {
+    if url.query_pairs().any(|(key, _)| key == "dbname") {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "dbname")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            url.query_pairs_mut().clear().extend_pairs(kept);
+        }
+    }
+    // A fresh database does not inherit the `search_path` that the dev cluster
+    // scopes to the shared `ferrex` database (`ALTER ROLE .. IN DATABASE`), and
+    // the migrations and queries use unqualified names in the `ferrex` schema.
+    let has_search_path = url
+        .query_pairs()
+        .any(|(key, value)| key == "options" && value.contains("search_path"));
+    if !has_search_path {
+        url.query_pairs_mut()
+            .append_pair("options", "-csearch_path=ferrex,public");
+    }
+    url.set_path(&format!("/{database_name}"));
 }
 
 fn unique_test_database_name() -> String {

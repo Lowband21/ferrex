@@ -216,6 +216,8 @@ tower-http = { version = "0.6", default-features = false, features = [
   "fs",
   "cors",
   "trace",
+  # gzip only: route-scoped JSON/FlatBuffers compression (infra/middleware/compression.rs).
+  "compression-gzip",
 ] }
 reqwest = { version = "0.12", default-features = false, features = [
   "http2",
@@ -269,6 +271,9 @@ zeroize = { version = "1.8", features = ["zeroize_derive"] }
 
 # Temp file handling
 tempfile = "3.23"
+
+# gzip codec (test-only decoding of compressed HTTP bodies; already locked)
+flate2 = "1"
 
 # Regex
 regex = "1.12"

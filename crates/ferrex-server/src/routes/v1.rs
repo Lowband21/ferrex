@@ -65,6 +65,7 @@ use crate::{
     },
     infra::{
         app_state::AppState,
+        middleware::api_compression_layer,
         scan::folder_inventory::{get_folder_inventory, get_scan_progress},
     },
 };
@@ -106,7 +107,14 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
             get(stream_handlers::stream_with_progress_handler),
         )
         //
-        .merge(create_libraries_routes(state.clone()))
+        // gzip is route-scoped: only these two groups carry large JSON /
+        // FlatBuffers bodies (indices, Home, home rows). The layer wraps the
+        // whole group, outside the companion JSON rewrite and every auth
+        // route_layer. Stream PLAY, images and public auth stay identity.
+        .merge(
+            create_libraries_routes(state.clone())
+                .layer(api_compression_layer()),
+        )
         .merge(create_scan_routes(state.clone()))
         .merge(create_image_routes(state.clone()))
         // Merge protected routes
@@ -118,7 +126,10 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
                     auth::middleware::remote_auth_middleware,
                 )),
         )
-        .merge(create_protected_routes(state.clone()))
+        .merge(
+            create_protected_routes(state.clone())
+                .layer(api_compression_layer()),
+        )
         // Merge admin routes
         .merge(create_admin_routes(state.clone()))
         // Merge role routes
@@ -686,9 +697,11 @@ fn create_image_routes(state: AppState) -> Router<AppState> {
         .route(v1::images::IID_ITEM, get(get_image_iid_handler))
         .route(v1::images::BLOB_ITEM, get(get_image_blob_handler))
         .route(v1::images::EVENTS, get(image_events_sse_handler))
+        // Image handlers read only the session, user and AuthorizedCorpus;
+        // skipping the per-request RBAC load is the only difference.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
-            auth::middleware::auth_middleware,
+            auth::middleware::content_auth_middleware,
         ))
 }
 

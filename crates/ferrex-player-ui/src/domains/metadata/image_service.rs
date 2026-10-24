@@ -992,16 +992,27 @@ impl UnifiedImageService {
 
     // === PR1 support APIs for Planner (snapshots and helpers) ===
 
-    /// Immutable snapshot of the service state for planning purposes.
-    pub fn snapshot_state(&self) -> ServiceStateSnapshot {
-        // Loaded set: entries in cache with Loaded state
+    /// The loaded set the snapshot used to clone every tick (verbatim former
+    /// loop), kept for equivalence tests and before/after timing.
+    #[cfg(test)]
+    pub(crate) fn loaded_requests_for_tests(
+        &self,
+    ) -> std::collections::HashSet<ImageRequest> {
         let mut loaded = std::collections::HashSet::new();
         for entry in self.cache.iter() {
             if matches!(entry.state, LoadState::Loaded(_)) {
                 loaded.insert(entry.key().clone());
             }
         }
+        loaded
+    }
 
+    /// Immutable snapshot of the service state for planning purposes.
+    ///
+    /// Loaded entries are deliberately not collected: the cache can hold
+    /// thousands of them, and the planner only needs [`Self::is_loaded`] for
+    /// its few desired requests.
+    pub fn snapshot_state(&self) -> ServiceStateSnapshot {
         // Loading set
         let mut loading = std::collections::HashSet::new();
         for entry in self.loading.iter() {
@@ -1022,7 +1033,6 @@ impl UnifiedImageService {
         self.telemetry.record_state(in_flight, queue_depth);
 
         ServiceStateSnapshot {
-            loaded,
             loading,
             queued,
             in_flight,
@@ -1170,7 +1180,6 @@ impl UnifiedImageService {
 /// Read-only snapshot of the unified image service state for planning/diffing.
 #[derive(Debug, Clone)]
 pub struct ServiceStateSnapshot {
-    pub loaded: std::collections::HashSet<ImageRequest>,
     pub loading: std::collections::HashSet<ImageRequest>,
     pub queued: std::collections::HashSet<ImageRequest>,
     pub in_flight: usize,

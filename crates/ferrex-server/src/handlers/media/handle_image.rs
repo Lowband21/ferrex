@@ -8,6 +8,10 @@ use axum::{
 use base64::{
     Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD,
 };
+use ferrex_core::database::{
+    repositories::artwork::PostgresArtworkRepository,
+    repository_ports::content_access::BlobAuthorization,
+};
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::{
     api::{
@@ -46,6 +50,10 @@ use crate::{
 };
 
 const BLOB_CACHE_CONTROL: &str = "private, no-store";
+/// Read size for streamed image blobs (`ReaderStream` defaults to 4 KiB).
+const IMAGE_BLOB_STREAM_CHUNK: usize = 64 * 1024;
+/// Concurrent read-only cache probes per manifest request.
+const MANIFEST_PROBE_CONCURRENCY: usize = 8;
 
 /// POST /api/v1/images/manifest - Batch image readiness lookup.
 pub async fn post_image_manifest_handler(
@@ -196,57 +204,170 @@ fn image_size_to_category(size: ImageSize) -> FbImageCategory {
     }
 }
 
+/// Equivalent to resolving every item on its own with
+/// [`image_manifest_status`], in request order, but with one authority
+/// statement and one artwork lookup per request instead of per item.
+///
+/// Both lookups are keyed by iid alone, so duplicate items and one iid at
+/// several sizes resolve exactly as their single-item requests do. The only
+/// (stricter) difference is that every item is judged against the same
+/// authority snapshot. Cache probes are read-only and run concurrently;
+/// fills are enqueued afterwards, sequentially and in request order, so the
+/// fill queue order and its drop-on-full behaviour are unchanged.
 async fn build_image_manifest_response(
     state: &AppState,
     corpus: &AuthorizedCorpus,
     request: ImageManifestRequest,
 ) -> ImageManifestResponse {
-    let mut results = Vec::with_capacity(request.requests.len());
+    let requests = request.requests;
+    let mut iids: Vec<Uuid> = requests.iter().map(|item| item.iid).collect();
+    iids.sort_unstable();
+    iids.dedup();
+    // An authority error denies every item, as a per-item error did.
+    let authorized = state
+        .unit_of_work()
+        .content_access
+        .ensure_images_access(corpus, &iids)
+        .await
+        .unwrap_or_default();
+    iids.retain(|iid| authorized.contains(iid));
+    // Only authorized iids: staging alone grants no delivery.
+    let artwork =
+        PostgresArtworkRepository::new(state.postgres().pool().clone())
+            .manifest_many(&iids)
+            .await;
 
-    for item in request.requests {
-        let status = match state
-            .unit_of_work()
-            .content_access
-            .ensure_image_access(corpus, item.iid)
-            .await
-        {
-            Ok(true) => image_manifest_status(state, item.iid, item.imz).await,
-            _ => ImageManifestStatus::Missing {
+    let mut statuses = Vec::with_capacity(requests.len());
+    let mut probes = Vec::new();
+    for (index, item) in requests.iter().enumerate() {
+        let status = if !authorized.contains(&item.iid) {
+            Some(ImageManifestStatus::Missing {
                 reason: "Image not found".to_string(),
-            },
+            })
+        } else {
+            match &artwork {
+                Ok(artwork) => match artwork.get(&item.iid) {
+                    Some((token, byte_len)) => {
+                        Some(ImageManifestStatus::Ready {
+                            token: token.clone(),
+                            byte_len: *byte_len,
+                        })
+                    }
+                    None => {
+                        probes.push(index);
+                        None
+                    }
+                },
+                Err(_) => Some(ImageManifestStatus::Missing {
+                    reason: "Image lookup failed".into(),
+                }),
+            }
         };
-        results.push(ImageManifestResult {
-            iid: item.iid,
-            imz: item.imz,
-            status,
-        });
+        statuses.push(status);
     }
 
+    // `buffered` yields in input order, so probe results stay request-ordered.
+    // The futures are built eagerly so the stream holds no borrowing closure
+    // (which would not satisfy the handler's higher-ranked `Send` bound).
+    let probe_futures: Vec<_> = probes
+        .iter()
+        .map(|&index| {
+            let item = &requests[index];
+            probe_cached_image(state, item.iid, item.imz)
+        })
+        .collect();
+    let probed: Vec<CacheProbe> =
+        futures::StreamExt::collect(futures::StreamExt::buffered(
+            futures::stream::iter(probe_futures),
+            MANIFEST_PROBE_CONCURRENCY,
+        ))
+        .await;
+    for (&index, probe) in probes.iter().zip(probed) {
+        let item = &requests[index];
+        if probe.needs_fill {
+            state.image_service().enqueue_cache(
+                item.iid,
+                item.imz,
+                CachePolicy::Ensure,
+            );
+        }
+        statuses[index] = Some(probe.status);
+    }
+
+    let results = requests
+        .into_iter()
+        .zip(statuses)
+        .map(|(item, status)| ImageManifestResult {
+            iid: item.iid,
+            imz: item.imz,
+            status: status.expect("every manifest item is resolved or probed"),
+        })
+        .collect();
     ImageManifestResponse { results }
 }
 
+/// Single-item manifest status for an already authorized iid.
 async fn image_manifest_status(
     state: &AppState,
     iid: Uuid,
     imz: ImageSize,
 ) -> ImageManifestStatus {
-    match ferrex_core::database::repositories::artwork::PostgresArtworkRepository::new(state.postgres().pool().clone()).manifest(iid).await {
-        Ok(Some((token, byte_len))) => return ImageManifestStatus::Ready { token, byte_len },
-        Ok(None) => {},
-        Err(_) => return ImageManifestStatus::Missing { reason: "Image lookup failed".into() },
+    match PostgresArtworkRepository::new(state.postgres().pool().clone())
+        .manifest(iid)
+        .await
+    {
+        Ok(Some((token, byte_len))) => {
+            return ImageManifestStatus::Ready { token, byte_len };
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return ImageManifestStatus::Missing {
+                reason: "Image lookup failed".into(),
+            };
+        }
     }
+    let probe = probe_cached_image(state, iid, imz).await;
+    if probe.needs_fill {
+        state
+            .image_service()
+            .enqueue_cache(iid, imz, CachePolicy::Ensure);
+    }
+    probe.status
+}
+
+/// Cache readiness of an authorized catalog image without side effects; the
+/// caller enqueues a fill when `needs_fill` is set.
+struct CacheProbe {
+    status: ImageManifestStatus,
+    needs_fill: bool,
+}
+
+async fn probe_cached_image(
+    state: &AppState,
+    iid: Uuid,
+    imz: ImageSize,
+) -> CacheProbe {
     #[cfg(feature = "demo")]
     {
         if matches!(
             imz.image_variant(),
             ferrex_model::image::ImageVariant::Thumbnail
         ) {
-            return ImageManifestStatus::Missing {
-                reason: "thumbnail images are not available in demo mode"
-                    .to_string(),
+            return CacheProbe {
+                status: ImageManifestStatus::Missing {
+                    reason: "thumbnail images are not available in demo mode"
+                        .to_string(),
+                },
+                needs_fill: false,
             };
         }
     }
+    let pending = || CacheProbe {
+        status: ImageManifestStatus::Pending {
+            retry_after_ms: 1_000,
+        },
+        needs_fill: true,
+    };
 
     let meta = match state
         .image_service()
@@ -259,22 +380,12 @@ async fn image_manifest_status(
                 "image manifest meta lookup failed: iid={}, imz={:?}, err={}",
                 iid, imz, err
             );
-            state
-                .image_service()
-                .enqueue_cache(iid, imz, CachePolicy::Ensure);
-            return ImageManifestStatus::Pending {
-                retry_after_ms: 1_000,
-            };
+            return pending();
         }
     };
 
     let Some(meta) = meta else {
-        state
-            .image_service()
-            .enqueue_cache(iid, imz, CachePolicy::Ensure);
-        return ImageManifestStatus::Pending {
-            retry_after_ms: 1_000,
-        };
+        return pending();
     };
 
     let token =
@@ -285,19 +396,17 @@ async fn image_manifest_status(
     };
 
     if blob_exists {
-        return ImageManifestStatus::Ready {
-            token,
-            byte_len: meta.byte_len as u64,
+        return CacheProbe {
+            status: ImageManifestStatus::Ready {
+                token,
+                byte_len: meta.byte_len as u64,
+            },
+            needs_fill: false,
         };
     }
 
     // Cached in `cacache`, but not yet materialized for the immutable blob path.
-    state
-        .image_service()
-        .enqueue_cache(iid, imz, CachePolicy::Ensure);
-    ImageManifestStatus::Pending {
-        retry_after_ms: 1_000,
-    }
+    pending()
 }
 
 /// GET /api/v1/images/iid/{iid} - Image-instance compatibility redirect.
@@ -358,19 +467,27 @@ pub async fn get_image_blob_handler(
     if !ImageFileStore::is_valid_token(&token) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    // One authority statement decides denial, custom artwork or catalog file.
     match state
         .unit_of_work()
         .content_access
-        .ensure_blob_access(&corpus, &token)
+        .authorize_blob(&corpus, &token)
         .await
     {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-    match ferrex_core::database::repositories::artwork::PostgresArtworkRepository::new(state.postgres().pool().clone()).blob(corpus.account_id(), &token).await {
-        Ok(Some(bytes)) => return ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, BLOB_CACHE_CONTROL)], bytes).into_response(),
-        Ok(None) => {},
+        Ok(BlobAuthorization::Catalog) => {}
+        Ok(BlobAuthorization::Artwork(bytes)) => {
+            return (
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, BLOB_CACHE_CONTROL),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+        Ok(BlobAuthorization::Denied) => {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     let etag = format!("\"{token}\"");
@@ -393,7 +510,13 @@ pub async fn get_image_blob_handler(
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
 
-    let meta = match tokio::fs::metadata(&path).await {
+    // One handle supplies the metadata, the sniffed head and the body, so all
+    // three describe the same file.
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let meta = match file.metadata().await {
         Ok(m) => m,
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -416,25 +539,22 @@ pub async fn get_image_blob_handler(
             .unwrap();
     }
 
-    // Sniff content type via magic bytes (small read) without loading the whole file.
-    let content_type = match tokio::fs::File::open(&path).await {
-        Ok(mut f) => {
-            use tokio::io::AsyncReadExt;
-            let mut head = [0u8; 16];
-            let n = f.read(&mut head).await.unwrap_or(0);
-            validate_magic_bytes(&head[..n])
-                .unwrap_or("application/octet-stream")
-        }
-        Err(_) => "application/octet-stream",
+    // Sniff content type via magic bytes (small read), then rewind and stream
+    // the same handle.
+    let content_type = {
+        use tokio::io::AsyncReadExt;
+        let mut head = [0u8; 16];
+        let n = file.read(&mut head).await.unwrap_or(0);
+        validate_magic_bytes(&head[..n]).unwrap_or("application/octet-stream")
     };
-
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(f) => f,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let body = crate::infra::lifecycle::stream_body(
+    // A failed rewind is treated like the reopen failure it replaces.
+    if tokio::io::AsyncSeekExt::rewind(&mut file).await.is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let body = crate::infra::lifecycle::stream_body_with_capacity(
         file,
         state.context().shutdown_token(),
+        IMAGE_BLOB_STREAM_CHUNK,
     );
 
     Response::builder()

@@ -42,6 +42,12 @@ struct LibraryState {
         ArchiveWireFormat,
         (Vec<(ArchiveKey, u64, Option<u64>)>, Bytes),
     >,
+    /// Kinds whose legacy version rows are known in sync with their
+    /// publications. Cleared before any publish and set only after its
+    /// reconcile succeeds, so an error or a dropped request in between leaves
+    /// the next refresh to heal them; also heals publications made before a
+    /// restart or by an older server.
+    reconciled_kinds: HashSet<String>,
 }
 #[derive(Debug, Default)]
 pub struct ArchiveCache {
@@ -71,6 +77,9 @@ impl CanonicalArchive {
         Ok(Bytes::from(bytes.into_vec()))
     }
 }
+/// Series per bulk hydration round; bounds `= ANY($1)` arrays and peak rows.
+const SERIES_HYDRATION_CHUNK: usize = 2048;
+
 async fn build_archives(
     uow: &AppUnitOfWork,
     library: LibraryId,
@@ -117,38 +126,31 @@ async fn build_archives(
             }
         }
         ArchiveKey::Series(_) => {
-            let ids = states
+            let ordered = states
                 .iter()
                 .filter_map(|s| match s.key {
                     ArchiveKey::Series(id) => Some(id),
                     _ => None,
                 })
-                .collect::<HashSet<_>>();
-            let (series, seasons, episodes) = if states.len() >= 32 {
+                .collect::<Vec<_>>();
+            let ids = ordered.iter().copied().collect::<HashSet<_>>();
+            // Hydrate exactly the dirty series, a bounded chunk per bulk round
+            // (a fixed ~30 statements) rather than ~20 statements per series or
+            // the whole library. A series deleted after the manifest read is
+            // absent here and skipped below; the next pass no longer lists it.
+            let (mut series, mut seasons, mut episodes) =
+                (vec![], vec![], vec![]);
+            for chunk in ordered.chunks(SERIES_HYDRATION_CHUNK) {
+                let refs = chunk.iter().collect::<Vec<_>>();
                 let (s, se, e) = tokio::join!(
-                    uow.media_refs.get_library_series(&library),
-                    uow.media_refs.get_library_seasons(&library),
-                    uow.media_refs.get_library_episodes(&library)
+                    uow.media_refs.get_series_bulk(&refs),
+                    uow.media_refs.get_seasons_for_series(chunk),
+                    uow.media_refs.get_episodes_for_series(chunk)
                 );
-                (
-                    s.map_err(internal)?,
-                    se.map_err(internal)?,
-                    e.map_err(internal)?,
-                )
-            } else {
-                let mut all = (vec![], vec![], vec![]);
-                for id in &ids {
-                    let (s, se, e) = tokio::join!(
-                        uow.media_refs.get_series_reference(id),
-                        uow.media_refs.get_series_seasons(id),
-                        uow.media_refs.get_series_episodes(id)
-                    );
-                    all.0.push(s.map_err(internal)?);
-                    all.1.extend(se.map_err(internal)?);
-                    all.2.extend(e.map_err(internal)?);
-                }
-                all
-            };
+                series.extend(s.map_err(internal)?);
+                seasons.extend(se.map_err(internal)?);
+                episodes.extend(e.map_err(internal)?);
+            }
             let mut series = series
                 .into_iter()
                 .filter(|s| s.library_id == library && ids.contains(&s.id))
@@ -224,12 +226,29 @@ impl ArchiveCache {
         requested: Option<&HashSet<ArchiveKey>>,
         cache: &mut LibraryState,
     ) -> Result<Vec<ArchivePublication>, StatusCode> {
-        for _ in 0..3 {
-            let mut states = uow
-                .media_refs
-                .archive_publications(library, kind)
+        // Manifest reads are pure; the legacy rows change only when a
+        // publication does, so reconcile after publishing, and here whenever
+        // they are not known in sync (first use, or an interrupted publish).
+        if !cache.reconciled_kinds.contains(kind) {
+            uow.media_refs
+                .reconcile_archive_versions(library, kind)
                 .await
                 .map_err(internal)?;
+            cache.reconciled_kinds.insert(kind.to_owned());
+        }
+        for _ in 0..3 {
+            let mut states = match requested {
+                Some(ids) => {
+                    let keys = ids.iter().copied().collect::<Vec<_>>();
+                    uow.media_refs
+                        .archive_publications_for(library, kind, &keys)
+                        .await
+                }
+                None => {
+                    uow.media_refs.archive_publications(library, kind).await
+                }
+            }
+            .map_err(internal)?;
             if let Some(ids) = requested {
                 states.retain(|s| ids.contains(&s.key));
             }
@@ -242,7 +261,10 @@ impl ArchiveCache {
             if dirty.is_empty() {
                 return Ok(states);
             }
-            for (source, bytes) in build_archives(uow, library, &dirty).await? {
+            let built = build_archives(uow, library, &dirty).await?;
+            cache.reconciled_kinds.remove(kind);
+            let mut published = false;
+            for (source, bytes) in built {
                 if let Some(publication) = uow
                     .media_refs
                     .publish_archive(
@@ -255,6 +277,7 @@ impl ArchiveCache {
                     .await
                     .map_err(internal)?
                 {
+                    published = true;
                     cache.artifacts.insert(
                         source.key,
                         Artifact {
@@ -264,6 +287,13 @@ impl ArchiveCache {
                         },
                     );
                 }
+            }
+            if published {
+                uow.media_refs
+                    .reconcile_archive_versions(library, kind)
+                    .await
+                    .map_err(internal)?;
+                cache.reconciled_kinds.insert(kind.to_owned());
             }
         }
         Err(StatusCode::SERVICE_UNAVAILABLE)
@@ -317,13 +347,14 @@ impl ArchiveCache {
                     .map_err(internal)?;
                 // Rebuild from the current source. A later manifest observes a
                 // new version only if the repaired canonical hash changed.
-                for (source, bytes) in build_archives(
+                let built = build_archives(
                     uow,
                     library,
                     std::slice::from_ref(&loaded.publication),
                 )
-                .await?
-                {
+                .await?;
+                cache.reconciled_kinds.remove(state.key.kind());
+                for (source, bytes) in built {
                     if let Some(publication) = uow
                         .media_refs
                         .publish_archive(
@@ -336,6 +367,16 @@ impl ArchiveCache {
                         .await
                         .map_err(internal)?
                     {
+                        uow.media_refs
+                            .reconcile_archive_versions(
+                                library,
+                                state.key.kind(),
+                            )
+                            .await
+                            .map_err(internal)?;
+                        cache
+                            .reconciled_kinds
+                            .insert(state.key.kind().to_owned());
                         if publication.version != state.version
                             || publication.content_hash != state.content_hash
                         {
@@ -625,4 +666,286 @@ pub(crate) fn movie_members(
     bytes: &[u8],
 ) -> Result<Vec<ferrex_core::types::MovieReference>, StatusCode> {
     Ok(decode_movie(bytes)?.movies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::database::PostgresDatabase;
+    use uuid::Uuid;
+
+    fn dirty(series: Uuid) -> ArchivePublication {
+        ArchivePublication {
+            key: ArchiveKey::Series(SeriesID(series)),
+            source_revision: 2,
+            published_revision: 1,
+            version: 1,
+            content_hash: None,
+            has_payload: false,
+            format_revision: 0,
+        }
+    }
+
+    /// One tiny available Series (one Season, one Episode) with metadata;
+    /// returns (library, series).
+    async fn seed_series(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
+        let library = Uuid::now_v7();
+        let present = Uuid::now_v7();
+        let (season, file, episode, image) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        // Positional ids: $1 library, $2 series, $3 season, $4 file,
+        // $5 episode, $6 image. Each statement binds exactly what it uses.
+        let ids = [library, present, season, file, episode, image];
+        let seeds: [(&str, &[usize]); 9] = [
+            (
+                "INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes) VALUES($1,$1::text,'tvshows',ARRAY['/archive-unit'],false,false)",
+                &[0],
+            ),
+            (
+                "INSERT INTO series(id,library_id,tmdb_id,title,created_at) VALUES($1,$2,7,'Present','2021-01-01')",
+                &[1, 0],
+            ),
+            (
+                "INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster','/archive-unit',$2,'series',100,100,0,0)",
+                &[5, 1],
+            ),
+            (
+                "INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,7,'Present',$2)",
+                &[1, 5],
+            ),
+            (
+                "INSERT INTO season_references(id,series_id,library_id,season_number,tmdb_series_id,created_at) VALUES($1,$2,$3,1,7,'2021-01-01')",
+                &[2, 1, 0],
+            ),
+            (
+                "INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) VALUES($1,8,'Season',$2)",
+                &[2, 5],
+            ),
+            (
+                "INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode','/archive-unit/1','1.mkv',1)",
+                &[3, 0, 4],
+            ),
+            (
+                "INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id,created_at) VALUES($1,$2,$3,$4,1,1,7,'2021-01-01')",
+                &[4, 1, 2, 3],
+            ),
+            (
+                "INSERT INTO episode_metadata(episode_id,tmdb_id,season_number,episode_number,name) VALUES($1,9,1,1,'Episode')",
+                &[4],
+            ),
+        ];
+        for (statement, binds) in seeds {
+            let mut query = sqlx::query(statement);
+            for index in binds {
+                query = query.bind(ids[*index]);
+            }
+            query.execute(pool).await.expect(statement);
+        }
+        (library, present)
+    }
+
+    fn unit_of_work(pool: sqlx::PgPool) -> Arc<AppUnitOfWork> {
+        Arc::new(
+            AppUnitOfWork::from_postgres(Arc::new(
+                PostgresDatabase::from_pool(pool),
+            ))
+            .expect("unit of work"),
+        )
+    }
+
+    /// A dirty series removed between the manifest read and hydration is
+    /// skipped (the next pass no longer lists it) instead of failing every
+    /// other series in the same refresh.
+    #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+    async fn series_build_skips_a_series_deleted_after_the_manifest(
+        pool: sqlx::PgPool,
+    ) {
+        let (library, present) = seed_series(&pool).await;
+        let uow = unit_of_work(pool);
+        let built = build_archives(
+            &uow,
+            LibraryId(library),
+            &[dirty(present), dirty(Uuid::now_v7())],
+        )
+        .await
+        .expect("a missing series must not fail the refresh");
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].0.key, ArchiveKey::Series(SeriesID(present)));
+        let dto = decode_series(&built[0].1).expect("canonical bundle");
+        assert_eq!((dto.seasons.len(), dto.episodes.len()), (1, 1));
+    }
+
+    /// Manifest reads no longer write, so scan finalization must leave the
+    /// legacy finalized `series_bundle_versioning` row itself, matching the
+    /// publication it just made, with no later manifest read.
+    #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+    async fn publish_for_scan_finalizes_the_legacy_series_version_row(
+        pool: sqlx::PgPool,
+    ) {
+        let (library, present) = seed_series(&pool).await;
+        let uow = unit_of_work(pool.clone());
+        let bytes = publish_for_scan(
+            uow,
+            LibraryId(library),
+            ArchiveKey::Series(SeriesID(present)),
+        )
+        .await
+        .expect("scan publication");
+        let (published, hash): (i64, Option<String>) = sqlx::query_as(
+            "SELECT version,content_hash::text FROM archive_publications WHERE library_id=$1 AND kind='series' AND archive_key=$2",
+        )
+        .bind(library)
+        .bind(present.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("publication row");
+        assert_eq!(hash, Some(content_hash(&bytes).to_string()));
+        let (finalized, version, bundle_hash): (bool, i64, Option<String>) =
+            sqlx::query_as(
+                "SELECT finalized,version,bundle_hash::text FROM series_bundle_versioning WHERE library_id=$1 AND series_id=$2",
+            )
+            .bind(library)
+            .bind(present)
+            .fetch_one(&pool)
+            .await
+            .expect("legacy version row written by the publish itself");
+        assert!(finalized);
+        assert_eq!(version, published);
+        assert_eq!(bundle_hash, hash);
+    }
+    async fn legacy_series_row(
+        pool: &sqlx::PgPool,
+        library: Uuid,
+        series: Uuid,
+    ) -> Option<(bool, i64, Option<String>)> {
+        sqlx::query_as(
+            "SELECT finalized,version,bundle_hash::text FROM series_bundle_versioning WHERE library_id=$1 AND series_id=$2",
+        )
+        .bind(library)
+        .bind(series)
+        .fetch_optional(pool)
+        .await
+        .expect("legacy version row read")
+    }
+
+    /// (version, hash) of the committed current publication.
+    async fn current_publication(
+        pool: &sqlx::PgPool,
+        library: Uuid,
+        series: Uuid,
+    ) -> (i64, Option<String>) {
+        sqlx::query_as(
+            "SELECT version,content_hash::text FROM archive_publications WHERE library_id=$1 AND kind='series' AND archive_key=$2 AND published_revision=source_revision AND payload IS NOT NULL",
+        )
+        .bind(library)
+        .bind(series.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("the publication itself committed")
+    }
+
+    async fn reconciled(cache: &ArchiveCache, library: Uuid) -> bool {
+        let entry = cache.library(LibraryId(library));
+        entry.lock().await.reconciled_kinds.contains("series")
+    }
+
+    /// A publish whose reconcile never completes (here it fails; an error in a
+    /// later publish or a dropped request is the same) leaves the legacy row
+    /// stale behind a current manifest. The next manifest read must repair it.
+    #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+    async fn interrupted_publication_heals_legacy_rows_on_next_manifest(
+        pool: sqlx::PgPool,
+    ) {
+        let (library, present) = seed_series(&pool).await;
+        let uow = unit_of_work(pool.clone());
+        let cache = ArchiveCache::default();
+        // Rejects only rows actually written, so the leading reconcile (no
+        // current publication yet) passes and the post-publish one fails.
+        sqlx::raw_sql(
+            "CREATE FUNCTION reject_legacy_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected legacy write failure'; END $$;
+             CREATE TRIGGER reject_legacy_row BEFORE INSERT OR UPDATE ON series_bundle_versioning FOR EACH ROW EXECUTE FUNCTION reject_legacy_write();",
+        )
+        .execute(&pool)
+        .await
+        .expect("install failure");
+        cache
+            .manifest(Arc::clone(&uow), LibraryId(library), "series")
+            .await
+            .expect_err("the post-publish reconcile fails");
+        let (published, hash) =
+            current_publication(&pool, library, present).await;
+        assert_ne!(
+            legacy_series_row(&pool, library, present).await,
+            Some((true, published, hash.clone()))
+        );
+        let known_in_sync_after_failure = reconciled(&cache, library).await;
+
+        sqlx::raw_sql(
+            "DROP TRIGGER reject_legacy_row ON series_bundle_versioning",
+        )
+        .execute(&pool)
+        .await
+        .expect("clear failure");
+        let states = cache
+            .manifest(Arc::clone(&uow), LibraryId(library), "series")
+            .await
+            .expect("manifest");
+        assert!(states.iter().all(ArchivePublication::is_current));
+        assert_eq!(
+            legacy_series_row(&pool, library, present).await,
+            Some((true, published, hash.clone()))
+        );
+        assert!(!known_in_sync_after_failure);
+        assert!(reconciled(&cache, library).await);
+
+        // The payload repair path publishes too: a stored hash that no longer
+        // matches the bytes is republished under a new version. When that
+        // reconcile fails, the next manifest read must still sync the row.
+        let repair = ArchiveCache::default();
+        repair
+            .manifest(Arc::clone(&uow), LibraryId(library), "series")
+            .await
+            .expect("manifest");
+        sqlx::raw_sql(&format!(
+            "UPDATE archive_publications SET content_hash=1 WHERE library_id='{library}' AND kind='series';
+             CREATE TRIGGER reject_legacy_statement BEFORE INSERT ON series_bundle_versioning FOR EACH STATEMENT EXECUTE FUNCTION reject_legacy_write();",
+        ))
+        .execute(&pool)
+        .await
+        .expect("mismatched stored hash");
+        repair
+            .single(
+                Arc::clone(&uow),
+                LibraryId(library),
+                ArchiveKey::Series(SeriesID(present)),
+                ArchiveWireFormat::Rkyv,
+            )
+            .await
+            .expect_err("the repair's reconcile fails");
+        let (repaired, repaired_hash) =
+            current_publication(&pool, library, present).await;
+        assert!(repaired > published);
+        assert_eq!(repaired_hash, hash);
+        let known_in_sync_after_repair_failure =
+            reconciled(&repair, library).await;
+        sqlx::raw_sql(
+            "DROP TRIGGER reject_legacy_statement ON series_bundle_versioning",
+        )
+        .execute(&pool)
+        .await
+        .expect("clear failure");
+        repair
+            .manifest(Arc::clone(&uow), LibraryId(library), "series")
+            .await
+            .expect("manifest");
+        assert_eq!(
+            legacy_series_row(&pool, library, present).await,
+            Some((true, repaired, repaired_hash))
+        );
+        assert!(!known_in_sync_after_repair_failure);
+    }
 }

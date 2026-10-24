@@ -967,3 +967,269 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
     assert!(snapshot(&state).is_none());
     assert!(begin(&mut state).is_some());
 }
+
+/// Six visible rows of forty supplied occurrences. Row 0 is Continue Watching
+/// with admitted exact Play targets so the wide/primary/secondary/menu paths
+/// run; the remaining rows are ordinary collection rails.
+pub(crate) fn six_by_forty(wire: &mut HomeResponse) {
+    use ferrex_core::api::types::discovery::DiscoveryPlaybackAction;
+    let template = wire.rows[0].clone();
+    wire.rows = (0..6u32)
+        .map(|r| {
+            let mut row = template.clone();
+            row.row_key = format!("measured_row_{r}");
+            row.title = format!("Measured row {r}");
+            row.position = r;
+            row.pinned = false;
+            row.kind = if r == 0 {
+                HomeRowKind::ContinueWatching
+            } else {
+                HomeRowKind::Collection
+            };
+            if r == 0 {
+                row.collection_id = None;
+            }
+            row.items = (0..40u128)
+                .map(|i| {
+                    let id = Uuid::from_u128(10_000 + u128::from(r) * 100 + i);
+                    let mut item = DiscoveryItem::new(
+                        MediaID::Movie(MovieID(id)),
+                        format!("Measured title {r}.{i}"),
+                    );
+                    item.poster_iid =
+                        Some(Uuid::from_u128(20_000 + u128::from(r) * 100 + i));
+                    item.backdrop_iid =
+                        Some(Uuid::from_u128(30_000 + u128::from(r) * 100 + i));
+                    if r == 0 {
+                        item.playback = Some(DiscoveryPlaybackAction {
+                            target_media_id: id,
+                            target_media_type: DiscoveryMediaType::Movie,
+                            hint: DiscoveryPlaybackHint::Play,
+                        });
+                    }
+                    item
+                })
+                .collect();
+            row
+        })
+        .collect();
+}
+
+pub(crate) fn headless_renderer() -> iced::Renderer {
+    use iced::advanced::renderer::Headless;
+    futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::with_name("Fira Sans"),
+        iced::Pixels(16.0),
+        std::env::var("ICED_TEST_BACKEND").ok().as_deref(),
+    ))
+    .expect("headless renderer")
+}
+
+/// Build (view + layout) one interface and deliver `events` to it.
+pub(crate) fn build_and_deliver(
+    element: iced::Element<'_, crate::domains::ui::messages::UiMessage>,
+    renderer: &mut iced::Renderer,
+    size: iced::Size,
+    cursor: iced::mouse::Cursor,
+    events: &[iced::Event],
+) -> Vec<crate::domains::ui::messages::UiMessage> {
+    let mut ui = iced_runtime::UserInterface::build(
+        element,
+        size,
+        iced_runtime::user_interface::Cache::default(),
+        renderer,
+    );
+    let mut messages = Vec::new();
+    if !events.is_empty() {
+        let _ = ui.update(
+            events,
+            cursor,
+            renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+    }
+    messages
+}
+
+fn drain_images(state: &State) {
+    while state.image_service.get_next_request().is_some() {}
+}
+
+fn timing_summary(name: &str, mut samples: Vec<Duration>) {
+    samples.sort();
+    let total: Duration = samples.iter().sum();
+    let n = samples.len().max(1);
+    println!(
+        "home-rows-timing {name}: n={} median_us={} p90_us={} mean_us={} max_us={}",
+        samples.len(),
+        samples[n / 2].as_micros(),
+        samples[(n * 9 / 10).min(n - 1)].as_micros(),
+        (total / n as u32).as_micros(),
+        samples[n - 1].as_micros(),
+    );
+}
+
+/// Before/after evidence for the Home row lane. Run in a release-like profile:
+/// `cargo test --profile priority -p ferrex-player-ui home_rows_view_build_timing -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "timing evidence; requires a headless renderer"]
+async fn home_rows_view_build_timing() {
+    use crate::domains::ui::{
+        tabs::{TabId, TabState},
+        views::tenfoot::home::{
+            LayoutFocusId, TenFootFocusId, TenFootHomeMessage,
+            update_tenfoot_home, view_tenfoot_home,
+        },
+        windows::WindowKind,
+    };
+    const ITERATIONS: usize = 150;
+    let size = iced::Size::new(1920.0, 1080.0);
+    let mut renderer = headless_renderer();
+    let redraw = [iced::Event::Window(iced::window::Event::RedrawRequested(
+        std::time::Instant::now(),
+    ))];
+
+    // Ten-foot: the rows live inside `responsive`, so a layout pass is what
+    // actually constructs cards; measure view + layout together.
+    let mut tenfoot = fixture().await;
+    tenfoot.window_size = size;
+    mutate_projection(&mut tenfoot, six_by_forty);
+    let focus = {
+        let snapshot = snapshot(&tenfoot).unwrap();
+        let row = &snapshot.wire().rows[1];
+        snapshot.occurrences(row).nth(12).unwrap().0
+    };
+    let focus_visit = visit(&tenfoot);
+    drop(update_tenfoot_home(
+        &mut tenfoot,
+        TenFootHomeMessage::Focus(TenFootFocusId::Layout(LayoutFocusId::Item {
+            visit: focus_visit,
+            occurrence: focus,
+            menu: false,
+        })),
+    ));
+    let mut samples = Vec::with_capacity(ITERATIONS);
+    for _ in 0..ITERATIONS + 5 {
+        let start = std::time::Instant::now();
+        let element = view_tenfoot_home(&tenfoot);
+        drop(build_and_deliver(
+            element,
+            &mut renderer,
+            size,
+            iced::mouse::Cursor::Unavailable,
+            &[],
+        ));
+        samples.push(start.elapsed());
+        drain_images(&tenfoot);
+    }
+    samples.drain(..5);
+    timing_summary("tenfoot_view_layout", samples);
+    let mut samples = Vec::with_capacity(ITERATIONS);
+    for _ in 0..ITERATIONS + 5 {
+        let start = std::time::Instant::now();
+        let demands = image_demands(&tenfoot);
+        samples.push(start.elapsed());
+        assert!(!demands.is_empty());
+    }
+    samples.drain(..5);
+    timing_summary("tenfoot_image_demands", samples);
+
+    // Desktop: an actual Main window/Home scene and a real installed viewport
+    // receipt, so visible cards and the visibility observer are constructed.
+    let mut desktop = fixture().await;
+    desktop.window_size = size;
+    desktop
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    desktop.interface_mode = crate::state::InterfaceMode::Desktop;
+    desktop.tab_manager.set_active_tab(TabId::Home);
+    desktop.tab_manager.get_or_create_tab(TabId::Home);
+    if let Some(TabState::Home(home)) =
+        desktop.tab_manager.get_tab_mut(TabId::Home)
+    {
+        home.focus.viewport_height = size.height;
+    }
+    assert!(begin(&mut desktop).is_none());
+    mutate_projection(&mut desktop, six_by_forty);
+    runtime::initialize(&mut desktop);
+    assert!(desktop_visibility_context(&desktop).is_some());
+    for message in build_and_deliver(
+        crate::domains::ui::home_rows::view::content(&desktop),
+        &mut renderer,
+        size,
+        iced::mouse::Cursor::Unavailable,
+        &redraw,
+    ) {
+        if let crate::domains::ui::messages::UiMessage::Library(
+            crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(message),
+        ) = message
+        {
+            drop(runtime::update(&mut desktop, message));
+        }
+    }
+    let visible = desktop_visible(&desktop).len();
+    assert!(visible > 0, "a real receipt admits visible cards");
+    println!("home-rows-timing desktop_visible_cards={visible}");
+    drain_images(&desktop);
+    let mut samples = Vec::with_capacity(ITERATIONS);
+    for _ in 0..ITERATIONS + 5 {
+        let start = std::time::Instant::now();
+        drop(crate::domains::ui::home_rows::view::content(&desktop));
+        samples.push(start.elapsed());
+        drain_images(&desktop);
+    }
+    samples.drain(..5);
+    timing_summary("desktop_view_only", samples);
+    let mut samples = Vec::with_capacity(ITERATIONS);
+    for _ in 0..ITERATIONS + 5 {
+        let start = std::time::Instant::now();
+        drop(build_and_deliver(
+            crate::domains::ui::home_rows::view::content(&desktop),
+            &mut renderer,
+            size,
+            iced::mouse::Cursor::Unavailable,
+            &[],
+        ));
+        samples.push(start.elapsed());
+        drain_images(&desktop);
+    }
+    samples.drain(..5);
+    timing_summary("desktop_view_layout", samples);
+    // Pointer motion over a built interface: the observer's per-event cost.
+    let moves = (0..ITERATIONS)
+        .map(|i| {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: iced::Point::new(
+                    200.0 + i as f32,
+                    300.0 + (i % 7) as f32,
+                ),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut ui = iced_runtime::UserInterface::build(
+        crate::domains::ui::home_rows::view::content(&desktop),
+        size,
+        iced_runtime::user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let mut samples = Vec::with_capacity(ITERATIONS);
+    for event in &moves {
+        let iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) =
+            event
+        else {
+            unreachable!()
+        };
+        let start = std::time::Instant::now();
+        let _ = ui.update(
+            std::slice::from_ref(event),
+            iced::mouse::Cursor::Available(*position),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        samples.push(start.elapsed());
+    }
+    timing_summary("desktop_cursor_moved_event", samples);
+}

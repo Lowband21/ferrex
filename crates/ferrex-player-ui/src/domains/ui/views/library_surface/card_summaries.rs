@@ -410,15 +410,17 @@ fn owner(
                         state.window_size.width,
                     )
                 };
-                let visible =
-                    a.index.visible(geometry, &surface, MEDIA_CARDS_LIMIT);
+                // First visible occurrence wins, exactly like a linear
+                // `find`: the same media id may appear in two libraries.
+                let mut visible = HashMap::new();
+                for m in a.index.visible(geometry, &surface, MEDIA_CARDS_LIMIT)
+                {
+                    visible.entry(m.media_id).or_insert(m.library_id);
+                }
                 let expected = ids
                     .iter()
                     .map(|id| {
-                        visible
-                            .iter()
-                            .find(|m| m.media_id == *id)
-                            .map(|m| (*id, Some(m.library_id)))
+                        visible.get(id).map(|library| (*id, Some(*library)))
                     })
                     .collect::<Option<Vec<_>>>()?;
                 Some((
@@ -613,8 +615,15 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
         move |result| message(Message::Loaded(flight.clone(), result)),
     )
 }
+#[cfg(test)]
+thread_local! {
+    /// Test-only witness for the one-demand-per-reducer-tail invariant.
+    static ENSURE_BROWSE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
 /// Bound visible/overscan summaries for both server-owned Browse scopes.
 pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
+    #[cfg(test)]
+    ENSURE_BROWSE_CALLS.with(|calls| calls.set(calls.get() + 1));
     if !matches!(state.domains.ui.state.view, ViewState::Library) {
         return Task::none();
     }
@@ -800,3 +809,133 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
 #[cfg(test)]
 #[path = "card_summaries_tests.rs"]
 mod tests;
+
+// Reducer-tail ownership of Wide summary demand, witnessed by the
+// `#[cfg(test)]` `ENSURE_BROWSE_CALLS` counter in `ensure_browse`.
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+    use ferrex_core::{
+        api::types::catalog_indices::{
+            CatalogPartitionCount, CatalogPartitionCounts,
+        },
+        domain::content_access::ContentAccessSnapshot,
+        player_prelude::MovieID,
+    };
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
+    use std::sync::Arc;
+
+    /// Supported-summary Wide All Browse with an applied index and no flight.
+    async fn wide_browse_all(count: usize) -> State {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user: user.clone(),
+                mode: AuthenticationMode::Online,
+            };
+        let now = chrono::Utc::now();
+        let library = LibraryId(Uuid::from_u128(5));
+        state.content_access = Some(ContentAccessSnapshot {
+            account_id: user.id,
+            server_id: Uuid::from_u128(2),
+            policy_revision: 3,
+            corpus_revision: 4,
+            permitted_library_ids: vec![library],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        state.domains.ui.state.scope = Scope::BrowseAll;
+        state.domains.ui.state.view = ViewState::Library;
+        state.window_size = iced::Size::new(1280., 900.);
+        let authority = ContentTaskAuthority::capture(&state).unwrap();
+        let grant = authority.snapshot.as_ref().unwrap();
+        let stamp = AllLibraryIndexStamp {
+            account_id: grant.account_id,
+            server_id: grant.server_id,
+            policy_revision: 3,
+            corpus_revision: 4,
+            catalog_sequence: 7,
+            watch_sequence: 8,
+        };
+        let movies = (0..count)
+            .map(|i| super::super::MediaKey {
+                library_id: library,
+                media_id: MediaID::Movie(MovieID(Uuid::from_u128(
+                    10 + i as u128,
+                ))),
+            })
+            .collect();
+        super::super::retained_mut(&mut state).browse_all.applied =
+            Some(Arc::new(all_libraries::AppliedIndex {
+                authority,
+                request: Uuid::new_v4(),
+                filters: all_libraries::draft_spec(&state),
+                stamp,
+                counts: CatalogPartitionCounts {
+                    movies: CatalogPartitionCount {
+                        total: count,
+                        matched: count,
+                    },
+                    series: CatalogPartitionCount {
+                        total: 0,
+                        matched: 0,
+                    },
+                },
+                normalized_query: None,
+                observation: None,
+                index: super::super::index::BrowseIndex {
+                    movies,
+                    series: vec![],
+                },
+            }));
+        super::super::retained_mut(&mut state).preferences.browse =
+            super::super::ViewMode::Wide;
+        drop(reconcile(&mut state));
+        let request = pending_capabilities(&state).unwrap();
+        let login = cache(&state).login.clone().unwrap();
+        drop(update(
+            &mut state,
+            Message::CapabilitiesLoaded(
+                request,
+                login,
+                Ok(CardCapabilities {
+                    supported: true,
+                    library_scoped_indices: true,
+                    session_fence: None,
+                    home_row_windows: false,
+                }),
+            ),
+        ));
+        assert_eq!(support(&state), Some(true));
+        assert!(cache(&state).flight.is_none());
+        state
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_wide_browse_all_reducer_tail_demands_summaries_once() {
+        let mut state = wide_browse_all(120).await;
+        assert!(
+            crate::domains::library::startup::poster_ready(&state),
+            "fixture must reach the All-libraries hydration owner"
+        );
+        // The All-libraries hydration owner no longer issues supported Wide
+        // demand itself; the reducer tail (`update.rs`) owns it.
+        drop(all_libraries::hydration::ensure(&mut state));
+        assert!(cache(&state).flight.is_none());
+        ENSURE_BROWSE_CALLS.with(|calls| calls.set(0));
+        drop(crate::update::update(&mut state, DomainMessage::NoOp));
+        assert_eq!(ENSURE_BROWSE_CALLS.with(Cell::get), 1);
+        // The single tail call still issues the bounded visible demand.
+        let flight = cache(&state).flight.as_ref().expect("summary demand");
+        assert!(!flight.request.wire.media_ids.is_empty());
+        assert!(flight.request.wire.media_ids.len() <= MEDIA_CARDS_LIMIT);
+    }
+}

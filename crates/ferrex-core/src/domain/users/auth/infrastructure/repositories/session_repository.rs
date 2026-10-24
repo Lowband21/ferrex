@@ -8,7 +8,7 @@ use std::fmt;
 use uuid::Uuid;
 
 use crate::domain::users::auth::domain::repositories::{
-    AuthSessionRecord, AuthSessionRepository,
+    AuthSessionLookup, AuthSessionRecord, AuthSessionRepository,
 };
 use crate::domain::users::auth::domain::value_objects::{
     RevocationReason, SessionScope,
@@ -244,8 +244,11 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
     async fn find_by_hash(
         &self,
         token_hash: &str,
-    ) -> Result<Option<AuthSessionRecord>> {
-        let record = sqlx::query!(
+    ) -> Result<Option<AuthSessionLookup>> {
+        // `needs_touch` mirrors the guard in `touch` and is evaluated with the
+        // database clock, so skipping the UPDATE when it is false changes no
+        // row: within the interval that UPDATE would match zero rows anyway.
+        let row = sqlx::query!(
             r#"
             SELECT
                 id,
@@ -258,33 +261,39 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                 ip_address::text AS ip_address,
                 user_agent,
                 metadata,
-                revoked
+                revoked,
+                (last_activity < (NOW() - make_interval(secs => $2)))
+                    AS "needs_touch!"
             FROM auth_sessions
             WHERE session_token_hash = $1
             LIMIT 1
             "#,
-            token_hash
+            token_hash,
+            AUTH_SESSION_TOUCH_MIN_INTERVAL_SECS as f64
         )
         .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
-        Ok(record
-            .map(|row| {
-                self.map_row(
-                    row.id,
-                    row.user_id,
-                    row.device_session_id,
-                    row.scope,
-                    row.created_at,
-                    row.expires_at,
-                    row.last_activity,
-                    row.ip_address,
-                    row.user_agent,
-                    row.metadata,
-                    row.revoked,
-                )
-            })
-            .transpose()?)
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let record = self.map_row(
+            row.id,
+            row.user_id,
+            row.device_session_id,
+            row.scope,
+            row.created_at,
+            row.expires_at,
+            row.last_activity,
+            row.ip_address,
+            row.user_agent,
+            row.metadata,
+            row.revoked,
+        )?;
+        Ok(Some(AuthSessionLookup {
+            record,
+            needs_touch: row.needs_touch,
+        }))
     }
 
     async fn touch(&self, session_id: Uuid) -> Result<()> {

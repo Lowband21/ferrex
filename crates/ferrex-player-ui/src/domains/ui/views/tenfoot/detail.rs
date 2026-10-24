@@ -64,7 +64,19 @@ const POSTER_CARD_ASPECT: f32 = 2.0 / 3.0;
 const TWO_ROW_PANEL_ROWS: usize = 2;
 const HERO_MIN_SIDE_COPY_EMS: f32 = 8.0;
 
+// Test-only work counters: each thread observes only its own reducers, so
+// parallel tests cannot disturb each other's counts.
+#[cfg(test)]
+thread_local! {
+    static DETAIL_DATA_BUILDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    static DETAIL_PLAN_SOLVES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
+    #[cfg(test)]
+    DETAIL_PLAN_SOLVES.with(|count| count.set(count.get() + 1));
     let sizes = &state.domains.ui.state.size_provider;
     let mut plan = solve_detail_layout_with_sizes(
         DetailLayoutInput::from_runtime(
@@ -1106,18 +1118,30 @@ struct TenFootDetailPanel {
 }
 
 impl TenFootDetailPanel {
+    #[cfg(test)]
     fn media_rail(&self) -> DetailMediaRail {
+        DetailMediaRail {
+            items: self
+                .items
+                .iter()
+                .map(|item| item.media_rail_item(&self.id))
+                .collect(),
+            ..self.media_rail_header()
+        }
+    }
+
+    /// The rail's identity, presentation and policy without its cards. The
+    /// view converts only the visible window's items (`media_rail_item`), so a
+    /// long rail no longer clones every card per frame; card identity is
+    /// `stable_key:stable_id` either way.
+    fn media_rail_header(&self) -> DetailMediaRail {
         DetailMediaRail {
             stable_key: self.id.stable_key(),
             kind: self.id.rail_kind(),
             card_variant: self.id.card_variant(),
             carousel_key: Some(self.id.carousel_key()),
             title: self.id.title().to_string(),
-            items: self
-                .items
-                .iter()
-                .map(|item| item.media_rail_item(&self.id))
-                .collect(),
+            items: Vec::new(),
             empty_message: Some(self.empty_message.clone()),
             activation_policy: if matches!(
                 self.id,
@@ -1196,6 +1220,70 @@ struct TenFootDetailData {
     heading_reading_panels: HashSet<TenFootDetailPanelId>,
 }
 
+/// A series' seasons and episodes in canonical play order.
+///
+/// The order matches `ferrex_player_media::selectors::ordered_series_episodes`
+/// (repository seasons sorted by season number; each season's episodes sorted
+/// by episode number and concatenated, skipping a season whose read fails;
+/// then a stable sort by (season, episode)), so the next/first episode can be
+/// chosen from `episodes` with `select_next_from_ordered_episodes`.
+struct SeriesEpisodeWalk {
+    seasons: Vec<ferrex_core::player_prelude::SeasonReference>,
+    seasons_unavailable: bool,
+    episodes: Vec<ferrex_core::player_prelude::EpisodeReference>,
+    episode_fetch_failed: bool,
+}
+
+impl SeriesEpisodeWalk {
+    fn read(state: &State, series_id: SeriesID) -> Self {
+        let accessor = &state.domains.ui.state.repo_accessor;
+        let seasons_result = accessor.get_series_seasons(&series_id);
+        let seasons_unavailable = seasons_result.is_err();
+        let mut seasons = seasons_result.unwrap_or_default();
+        seasons.sort_by_key(|season| season.season_number.value());
+
+        let mut episode_fetch_failed = false;
+        let mut episodes = Vec::new();
+        for season in &seasons {
+            match accessor.get_season_episodes(&season.id) {
+                Ok(mut season_episodes) => {
+                    season_episodes
+                        .sort_by_key(|episode| episode.episode_number.value());
+                    episodes.extend(season_episodes);
+                }
+                Err(_) => {
+                    episode_fetch_failed = true;
+                }
+            }
+        }
+        episodes.sort_by_key(|episode| {
+            (
+                episode.season_number.value(),
+                episode.episode_number.value(),
+            )
+        });
+        Self {
+            seasons,
+            seasons_unavailable,
+            episodes,
+            episode_fetch_failed,
+        }
+    }
+}
+
+/// Parent series title read from the archived record, without deserializing
+/// the series' details, cast and crew just for its name.
+fn parent_series_title(state: &State, series_id: SeriesID) -> Option<String> {
+    state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_series_yoke(&MediaID::Series(series_id))
+        .ok()
+        .map(|series| series.get().title.to_string())
+}
+
 impl TenFootDetailData {
     fn title_pages(&self) -> usize {
         if self.title_height > 0.0
@@ -1242,7 +1330,26 @@ impl TenFootDetailData {
             .ceil()
             .max(1.0) as usize
     }
+    /// Repository-backed content plus measurements for `state`'s own plan.
     fn from_state(state: &State) -> Self {
+        Self::from_state_with_plan(state, &tenfoot_detail_layout_plan(state))
+    }
+
+    /// `plan` must be `tenfoot_detail_layout_plan(state)` for this same state;
+    /// callers that already solved it pass it in instead of solving twice.
+    fn from_state_with_plan(state: &State, plan: &DetailLayoutPlan) -> Self {
+        let mut data = Self::build_base(state);
+        data.finish(state, plan);
+        data
+    }
+
+    /// Repository reads and action specs: everything that depends on the
+    /// route, repository and watch state but not on the layout plan or on any
+    /// stored measurement. A reducer builds this once per message and re-runs
+    /// only `finish` after it stores a measurement.
+    fn build_base(state: &State) -> Self {
+        #[cfg(test)]
+        DETAIL_DATA_BUILDS.with(|count| count.set(count.get() + 1));
         let mut data = match state.domains.ui.state.view.clone() {
             crate::domains::ui::types::ViewState::MovieDetail {
                 movie_id,
@@ -1292,15 +1399,23 @@ impl TenFootDetailData {
                 },
             );
         }
-        let plan = tenfoot_detail_layout_plan(state);
+        data
+    }
+
+    /// Apply the plan and the stored measurements to a `build_base` result.
+    /// Every field written here is assigned from `state`/`plan` alone (native
+    /// panel heights are cleared first), so calling it again after a reducer
+    /// stores a measurement yields exactly what a fresh `from_state` would.
+    fn finish(&mut self, state: &State, plan: &DetailLayoutPlan) {
+        let data = self;
         data.heading_reading_panels = data
             .panels
             .iter()
-            .filter(|panel| panel_needs_heading_reading(panel, &plan))
+            .filter(|panel| panel_needs_heading_reading(panel, plan))
             .map(|panel| panel.id.clone())
             .collect();
         data.title_action = state.domains.ui.state.tenfoot_detail.title_opener;
-        data.title_page_height = title_page_height(&plan);
+        data.title_page_height = title_page_height(plan);
         data.title_height = state
             .domains
             .ui
@@ -1319,16 +1434,16 @@ impl TenFootDetailData {
             state.domains.ui.state.tenfoot_detail.description_opener;
         data.title_context_overflows = reading_height(
             state,
-            &plan,
+            plan,
             DetailReadingKind::TitleContext,
-            reading_revision(state, &data, DetailReadingKind::TitleContext),
+            reading_revision(state, data, DetailReadingKind::TitleContext),
         )
         .is_some_and(|height| height > plan.available_height);
         data.description_height = reading_height(
             state,
-            &plan,
+            plan,
             DetailReadingKind::Description,
-            reading_revision(state, &data, DetailReadingKind::Description),
+            reading_revision(state, data, DetailReadingKind::Description),
         )
         .unwrap_or(0.0);
         data.description_page_height =
@@ -1358,6 +1473,7 @@ impl TenFootDetailData {
                     && *scale == plan.scale.to_bits()
             })
             .map_or(0.0, |(_, _, _, height)| height);
+        data.native_panel_heights.clear();
         for panel in &data.panels {
             if let Some(measured) = state
                 .domains
@@ -1379,9 +1495,8 @@ impl TenFootDetailData {
                     .insert(panel.id.clone(), measured.height);
             }
         }
-        data.metadata_page_height = (plan.available_height
-            - 2.0 * scroll_follow_margin(&plan))
-        .max(1.0);
+        data.metadata_page_height =
+            (plan.available_height - 2.0 * scroll_follow_margin(plan)).max(1.0);
         if !data.sections.is_empty() {
             data.metadata_height = state
                 .domains
@@ -1400,7 +1515,6 @@ impl TenFootDetailData {
                         * data.sections.len() as f32,
                 );
         }
-        data
     }
 
     fn movie(state: &State, movie_id: MovieID) -> Self {
@@ -1504,50 +1618,22 @@ impl TenFootDetailData {
             return Self::unavailable("Series unavailable");
         };
 
-        let seasons_result = state
-            .domains
-            .ui
-            .state
-            .repo_accessor
-            .get_series_seasons(&series_id);
-        let seasons_unavailable = seasons_result.is_err();
-        let mut seasons = seasons_result.unwrap_or_default();
-        seasons.sort_by_key(|season| season.season_number.value());
+        let SeriesEpisodeWalk {
+            seasons,
+            seasons_unavailable,
+            episodes,
+            episode_fetch_failed,
+        } = SeriesEpisodeWalk::read(state, series_id);
 
-        let mut episode_fetch_failed = false;
-        let mut episodes = Vec::new();
-        for season in &seasons {
-            match state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .get_season_episodes(&season.id)
-            {
-                Ok(mut season_episodes) => {
-                    season_episodes
-                        .sort_by_key(|episode| episode.episode_number.value());
-                    episodes.extend(season_episodes);
-                }
-                Err(_) => {
-                    episode_fetch_failed = true;
-                }
-            }
-        }
-        episodes.sort_by_key(|episode| {
-            (
-                episode.season_number.value(),
-                episode.episode_number.value(),
-            )
-        });
-
+        // `episodes` is already in the selectors' canonical series order (see
+        // `SeriesEpisodeWalk`), so choose from it instead of walking and
+        // deserializing every season and episode again.
         let next_episode =
-            selectors::select_next_episode_for_series(state, series_id);
+            selectors::select_next_episode_from_ordered(state, &episodes);
         let next_watch = next_episode
             .map(|id| watch_info_for_media(state, &MediaID::Episode(id)))
             .unwrap_or_default();
-        let first_episode =
-            selectors::select_first_episode_for_series(state, series_id);
+        let first_episode = episodes.first().map(|episode| episode.id);
         let has_any_watch_state = episodes.iter().any(|episode| {
             watch_info_for_media(state, &MediaID::Episode(episode.id))
                 .has_watch_state
@@ -1703,29 +1789,20 @@ impl TenFootDetailData {
         let mut episodes = episodes_result.unwrap_or_default();
         episodes.sort_by_key(|episode| episode.episode_number.value());
 
+        // Same read and episode-number sort as the season selectors (a failed
+        // read is empty in both), so choose from this list directly.
         let next_episode =
-            selectors::select_next_episode_for_season(state, season_id);
+            selectors::select_next_episode_from_ordered(state, &episodes);
         let next_watch = next_episode
             .map(|id| watch_info_for_media(state, &MediaID::Episode(id)))
             .unwrap_or_default();
-        let first_episode =
-            selectors::select_first_episode_for_season(state, season_id);
+        let first_episode = episodes.first().map(|episode| episode.id);
         let has_any_watch_state = episodes.iter().any(|episode| {
             watch_info_for_media(state, &MediaID::Episode(episode.id))
                 .has_watch_state
         });
 
-        let series_title = state
-            .domains
-            .ui
-            .state
-            .repo_accessor
-            .get(&MediaID::Series(series_id))
-            .ok()
-            .and_then(|media| match media {
-                Media::Series(series) => Some(series.title().to_string()),
-                _ => None,
-            });
+        let series_title = parent_series_title(state, series_id);
 
         let mut metadata = Vec::new();
         metadata.push(season_title(&season));
@@ -1839,28 +1916,24 @@ impl TenFootDetailData {
         let mut siblings = siblings_result.unwrap_or_default();
         siblings.sort_by_key(|candidate| candidate.episode_number.value());
 
-        let series_title = state
-            .domains
-            .ui
-            .state
-            .repo_accessor
-            .get(&MediaID::Series(episode.series_id))
-            .ok()
-            .and_then(|media| match media {
-                Media::Series(series) => Some(series.title().to_string()),
-                _ => None,
-            });
+        let series_title = parent_series_title(state, episode.series_id);
+        // Only the season number is needed, so read it from the archived
+        // record instead of deserializing the whole season.
         let season_title = state
             .domains
             .ui
             .state
             .repo_accessor
-            .get(&MediaID::Season(episode.season_id))
+            .get_season_yoke(&MediaID::Season(episode.season_id))
             .ok()
-            .and_then(|media| match media {
-                Media::Season(season) => Some(season_title(&season)),
-                _ => None,
-            });
+            .and_then(|season| {
+                rkyv::deserialize::<
+                    ferrex_model::numbers::SeasonNumber,
+                    rkyv::rancor::Error,
+                >(&season.get().season_number)
+                .ok()
+            })
+            .map(|number| season_number_title(number.value()));
 
         let mut metadata = Vec::new();
         metadata.push(format!(
@@ -2577,12 +2650,15 @@ pub(crate) fn channel_controls_target(state: &State) -> Option<MediaID> {
         }
         _ => return None,
     };
-    matches!(
-        (media, state.domains.ui.state.repo_accessor.get(&media)),
-        (MediaID::Movie(_), Ok(Media::Movie(_)))
-            | (MediaID::Series(_), Ok(Media::Series(_)))
-            | (MediaID::Episode(_), Ok(Media::Episode(_)))
-    )
+    // Only presence of the typed record matters here; the typed yoke lookups
+    // resolve the same owner as `get` without deserializing the record.
+    let accessor = &state.domains.ui.state.repo_accessor;
+    match media {
+        MediaID::Movie(_) => accessor.get_movie_yoke(&media).is_ok(),
+        MediaID::Series(_) => accessor.get_series_yoke(&media).is_ok(),
+        MediaID::Episode(_) => accessor.get_episode_yoke(&media).is_ok(),
+        _ => false,
+    }
     .then_some(media)
 }
 
@@ -2595,13 +2671,98 @@ pub(crate) fn channel_controls_active(state: &State, media: MediaID) -> bool {
 /// Up from the hero's action row reaches the shared remembered header. Panel
 /// movement still uses the owned logical rail graph and scroll following.
 pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
-    let data = TenFootDetailData::from_state(state);
+    at_header_boundary_with(state, &TenFootDetailFrame::new(state), direction)
+}
+
+/// [`at_header_boundary`] over a frame the caller already built for `state`.
+pub(crate) fn at_header_boundary_with(
+    state: &State,
+    frame: &TenFootDetailFrame,
+    direction: SpatialDirection,
+) -> bool {
+    let data = &frame.data;
     direction == SpatialDirection::Up
-        && match state.domains.ui.state.tenfoot_detail.resolved_focus(&data) {
+        && match state.domains.ui.state.tenfoot_detail.resolved_focus(data) {
             Some(TenFootDetailFocusId::Title(0)) => true,
             Some(TenFootDetailFocusId::Action(_)) => data.title_pages() == 0,
             _ => false,
         }
+}
+
+/// One solved layout plan and the detail data built against it, so a D-pad
+/// press can answer the header-boundary question and then move focus without
+/// rebuilding either. Valid only while `state` is unchanged.
+pub(crate) struct TenFootDetailFrame {
+    data: TenFootDetailData,
+    plan: DetailLayoutPlan,
+}
+
+impl TenFootDetailFrame {
+    pub(crate) fn new(state: &State) -> Self {
+        let plan = tenfoot_detail_layout_plan(state);
+        let data = TenFootDetailData::from_state_with_plan(state, &plan);
+        Self { data, plan }
+    }
+}
+
+/// `TenFootDetailMessage::Move` over a frame built for the current state.
+pub(crate) fn move_tenfoot_detail_focus(
+    state: &mut State,
+    frame: TenFootDetailFrame,
+    direction: SpatialDirection,
+) -> DomainUpdateResult {
+    let TenFootDetailFrame { data, plan } = frame;
+    let current = state.domains.ui.state.tenfoot_detail.resolved_focus(&data);
+    let (columns, rows) = data.panel_grid_for_focus(
+        current.as_ref(),
+        state.window_size.width,
+        &plan,
+    );
+    let Some(next) =
+        data.move_focus(current.as_ref(), direction, columns, rows)
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let (next_columns, next_rows) =
+        data.panel_grid_for_focus(Some(&next), state.window_size.width, &plan);
+    let fallback_height = plan.available_height;
+    let task = {
+        let detail = &mut state.domains.ui.state.tenfoot_detail;
+        if let (
+            Some(TenFootDetailFocusId::Action(action)),
+            TenFootDetailFocusId::ChannelControls(_),
+        ) = (current.as_ref(), &next)
+        {
+            detail.channel_opener = Some(*action);
+        }
+        if let (
+            Some(TenFootDetailFocusId::Action(action)),
+            TenFootDetailFocusId::Title(_),
+        ) = (current.as_ref(), &next)
+        {
+            detail.title_opener = Some(*action);
+        }
+        if let (
+            Some(TenFootDetailFocusId::Action(action)),
+            TenFootDetailFocusId::Description(_),
+        ) = (current.as_ref(), &next)
+        {
+            detail.description_opener = Some(*action);
+        }
+        if matches!(
+            (&current, &next),
+            (
+                Some(TenFootDetailFocusId::Description(_)),
+                TenFootDetailFocusId::ChannelControls(_)
+            )
+        ) {
+            detail.channel_opener = detail.description_opener;
+        }
+        detail.focus_id = Some(next.clone());
+        detail.follow_focus_window(&data, &next, next_columns, next_rows);
+        detail.scroll_task_for_focus(&data, &next, &plan, fallback_height)
+    };
+    DomainUpdateResult::task(task.map(DomainMessage::Ui))
 }
 
 fn presentation_active(state: &State) -> bool {
@@ -2632,12 +2793,26 @@ fn reveal_current_focus(
     focus: TenFootDetailFocusId,
     witness: LayoutWitness,
 ) -> DomainUpdateResult {
-    let data = TenFootDetailData::from_state(state);
+    let plan = tenfoot_detail_layout_plan(state);
+    let data = TenFootDetailData::from_state_with_plan(state, &plan);
+    reveal_current_focus_with(state, &data, &plan, media, focus, witness)
+}
+
+/// `data` and `plan` must describe the current `state` (a measurement
+/// reducer passes the ones it just finished after storing its measure).
+fn reveal_current_focus_with(
+    state: &mut State,
+    data: &TenFootDetailData,
+    plan: &DetailLayoutPlan,
+    media: MediaID,
+    focus: TenFootDetailFocusId,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
     if !presentation_active(state)
         || state.domains.ui.state.tenfoot_shell.header_focus.is_some()
         || !witness.is_current(state)
         || detail_media(state) != Some(media)
-        || state.domains.ui.state.tenfoot_detail.resolved_focus(&data)
+        || state.domains.ui.state.tenfoot_detail.resolved_focus(data)
             != Some(focus.clone())
     {
         return DomainUpdateResult::task(Task::none());
@@ -2670,14 +2845,34 @@ fn reveal_current_focus(
             }),
         );
     }
-    let plan = tenfoot_detail_layout_plan(state);
     let task = state.domains.ui.state.tenfoot_detail.scroll_task_for_focus(
-        &data,
+        data,
         &focus,
-        &plan,
+        plan,
         plan.available_height,
     );
     DomainUpdateResult::task(task.map(DomainMessage::Ui))
+}
+
+/// Reveal whatever focus `data` resolves to after a measurement reducer
+/// stored its measure.
+fn reveal_resolved_focus(
+    state: &mut State,
+    data: &TenFootDetailData,
+    plan: &DetailLayoutPlan,
+    media: MediaID,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_detail
+        .resolved_focus(data)
+        .map(|focus| {
+            reveal_current_focus_with(state, data, plan, media, focus, witness)
+        })
+        .unwrap_or_else(|| DomainUpdateResult::task(Task::none()))
 }
 
 pub fn update_tenfoot_detail(
@@ -2695,18 +2890,27 @@ pub fn update_tenfoot_detail(
             height,
             witness,
         } => {
-            let plan = tenfoot_detail_layout_plan(state);
-            let data = TenFootDetailData::from_state(state);
+            // The guards are pure, so the cheap ones run before any data is
+            // built. Reading measures do not feed the layout plan, so the one
+            // plan stays valid after the measure is stored.
             if !presentation_active(state)
                 || !witness.is_current(state)
                 || detail_media(state) != Some(media)
-                || width != plan.content_width.to_bits()
-                || viewport_height != plan.viewport_height.to_bits()
-                || scale != plan.scale.to_bits()
-                || revision != reading_revision(state, &data, kind)
                 || !height.is_finite()
                 || height < 0.0
             {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let plan = tenfoot_detail_layout_plan(state);
+            if width != plan.content_width.to_bits()
+                || viewport_height != plan.viewport_height.to_bits()
+                || scale != plan.scale.to_bits()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let mut data =
+                TenFootDetailData::from_state_with_plan(state, &plan);
+            if revision != reading_revision(state, &data, kind) {
                 return DomainUpdateResult::task(Task::none());
             }
             let measured = DetailReadingMeasure {
@@ -2731,15 +2935,8 @@ pub fn update_tenfoot_detail(
                         Some(measured)
                 }
             }
-            let data = TenFootDetailData::from_state(state);
-            return state
-                .domains
-                .ui
-                .state
-                .tenfoot_detail
-                .resolved_focus(&data)
-                .map(|focus| reveal_current_focus(state, media, focus, witness))
-                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            data.finish(state, &plan);
+            return reveal_resolved_focus(state, &data, &plan, media, witness);
         }
         TenFootDetailMessage::TitleMeasured {
             media,
@@ -2750,31 +2947,31 @@ pub fn update_tenfoot_detail(
             height,
             witness,
         } => {
-            let plan = tenfoot_detail_layout_plan(state);
-            let data = TenFootDetailData::from_state(state);
+            // Pure guards, cheap ones first; the title measure does not feed
+            // the layout plan, and the title revision needs only base data.
             if !presentation_active(state)
                 || !witness.is_current(state)
                 || detail_media(state) != Some(media)
-                || width != plan.content_width.to_bits()
-                || viewport_height != plan.viewport_height.to_bits()
-                || scale != plan.scale.to_bits()
-                || revision != title_revision(&data.title)
                 || !height.is_finite()
                 || height < 0.0
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            let plan = tenfoot_detail_layout_plan(state);
+            if width != plan.content_width.to_bits()
+                || viewport_height != plan.viewport_height.to_bits()
+                || scale != plan.scale.to_bits()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let mut data = TenFootDetailData::build_base(state);
+            if revision != title_revision(&data.title) {
+                return DomainUpdateResult::task(Task::none());
+            }
             state.domains.ui.state.tenfoot_detail.title_measure =
                 Some((media, width, viewport_height, scale, revision, height));
-            let data = TenFootDetailData::from_state(state);
-            return state
-                .domains
-                .ui
-                .state
-                .tenfoot_detail
-                .resolved_focus(&data)
-                .map(|focus| reveal_current_focus(state, media, focus, witness))
-                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            data.finish(state, &plan);
+            return reveal_resolved_focus(state, &data, &plan, media, witness);
         }
         TenFootDetailMessage::LayoutReady {
             media,
@@ -2808,15 +3005,10 @@ pub fn update_tenfoot_detail(
             }
             state.domains.ui.state.tenfoot_detail.hero_measure =
                 Some((media, width, viewport_height, scale, height));
-            let data = TenFootDetailData::from_state(state);
-            return state
-                .domains
-                .ui
-                .state
-                .tenfoot_detail
-                .resolved_focus(&data)
-                .map(|focus| reveal_current_focus(state, media, focus, witness))
-                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            // The stored hero height feeds the plan's backdrop, so solve again.
+            let plan = tenfoot_detail_layout_plan(state);
+            let data = TenFootDetailData::from_state_with_plan(state, &plan);
+            return reveal_resolved_focus(state, &data, &plan, media, witness);
         }
         TenFootDetailMessage::FocusRevealed {
             media,
@@ -2911,7 +3103,8 @@ pub fn update_tenfoot_detail(
             }
             state.domains.ui.state.tenfoot_detail.channel_measure =
                 Some((media, width, scale, height));
-            let data = TenFootDetailData::from_state(state);
+            // The channel measure does not feed the plan solved above.
+            let data = TenFootDetailData::from_state_with_plan(state, &plan);
             let detail = &mut state.domains.ui.state.tenfoot_detail;
             let task =
                 detail
@@ -2954,20 +3147,27 @@ pub fn update_tenfoot_detail(
             caption_revision,
             height,
         } => {
-            let plan = tenfoot_detail_layout_plan(state);
-            let data = TenFootDetailData::from_state(state);
+            // Pure guards, cheap ones first. Panel identity and captions come
+            // from base data; band measures do not feed the layout plan.
             if !presentation_active(state)
                 || !witness.is_current(state)
                 || detail_media(state) != Some(media)
-                || width != plan.content_width.to_bits()
-                || viewport_height != plan.viewport_height.to_bits()
-                || scale != plan.scale.to_bits()
                 || !height.is_finite()
                 || height < 0.0
-                || !data.panel(&panel).is_some_and(|current| {
-                    panel_caption_revision(current) == caption_revision
-                })
             {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let plan = tenfoot_detail_layout_plan(state);
+            if width != plan.content_width.to_bits()
+                || viewport_height != plan.viewport_height.to_bits()
+                || scale != plan.scale.to_bits()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let mut data = TenFootDetailData::build_base(state);
+            if !data.panel(&panel).is_some_and(|current| {
+                panel_caption_revision(current) == caption_revision
+            }) {
                 return DomainUpdateResult::task(Task::none());
             }
             let measures =
@@ -2994,7 +3194,7 @@ pub fn update_tenfoot_detail(
                     height,
                 },
             );
-            let data = TenFootDetailData::from_state(state);
+            data.finish(state, &plan);
             let detail = &mut state.domains.ui.state.tenfoot_detail;
             let task =
                 detail
@@ -3010,80 +3210,15 @@ pub fn update_tenfoot_detail(
             DomainUpdateResult::task(task.map(DomainMessage::Ui))
         }
         TenFootDetailMessage::Move(direction) => {
-            let data = TenFootDetailData::from_state(state);
-            let plan = tenfoot_detail_layout_plan(state);
-            let current =
-                state.domains.ui.state.tenfoot_detail.resolved_focus(&data);
-            let (columns, rows) = data.panel_grid_for_focus(
-                current.as_ref(),
-                state.window_size.width,
-                &plan,
-            );
-            let Some(next) =
-                data.move_focus(current.as_ref(), direction, columns, rows)
-            else {
-                return DomainUpdateResult::task(Task::none());
-            };
-            let (next_columns, next_rows) = data.panel_grid_for_focus(
-                Some(&next),
-                state.window_size.width,
-                &plan,
-            );
-            let fallback_height = plan.available_height;
-            let task = {
-                let detail = &mut state.domains.ui.state.tenfoot_detail;
-                if let (
-                    Some(TenFootDetailFocusId::Action(action)),
-                    TenFootDetailFocusId::ChannelControls(_),
-                ) = (current.as_ref(), &next)
-                {
-                    detail.channel_opener = Some(*action);
-                }
-                if let (
-                    Some(TenFootDetailFocusId::Action(action)),
-                    TenFootDetailFocusId::Title(_),
-                ) = (current.as_ref(), &next)
-                {
-                    detail.title_opener = Some(*action);
-                }
-                if let (
-                    Some(TenFootDetailFocusId::Action(action)),
-                    TenFootDetailFocusId::Description(_),
-                ) = (current.as_ref(), &next)
-                {
-                    detail.description_opener = Some(*action);
-                }
-                if matches!(
-                    (&current, &next),
-                    (
-                        Some(TenFootDetailFocusId::Description(_)),
-                        TenFootDetailFocusId::ChannelControls(_)
-                    )
-                ) {
-                    detail.channel_opener = detail.description_opener;
-                }
-                detail.focus_id = Some(next.clone());
-                detail.follow_focus_window(
-                    &data,
-                    &next,
-                    next_columns,
-                    next_rows,
-                );
-                detail.scroll_task_for_focus(
-                    &data,
-                    &next,
-                    &plan,
-                    fallback_height,
-                )
-            };
-            DomainUpdateResult::task(task.map(DomainMessage::Ui))
+            let frame = TenFootDetailFrame::new(state);
+            move_tenfoot_detail_focus(state, frame, direction)
         }
         TenFootDetailMessage::Focus(focus) => {
-            let data = TenFootDetailData::from_state(state);
+            let plan = tenfoot_detail_layout_plan(state);
+            let data = TenFootDetailData::from_state_with_plan(state, &plan);
             if !data.contains_focus(&focus) {
                 return DomainUpdateResult::task(Task::none());
             }
-            let plan = tenfoot_detail_layout_plan(state);
             let (columns, rows) = data.panel_grid_for_focus(
                 Some(&focus),
                 state.window_size.width,
@@ -3119,13 +3254,13 @@ pub fn update_tenfoot_detail(
             DomainUpdateResult::task(task_for_activation(activation))
         }
         TenFootDetailMessage::Activate(focus) => {
-            let data = TenFootDetailData::from_state(state);
+            let plan = tenfoot_detail_layout_plan(state);
+            let data = TenFootDetailData::from_state_with_plan(state, &plan);
             if !data.contains_focus(&focus) {
                 return DomainUpdateResult::task(Task::none());
             }
             let activation = data.activation_for_focus(&focus);
             {
-                let plan = tenfoot_detail_layout_plan(state);
                 let (columns, rows) = data.panel_grid_for_focus(
                     Some(&focus),
                     state.window_size.width,
@@ -3193,10 +3328,11 @@ pub fn update_tenfoot_detail(
 }
 
 pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
-    let data = TenFootDetailData::from_state(state);
+    // One plan serves both the data's measurements and the layout.
+    let plan = tenfoot_detail_layout_plan(state);
+    let data = TenFootDetailData::from_state_with_plan(state, &plan);
     let detail_state = &state.domains.ui.state.tenfoot_detail;
     let focused = detail_state.resolved_focus(&data);
-    let plan = tenfoot_detail_layout_plan(state);
 
     let mut panels: Column<'_, UiMessage> = column![].spacing(plan.hero_gap);
     for panel in &data.panels {
@@ -3959,7 +4095,8 @@ fn view_panel<'a>(
         metrics,
     );
     let rows = panel_rows_for_metrics(metrics);
-    let rail = panel.media_rail();
+    // Header only: cards are converted below for the visible window alone.
+    let rail = panel.media_rail_header();
     let total = panel.items.len();
     let focused_index = focused.and_then(|focus| match focus {
         TenFootDetailFocusId::PanelItem {
@@ -4085,18 +4222,11 @@ fn view_panel<'a>(
         )))
         .into()
     } else {
-        let visible_items = panel
-            .items
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(visible_count)
-            .collect::<Vec<_>>();
-
+        // `start <= end <= total` (the window start is bounded by `total`).
         let mut grid = Column::new().spacing(metrics.gap);
-        for row_items in visible_items.chunks(columns.max(1)) {
+        for row_items in panel.items[start..end].chunks(columns.max(1)) {
             let mut row = Row::new().spacing(metrics.gap);
-            for (index, item) in row_items.iter().copied() {
+            for item in row_items {
                 let focus_id = TenFootDetailFocusId::PanelItem {
                     panel: panel.id.clone(),
                     item: item.id(),
@@ -4104,7 +4234,7 @@ fn view_panel<'a>(
                 let is_focused = focused == Some(&focus_id);
                 row = row.push(view_panel_card(
                     &rail,
-                    &rail.items[index],
+                    &item.media_rail_item(&panel.id),
                     focus_id,
                     is_focused,
                     metrics,
@@ -4926,7 +5056,10 @@ fn episode_panel_item(
 fn season_title(
     season: &ferrex_core::player_prelude::SeasonReference,
 ) -> String {
-    let number = season.season_number.value();
+    season_number_title(season.season_number.value())
+}
+
+fn season_number_title(number: u16) -> String {
     if number == 0 {
         "Specials".to_string()
     } else {
@@ -7130,5 +7263,1242 @@ mod tests {
         assert!(button_background_alpha(&focused) >= 0.95);
         assert!(focused.shadow.blur_radius > resting.shadow.blur_radius);
         assert!(focused.shadow.color.a >= 0.70);
+    }
+
+    /// Library-backed series detail: `seasons` x `episodes` episodes and
+    /// `cast` credits installed as one catalogue bundle (the same path the
+    /// browse profile uses), with a current authority and focused main window.
+    /// With `tied`, each season's second episode reuses episode number 1, so
+    /// ordering ties are resolved by the repository's stable order.
+    async fn series_detail_state(
+        seasons: u16,
+        episodes: u16,
+        cast: usize,
+        tied: bool,
+    ) -> (State, SeriesID, Vec<SeasonID>, Vec<EpisodeID>) {
+        use crate::infra::repository::media_repo::MediaRepo;
+        use ferrex_core::player_prelude::{
+            EpisodeReference, MediaFile, SeasonReference, Series,
+            SeriesBundleResponse,
+        };
+        use ferrex_model::numbers::{EpisodeNumber, SeasonNumber};
+        use ferrex_player_api::{
+            services::api::ApiService, testing::TestApiService,
+        };
+        use ferrex_player_auth::{
+            AuthenticationFlow, types::AuthenticationMode,
+        };
+        let api =
+            std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut libraries = api.fetch_libraries().await.unwrap();
+        for library in &mut libraries {
+            library.media = None;
+        }
+        let library_id = libraries[0].id;
+        let mut state = detail_reading_state();
+        state.api_service = api.clone();
+        state.domains.media.state.api_service = Some(api);
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: AuthenticationMode::Online,
+            };
+        state.window_size = iced::Size::new(1920.0, 1080.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(1.0, grid::EFFECTIVE_SPACING);
+        let window = iced::window::Id::unique();
+        state
+            .windows
+            .set(crate::domains::ui::windows::WindowKind::Main, window);
+        state.windows.focused = Some(window);
+
+        let now = chrono::Utc::now();
+        let images = ferrex_model::image::MediaImages::default();
+        let series_id = SeriesID(Uuid::from_u128(0x5e_0000_0000));
+        let credits = (0..cast)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i,
+                    "name": format!("Performer {i}"),
+                    "character": format!("Character {i}"),
+                    "order": i
+                })
+            })
+            .collect::<Vec<_>>();
+        let series = Series {
+            id: series_id,
+            library_id,
+            tmdb_id: 1,
+            title: "Profile Series".to_string().into(),
+            details: serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "name": "Profile Series",
+                "overview": "A synthetic series used to profile the ten-foot detail page.",
+                "external_ids": {},
+                "images": images,
+                "cast": credits,
+                "crew": [],
+                "available_episodes": seasons as usize * episodes as usize
+            }))
+            .unwrap(),
+            endpoint: ferrex_model::urls::SeriesURL::from(
+                "/series/profile".to_string(),
+            ),
+            discovered_at: now,
+            created_at: now,
+            theme_color: None,
+        };
+        let mut season_ids = Vec::new();
+        let mut episode_ids = Vec::new();
+        let mut season_refs = Vec::new();
+        let mut episode_refs = Vec::new();
+        for season in 1..=seasons {
+            let season_id =
+                SeasonID(Uuid::from_u128(0x5e_0001_0000 + season as u128));
+            season_ids.push(season_id);
+            season_refs.push(SeasonReference {
+                id: season_id,
+                library_id,
+                season_number: SeasonNumber::new(season),
+                series_id,
+                tmdb_series_id: 1,
+                details: serde_json::from_value(serde_json::json!({
+                    "id": season,
+                    "season_number": season,
+                    "name": format!("Season {season}"),
+                    "episode_count": episodes,
+                    "external_ids": {},
+                    "images": images
+                }))
+                .unwrap(),
+                endpoint: ferrex_model::urls::SeasonURL::from_string(format!(
+                    "/season/{season}"
+                )),
+                discovered_at: now,
+                created_at: now,
+                theme_color: None,
+            });
+            for episode in 1..=episodes {
+                let episode_id = EpisodeID(Uuid::from_u128(
+                    0x5e_0002_0000 + season as u128 * 1_000 + episode as u128,
+                ));
+                episode_ids.push(episode_id);
+                let number = if tied && episode == 2 { 1 } else { episode };
+                episode_refs.push(EpisodeReference {
+                    id: episode_id,
+                    library_id,
+                    episode_number: EpisodeNumber::new(number),
+                    season_number: SeasonNumber::new(season),
+                    season_id,
+                    series_id,
+                    tmdb_series_id: 1,
+                    details: serde_json::from_value(serde_json::json!({
+                        "id": season as u64 * 1_000 + episode as u64,
+                        "episode_number": episode,
+                        "season_number": season,
+                        "name": format!("Episode {episode} of season {season}"),
+                        "cast": [],
+                        "external_ids": {},
+                        "images": images
+                    }))
+                    .unwrap(),
+                    endpoint: ferrex_model::urls::EpisodeURL::from_string(
+                        "/stream/file".to_string(),
+                    ),
+                    file: MediaFile {
+                        id: episode_id.to_uuid(),
+                        media_id: MediaID::Episode(episode_id),
+                        path: std::path::PathBuf::from("/tmp/profile.mkv"),
+                        filename: "profile.mkv".to_string(),
+                        size: 1,
+                        discovered_at: now,
+                        created_at: now,
+                        media_file_metadata: None,
+                        library_id,
+                    },
+                    discovered_at: now,
+                    created_at: now,
+                });
+            }
+        }
+        // Reverse the bundle order so repository sorting, not insertion
+        // order, owns the canonical (season, episode) order.
+        season_refs.reverse();
+        episode_refs.reverse();
+        let mut repo = MediaRepo::new(
+            rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+        )
+        .unwrap();
+        repo.install_series_bundle_internal(
+            library_id,
+            series_id,
+            rkyv::to_bytes::<rkyv::rancor::Error>(&SeriesBundleResponse {
+                library_id,
+                series_id,
+                series,
+                seasons: season_refs,
+                episodes: episode_refs,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        *state.media_repo.write() = Some(repo);
+        state.domains.ui.state.view =
+            crate::domains::ui::types::ViewState::SeriesDetail {
+                series_id,
+                backdrop_handle: None,
+            };
+        assert!(LayoutWitness::capture(&state).is_some());
+        assert!(presentation_active(&state));
+        (state, series_id, season_ids, episode_ids)
+    }
+
+    #[derive(Default)]
+    struct RenderedText(Vec<String>);
+    impl iced::advanced::widget::Operation for RenderedText {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+        fn text(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            content: &str,
+        ) {
+            self.0.push(format!("{content}@{bounds:?}"));
+        }
+    }
+
+    fn summarize(samples: &mut [f64]) -> String {
+        let first = samples[0];
+        samples.sort_by(f64::total_cmp);
+        format!(
+            "first={first:.3}ms median={:.3}ms p90={:.3}ms max={:.3}ms n={}",
+            samples[samples.len() / 2],
+            samples[samples.len() * 9 / 10],
+            samples[samples.len() - 1],
+            samples.len()
+        )
+    }
+
+    /// Explicit CPU profile of the ten-foot series detail (10 seasons x 24
+    /// episodes, 40 cast): 120 view()+layout passes over a retained cache,
+    /// PanelBandMeasured round trips and D-pad moves. The digest line pins the
+    /// rendered text tree, focus, scroll and episode selection across runs.
+    #[tokio::test]
+    #[ignore = "explicit CPU profile; native renderer initialization and isolated XDG required"]
+    async fn tenfoot_series_detail_cpu_profile() {
+        use crate::common::focus::SpatialAction;
+        use iced::advanced::renderer::Headless;
+        use iced_test::runtime::{UserInterface, user_interface};
+        use std::time::Instant;
+        const PASSES: usize = 120;
+        let (mut state, series_id, _seasons, episodes) =
+            series_detail_state(10, 24, 40, false).await;
+        let mut watch = ferrex_core::player_prelude::UserWatchState::new();
+        watch.completed.insert(episodes[0].to_uuid());
+        watch.completed.insert(episodes[1].to_uuid());
+        state.domains.media.state.user_watch_state = Some(watch);
+        let mut renderer = <iced::Renderer as Headless>::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(16.0),
+            None,
+        )
+        .await
+        .expect("headless native renderer");
+        let size = state.window_size;
+        let mut cache = user_interface::Cache::default();
+        let mut view_ms = Vec::with_capacity(PASSES);
+        let mut view_layout_ms = Vec::with_capacity(PASSES);
+        for _ in 0..PASSES {
+            let start = Instant::now();
+            let element = view_tenfoot_detail(&state);
+            view_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            let ui = UserInterface::build(element, size, cache, &mut renderer);
+            cache = ui.into_cache();
+            view_layout_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        let media = MediaID::Series(series_id);
+        let witness = LayoutWitness::capture(&state).unwrap();
+        let plan = tenfoot_detail_layout_plan(&state);
+        let data = TenFootDetailData::from_state(&state);
+        let panel = data.panels[1].clone();
+        let caption_revision = panel_caption_revision(&panel);
+        let mut band_ms = Vec::with_capacity(PASSES);
+        let mut band_units = 0;
+        for pass in 0..PASSES {
+            let message = TenFootDetailMessage::PanelBandMeasured {
+                media,
+                witness: witness.clone(),
+                panel: panel.id.clone(),
+                width: plan.content_width.to_bits(),
+                viewport_height: plan.viewport_height.to_bits(),
+                scale: plan.scale.to_bits(),
+                caption_revision,
+                height: 600.0 + pass as f32,
+            };
+            let start = Instant::now();
+            let result = update_tenfoot_detail(&mut state, message);
+            band_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            band_units += result.task.units();
+        }
+
+        // Down into the seasons rail, then walk the episodes rail and back.
+        let mut move_ms = Vec::with_capacity(PASSES);
+        let mut move_units = 0;
+        let mut trail = Vec::new();
+        for pass in 0..PASSES {
+            let direction = match pass {
+                0 | 1 => SpatialDirection::Down,
+                pass if (pass / 20) % 2 == 0 => SpatialDirection::Right,
+                _ => SpatialDirection::Left,
+            };
+            let start = Instant::now();
+            let result = crate::domains::ui::shell_ui::tenfoot::content_input(
+                &mut state,
+                SpatialAction::Move(direction),
+            );
+            move_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            move_units += result.task.units();
+            let detail = &state.domains.ui.state.tenfoot_detail;
+            trail.push(format!("{:?}|{}", detail.focus_id, detail.scroll_y));
+        }
+
+        let ui = UserInterface::build(
+            view_tenfoot_detail(&state),
+            size,
+            cache,
+            &mut renderer,
+        );
+        let mut ui = ui;
+        let mut text = RenderedText::default();
+        ui.operate(&renderer, &mut text);
+        let data = TenFootDetailData::from_state(&state);
+        let detail = &state.domains.ui.state.tenfoot_detail;
+        let mut windows = detail.panel_windows.iter().collect::<Vec<_>>();
+        windows.sort_by_key(|(panel, _)| format!("{panel:?}"));
+        let mut measures = detail
+            .panel_measures
+            .iter()
+            .map(|(panel, m)| format!("{panel:?}:{}", m.height))
+            .collect::<Vec<_>>();
+        measures.sort();
+        let digest_source = format!(
+            "{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{band_units}|{move_units}|{trail:?}",
+            text.0,
+            detail.focus_id,
+            detail.scroll_y,
+            windows,
+            measures,
+            data.actions
+                .iter()
+                .map(|spec| (spec.action, spec.activation.clone()))
+                .collect::<Vec<_>>(),
+            selectors::select_next_episode_for_series(&state, series_id),
+        );
+        let mut hasher = DefaultHasher::new();
+        digest_source.hash(&mut hasher);
+        println!("tenfoot-detail-profile view: {}", summarize(&mut view_ms));
+        println!(
+            "tenfoot-detail-profile view+layout: {}",
+            summarize(&mut view_layout_ms)
+        );
+        println!(
+            "tenfoot-detail-profile panel-band-measured: {}",
+            summarize(&mut band_ms)
+        );
+        println!(
+            "tenfoot-detail-profile dpad-move: {}",
+            summarize(&mut move_ms)
+        );
+        println!(
+            "tenfoot-detail-profile digest={:016x} texts={} focus={:?} scroll_y={}",
+            hasher.finish(),
+            text.0.len(),
+            detail.focus_id,
+            detail.scroll_y
+        );
+        if let Some(path) = std::env::var_os("FERREX_TENFOOT_DETAIL_DIGEST") {
+            std::fs::write(path, digest_source).unwrap();
+        }
+    }
+
+    fn reset_work_counts() {
+        DETAIL_DATA_BUILDS.with(|count| count.set(0));
+        DETAIL_PLAN_SOLVES.with(|count| count.set(0));
+    }
+
+    /// (data builds, plan solves) on this thread since the last reset.
+    fn work_counts() -> (usize, usize) {
+        (
+            DETAIL_DATA_BUILDS.with(std::cell::Cell::get),
+            DETAIL_PLAN_SOLVES.with(std::cell::Cell::get),
+        )
+    }
+
+    /// `Debug` of the data with its hash collections split out, since two
+    /// equal hash maps may iterate (and print) in different orders.
+    fn comparable_detail(
+        data: &TenFootDetailData,
+    ) -> (
+        String,
+        HashMap<TenFootDetailPanelId, f32>,
+        HashSet<TenFootDetailPanelId>,
+    ) {
+        let mut rest = data.clone();
+        let heights = std::mem::take(&mut rest.native_panel_heights);
+        let headings = std::mem::take(&mut rest.heading_reading_panels);
+        (format!("{rest:?}"), heights, headings)
+    }
+
+    /// Number of units, then the kind of each action the task yields when
+    /// driven without a runtime (`Pending` once it would wait on one).
+    async fn eq_task(result: DomainUpdateResult) -> String {
+        use futures::StreamExt;
+        let units = result.task.units();
+        let mut kinds = Vec::new();
+        if let Some(mut stream) = iced_runtime::task::into_stream(result.task) {
+            loop {
+                let next = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    stream.next(),
+                )
+                .await;
+                match next {
+                    Ok(Some(iced_runtime::Action::Output(message))) => {
+                        kinds.push(message.name().to_string());
+                    }
+                    Ok(Some(iced_runtime::Action::Widget(_))) => {
+                        kinds.push("Widget".to_string());
+                    }
+                    Ok(Some(_)) => kinds.push("OtherAction".to_string()),
+                    Ok(None) => break,
+                    Err(_) => {
+                        kinds.push("Pending".to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        format!("tasks={units}{kinds:?} events={}", result.events.len())
+    }
+
+    async fn eq_dpad(
+        state: &mut State,
+        lines: &mut Vec<String>,
+        directions: &[SpatialDirection],
+    ) {
+        use crate::common::focus::SpatialAction;
+        for direction in directions {
+            let task =
+                eq_task(crate::domains::ui::shell_ui::tenfoot::content_input(
+                    state,
+                    SpatialAction::Move(*direction),
+                ))
+                .await;
+            lines.push(eq_line(state, &format!("D-pad {direction:?}"), &task));
+            // A press that reached the header is recorded, then handed back.
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+        }
+    }
+
+    /// The reducer-visible detail state plus a digest of the data a view
+    /// would render, with hash collections sorted and the fixture's UUID
+    /// prefix shortened.
+    fn eq_line(state: &State, label: &str, task: &str) -> String {
+        fn sorted(mut lines: Vec<String>) -> Vec<String> {
+            lines.sort();
+            lines
+        }
+        let detail = &state.domains.ui.state.tenfoot_detail;
+        let windows = sorted(
+            detail
+                .panel_windows
+                .iter()
+                .map(|(panel, start)| format!("{panel:?}={start}"))
+                .collect(),
+        );
+        let positions = sorted(
+            detail
+                .panel_positions
+                .iter()
+                .map(|(panel, index)| format!("{panel:?}={index}"))
+                .collect(),
+        );
+        let bands = sorted(
+            detail
+                .panel_measures
+                .iter()
+                .map(|(panel, measure)| format!("{panel:?}={measure:?}"))
+                .collect(),
+        );
+        let mut data = TenFootDetailData::from_state(state);
+        let heights = sorted(
+            std::mem::take(&mut data.native_panel_heights)
+                .into_iter()
+                .map(|(panel, height)| format!("{panel:?}={height:?}"))
+                .collect(),
+        );
+        let headings = sorted(
+            std::mem::take(&mut data.heading_reading_panels)
+                .into_iter()
+                .map(|panel| format!("{panel:?}"))
+                .collect(),
+        );
+        let data_text = format!("{data:?}|{heights:?}|{headings:?}");
+        let data_hash =
+            data_text
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+        format!(
+            "{label}: {task} focus={:?} header={:?} scroll_y={:?} viewport_height={:?} openers={:?}/{:?}/{:?} title_context={:?} description={:?} title={:?} hero={:?} channel={:?} metadata={:?} bands={bands:?} windows={windows:?} positions={positions:?} native_heights={heights:?} heading_panels={headings:?} data={data_hash:016x}/{}",
+            detail.focus_id,
+            state.domains.ui.state.tenfoot_shell.header_focus,
+            detail.scroll_y,
+            detail.viewport_height,
+            detail.channel_opener,
+            detail.title_opener,
+            detail.description_opener,
+            detail.title_context_measure,
+            detail.description_measure,
+            detail.title_measure,
+            detail.hero_measure,
+            detail.channel_measure,
+            detail.metadata_measure,
+            data_text.len(),
+        )
+        .replace("00000000-0000-0000-0000-00", "")
+    }
+
+    /// One cumulative reducer walk over `series_detail_state(3, 8, 6)`; each
+    /// step records the returned task and the resulting detail state.
+    async fn eq_scenario() -> Vec<String> {
+        let (mut state, series_id, _, _) =
+            series_detail_state(3, 8, 6, false).await;
+        let media = MediaID::Series(series_id);
+        let witness = LayoutWitness::capture(&state).unwrap();
+        let plan = tenfoot_detail_layout_plan(&state);
+        let data = TenFootDetailData::from_state(&state);
+        let width = plan.content_width.to_bits();
+        let viewport_height = plan.viewport_height.to_bits();
+        let scale = plan.scale.to_bits();
+        let mut lines = vec![eq_line(&state, "initial", "-")];
+
+        let _ = view_tenfoot_detail(&state);
+        lines.push(eq_line(&state, "view", "-"));
+
+        let revision =
+            reading_revision(&state, &data, DetailReadingKind::Description);
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::ReadingMeasured {
+                kind: DetailReadingKind::Description,
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision,
+                height: 900.0,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "ReadingMeasured", &task));
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::TitleMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision: title_revision(&data.title),
+                height: 80.0,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "TitleMeasured", &task));
+
+        let panel = data.panels[1].clone();
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::PanelBandMeasured {
+                media,
+                witness: witness.clone(),
+                panel: panel.id.clone(),
+                width,
+                viewport_height,
+                scale,
+                caption_revision: panel_caption_revision(&panel),
+                height: 640.0,
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "PanelBandMeasured", &task));
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::PanelBandMeasured {
+                media,
+                witness: witness.clone(),
+                panel: panel.id.clone(),
+                width,
+                viewport_height,
+                scale,
+                caption_revision: panel_caption_revision(&panel)
+                    .wrapping_add(1),
+                height: 10.0,
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "rejected PanelBandMeasured", &task));
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::HeroMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                height: 700.0,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "HeroMeasured", &task));
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::TitleMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision: 0,
+                height: f32::NAN,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "rejected TitleMeasured", &task));
+
+        // D-pad walk through the rails and back up.
+        use SpatialDirection::{Down, Left, Right, Up};
+        eq_dpad(
+            &mut state,
+            &mut lines,
+            &[
+                Down, Right, Down, Right, Right, Left, Down, Left, Up, Up, Up,
+                Up,
+            ],
+        )
+        .await;
+
+        let data = TenFootDetailData::from_state(&state);
+        let item = |panel: usize, index: usize| {
+            let panel = &data.panels[panel];
+            TenFootDetailFocusId::PanelItem {
+                panel: panel.id.clone(),
+                item: panel.items[index.min(panel.items.len() - 1)].id(),
+            }
+        };
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(item(1, 5)),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus PanelItem", &task));
+        eq_dpad(&mut state, &mut lines, &[Right, Right, Down, Left]).await;
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Activate(item(0, 1)),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Activate PanelItem", &task));
+
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Activate(TenFootDetailFocusId::Action(
+                TenFootDetailAction::Primary,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Activate Primary", &task));
+
+        // FocusHeader early return from an action while the title fits.
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
+                TenFootDetailAction::Primary,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus Primary", &task));
+        eq_dpad(&mut state, &mut lines, &[Up, Right, Up, Left]).await;
+
+        // Channel controls for the followed series.
+        state.domains.ui.state.channels.personal.follow_context = Some(
+            crate::domains::ui::channels::authoring::personal::model::FollowContext {
+                series_id,
+                canonical_series_key: None,
+            },
+        );
+        lines.push(eq_line(&state, "follow context", "-"));
+        let plan = tenfoot_detail_layout_plan(&state);
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::ChannelControls(
+                media,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus ChannelControls", &task));
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::ChannelMeasured {
+                media,
+                width: plan.content_width.to_bits(),
+                scale: plan.scale.to_bits(),
+                height: 180.0,
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "ChannelMeasured", &task));
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::ChannelMeasured {
+                media,
+                width: plan.content_width.to_bits().wrapping_add(1),
+                scale: plan.scale.to_bits(),
+                height: 90.0,
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "rejected ChannelMeasured", &task));
+        eq_dpad(&mut state, &mut lines, &[Up, Down, Down, Up, Up, Up]).await;
+
+        // A hero taller than the viewport pushes the channel controls below
+        // it, so focusing them scrolls.
+        let plan = tenfoot_detail_layout_plan(&state);
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::HeroMeasured {
+                media,
+                width: plan.content_width.to_bits(),
+                viewport_height: plan.viewport_height.to_bits(),
+                scale: plan.scale.to_bits(),
+                height: 3_000.0,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "tall HeroMeasured", &task));
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::ChannelControls(
+                media,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus ChannelControls (tall hero)", &task));
+        eq_dpad(&mut state, &mut lines, &[Down, Up, Up, Down]).await;
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::Metadata(0)),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus Metadata(0)", &task));
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Activate(TenFootDetailFocusId::Action(
+                TenFootDetailAction::Save,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Activate Save", &task));
+
+        // A title taller than one page: Up from Title(0) reaches the header.
+        let plan = tenfoot_detail_layout_plan(&state);
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::TitleMeasured {
+                media,
+                width: plan.content_width.to_bits(),
+                viewport_height: plan.viewport_height.to_bits(),
+                scale: plan.scale.to_bits(),
+                revision: title_revision(&data.title),
+                height: 5_000.0,
+                witness: witness.clone(),
+            },
+        ))
+        .await;
+        lines.push(eq_line(&state, "tall TitleMeasured", &task));
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::Title(0)),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus Title(0)", &task));
+        eq_dpad(&mut state, &mut lines, &[Up, Down, Down, Up, Up, Up, Up])
+            .await;
+        let task = eq_task(update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
+                TenFootDetailAction::Primary,
+            )),
+        ))
+        .await;
+        lines.push(eq_line(&state, "Focus Primary (tall title)", &task));
+        eq_dpad(&mut state, &mut lines, &[Up, Up, Down, Left, Right]).await;
+        lines
+    }
+
+    /// `eq_line` field markers, in order.
+    const EQ_FIELDS: &[&str] = &[
+        "focus",
+        "header",
+        "scroll_y",
+        "viewport_height",
+        "openers",
+        "title_context",
+        "description",
+        "title",
+        "hero",
+        "channel",
+        "metadata",
+        "bands",
+        "windows",
+        "positions",
+        "native_heights",
+        "heading_panels",
+        "data",
+    ];
+
+    /// Each `eq_line` reduced to its head plus the fields that changed since
+    /// the previous line (every field on the first), so the goldens stay
+    /// reviewable while still pinning every field of every step.
+    fn eq_deltas(lines: &[String]) -> Vec<String> {
+        let mut previous: Option<Vec<String>> = None;
+        lines
+            .iter()
+            .map(|line| {
+                let (head, mut rest) = line.split_once(" focus=").unwrap();
+                let mut values = Vec::new();
+                for key in &EQ_FIELDS[1..] {
+                    let (value, tail) =
+                        rest.split_once(&format!(" {key}=")).unwrap();
+                    values.push(value.to_string());
+                    rest = tail;
+                }
+                values.push(rest.to_string());
+                let mut parts = vec![head.to_string()];
+                for (index, (key, value)) in
+                    EQ_FIELDS.iter().zip(&values).enumerate()
+                {
+                    if previous
+                        .as_ref()
+                        .is_none_or(|previous| previous[index] != *value)
+                    {
+                        parts.push(format!("{key}={value}"));
+                    }
+                }
+                previous = Some(values);
+                parts.join("; ")
+            })
+            .collect()
+    }
+
+    /// `eq_deltas(eq_scenario())` captured from the b5e41c90 implementation:
+    /// the same driver and `series_detail_state` fixture were run once in a
+    /// throwaway base workspace (twice per run, asserting equal output).
+    /// Task kinds are `DomainMessage::name` of each output, or `Widget` for a
+    /// widget operation (scroll targets show in `scroll_y`); `data` is an
+    /// FNV-1a digest and length of the detail data a view would render.
+    const EQ_BASE_GOLDEN: &[&str] = &[
+        r#"initial: -; focus=None; header=None; scroll_y=0.0; viewport_height=0.0; openers=None/None/None; title_context=None; description=None; title=None; hero=None; channel=None; metadata=None; bands=[]; windows=[]; positions=[]; native_heights=[]; heading_panels=[]; data=74a549a1f8dae828/18214"#,
+        r#"view: -"#,
+        r#"ReadingMeasured: tasks=1["Widget"] events=0; description=Some(DetailReadingMeasure { media: Series(SeriesID(5e00000000)), width: 1155399680, viewport_height: 1149698048, scale: 1065353216, revision: 1953662442589975733, height: 900.0 }); data=85720b3cde40fe79/18216"#,
+        r#"TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 16268011792599101783, 80.0)); data=abbaef7b29fb7717/18217"#,
+        r#"PanelBandMeasured: tasks=0[] events=0; bands=["SeriesEpisodes(SeriesID(5e00000000))=PanelBandMeasure { width: 1155399680, viewport_height: 1149698048, scale: 1065353216, caption_revision: 11702313062534065365, height: 640.0 }"]; native_heights=["SeriesEpisodes(SeriesID(5e00000000))=640.0"]; data=6d72fc69e1f336d5/18287"#,
+        r#"rejected PanelBandMeasured: tasks=0[] events=0"#,
+        r#"HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 700.0))"#,
+        r#"rejected TitleMeasured: tasks=0[] events=0"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Description(0)); openers=None/None/Some(Primary); data=2f1e764134135944/18296"#,
+        r#"D-pad Right: tasks=0[] events=0"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)) }); windows=["SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010002)) }); positions=["SeriesSeasons(SeriesID(5e00000000))=1"]"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010003)) }); positions=["SeriesSeasons(SeriesID(5e00000000))=2"]"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010002)) }); positions=["SeriesSeasons(SeriesID(5e00000000))=1"]"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ea)) }); windows=["SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesEpisodes(SeriesID(5e00000000))=1", "SeriesSeasons(SeriesID(5e00000000))=1"]"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203e9)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=1"]"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Action(Primary))"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Up: tasks=0[] events=0"#,
+        r#"Focus PanelItem: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ee)) }); header=None; positions=["SeriesEpisodes(SeriesID(5e00000000))=5", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ef)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=6", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203f0)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=7", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000207d5)) }); windows=["SeriesEpisodes(SeriesID(5e00000000))=5", "SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesEpisodes(SeriesID(5e00000000))=12", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000207d4)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=11", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"Activate PanelItem: tasks=1["UI::ViewSeason"] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010002)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=11", "SeriesSeasons(SeriesID(5e00000000))=1"]"#,
+        r#"Activate Primary: tasks=1["UI::PlaySeriesNextEpisode"] events=0; focus=Some(Action(Primary))"#,
+        r#"Focus Primary: tasks=0[] events=0"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(Action(Save)); header=None"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(Action(Primary)); header=None"#,
+        r#"follow context: -; data=5f2e9f0e895364ea/18352"#,
+        r#"Focus ChannelControls: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000)))); openers=Some(Primary)/None/Some(Primary)"#,
+        r#"ChannelMeasured: tasks=0[] events=0; channel=Some((Series(SeriesID(5e00000000)), 1155399680, 1065353216, 180.0)); data=56557ac53009ae5d/18354"#,
+        r#"rejected ChannelMeasured: tasks=0[] events=0"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=11", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Action(Primary))"#,
+        r#"tall HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 3000.0))"#,
+        r#"Focus ChannelControls (tall hero): tasks=1["Widget"] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000)))); scroll_y=2300.28"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)) })"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
+        r#"Focus Metadata(0): tasks=0[] events=0"#,
+        r#"Activate Save: tasks=1["UI::CollectionSave"] events=0; focus=Some(Action(Save))"#,
+        r#"tall TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 16268011792599101783, 5000.0)); data=4d6dd4c9121f80c0/18356"#,
+        r#"Focus Title(0): tasks=0[] events=0; focus=Some(Title(0))"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(1)); header=None"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(2))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(1))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(0))"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Up: tasks=0[] events=0"#,
+        r#"Focus Primary (tall title): tasks=0[] events=0; focus=Some(Action(Primary)); header=None"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(0)); openers=Some(Primary)/Some(Primary)/Some(Primary); data=5e249c473f1738a7/18365"#,
+        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(1)); header=None"#,
+        r#"D-pad Left: tasks=0[] events=0"#,
+        r#"D-pad Right: tasks=0[] events=0"#,
+    ];
+
+    #[tokio::test]
+    async fn detail_reducers_match_base_implementation_on_series_fixture() {
+        let deltas = eq_deltas(&eq_scenario().await);
+        for (index, (line, golden)) in
+            deltas.iter().zip(EQ_BASE_GOLDEN).enumerate()
+        {
+            assert_eq!(line, golden, "step {index}");
+        }
+        assert_eq!(deltas.len(), EQ_BASE_GOLDEN.len());
+    }
+
+    #[tokio::test]
+    async fn detail_reducers_build_data_and_solve_plan_once_per_message() {
+        use crate::common::focus::SpatialAction;
+        let (mut state, series_id, _, _) =
+            series_detail_state(3, 8, 6, false).await;
+        let media = MediaID::Series(series_id);
+        let witness = LayoutWitness::capture(&state).unwrap();
+        let plan = tenfoot_detail_layout_plan(&state);
+        let data = TenFootDetailData::from_state(&state);
+        let width = plan.content_width.to_bits();
+        let viewport_height = plan.viewport_height.to_bits();
+        let scale = plan.scale.to_bits();
+
+        reset_work_counts();
+        let _ = view_tenfoot_detail(&state);
+        assert_eq!(work_counts(), (1, 1), "view");
+
+        let revision =
+            reading_revision(&state, &data, DetailReadingKind::Description);
+        reset_work_counts();
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::ReadingMeasured {
+                kind: DetailReadingKind::Description,
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision,
+                height: 900.0,
+                witness: witness.clone(),
+            },
+        );
+        assert_eq!(work_counts(), (1, 1), "ReadingMeasured");
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_detail
+                .description_measure
+                .as_ref()
+                .is_some_and(|measure| measure.height == 900.0)
+        );
+
+        reset_work_counts();
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::TitleMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision: title_revision(&data.title),
+                height: 80.0,
+                witness: witness.clone(),
+            },
+        );
+        assert_eq!(work_counts(), (1, 1), "TitleMeasured");
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_detail
+                .title_measure
+                .is_some_and(|(.., height)| height == 80.0)
+        );
+
+        let panel = data.panels[1].clone();
+        reset_work_counts();
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::PanelBandMeasured {
+                media,
+                witness: witness.clone(),
+                panel: panel.id.clone(),
+                width,
+                viewport_height,
+                scale,
+                caption_revision: panel_caption_revision(&panel),
+                height: 640.0,
+            },
+        );
+        assert_eq!(work_counts(), (1, 1), "PanelBandMeasured");
+        assert_eq!(
+            state.domains.ui.state.tenfoot_detail.panel_measures[&panel.id]
+                .height,
+            640.0
+        );
+
+        reset_work_counts();
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::HeroMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                height: 700.0,
+                witness: witness.clone(),
+            },
+        );
+        // The stored hero height feeds the plan, so it is solved twice.
+        assert_eq!(work_counts(), (1, 2), "HeroMeasured");
+        assert!(state.domains.ui.state.tenfoot_detail.hero_measure.is_some());
+
+        // A rejected measurement builds nothing.
+        reset_work_counts();
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::TitleMeasured {
+                media,
+                width,
+                viewport_height,
+                scale,
+                revision: 0,
+                height: f32::NAN,
+                witness: witness.clone(),
+            },
+        );
+        assert_eq!(work_counts(), (0, 0), "rejected TitleMeasured");
+
+        for direction in [
+            SpatialDirection::Down,
+            SpatialDirection::Right,
+            SpatialDirection::Left,
+            SpatialDirection::Up,
+        ] {
+            reset_work_counts();
+            let _ = crate::domains::ui::shell_ui::tenfoot::content_input(
+                &mut state,
+                SpatialAction::Move(direction),
+            );
+            assert_eq!(work_counts(), (1, 1), "D-pad {direction:?}");
+        }
+
+        // Re-finishing a base after storing measurements equals a fresh build.
+        let mut refinished = TenFootDetailData::build_base(&state);
+        let plan = tenfoot_detail_layout_plan(&state);
+        refinished.finish(&state, &plan);
+        refinished.finish(&state, &plan);
+        assert_eq!(
+            comparable_detail(&refinished),
+            comparable_detail(&TenFootDetailData::from_state(&state))
+        );
+        assert!(refinished.native_panel_heights.contains_key(&panel.id));
+
+        // FocusHeader early return, which shares the D-pad's single frame:
+        // Up from an action while the title fits, then Up from Title(0) once
+        // the title needs pages. Each press builds one frame, leaves the
+        // detail focus where it was and moves focus to the shared header.
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        let primary =
+            TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        let _ = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Focus(primary.clone()),
+        );
+        assert_eq!(TenFootDetailData::from_state(&state).title_pages(), 0);
+        let plan = tenfoot_detail_layout_plan(&state);
+        let tall_title = TenFootDetailMessage::TitleMeasured {
+            media,
+            width: plan.content_width.to_bits(),
+            viewport_height: plan.viewport_height.to_bits(),
+            scale: plan.scale.to_bits(),
+            revision: title_revision(&data.title),
+            height: 5_000.0,
+            witness: witness.clone(),
+        };
+        for (label, focus) in [
+            ("FocusHeader from action", primary),
+            ("FocusHeader from Title(0)", TenFootDetailFocusId::Title(0)),
+        ] {
+            if focus == TenFootDetailFocusId::Title(0) {
+                let _ = update_tenfoot_detail(&mut state, tall_title.clone());
+                let _ = update_tenfoot_detail(
+                    &mut state,
+                    TenFootDetailMessage::Focus(focus.clone()),
+                );
+            }
+            assert_eq!(
+                state.domains.ui.state.tenfoot_detail.focus_id.as_ref(),
+                Some(&focus),
+                "{label}"
+            );
+            assert!(
+                state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+            );
+            reset_work_counts();
+            let result = crate::domains::ui::shell_ui::tenfoot::content_input(
+                &mut state,
+                SpatialAction::Move(SpatialDirection::Up),
+            );
+            assert_eq!(work_counts(), (1, 1), "{label}");
+            assert_eq!(result.task.units(), 0, "{label}");
+            assert!(
+                state.domains.ui.state.tenfoot_shell.header_focus.is_some(),
+                "{label}"
+            );
+            assert_eq!(
+                state.domains.ui.state.tenfoot_detail.focus_id.as_ref(),
+                Some(&focus),
+                "{label}"
+            );
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+        }
+    }
+
+    #[tokio::test]
+    async fn series_detail_episode_choice_matches_repository_selectors() {
+        use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+        let (mut state, series_id, _, episodes) =
+            series_detail_state(3, 4, 0, true).await;
+        let in_progress = |ids: &[EpisodeID]| {
+            let mut watch = UserWatchState::new();
+            for id in ids {
+                watch.in_progress.insert(
+                    id.to_uuid(),
+                    InProgressItem {
+                        media_id: id.to_uuid(),
+                        position: 30.0,
+                        duration: 1_200.0,
+                        last_watched: 1,
+                    },
+                );
+            }
+            watch
+        };
+        let mut first_two_completed = UserWatchState::new();
+        first_two_completed.completed.insert(episodes[0].to_uuid());
+        first_two_completed.completed.insert(episodes[1].to_uuid());
+        let mut all_completed = UserWatchState::new();
+        all_completed
+            .completed
+            .extend(episodes.iter().map(|id| id.to_uuid()));
+        let mut mixed = in_progress(&[episodes[9]]);
+        mixed
+            .completed
+            .extend(episodes[..6].iter().map(|id| id.to_uuid()));
+        let cases = [
+            None,
+            Some(first_two_completed),
+            // Episodes 1 and 2 of each season share episode number 1.
+            Some(in_progress(&[episodes[1], episodes[0]])),
+            Some(in_progress(&[episodes[5]])),
+            Some(mixed),
+            Some(all_completed),
+        ];
+        for watch in cases {
+            state.domains.media.state.user_watch_state = watch;
+            let walk = SeriesEpisodeWalk::read(&state, series_id);
+            let next =
+                selectors::select_next_episode_for_series(&state, series_id);
+            let first =
+                selectors::select_first_episode_for_series(&state, series_id);
+            assert_eq!(
+                selectors::select_next_episode_from_ordered(
+                    &state,
+                    &walk.episodes
+                ),
+                next
+            );
+            assert_eq!(walk.episodes.first().map(|episode| episode.id), first);
+
+            let data = TenFootDetailData::from_state(&state);
+            let primary = &data.actions[0];
+            assert_eq!(
+                primary.label,
+                primary_label_for_watch_info(watch_info_for_media(
+                    &state,
+                    &MediaID::Episode(next.unwrap())
+                ))
+            );
+            let start_over = data
+                .actions
+                .iter()
+                .find(|spec| spec.action == TenFootDetailAction::StartOver)
+                .map(|spec| spec.activation.clone());
+            let watched = state
+                .domains
+                .media
+                .state
+                .user_watch_state
+                .as_ref()
+                .is_some_and(|watch| {
+                    !watch.in_progress.is_empty() || !watch.completed.is_empty()
+                });
+            assert_eq!(
+                start_over,
+                watched.then(|| TenFootDetailActivation::PlayMediaFromStart(
+                    MediaID::Episode(first.unwrap())
+                ))
+            );
+        }
     }
 }

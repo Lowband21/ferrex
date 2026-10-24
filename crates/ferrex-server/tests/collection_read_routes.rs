@@ -34,32 +34,14 @@ async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     Ok((server, state, tempdir))
 }
 
+/// Public self-registration is closed; provision the account the way an
+/// administrator does and log in for a token.
 async fn register_user(
     server: &TestServer,
+    state: &AppState,
     username: &str,
 ) -> Result<(Uuid, String)> {
-    let response = server
-        .post(routes::v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": format!("{username} display"),
-            "password": "Password#123"
-        }))
-        .await;
-
-    response.assert_status_ok();
-    let body: Value = response.json();
-    let user_id = Uuid::parse_str(
-        body["data"]["user_id"]
-            .as_str()
-            .expect("register returns user_id"),
-    )?;
-    let access_token = body["data"]["access_token"]
-        .as_str()
-        .expect("register returns access token")
-        .to_string();
-
-    Ok((user_id, access_token))
+    common::create_test_account(server, state, username).await
 }
 
 async fn grant_admin(state: &AppState, user_id: Uuid) -> Result<()> {
@@ -234,8 +216,10 @@ async fn collection_read_routes_require_auth_and_enforce_visibility(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool).await?;
-    let (owner_id, owner_token) = register_user(&server, "coll_owner").await?;
-    let (_other_id, other_token) = register_user(&server, "coll_other").await?;
+    let (owner_id, owner_token) =
+        register_user(&server, &state, "coll_owner").await?;
+    let (_other_id, other_token) =
+        register_user(&server, &state, "coll_other").await?;
 
     let private = state
         .unit_of_work()
@@ -295,9 +279,9 @@ async fn collection_detail_hides_admin_shelf_placements_from_non_admin_users(
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
     let (owner_id, _owner_token) =
-        register_user(&server, "detail_owner").await?;
+        register_user(&server, &state, "detail_owner").await?;
     let (_viewer_id, viewer_token) =
-        register_user(&server, "detail_viewer").await?;
+        register_user(&server, &state, "detail_viewer").await?;
 
     let collection = state
         .unit_of_work()
@@ -343,8 +327,10 @@ async fn shelf_reads_hide_admin_surfaces_from_non_admin_users(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let (user_id, user_token) = register_user(&server, "shelf_user").await?;
-    let (admin_id, admin_token) = register_user(&server, "shelf_admin").await?;
+    let (user_id, user_token) =
+        register_user(&server, &state, "shelf_user").await?;
+    let (admin_id, admin_token) =
+        register_user(&server, &state, "shelf_admin").await?;
     grant_admin(&state, admin_id).await?;
 
     let home_collection = state
@@ -424,7 +410,8 @@ async fn collection_reads_filter_imported_shelves_and_items(
 ) -> Result<()> {
     let library_id = seed_movie_library(&pool).await?;
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let (admin_id, admin_token) = register_user(&server, "coll_admin").await?;
+    let (admin_id, admin_token) =
+        register_user(&server, &state, "coll_admin").await?;
     grant_admin(&state, admin_id).await?;
 
     let tmdb_lists = server
@@ -555,6 +542,475 @@ async fn collection_reads_filter_imported_shelves_and_items(
         body["data"]["items"][0]["availability"]["status"],
         "missing"
     );
+
+    Ok(())
+}
+
+/// Counts `sqlx::query` statement events issued while a future is polled
+/// inside a `statement_probe` span. Requests are driven in-process (handler
+/// calls), so background work never pollutes the count.
+mod statement_probe {
+    use std::future::Future;
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing::{Instrument, Subscriber};
+    use tracing_subscriber::{
+        Layer,
+        layer::{Context, SubscriberExt},
+        registry::LookupSpan,
+    };
+
+    static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+    struct CountStatements;
+    impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for CountStatements {
+        fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+            if event.metadata().target() == "sqlx::query"
+                && ctx.event_scope(event).is_some_and(|mut scope| {
+                    scope.any(|span| span.name() == "statement_probe")
+                })
+            {
+                STATEMENTS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn install() {
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(CountStatements),
+            )
+            .expect("statement probe owns the test binary subscriber");
+        });
+    }
+
+    pub async fn count<F: Future>(future: F) -> (F::Output, usize) {
+        install();
+        let before = STATEMENTS.load(Ordering::SeqCst);
+        let output = future
+            .instrument(tracing::info_span!("statement_probe"))
+            .await;
+        (output, STATEMENTS.load(Ordering::SeqCst) - before)
+    }
+}
+
+async fn seed_probe_placement(
+    pool: &PgPool,
+    collection: &CollectionDetail,
+    surface: &str,
+    visibility: &str,
+    position: u32,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO collection_shelf_placements (
+            id, collection_id, collection_stable_key, surface, shelf_key,
+            placement_scope, placement_scope_key, visibility, presentation,
+            pinned, position, position_key
+        ) VALUES (
+            $1, $2, $3, $4, $4 || ':probe', 'global', 'global',
+            $5, 'shelf', TRUE, $6, ($6::text)::numeric
+        )
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(collection.summary.identity.id.to_uuid())
+    .bind(&collection.summary.identity.stable_key)
+    .bind(surface)
+    .bind(visibility)
+    .bind(i32::try_from(position)?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn rule_request(
+    title: &str,
+    owner_user_id: Uuid,
+    predicate: CollectionRulePredicate,
+) -> CreateCollectionRequest {
+    CreateCollectionRequest {
+        kind: CollectionKind::DynamicRule,
+        source: CollectionSource::DynamicRule,
+        rule: Some(DynamicCollectionRule {
+            predicate: CollectionRulePredicate::All {
+                clauses: vec![predicate],
+            },
+            ..Default::default()
+        }),
+        ..user_collection_request(
+            title,
+            owner_user_id,
+            CollectionVisibility::Public,
+        )
+    }
+}
+
+/// The old per-placement authority: a full authorized detail read. Kept here
+/// as the reference the cheap shelf visibility filter must match exactly.
+async fn reference_visible_titles(
+    state: &AppState,
+    user_id: Uuid,
+    is_admin: bool,
+    titles: &std::collections::HashMap<CollectionId, String>,
+) -> Result<Vec<String>> {
+    let uow = state.unit_of_work();
+    let corpus = uow.content_access.resolve_corpus(user_id).await?;
+    let repository = uow.collections.authorized(&corpus)?;
+    let placements = uow
+        .collections
+        .list_shelf_placements(
+            ListShelfPlacementsRequest {
+                surface: None,
+                shelf_key: None,
+                include_unpinned: false,
+            },
+            if is_admin {
+                ferrex_core::database::repository_ports::collections::CollectionReadMode::Admin
+            } else {
+                ferrex_core::database::repository_ports::collections::CollectionReadMode::Normal
+            },
+        )
+        .await?
+        .placements;
+    let mut visible = Vec::new();
+    for placement in placements {
+        if !is_admin && placement.surface == ShelfSurface::Admin {
+            continue;
+        }
+        let summary = match repository
+            .get_collection_detail(
+                placement.collection_id,
+                GetCollectionDetailRequest::default(),
+                ferrex_core::database::repository_ports::collections::CollectionReadMode::Normal,
+            )
+            .await
+        {
+            Ok(Some(detail)) => detail.summary,
+            Ok(None) | Err(ferrex_core::error::MediaError::NotFound(_)) => {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let owned = summary.owner.owner_type == CollectionOwnerType::User
+            && summary.owner.user_id == Some(user_id);
+        let collection_visible = (summary.timestamps.archived_at.is_none()
+            || is_admin)
+            && (is_admin
+                || summary.visibility != CollectionVisibility::Private
+                || owned);
+        if collection_visible
+            && (placement.visibility != CollectionVisibility::Private
+                || owned
+                || is_admin)
+        {
+            visible.push(titles[&placement.collection_id].clone());
+        }
+    }
+    visible.sort();
+    Ok(visible)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn shelf_visibility_filter_matches_full_detail_authority(
+    pool: PgPool,
+) -> Result<()> {
+    use axum::extract::{Extension, Query, State};
+    use ferrex_core::api::types::content_access::UpdateContentAccessRequest;
+    use ferrex_server::handlers::collections::{
+        ListCollectionsQueryParams, ListShelfPlacementsQueryParams,
+        list_collections_handler, list_shelf_placements_handler,
+    };
+
+    statement_probe::install();
+    let library_id = seed_movie_library(&pool).await?;
+    let other_library =
+        Uuid::parse_str("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")?;
+    sqlx::query(
+        r#"
+        INSERT INTO libraries (
+            id, name, library_type, paths, scan_interval_minutes, enabled,
+            auto_scan, watch_for_changes, analyze_on_scan, max_retry_attempts
+        ) VALUES ($1, 'Collection Route Hidden', 'movies', ARRAY['/fixture/hidden'], 60, TRUE, TRUE, TRUE, FALSE, 3)
+        "#,
+    )
+    .bind(other_library)
+    .execute(&pool)
+    .await?;
+    seed_available_movie(
+        &pool,
+        library_id,
+        Uuid::parse_str("30000000-0000-7000-8000-0000000000a1")?,
+        Uuid::parse_str("40000000-0000-7000-8000-0000000000a1")?,
+        "Shelf Probe Movie",
+    )
+    .await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (owner_id, _) =
+        register_user(&server, &state, "shelf_probe_owner").await?;
+    let (other_id, _) =
+        register_user(&server, &state, "shelf_probe_other").await?;
+    let (admin_id, _) =
+        register_user(&server, &state, "shelf_probe_admin").await?;
+    grant_admin(&state, admin_id).await?;
+    let uow = state.unit_of_work();
+    uow.content_access
+        .update_policy(
+            other_id,
+            admin_id,
+            UpdateContentAccessRequest {
+                expected_revision: 1,
+                all_libraries: false,
+                library_ids: vec![ferrex_core::types::LibraryId(library_id)],
+            },
+        )
+        .await?;
+
+    let collections = &uow.collections;
+    let mut titles = std::collections::HashMap::new();
+    let mut position = 0;
+    macro_rules! place {
+        ($detail:expr, $surface:expr, $visibility:expr $(,)?) => {{
+            let detail: CollectionDetail = $detail;
+            seed_probe_placement(
+                &pool,
+                &detail,
+                $surface,
+                $visibility,
+                position,
+            )
+            .await?;
+            position += 1;
+            titles.insert(detail.summary.identity.id, detail.summary.title);
+        }};
+    }
+    let public = |title: &str| {
+        user_collection_request(title, owner_id, CollectionVisibility::Public)
+    };
+    place!(
+        collections.create_collection(public("Public")).await?,
+        "home",
+        "public",
+    );
+    place!(
+        collections
+            .create_collection(user_collection_request(
+                "Private",
+                owner_id,
+                CollectionVisibility::Private,
+            ))
+            .await?,
+        "home",
+        "public",
+    );
+    place!(
+        collections
+            .create_collection(public("Private placement"))
+            .await?,
+        "home",
+        "private",
+    );
+    let archived = collections.create_collection(public("Archived")).await?;
+    collections
+        .archive_collection(
+            archived.summary.identity.id,
+            ArchiveCollectionRequest {
+                archived: true,
+                reason: None,
+                expected_revision: None,
+            },
+            Some(owner_id),
+        )
+        .await?;
+    place!(archived, "home", "public");
+    place!(
+        collections
+            .create_collection(public("Admin surface"))
+            .await?,
+        "admin",
+        "public",
+    );
+    place!(
+        collections
+            .create_collection(CreateCollectionRequest {
+                scope: CollectionScope::Library,
+                media_scope: CollectionMediaScope::Library {
+                    library_id: ferrex_core::types::LibraryId(other_library),
+                    media_types: vec![CollectionMediaKind::Movie],
+                },
+                ..public("Out of library")
+            })
+            .await?,
+        "home",
+        "public",
+    );
+    place!(
+        collections
+            .create_collection(rule_request(
+                "Dynamic",
+                owner_id,
+                CollectionRulePredicate::Field {
+                    field: CollectionRuleField::MediaType,
+                    operator: CollectionRuleOperator::Equals,
+                    value: CollectionRuleValue::MediaType(
+                        CollectionMediaKind::Movie,
+                    ),
+                },
+            ))
+            .await?,
+        "home",
+        "public",
+    );
+    place!(
+        collections
+            .create_collection(rule_request(
+                "Owner watch rule",
+                owner_id,
+                CollectionRulePredicate::Field {
+                    field: CollectionRuleField::WatchStatus,
+                    operator: CollectionRuleOperator::In,
+                    value: CollectionRuleValue::WatchStatus(
+                        CollectionWatchStatusRuleValue {
+                            user_id: owner_id,
+                            statuses: vec![CollectionWatchStatus::InProgress],
+                        },
+                    ),
+                },
+            ))
+            .await?,
+        "home",
+        "public",
+    );
+
+    let expected = [
+        (
+            owner_id,
+            false,
+            vec![
+                "Dynamic",
+                "Out of library",
+                "Owner watch rule",
+                "Private",
+                "Private placement",
+                "Public",
+            ],
+        ),
+        (other_id, false, vec!["Dynamic", "Public"]),
+        // The authorized definition read hides another account's private
+        // collection even from an administrator; only the owner sees it.
+        (
+            admin_id,
+            true,
+            vec![
+                "Admin surface",
+                "Archived",
+                "Dynamic",
+                "Out of library",
+                "Private placement",
+                "Public",
+            ],
+        ),
+    ];
+    for (user_id, is_admin, expected) in expected {
+        // The reference replays the former per-placement detail authority, so
+        // its count is the before figure for the same placements.
+        let (reference, reference_statements) = statement_probe::count(
+            reference_visible_titles(&state, user_id, is_admin, &titles),
+        )
+        .await;
+        let reference = reference?;
+        assert_eq!(reference, expected, "reference authority for {user_id}");
+
+        let user = uow
+            .users
+            .get_user_by_id(user_id)
+            .await?
+            .expect("registered user");
+        let permissions = uow.rbac.get_user_permissions(user_id).await?;
+        let (response, statements) =
+            statement_probe::count(list_shelf_placements_handler(
+                State(state.clone()),
+                Extension(user.clone()),
+                Extension(permissions.clone()),
+                Query(ListShelfPlacementsQueryParams {
+                    surface: None,
+                    shelf_key: None,
+                    include_unpinned: false,
+                }),
+            ))
+            .await;
+        let response = response.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mut served = response
+            .0
+            .data
+            .expect("placements")
+            .placements
+            .iter()
+            .map(|placement| titles[&placement.collection_id].clone())
+            .collect::<Vec<_>>();
+        served.sort();
+        assert_eq!(served, expected, "served placements for {user_id}");
+        println!(
+            "STATEMENTS shelves/placements admin={is_admin} placements={} visible={} before={reference_statements} after={statements}",
+            titles.len(),
+            served.len()
+        );
+        assert!(statements < reference_statements);
+
+        // A public rule pinned to another account's watch state fails the
+        // whole authorized list for everyone else (pre-existing behavior), so
+        // the shelf-filtered list is compared for the rule's owner only.
+        if user_id != owner_id {
+            continue;
+        }
+        let corpus = uow.content_access.resolve_corpus(user_id).await?;
+        let (response, statements) =
+            statement_probe::count(list_collections_handler(
+                State(state.clone()),
+                Extension(user),
+                Extension(corpus),
+                Extension(permissions),
+                Query(ListCollectionsQueryParams {
+                    cursor: None,
+                    limit: None,
+                    kind: None,
+                    source: None,
+                    scope: None,
+                    visibility: None,
+                    media_type: None,
+                    shelf_surface: Some(ShelfSurface::Home),
+                    shelf_key: None,
+                    pinned: Some(true),
+                    include_unpinned: false,
+                    include_archived: false,
+                    include_item_counts: false,
+                    mode: None,
+                }),
+            ))
+            .await;
+        let response = response.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mut listed = response
+            .0
+            .data
+            .expect("collections")
+            .collections
+            .iter()
+            .map(|summary| summary.title.clone())
+            .collect::<Vec<_>>();
+        listed.sort();
+        let home_expected = expected
+            .iter()
+            .filter(|title| **title != "Admin surface" && **title != "Archived")
+            .map(|title| title.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(listed, home_expected, "shelf-filtered list for {user_id}");
+        println!(
+            "STATEMENTS collections?shelf_surface=home admin={is_admin} listed={} statements={statements}",
+            listed.len()
+        );
+    }
 
     Ok(())
 }
