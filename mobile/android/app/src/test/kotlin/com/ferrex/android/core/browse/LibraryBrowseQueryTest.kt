@@ -334,4 +334,23 @@ class LibraryBrowseQueryTest {
         release.complete(Unit); assertNull(old.await()); assertTrue(controller.admitted(latest))
         transport.current = binding.copy(route = binding.route.copy(epoch = 2)); assertFalse(controller.admitted(latest))
     }
+
+    @Test fun identityKeyIsTheCanonicalDigestAndItsMemoNeverReachesWireEqualityOrCopies() {
+        fun reference(query: LibraryBrowseQuery) = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(indexJson.encodeToString(query.canonical()).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val unicode = LibraryBrowseQuery(genres = listOf("Ação", "\uD83C\uDFAC drama", "ÉPIQUE"), search = "  東京 ")
+        for (query in listOf(LibraryBrowseQuery(), rich(), unicode)) {
+            val wire = indexJson.encodeToString(query)
+            val key = query.identityKey
+            assertEquals(reference(query), key); assertSame(key, query.identityKey)
+            assertEquals(wire, indexJson.encodeToString(query))
+            assertFalse(wire.contains("identityKey"))
+            val decoded = indexJson.decodeFromString<LibraryBrowseQuery>(wire)
+            assertEquals(query, decoded); assertEquals(query.hashCode(), decoded.hashCode()); assertEquals(key, decoded.identityKey)
+            assertEquals(key, query.copy().identityKey)
+            assertEquals(reference(query.copy(search = "other")), query.copy(search = "other").identityKey)
+            assertEquals(LibraryBrowseSelection(query), indexJson.decodeFromString<LibraryBrowseSelection>(indexJson.encodeToString(LibraryBrowseSelection(query))))
+        }
+        assertEquals(reference(rich()), rich().canonical().identityKey) // Canonical-equivalent queries share a key.
+    }
 }

@@ -17,6 +17,22 @@ import java.util.UUID
 
 class MediaArtModelsTest {
     @Test
+    fun focusKeysMatchThePerInstancePatternOutput() {
+        val parts = listOf("", "plain", "with space", "tab\tand\nline", "a::b", "x#2", "##", "ünïcödé", "東京", "\uD83C\uDFAC",
+            "--__::", "a/b?c=d&e", "  runs   of   spaces  ", "movie:560a93a4-1098-54e1-a98b-a2a34a4c19be#3", "\u0000ctl")
+        for (surface in parts) for (item in parts) {
+            assertEquals(listOf(surface, item).joinToString(":").replace(Regex("[^A-Za-z0-9:_-]+"), "-"),
+                MediaArtTargetIdentity(surface, item, "label").focusKey)
+        }
+        val ids = parts + parts.take(4)
+        MediaRailIdentityResolver.assign("rail key#1", ids).forEach { identity ->
+            assertEquals(listOf("rail key#1", identity.renderKey).joinToString(":").replace(Regex("[^A-Za-z0-9:_#-]+"), "-"), identity.focusKey)
+        }
+        assertEquals("rail-key#1:plain#2", MediaRailIdentityResolver.assign("rail key#1", listOf("plain", "plain"))[1].focusKey)
+        assertEquals("s-1:x-2", MediaArtTargetIdentity("s 1", "x#2", "label").focusKey)
+    }
+
+    @Test
     fun boundedBackdropFallbackPreservesRequestTierAndPublicCdnOptIn() {
         BackdropImageSize.entries.forEach { tier ->
             val backdrop = MediaArtObject.forCategory(

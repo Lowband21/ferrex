@@ -9,7 +9,9 @@ import com.ferrex.android.core.collections.collectionCanonicalHash
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.CachedMovieLibrary
+import com.ferrex.android.core.library.CachedSeriesLibrary
 import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.library.toUuidString
 import com.ferrex.android.navigation.RouteRestoreBinding
@@ -21,6 +23,11 @@ import java.util.UUID
 
 internal const val LIBRARY_INDEX_MAX_MEMBERS = 100_000
 internal const val LIBRARY_INDEX_MAX_BYTES = 32 * 1024 * 1024
+private val SCOPED_INDEX_KINDS = setOf("movie", "series")
+private val COLLECTION_INDEX_KINDS = setOf(null, "movie", "series")
+// CollectionMediaId's init requires UUID.fromString(id).toString() == id, so every id is already in
+// canonical lowercase form and "is the nil UUID" is exactly this string comparison.
+private const val NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 internal data class LibraryIndexBinding(val route: RouteRestoreBinding, val policy: Long, val corpus: Long) {
     val origin get() = route.identity.serverUrl
@@ -133,14 +140,14 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
             stamp.catalog_sequence >= 0 && stamp.watch_sequence >= 0)
         require(items.size <= minOf(maximum, LIBRARY_INDEX_MAX_MEMBERS) && items.map { it.media_id }.toSet().size == items.size)
         val kind = requireNotNull(request.filters.media_type)
-        require(kind in setOf("movie", "series"))
-        require(items.all { it.library_id == request.library_id && it.media_id.kind == kind && UUID.fromString(it.media_id.id) != UUID(0, 0) })
+        require(kind in SCOPED_INDEX_KINDS)
+        require(items.all { it.library_id == request.library_id && it.media_id.kind == kind && it.media_id.id != NIL_UUID })
         // These positions belong only to this response's identity vector, never to the batch accessor.
         val positions = if (kind == "movie") movies else series
         val otherPositions = if (kind == "movie") series else movies
         val count = if (kind == "movie") counts.movies else counts.series
         val otherCount = if (kind == "movie") counts.series else counts.movies
-        require(positions.size == items.size && positions.withIndex().all { (index, value) -> index == value } && otherPositions.isEmpty())
+        require(positions.size == items.size && positions.isIdentityVector() && otherPositions.isEmpty())
         require(count.matched == items.size && count.total >= count.matched && otherCount.total == 0 && otherCount.matched == 0)
         val submitted = request.filters.query()
         if (!submitted.narrowsMembership) require(count.total == items.size)
@@ -158,9 +165,9 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
             stamp.catalog_sequence >= 0 && stamp.watch_sequence >= 0 && (request.expected == null || request.expected == stamp))
         require(maximum in 1..LIBRARY_INDEX_MAX_MEMBERS && items.size <= maximum && items.map { it.media_id }.distinct().size == items.size)
         val kind = request.filters.media_type
-        require(kind in setOf(null, "movie", "series"))
+        require(kind in COLLECTION_INDEX_KINDS)
         require(items.all { uuid(it.library_id) && it.library_id in binding.route.permittedLibraries && uuid(it.media_id.id) &&
-            it.media_id.kind in setOf("movie", "series") && (kind == null || it.media_id.kind == kind) })
+            it.media_id.kind in SCOPED_INDEX_KINDS && (kind == null || it.media_id.kind == kind) })
         require(movies == items.indices.filter { items[it].media_id.kind == "movie" } &&
             series == items.indices.filter { items[it].media_id.kind == "series" })
         require(counts.movies.matched == movies.size && counts.series.matched == series.size &&
@@ -182,6 +189,12 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
                 proof.ordered_membership_hash == collectionCanonicalHash(indexJson.encodeToJsonElement(items.map { it.media_id })))
         }
     }
+}
+
+/** positions[i] == i for every i; an index loop instead of boxing an IndexedValue per member. */
+private fun List<Int>.isIdentityVector(): Boolean {
+    for (index in indices) if (this[index] != index) return false
+    return true
 }
 
 /** Shared scalar result for reviewed rich controls; existing preset callers retain their adapters. */
@@ -223,17 +236,126 @@ internal fun libraryEntryKey(entry: LibraryCatalogEntry) = "${entry.media_id.kin
 internal fun movieIndexCards(library: LibraryInfo, items: List<LibraryCatalogEntry>,
     summaries: Map<CollectionMediaId, CollectionCardSummary>, cached: CachedMovieLibrary?,
     backdropSize: BackdropImageSize?): List<LibraryMediaCard> {
-    val unambiguousCache = cached?.takeIf { it.library.id == library.id &&
-        it.accessor.distinctMovieIdentityCount == it.accessor.movieCount }
-    return items.map { entry ->
-        val summary = summaries[entry.media_id]
-        val card = if (summary != null) summary.takeIf { it.library_id == entry.library_id }?.card(backdropSize)
-        else unambiguousCache?.accessor?.movieById(entry.media_id.id)
-            ?.takeIf { it.libraryId.toUuidString() == entry.library_id }
-            ?.let { LibraryBrowseModels.movieCard(library, it, backdropSize) }
-        card?.copy(stableKey = libraryEntryKey(entry), libraryName = library.name)
-            ?: LibraryMediaCard(libraryEntryKey(entry), if (summary != null) "Movie unavailable" else "Loading movie…", "Movie", library.name,
-                MediaRouteArgs(BrowseMediaType.Movie, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
+    val unambiguousCache = unambiguousMovieCache(library, cached)
+    return items.map { entry -> movieIndexCard(library, entry, summaries, unambiguousCache, backdropSize) }
+}
+
+/** The archive is only a fast path when it is this library's and every cached movie identity is distinct. */
+internal fun unambiguousMovieCache(library: LibraryInfo, cached: CachedMovieLibrary?): CachedMovieLibrary? =
+    cached?.takeIf { it.library.id == library.id && it.accessor.distinctMovieIdentityCount == it.accessor.movieCount }
+
+/**
+ * One position's card. [movieIndexCards] and [LibraryIndexCardOverlay] both use exactly this function, and it reads
+ * [summaries] only through summaries[entry.media_id], which is what makes the overlay's per-identity diff sufficient.
+ */
+internal fun movieIndexCard(library: LibraryInfo, entry: LibraryCatalogEntry,
+    summaries: Map<CollectionMediaId, CollectionCardSummary>, unambiguousCache: CachedMovieLibrary?,
+    backdropSize: BackdropImageSize?): LibraryMediaCard {
+    val summary = summaries[entry.media_id]
+    val card = if (summary != null) summary.takeIf { it.library_id == entry.library_id }?.card(backdropSize)
+    else unambiguousCache?.accessor?.movieById(entry.media_id.id)
+        ?.takeIf { it.libraryId.toUuidString() == entry.library_id }
+        ?.let { LibraryBrowseModels.movieCard(library, it, backdropSize) }
+    return card?.copy(stableKey = libraryEntryKey(entry), libraryName = library.name)
+        ?: LibraryMediaCard(libraryEntryKey(entry), if (summary != null) "Movie unavailable" else "Loading movie…", "Movie", library.name,
+            MediaRouteArgs(BrowseMediaType.Movie, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
+}
+
+private fun orderMatchesCache(order: ResolvedLibraryQueryIndex?, scope: ServerCacheScope?) = order?.binding?.matchesCache(scope) == true
+
+/**
+ * Remembers one consistent (base inputs, summaries used, cards) snapshot for a scoped Browse order.
+ *
+ * The summary controller publishes a new map (at most 256 entries) for every viewport batch, while the order holds up to
+ * 100k members. Every card is a pure function of its entry, the base inputs and summaries[entry.media_id] (see
+ * [movieIndexCard]/[seriesIndexCard]), so when only the summaries change, rebuilding the positions whose media_id was
+ * added, replaced or evicted yields exactly the full rebuild while unchanged cards stay reference-equal. Any change of
+ * order identity (library, items, generation), cache identity, cache-scope match or backdrop size recomputes every position.
+ * Plain memo, not state: it holds no MutableState and is only called from a remember block on the composition thread.
+ */
+internal class LibraryIndexCardOverlay(
+    private val movieCard: (LibraryInfo, LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>, CachedMovieLibrary?, BackdropImageSize?) -> LibraryMediaCard = ::movieIndexCard,
+    private val seriesCard: (LibraryInfo, LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>, CachedSeriesLibrary?, BackdropImageSize?) -> LibraryMediaCard = ::seriesIndexCard,
+) {
+    private class Snapshot(
+        val order: ResolvedLibraryQueryIndex?, val movieCache: CachedMovieLibrary?, val seriesCache: CachedSeriesLibrary?,
+        /** The only use of the cache scope: whether this order's grant may read the archive caches at all. */
+        val cacheMatches: Boolean, val backdropSize: BackdropImageSize?,
+        val entryCard: ((LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>) -> LibraryMediaCard)?,
+        /** media_id -> every position holding it (duplicates allowed); built on the first overlay of this base. */
+        val positions: Lazy<Map<CollectionMediaId, IntArray>>,
+        val summaries: Map<CollectionMediaId, CollectionCardSummary>, val cards: List<LibraryMediaCard>,
+    ) {
+        fun sameBase(order: ResolvedLibraryQueryIndex?, movieCache: CachedMovieLibrary?, seriesCache: CachedSeriesLibrary?,
+                     cacheScope: ServerCacheScope?, backdropSize: BackdropImageSize?) =
+            this.order === order && this.movieCache === movieCache && this.seriesCache === seriesCache &&
+                this.cacheMatches == orderMatchesCache(order, cacheScope) && this.backdropSize == backdropSize
+        fun with(summaries: Map<CollectionMediaId, CollectionCardSummary>, cards: List<LibraryMediaCard>) =
+            Snapshot(order, movieCache, seriesCache, cacheMatches, backdropSize, entryCard, positions, summaries, cards)
+    }
+    private var last: Snapshot? = null
+
+    fun cards(order: ResolvedLibraryQueryIndex?, summaries: Map<CollectionMediaId, CollectionCardSummary>,
+              movieCache: CachedMovieLibrary?, seriesCache: CachedSeriesLibrary?, cacheScope: ServerCacheScope?,
+              backdropSize: BackdropImageSize?): List<LibraryMediaCard> {
+        val previous = last
+        val next = if (previous != null && previous.sameBase(order, movieCache, seriesCache, cacheScope, backdropSize))
+            overlay(previous, summaries) else base(order, summaries, movieCache, seriesCache, cacheScope, backdropSize)
+        last = next
+        return next.cards
+    }
+
+    private fun base(order: ResolvedLibraryQueryIndex?, summaries: Map<CollectionMediaId, CollectionCardSummary>,
+                     movieCache: CachedMovieLibrary?, seriesCache: CachedSeriesLibrary?, cacheScope: ServerCacheScope?,
+                     backdropSize: BackdropImageSize?): Snapshot {
+        val cacheMatches = orderMatchesCache(order, cacheScope)
+        val entryCard: ((LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>) -> LibraryMediaCard)? = when (order?.library?.kind) {
+            LibraryKind.Movies -> {
+                val library = order.library
+                val cache = unambiguousMovieCache(library, movieCache?.takeIf { cacheMatches })
+                val build: (LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>) -> LibraryMediaCard =
+                    { entry, current -> movieCard(library, entry, current, cache, backdropSize) }
+                build
+            }
+            LibraryKind.Series -> {
+                val library = order.library
+                val cache = seriesCache?.takeIf { cacheMatches }
+                val build: (LibraryCatalogEntry, Map<CollectionMediaId, CollectionCardSummary>) -> LibraryMediaCard =
+                    { entry, current -> seriesCard(library, entry, current, cache, backdropSize) }
+                build
+            }
+            else -> null
+        }
+        val items = order?.items.orEmpty()
+        val cards = if (entryCard == null) emptyList() else items.map { entryCard(it, summaries) }
+        val positions = lazy(LazyThreadSafetyMode.NONE) {
+            val map = HashMap<CollectionMediaId, IntArray>(items.size * 4 / 3 + 1)
+            items.forEachIndexed { index, entry ->
+                val existing = map[entry.media_id]
+                map[entry.media_id] = if (existing == null) intArrayOf(index) else existing + index
+            }
+            map
+        }
+        return Snapshot(order, movieCache, seriesCache, cacheMatches, backdropSize, entryCard, positions, summaries, cards)
+    }
+
+    private fun overlay(previous: Snapshot, summaries: Map<CollectionMediaId, CollectionCardSummary>): Snapshot {
+        val before = previous.summaries
+        if (before === summaries) return previous
+        val entryCard = previous.entryCard ?: return previous.with(summaries, previous.cards)
+        val items = previous.order?.items.orEmpty()
+        val changed = ArrayList<CollectionMediaId>()
+        for ((id, summary) in summaries) if (before[id] != summary) changed += id // added or replaced
+        for (id in before.keys) if (id !in summaries) changed += id // evicted by the 256-entry cap
+        if (changed.isEmpty()) return previous.with(summaries, previous.cards)
+        val positions = previous.positions.value
+        var cards: ArrayList<LibraryMediaCard>? = null
+        for (id in changed) {
+            val at = positions[id] ?: continue
+            val target = cards ?: ArrayList(previous.cards).also { cards = it }
+            for (index in at) target[index] = entryCard(items[index], summaries)
+        }
+        return previous.with(summaries, cards ?: previous.cards)
     }
 }
 

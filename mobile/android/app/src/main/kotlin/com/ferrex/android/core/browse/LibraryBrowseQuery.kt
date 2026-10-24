@@ -121,8 +121,15 @@ internal data class LibraryBrowseQuery(
         if (!search.isNullOrBlank()) add("title_overview_search")
     }
     val narrowsMembership get() = canonical().requiredFilterModes.size > 1
-    val identityKey: String get() = MessageDigest.getInstance("SHA-256")
-        .digest(indexJson.encodeToString(canonical()).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    /**
+     * Per-instance memo of the canonical query digest. Safe because a query is an immutable value: its lists must never
+     * be mutated after construction (copy() makes a new instance with an empty memo). The memo lives in the class body,
+     * so it is not part of equals/hashCode/copy/toString, and @Transient keeps it out of the serialized form. A racing
+     * first read at worst computes the same string twice.
+     */
+    @kotlinx.serialization.Transient private var identityKeyMemo: String? = null
+    val identityKey: String get() = identityKeyMemo ?: MessageDigest.getInstance("SHA-256")
+        .digest(indexJson.encodeToString(canonical()).toByteArray(Charsets.UTF_8)).toLowerHex().also { identityKeyMemo = it }
 
     fun requestFilters(kind: BrowseMediaType): MovieFilterIndicesRequest {
         require(kind == BrowseMediaType.Movie || kind == BrowseMediaType.Series)
@@ -162,6 +169,17 @@ internal data class LibraryBrowseQuery(
             direction = if (sort.endpointOrder == "descending") BrowseSortDirection.Descending else BrowseSortDirection.Ascending,
             ratingRange = if (filter == SeriesFilterMode.HighRated) ScalarRange(70, 100) else null)
     }
+}
+
+private val LOWER_HEX = "0123456789abcdef".toCharArray()
+/** Same output as joinToString("") { "%02x".format(it) } without a Formatter per byte. */
+private fun ByteArray.toLowerHex(): String {
+    val out = CharArray(size * 2)
+    for (index in indices) {
+        val value = this[index].toInt() and 0xff
+        out[2 * index] = LOWER_HEX[value ushr 4]; out[2 * index + 1] = LOWER_HEX[value and 0x0f]
+    }
+    return String(out)
 }
 
 /** Rust strings sort by UTF-8/code-point order; JVM String order compares UTF-16 units. */

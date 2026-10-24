@@ -128,4 +128,45 @@ class HomePendingStoreTest {
         fail = false; store.cleanup(scope); assertEquals(HomeStored.Empty, store.read(scope))
     }
 
+    /** The opt-in plain-string fast path must accept and reject exactly what the default path does. */
+    @Test fun plainStringFastPathMatchesTheStrictPathOnEveryInput() {
+        fun str(value: String) = "\"" + value + "\""
+        fun obj(vararg entries: Pair<String, String>) = entries.joinToString(",", "{", "}") { (k, v) -> str(k) + ":" + v }
+        val bs = "\\"
+        val cases = buildList {
+            add(str("")); add(str("plain")); add(str("tab\there")); add(str("line\nbreak")); add(str("ctl\u0001"))
+            for (escape in listOf("n", "t", "\"", bs, "/", "b", "f", "r", "u0041", "u00e9", "uD83D" + bs + "uDE00", "uD800", "uDC00",
+                "u12G4", "u12", "x", "'", "U0041", "u0000")) add(str("a" + bs + escape + "z"))
+            add(str("raw\uD83D\uDE00pair")); add(str("lone\uD800high")); add(str("lone\uDC00low")); add(str("end\uD800"))
+            add("\"unterminated"); add("\"trailing" + bs + "\""); add(str("x") + " "); add(str("x") + "x")
+            for ((unit, width) in listOf("a" to 1, "é" to 2, "東" to 3, "\uD83C\uDFAC" to 4)) for (bytes in listOf(32766, 32767, 32768, 32769, 32770, 32772)) {
+                val count = bytes / width
+                add(str(unit.repeat(count) + "a".repeat(bytes - count * width)))
+            }
+            add(str("é".repeat(16384)) ); add(str("é".repeat(16384) + "a")); add(str("\uD800" + "a".repeat(32767)))
+            add(str("é".repeat(10923) + "\uD800"))
+            add(obj("a" to "1", "a" to "2")); add(obj("a" to "1", bs + "u0061" to "2")); add(obj(bs + "u0061" to "1", "a" to "2"))
+            add(obj(bs + "u0061" to "1", bs + "u0061" to "2")); add(obj("a" + bs + "nb" to "1", "a\nb" to "2"))
+            add(obj("k".repeat(128) to "1")); add(obj("k".repeat(129) to "1")); add(obj("é".repeat(128) to "1")); add(obj("é".repeat(129) to "1"))
+            add(obj(*Array(64) { "k$it" to "$it" })); add(obj(*Array(65) { "k$it" to "$it" }))
+            add(obj("key" to str("é".repeat(16385)))); add(obj("key" + bs + "u00e9" to str("v")))
+            for (depth in listOf(15, 16, 17)) { add("[".repeat(depth) + "0" + "]".repeat(depth)); add("[".repeat(depth - 1) + str("x") + "]".repeat(depth - 1)) }
+            add("{\"a\":".repeat(15) + "1" + "}".repeat(15)); add("{\"a\":".repeat(16) + "1" + "}".repeat(16))
+            for (size in listOf(2048, 2049)) { add(List(size) { "0" }.joinToString(",", "[", "]")); add(List(size) { str("v$it") }.joinToString(",", "[", "]")) }
+            add("[1,]"); add("{\"a\"}"); add("{\"a\":1,}"); add("{,}"); add("[\"a\" \"b\"]"); add("{\"a\" 1}"); add("[" + str("x") + ","); add("")
+            add(obj("items" to List(3) { obj("media_id" to obj("kind" to str("movie"), "id" to str("00000000-0000-0000-0000-00000000000$it")), "library_id" to str("lib")) }.joinToString(",", "[", "]")))
+        }
+        var accepted = 0; var rejected = 0
+        for (text in cases) for ((maxString, maxArray) in listOf(32768 to 2048, 2048 to 4, 8 to 64, 32768 to 100_000)) {
+            val strict = runCatching { HomeJsonBounds.check(text, maxString, maxArray) }.isSuccess
+            val fast = runCatching { HomeJsonBounds.check(text, maxString, maxArray, plainStringFastPath = true) }.isSuccess
+            assertEquals("maxString=$maxString maxArray=$maxArray ${text.take(80)}", strict, fast)
+            if (strict) accepted++ else rejected++
+        }
+        assertTrue(accepted > 100 && rejected > 100)
+        HomeJsonBounds.check(str("a".repeat(32768)), plainStringFastPath = true)
+        assertThrows(Exception::class.java) { HomeJsonBounds.check(str("é".repeat(16384) + "a"), plainStringFastPath = true) }
+        assertThrows(Exception::class.java) { HomeJsonBounds.check(str("a" + bs + "u12G4"), plainStringFastPath = true) }
+        assertThrows(Exception::class.java) { HomeJsonBounds.check(obj("a" to "1", bs + "u0061" to "2"), plainStringFastPath = true) }
+    }
 }

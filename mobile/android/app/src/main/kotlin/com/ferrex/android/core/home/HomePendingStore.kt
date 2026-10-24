@@ -12,16 +12,26 @@ import java.security.MessageDigest
 
 /** Streaming lexical guard runs before the recursive serializer. No deep tree is allocated first. */
 internal object HomeJsonBounds {
-    fun check(text: String, maxString: Int = 32768, maxArray: Int = 2048) {
+    /**
+     * [plainStringFastPath] is opt-in for large trusted-shape payloads (the library index). A string token without any
+     * backslash decodes to exactly its raw span, so keys take that substring and values are only measured in place;
+     * every token containing an escape still goes through the strict decoder, so escape validation and the
+     * accept/reject result are identical to the default path.
+     */
+    fun check(text: String, maxString: Int = 32768, maxArray: Int = 2048, plainStringFastPath: Boolean = false) {
         require(maxArray in 1..100_000)
         var i = 0
         fun space() { while (i < text.length && text[i].isWhitespace()) i++ }
-        fun string(): String {
+        fun string(materialize: Boolean): String? {
             require(i < text.length && text[i] == '"'); val start = i++
+            var escaped = false
             while (i < text.length) {
                 val c = text[i++]
-                if (c == '\\') { require(i < text.length); i++ }
+                if (c == '\\') { escaped = true; require(i < text.length); i++ }
                 else if (c == '"') {
+                    // Same bound as homeBytes(decoded, maxString); null (unpaired surrogate) takes the strict path.
+                    val within = if (plainStringFastPath && !escaped) plainUtf8Within(text, start + 1, i - 1, maxString) else null
+                    if (within != null) { require(within); return if (materialize) text.substring(start + 1, i - 1) else null }
                     val value = homeStrictJson.decodeFromString<String>(text.substring(start, i))
                     homeBytes(value, maxString); return value
                 }
@@ -35,7 +45,7 @@ internal object HomeJsonBounds {
                     i++; space(); val keys = hashSetOf<String>()
                     if (i < text.length && text[i] == '}') { i++; return }
                     while (true) {
-                        space(); val key = string(); require(key.length <= 128 && keys.add(key) && keys.size <= 64)
+                        space(); val key = string(materialize = true)!!; require(key.length <= 128 && keys.add(key) && keys.size <= 64)
                         space(); require(i < text.length && text[i++] == ':'); value(depth + 1); space()
                         require(i < text.length); val end = text[i++]; if (end == '}') break; require(end == ',')
                     }
@@ -48,11 +58,33 @@ internal object HomeJsonBounds {
                         val end = text[i++]; if (end == ']') break; require(end == ',')
                     }
                 }
-                '"' -> { string() }
+                '"' -> { string(materialize = false) }
                 else -> { val start = i; while (i < text.length && text[i] !in ",]} \t\r\n") i++; require(i > start && i-start <= 64) }
             }
         }
         value(1); space(); require(i == text.length)
+    }
+
+    /**
+     * Whether text[start, end) is at most [max] UTF-8 bytes, counted as String.toByteArray(UTF_8) would encode it.
+     * Every UTF-16 unit encodes to at most 3 bytes, so short spans need no scan. Returns null for an unpaired surrogate,
+     * whose replacement width is platform-specific; the caller then takes the strict decoder path.
+     */
+    private fun plainUtf8Within(text: String, start: Int, end: Int, max: Int): Boolean? {
+        if (3L * (end - start) <= max) return true
+        var bytes = 0L
+        var index = start
+        while (index < end) {
+            val c = text[index++]
+            bytes += when {
+                c.code < 0x80 -> 1
+                c.code < 0x800 -> 2
+                Character.isHighSurrogate(c) -> if (index < end && Character.isLowSurrogate(text[index])) { index++; 4 } else return null
+                Character.isLowSurrogate(c) -> return null
+                else -> 3
+            }
+        }
+        return bytes <= max
     }
 }
 internal fun homeHash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

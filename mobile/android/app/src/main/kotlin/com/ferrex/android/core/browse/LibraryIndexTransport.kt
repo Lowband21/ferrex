@@ -2,8 +2,13 @@ package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.home.HomeJsonBounds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.serializer
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -55,24 +60,35 @@ internal class OkHttpLibraryIndexTransport(
             val builder = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             val call = bound.newCall(builder.build())
-            suspendCancellableCoroutine { continuation ->
+            val received = suspendCancellableCoroutine<Received> { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        continuation.resume(LibraryIndexResult.Failure("Library index request unavailable"))
+                        continuation.resume(Received.Early(LibraryIndexResult.Failure("Library index request unavailable")))
                     }
                     override fun onResponse(call: Call, response: Response) {
-                        continuation.resume(response.use { parse<T>(it, credentials, capability) })
+                        continuation.resume(response.use { receive(it, credentials, capability) })
                     }
                 })
+            }
+            when (received) {
+                is Received.Early -> received.result
+                // Up to 32 MB of JSON: decode, bound and type it off the OkHttp dispatcher thread.
+                is Received.Body -> withContext(Dispatchers.Default) { decode<T>(received, credentials) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { LibraryIndexResult.Failure("Library index request was not understood") }
     }
 
-    private inline fun <reified T> parse(response: Response, credentials: LibraryIndexCredentials, capability: Boolean): LibraryIndexResult<T> {
-        if (!credentials.stillCurrent()) return LibraryIndexResult.Failure("Library index response belongs to expired authority")
-        if (capability && response.code in listOf(404, 501)) return LibraryIndexResult.Unsupported("This server does not support library sorting and filters")
+    private sealed interface Received {
+        class Early(val result: LibraryIndexResult<Nothing>) : Received
+        class Body(val code: Int, val successful: Boolean, val retryAfter: String?, val bytes: ByteArray) : Received
+    }
+
+    /** Callback thread: authority and size checks plus the bounded body read only. */
+    private fun receive(response: Response, credentials: LibraryIndexCredentials, capability: Boolean): Received {
+        if (!credentials.stillCurrent()) return Received.Early(LibraryIndexResult.Failure("Library index response belongs to expired authority"))
+        if (capability && response.code in listOf(404, 501)) return Received.Early(LibraryIndexResult.Unsupported("This server does not support library sorting and filters"))
         return try {
             val body = requireNotNull(response.body)
             val maximum = if (response.isSuccessful && !capability) LIBRARY_INDEX_MAX_BYTES else 65536
@@ -85,18 +101,23 @@ internal class OkHttpLibraryIndexTransport(
                 }
                 output.toByteArray()
             }
-            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-            HomeJsonBounds.check(text, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
-            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
-            else if (!response.isSuccessful) classifyIndexError(response.code, text, response.header("Retry-After"))
-            else {
-                val envelope = indexJson.parseToJsonElement(text).jsonObject
-                require(envelope.getValue("status").jsonPrimitive.content == "success")
-                LibraryIndexResult.Success(indexJson.decodeFromJsonElement<T>(envelope.getValue("data")))
-            }
-        } catch (_: Exception) { LibraryIndexResult.Failure("Library index response was not understood") }
+            Received.Body(response.code, response.isSuccessful, response.header("Retry-After"), bytes)
+        } catch (_: Exception) { Received.Early(LibraryIndexResult.Failure("Library index response was not understood")) }
     }
+
+    private inline fun <reified T> decode(body: Received.Body, credentials: LibraryIndexCredentials): LibraryIndexResult<T> = try {
+        val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(body.bytes)).toString()
+        HomeJsonBounds.check(text, maxArray = LIBRARY_INDEX_MAX_MEMBERS, plainStringFastPath = true)
+        if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
+        else if (!body.successful) classifyIndexError(body.code, text, body.retryAfter)
+        else {
+            val value = decodeIndexEnvelope<T>(text)
+            // Decoding a large index takes a while; authority may have ended meanwhile.
+            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
+            else LibraryIndexResult.Success(value)
+        }
+    } catch (_: Exception) { LibraryIndexResult.Failure("Library index response was not understood") }
 
     companion object {
         /**
@@ -123,6 +144,20 @@ internal class OkHttpLibraryIndexTransport(
 }
 
 internal val indexJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = false; coerceInputValues = false }
+
+/**
+ * `{"status": ..., "data": T}` in one typed pass instead of a JsonElement tree plus a second decode. status stays a
+ * JsonPrimitive so its acceptance matches the former `getValue("status").jsonPrimitive.content == "success"` exactly.
+ */
+@Serializable private class IndexEnvelope<T>(val status: JsonPrimitive, val data: T)
+
+internal inline fun <reified T> decodeIndexEnvelope(text: String): T = decodeIndexEnvelope(text, serializer<T>())
+
+internal fun <T> decodeIndexEnvelope(text: String, data: KSerializer<T>): T {
+    val envelope = indexJson.decodeFromString(IndexEnvelope.serializer(data), text)
+    require(envelope.status.content == "success")
+    return envelope.data
+}
 
 internal fun classifyIndexError(status: Int, text: String, retryAfter: String?): LibraryIndexResult<Nothing> {
     val preparing = runCatching {

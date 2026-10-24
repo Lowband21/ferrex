@@ -40,6 +40,11 @@ data class MediaArtRequest(
     val publicFallbackPath: String? = null,
 )
 
+// Compiled once: identities are built per rail/grid item (thousands per index); this avoids compiling a Regex per identity.
+private val TargetFocusKeyUnsafe = Regex("[^A-Za-z0-9:_-]+")
+// Rail focus keys additionally keep '#', which separates duplicate occurrences in renderKey.
+private val RailFocusKeyUnsafe = Regex("[^A-Za-z0-9:_#-]+")
+
 /** Stable focus/click target identity for a media-art object. */
 data class MediaArtTargetIdentity(
     val surfaceKey: String,
@@ -48,7 +53,7 @@ data class MediaArtTargetIdentity(
 ) {
     val focusKey: String = listOf(surfaceKey, itemKey)
         .joinToString(":")
-        .replace(Regex("[^A-Za-z0-9:_-]+"), "-")
+        .replace(TargetFocusKeyUnsafe, "-")
 }
 
 enum class MediaArtFitPolicy {
@@ -301,7 +306,7 @@ data class MediaRailItemIdentity(
     val renderKey: String = if (occurrence == 0) itemStableId else "$itemStableId#${occurrence + 1}"
     val focusKey: String = listOf(railKey, renderKey)
         .joinToString(":")
-        .replace(Regex("[^A-Za-z0-9:_#-]+"), "-")
+        .replace(RailFocusKeyUnsafe, "-")
 
     fun semanticLabel(title: String): String = if (occurrence == 0) {
         title

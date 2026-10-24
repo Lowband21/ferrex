@@ -73,12 +73,11 @@ internal fun rememberPhoneBrowseQuery(
     val cardBinding = order?.let(::phoneQueryCardBinding)
     LaunchedEffect(summaries, cardBinding) { summaries?.bind(cardBinding) }
     val currentSummaries = observedSummaries.takeIf { cardBinding != null && it.binding == cardBinding } ?: MediaCardState()
+    // Each viewport batch publishes a new summary map; the overlay rebuilds only the positions whose summary changed
+    // and recomputes every card when the order, caches, cache scope or backdrop size change.
+    val cardOverlay = remember { LibraryIndexCardOverlay() }
     val cards = remember(order, currentSummaries.cards, movieCache, seriesCache, cacheScope, backdropSize) {
-        when (order?.library?.kind) {
-            LibraryKind.Movies -> movieIndexCards(order.library, order.items, currentSummaries.cards, movieCache?.takeIf { order.binding.matchesCache(cacheScope) }, backdropSize)
-            LibraryKind.Series -> seriesIndexCards(order.library, order.items, currentSummaries.cards, seriesCache?.takeIf { order.binding.matchesCache(cacheScope) }, backdropSize)
-            else -> emptyList()
-        }
+        cardOverlay.cards(order, currentSummaries.cards, movieCache, seriesCache, cacheScope, backdropSize)
     }
     val viewport = remember(order) { BrowseViewportIndex(order?.items.orEmpty(), ::libraryEntryKey) }
     val rawErrors = selection.inputs?.parse(selection.draft)?.errors.orEmpty()

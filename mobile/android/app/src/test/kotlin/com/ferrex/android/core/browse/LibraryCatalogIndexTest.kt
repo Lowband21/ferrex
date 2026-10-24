@@ -51,7 +51,8 @@ internal class FakeScopedIndexTransport(var current: LibraryIndexBinding) : Libr
     val requests = mutableListOf<LibraryCatalogRequest>()
     var read: (suspend (LibraryIndexBinding, LibraryCatalogRequest) -> LibraryIndexResult<LibraryCatalogResponse>)? = null
     override fun isCurrent(binding: LibraryIndexBinding) = current == binding
-    override suspend fun capabilities(binding: LibraryIndexBinding) = capability
+    var capabilityCalls = 0
+    override suspend fun capabilities(binding: LibraryIndexBinding) = capability.also { capabilityCalls++ }
     override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
         requests += request
         return read?.invoke(binding, request) ?: LibraryIndexResult.Success(indexResponse(binding, request))
@@ -171,11 +172,12 @@ class LibraryCatalogIndexTest {
     }
 
     @Test fun missingCapabilitiesAndUnsupportedControlsNeverReadLegacyPositions() = runTest {
-        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         for (capability in listOf(indexCapabilities().copy(library_scoped_indices_v1 = false), indexCapabilities().copy(schema_version = 2),
             indexCapabilities().copy(supported_sorts = listOf("title")), indexCapabilities().copy(supported_filter_modes = listOf("media_type")))) {
             transport.capability = LibraryIndexResult.Success(capability)
-            assertTrue(owner.load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.HighRated, null) is LibraryIndexResult.Unsupported)
+            // A fresh controller per advertised capability, so no negotiation is reused from the previous iteration.
+            assertTrue(controller(transport).load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.HighRated, null) is LibraryIndexResult.Unsupported)
         }
         assertTrue(transport.requests.isEmpty())
     }
@@ -230,5 +232,48 @@ class LibraryCatalogIndexTest {
         HomeJsonBounds.check(array, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
         assertThrows(Exception::class.java) { HomeJsonBounds.check("{\"items\":[],\"items\":[]}", maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
         assertThrows(Exception::class.java) { HomeJsonBounds.check("[".repeat(17) + "0" + "]".repeat(17), maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
+    }
+
+    @Test fun capabilityNegotiationIsReusedPerBindingButNeverPastFailureTtlOrClose() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        var now = 0L
+        val owner = LibraryIndexController(transport, StandardTestDispatcher(testScheduler)) { now }
+        val library = LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)
+        val adopted = mutableListOf<LibraryIndexCapabilities>()
+        suspend fun load(b: LibraryIndexBinding = binding, query: LibraryBrowseQuery = LibraryBrowseQuery()) =
+            owner.load(b, library, query) { adopted += it }
+        assertTrue(load() is LibraryIndexResult.Success); assertTrue(load() is LibraryIndexResult.Success)
+        assertEquals(1, transport.capabilityCalls); assertEquals(2, transport.requests.size)
+        assertEquals(listOf(indexCapabilities(), indexCapabilities()), adopted) // Still reported on every load.
+        owner.invalidate(); assertTrue(load() is LibraryIndexResult.Success); assertEquals(1, transport.capabilityCalls)
+        // Still validated per call: a cached capability cannot admit a query it does not advertise.
+        assertTrue(load(query = LibraryBrowseQuery(sort = BrowseSortField.Runtime)) is LibraryIndexResult.Unsupported)
+        assertEquals(1, transport.capabilityCalls); assertEquals(3, transport.requests.size)
+        // ...and an unsupported outcome forgets it.
+        assertTrue(load() is LibraryIndexResult.Success); assertEquals(2, transport.capabilityCalls)
+
+        val renewed = binding.copy(route = binding.route.copy(epoch = 2)); transport.current = renewed
+        assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(3, transport.capabilityCalls)
+        now += 5L * 60 * 1_000_000_000 - 1; assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(3, transport.capabilityCalls)
+        now += 1; assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(4, transport.capabilityCalls)
+
+        // The public reader capability call is always a real negotiation, and a failed one drops the cached entry.
+        transport.capability = LibraryIndexResult.Failure("offline")
+        assertTrue(owner.capabilities(renewed) is LibraryIndexResult.Failure); assertEquals(5, transport.capabilityCalls)
+        // Failures are never cached: each load negotiates again.
+        assertTrue(load(renewed) is LibraryIndexResult.Failure); assertTrue(load(renewed) is LibraryIndexResult.Failure)
+        assertEquals(7, transport.capabilityCalls)
+        transport.capability = LibraryIndexResult.Success(indexCapabilities())
+        assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(8, transport.capabilityCalls)
+        transport.read = { _, _ -> LibraryIndexResult.Preparing(1) }
+        assertTrue(load(renewed) is LibraryIndexResult.Preparing); transport.read = null
+        assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(9, transport.capabilityCalls)
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request).copy(complete = false)) }
+        assertTrue(load(renewed) is LibraryIndexResult.Failure); transport.read = null
+        assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(10, transport.capabilityCalls)
+        // A successful public negotiation refreshes the entry that later loads reuse.
+        assertTrue(owner.capabilities(renewed) is LibraryIndexResult.Success); assertEquals(11, transport.capabilityCalls)
+        assertTrue(load(renewed) is LibraryIndexResult.Success); assertEquals(11, transport.capabilityCalls)
+        owner.close(); assertNull(load(renewed)); assertEquals(11, transport.capabilityCalls)
     }
 }

@@ -130,4 +130,32 @@ class LibraryScopedIndexTransportTest {
             assertEquals(3, server.requestCount)
         } finally { server.shutdown() }
     }
+
+    @Test fun envelopeNeedsSuccessStatusAndTypedDataAndAuthorityAfterDecoding() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = indexBinding(server.url("/").toString())
+            val current = java.util.concurrent.atomic.AtomicBoolean(true)
+            val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { current.get() } }
+            val query = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
+            val data = indexJson.encodeToString(indexCapabilities())
+            for (body in listOf("{\"data\":$data}", "{\"status\":\"error\",\"data\":$data}", "{\"status\":null,\"data\":$data}",
+                "{\"status\":{\"value\":\"success\"},\"data\":$data}", "{\"status\":\"success\"}", "{\"status\":\"success\",\"data\":null}",
+                "{\"status\":\"success\",\"data\":{}}", "[\"success\"]", "")) {
+                server.enqueue(MockResponse().setBody(body))
+                assertTrue(body, transport.capabilities(binding) is LibraryIndexResult.Failure)
+            }
+            server.enqueue(MockResponse().setBody("{\"data\":$data,\"extra\":[1],\"status\":\"success\"}"))
+            assertEquals(LibraryIndexResult.Success(indexCapabilities()), transport.capabilities(binding))
+            server.enqueue(MockResponse().setBody("{\"status\":\"success\",\"data\":${indexJson.encodeToString(indexResponse(binding, query))}}"))
+            assertEquals(LibraryIndexResult.Success(indexResponse(binding, query)), transport.read(binding, query))
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    current.set(false) // Authority ends while the body is in flight.
+                    return indexEnvelope(indexCapabilities())
+                }
+            }
+            assertEquals(LibraryIndexResult.Failure("Library index response belongs to expired authority"), transport.capabilities(binding))
+        } finally { server.shutdown() }
+    }
 }

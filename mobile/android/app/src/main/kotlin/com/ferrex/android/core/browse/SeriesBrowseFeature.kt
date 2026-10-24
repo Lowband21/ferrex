@@ -56,8 +56,17 @@ internal fun seriesIndexCards(order: ResolvedLibrarySeriesIndex, summaries: Map<
 
 internal fun seriesIndexCards(library: LibraryInfo, items: List<LibraryCatalogEntry>, summaries: Map<CollectionMediaId, CollectionCardSummary>,
     cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): List<LibraryMediaCard> = items.map { entry ->
+    seriesIndexCard(library, entry, summaries, cached, backdropSize)
+}
+
+/**
+ * One position's card, shared by [seriesIndexCards] and [LibraryIndexCardOverlay]. It reads [summaries] only through
+ * summaries[entry.media_id] (value and presence), so a per-identity summary diff covers every input change.
+ */
+internal fun seriesIndexCard(library: LibraryInfo, entry: LibraryCatalogEntry, summaries: Map<CollectionMediaId, CollectionCardSummary>,
+    cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): LibraryMediaCard {
     val summary = summaries[entry.media_id]?.takeIf { it.library_id == entry.library_id }
-    summary?.card(backdropSize)?.copy(stableKey = seriesEntryKey(entry), libraryName = library.name)
+    return summary?.card(backdropSize)?.copy(stableKey = seriesEntryKey(entry), libraryName = library.name)
         ?: cached?.takeIf { it.library.id == entry.library_id }?.accessor?.seriesById(entry.media_id.id)
             ?.takeIf { it.libraryId.toUuidString() == entry.library_id }?.let { LibraryBrowseModels.seriesCard(library, it, backdropSize) }
         ?: LibraryMediaCard(seriesEntryKey(entry), if (entry.media_id in summaries) "Series unavailable" else "Loading series…", "Series", library.name,

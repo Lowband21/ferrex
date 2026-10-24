@@ -14,20 +14,48 @@ import kotlinx.coroutines.withContext
 internal class LibraryIndexController(
     private val transport: LibraryIndexTransport,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val nanoClock: () -> Long = System::nanoTime,
 ) : CollectionViewQueryReader {
     private val lock = Any()
     private var generation = 0L
     private var closed = false
+    /**
+     * Last successful capability negotiation for one binding, so a query change costs one request instead of two.
+     * Capabilities are still validated against every query and response; the entry only skips the round trip. It is
+     * dropped on close, binding change, any unsuccessful capability/read/validation outcome and after [CAPABILITY_TTL_NANOS].
+     * Guarded by [lock].
+     */
+    private class CachedCapabilities(val binding: LibraryIndexBinding, val value: LibraryIndexCapabilities, val fetchedAt: Long)
+    private var cachedCapabilities: CachedCapabilities? = null
     fun invalidate() = synchronized(lock) { generation++ }
-    fun close() = synchronized(lock) { closed = true; generation++ }
+    fun close() = synchronized(lock) { closed = true; generation++; cachedCapabilities = null }
+    private fun forgetCapabilities() = synchronized(lock) { cachedCapabilities = null }
+    private fun storeCapabilities(binding: LibraryIndexBinding, result: LibraryIndexResult<LibraryIndexCapabilities>) = synchronized(lock) {
+        cachedCapabilities = if (result is LibraryIndexResult.Success && !closed) CachedCapabilities(binding, result.value, nanoClock()) else null
+    }
+    private suspend fun negotiated(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> {
+        synchronized(lock) {
+            val cached = cachedCapabilities
+            if (cached != null) {
+                if (cached.binding == binding && nanoClock() - cached.fetchedAt < CAPABILITY_TTL_NANOS) return LibraryIndexResult.Success(cached.value)
+                cachedCapabilities = null
+            }
+        }
+        return transport.capabilities(binding).also { storeCapabilities(binding, it) }
+    }
     fun admitted(order: ResolvedLibraryMovieOrder) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     fun admitted(order: ResolvedLibrarySeriesIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     fun admitted(order: ResolvedLibraryQueryIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     override fun isCurrent(binding: LibraryIndexBinding) = synchronized(lock) { !closed && transport.isCurrent(binding) }
     override fun admitted(index: CollectionViewQueryIndex) = synchronized(lock) { !closed && index.generation == generation && transport.isCurrent(index.binding) }
-    override suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> {
+    /** Always a real negotiation; it refreshes the cached entry used by [load] and [loadAllForCollection]. */
+    override suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> =
+        collectionCapabilities(binding) { transport.capabilities(binding).also { storeCapabilities(binding, it) } }
+
+    private suspend inline fun collectionCapabilities(binding: LibraryIndexBinding,
+        fetch: () -> LibraryIndexResult<LibraryIndexCapabilities>): LibraryIndexResult<LibraryIndexCapabilities> {
         if (!isCurrent(binding)) return LibraryIndexResult.Failure("Collection view capability authority changed")
-        val result = transport.capabilities(binding)
+        val result = fetch()
         if (!isCurrent(binding)) return LibraryIndexResult.Failure("Collection view capability authority changed")
         return result
     }
@@ -45,15 +73,16 @@ internal class LibraryIndexController(
         val canonical = try { query.canonical() } catch (_: Exception) {
             return LibraryIndexResult.Failure("Collection view query bounds are invalid; request not submitted")
         }
-        val capability = capabilities(binding)
+        val capability = collectionCapabilities(binding) { negotiated(binding) }
         if (!current()) return changed()
-        if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
-        if (!capability.value.supportsAllForCollection(canonical))
-            return LibraryIndexResult.Unsupported("This server cannot apply the complete collection view query")
+        if (capability !is LibraryIndexResult.Success) { forgetCapabilities(); return capability.failureOnly() }
+        if (!capability.value.supportsAllForCollection(canonical)) {
+            forgetCapabilities(); return LibraryIndexResult.Unsupported("This server cannot apply the complete collection view query")
+        }
         val request = LibraryCatalogRequest.forCollection(canonical, mediaType)
         val read = transport.read(binding, request)
         if (!current()) return changed()
-        if (read !is LibraryIndexResult.Success) return read.failureOnly()
+        if (read !is LibraryIndexResult.Success) { forgetCapabilities(); return read.failureOnly() }
         val result = withContext(dispatcher) {
             try {
                 read.value.validateAllForCollection(binding, request, capability.value.max_members)
@@ -61,6 +90,7 @@ internal class LibraryIndexController(
                     read.value.items, read.value.normalized_query, read.value.complete, token, capability.value))
             } catch (_: Exception) { LibraryIndexResult.Failure("Collection view index query, identity, scope or completeness did not match") }
         }
+        if (result !is LibraryIndexResult.Success) forgetCapabilities()
         return synchronized(lock) { if (current()) result else changed() }
     }
 
@@ -79,16 +109,18 @@ internal class LibraryIndexController(
         val canonical = try { query.canonical() } catch (_: Exception) {
             return LibraryIndexResult.Failure("Library query bounds are invalid; request not submitted")
         }
-        val capability = transport.capabilities(binding)
+        val capability = negotiated(binding)
         if (!current()) return null
-        if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
+        if (capability !is LibraryIndexResult.Success) { forgetCapabilities(); return capability.failureOnly() }
         onCapabilities(capability.value)
         if (!current()) return null
-        if (!capability.value.supports(canonical)) return LibraryIndexResult.Unsupported("This server cannot apply the complete library query")
+        if (!capability.value.supports(canonical)) {
+            forgetCapabilities(); return LibraryIndexResult.Unsupported("This server cannot apply the complete library query")
+        }
         val request = LibraryCatalogRequest.create(library.id, kind, canonical)
         val read = transport.read(binding, request)
         if (!current()) return null
-        if (read !is LibraryIndexResult.Success) return read.failureOnly()
+        if (read !is LibraryIndexResult.Success) { forgetCapabilities(); return read.failureOnly() }
         val result = withContext(dispatcher) {
             try {
                 read.value.validate(binding, request, capability.value.max_members)
@@ -96,6 +128,7 @@ internal class LibraryIndexController(
                     read.value.stamp, read.value.items, if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token))
             } catch (_: Exception) { LibraryIndexResult.Failure("Library index query, identity, scope or completeness did not match") }
         }
+        if (result !is LibraryIndexResult.Success) forgetCapabilities()
         return synchronized(lock) {
             if (!current()) null else result
         }
@@ -132,6 +165,8 @@ internal class LibraryIndexController(
         }
     }
 }
+
+private const val CAPABILITY_TTL_NANOS = 5L * 60 * 1_000_000_000
 
 private fun <T> LibraryIndexResult<T>.failureOnly(): LibraryIndexResult<Nothing> = when (this) {
     is LibraryIndexResult.Success -> error("Expected unsuccessful result")

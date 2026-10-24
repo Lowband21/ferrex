@@ -2,6 +2,10 @@ package com.ferrex.android.core.browse
 
 import kotlinx.serialization.Serializable
 
+// Compiled once instead of per parsed field; parse() runs on every draft edit and recomposition of Browse controls.
+private val RATING_INPUT = Regex("[0-9]+(?:\\.[0-9])?")
+private val INTEGER_INPUT = Regex("[0-9]+")
+
 internal enum class BrowseInputField { YearMin, YearMax, RatingMin, RatingMax, ResolutionMin, ResolutionMax, RecentDays, Search }
 
 @Serializable
@@ -67,10 +71,10 @@ internal data class LibraryBrowseDraftInputs(
         val errors = linkedMapOf<BrowseInputField, String>()
         fun number(raw: String, field: BrowseInputField, maximum: Int, rating: Boolean = false): Int? {
             val text = raw.trim()
-            val value = if (rating && text.matches(Regex("[0-9]+(?:\\.[0-9])?"))) {
+            val value = if (rating && text.matches(RATING_INPUT)) {
                 val parts = text.split('.')
                 parts[0].toIntOrNull()?.takeIf { it <= 10 }?.let { it * 10 + if (parts.size == 2) parts[1].single().digitToInt() else 0 }
-            } else if (!rating && text.matches(Regex("[0-9]+"))) text.toIntOrNull() else null
+            } else if (!rating && text.matches(INTEGER_INPUT)) text.toIntOrNull() else null
             if (value == null || value !in 0..maximum) {
                 errors[field] = if (rating) "Enter 0.0 to 10.0 with at most one decimal place" else "Enter a whole number from 0 to $maximum"
                 return null

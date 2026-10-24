@@ -79,8 +79,9 @@ class CollectionViewQueryReaderTest {
                 assertEquals(listOf("series", "movie", "movie"), newer.items.map { it.media_id.kind })
                 assertTrue(reader.admitted(newer)); release.countDown()
                 assertTrue(older.await() is LibraryIndexResult.Failure)
-                assertEquals(4, server.requestCount)
-                repeat(4) {
+                // One capability negotiation serves both reads of the same binding; each read still posts.
+                assertEquals(3, server.requestCount)
+                repeat(3) {
                     val sent = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
                     assertEquals("Bearer fixture", sent.getHeader("Authorization"))
                     if (sent.method == "POST") {
@@ -89,7 +90,7 @@ class CollectionViewQueryReaderTest {
                     }
                 }
                 assertTrue(reader.read(binding, query, BrowseMediaType.Episode) is LibraryIndexResult.Unsupported)
-                assertEquals(4, server.requestCount)
+                assertEquals(3, server.requestCount)
                 current.set(false); assertFalse(reader.admitted(newer)); assertFalse(reader.isCurrent(binding))
             } finally { release.countDown() }
         }
