@@ -225,7 +225,7 @@ pub async fn compare(
     }
     let runtime = match request.profile {
         DiscoveryComparisonProfile::Local => state.local_discovery_runtime(),
-        DiscoveryComparisonProfile::Luna => state.discovery_runtime(),
+        DiscoveryComparisonProfile::Hosted => state.discovery_runtime(),
     }
     .ok_or_else(|| {
         AppError::new(
@@ -282,7 +282,7 @@ pub async fn cancel(
         Some(DiscoveryComparisonProfile::Local) => {
             state.local_discovery_runtime()
         }
-        Some(DiscoveryComparisonProfile::Luna) | None => {
+        Some(DiscoveryComparisonProfile::Hosted) | None => {
             state.discovery_runtime()
         }
     }

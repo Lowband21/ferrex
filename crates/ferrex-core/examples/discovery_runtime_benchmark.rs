@@ -1,7 +1,7 @@
 //! Opt-in public-fixture benchmark of the production discovery manager.
 //!
 //! Build with --no-default-features --features database,scan-runtime. Arguments
-//! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
+//! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl hosted|super
 //! --validate-only|--seed-only|--stage-check|--planner-repair-check|
 //! --selector-argument-check|--continue-research-check|--planner-progress-check|
 //! --credit-scope-check|--branch-binding-check|--continue-selection-check|
@@ -46,8 +46,7 @@ mod benchmark {
             DiscoveryChatTurnRequest, DiscoveryChatTurnResponse,
             DiscoveryClassificationRequest, DiscoveryClassificationResponse,
             DiscoveryGenerationStage, DiscoveryReliabilityProvider,
-            DiscoveryResearchRequest, DiscoveryResearchResponse, LUNA_MODEL,
-            SUPER_MODEL,
+            DiscoveryResearchRequest, DiscoveryResearchResponse, SUPER_MODEL,
         },
         types::{
             details::EnhancedMovieDetails,
@@ -411,6 +410,16 @@ mod benchmark {
     }
     #[async_trait]
     impl DiscoveryPipelineProvider for Recorder {
+        fn hosted_only(&self) -> bool {
+            self.real.hosted_only()
+        }
+        fn hosted_settings(
+            &self,
+            stage: DiscoveryGenerationStage,
+        ) -> Option<ferrex_core::infra::intelligence::DiscoveryStageSettings>
+        {
+            Some(self.real.hosted_settings(stage))
+        }
         fn paid_work_stopped(&self) -> bool {
             self.real
                 .budget_snapshot()
@@ -1111,23 +1120,24 @@ mod benchmark {
     }
     fn route_fence(profile: DiscoveryPipelineProfile) -> Result<()> {
         let (model, provider) = match profile {
-            DiscoveryPipelineProfile::Luna => (LUNA_MODEL, "openai"),
-            DiscoveryPipelineProfile::Super => (SUPER_MODEL, "nvidia"),
+            DiscoveryPipelineProfile::Hosted => {
+                let route =
+                    DiscoveryReliabilityProvider::configured_stage("PLANNING")?;
+                (route.model, route.provider)
+            }
+            DiscoveryPipelineProfile::Super => {
+                (SUPER_MODEL.to_owned(), "nvidia".to_owned())
+            }
             DiscoveryPipelineProfile::Astra => {
                 return Err("Astra is forbidden".into());
             }
         };
         for stage in ["PLANNING", "SELECTION", "RESEARCH"] {
-            let configured_model = std::env::var(format!(
-                "FERREX_DISCOVERY_RELIABILITY_{stage}_MODEL"
-            ))
-            .unwrap_or_else(|_| SUPER_MODEL.into());
-            let configured_provider = std::env::var(format!(
-                "FERREX_DISCOVERY_RELIABILITY_{stage}_PROVIDER"
-            ))
-            .unwrap_or_else(|_| "nvidia".into());
+            let route = DiscoveryReliabilityProvider::configured_stage(stage)?;
+            let configured_model = route.model;
+            let configured_provider = route.provider;
             if configured_model != model
-                || !configured_provider.eq_ignore_ascii_case(provider)
+                || !configured_provider.eq_ignore_ascii_case(&provider)
             {
                 return Err("all benchmark stage routes must match the selected pinned profile".into());
             }
@@ -1323,7 +1333,7 @@ mod benchmark {
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--continue-selection-check|--media-kind-clause-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS hosted|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--continue-selection-check|--media-kind-clause-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1331,11 +1341,11 @@ mod benchmark {
         let gold: Value = serde_json::from_slice(&gold_bytes)?;
         validate(&facts, &gold)?;
         let profile = match args[3].as_str() {
-            "luna" => DiscoveryPipelineProfile::Luna,
+            "hosted" | "luna" => DiscoveryPipelineProfile::Hosted,
             "super" => DiscoveryPipelineProfile::Super,
             _ => {
                 return Err(
-                    "only Luna and Super are approved benchmark profiles"
+                    "only hosted and Super are approved benchmark profiles"
                         .into(),
                 );
             }
@@ -1534,12 +1544,14 @@ mod benchmark {
                 enabled: true,
                 provider_name: "openrouter".into(),
                 default_model: Some(
-                    if profile == DiscoveryPipelineProfile::Luna {
-                        LUNA_MODEL
+                    if profile == DiscoveryPipelineProfile::Hosted {
+                        DiscoveryReliabilityProvider::configured_stage(
+                            "PLANNING",
+                        )?
+                        .model
                     } else {
-                        SUPER_MODEL
-                    }
-                    .into(),
+                        SUPER_MODEL.into()
+                    },
                 ),
                 model_timeout: Duration::from_secs(90),
                 total_timeout: Duration::from_secs(900),

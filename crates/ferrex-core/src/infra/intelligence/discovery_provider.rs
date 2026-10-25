@@ -30,6 +30,9 @@ pub use router::{
 pub const JEV_SNAPSHOT: &str = "typesafe/jev-1.13-20260917";
 pub const SUPER_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const ASTRA_MODEL: &str = "openai/gpt-6-astra";
+pub const DEFAULT_HOSTED_MODEL: &str = "inception/mercury-3";
+pub const DEFAULT_HOSTED_PROVIDER: &str = "inception";
+// Retained for OpenAI-specific transport compatibility and historical fixtures.
 pub const LUNA_MODEL: &str = "openai/gpt-6-luna";
 /// Marks only final content JSON/schema rejection, after route and tool checks.
 /// A selector may use it for its separately bounded same-packet correction.
@@ -48,7 +51,8 @@ pub enum DiscoveryGenerationStage {
 pub enum DiscoveryModelProfile {
     Super,
     Astra,
-    Luna,
+    #[serde(rename = "luna")]
+    Hosted,
 }
 
 /// Routing is chosen by server configuration, never by a model or browser DTO.
@@ -77,8 +81,8 @@ pub struct DiscoveryReliabilityProviderConfig {
     pub credits_api_key: Option<String>,
     pub budget_ledger: PathBuf,
     pub research_cache: PathBuf,
-    /// Admit only the explicitly selected Luna profile; never relabel Super.
-    pub luna_only: bool,
+    /// Admit only the configured hosted profile; never relabel Super.
+    pub hosted_only: bool,
     pub planning: DiscoveryStageSettings,
     pub selection: DiscoveryStageSettings,
     pub research: DiscoveryStageSettings,
@@ -92,7 +96,7 @@ impl fmt::Debug for DiscoveryReliabilityProviderConfig {
         f.debug_struct("DiscoveryReliabilityProviderConfig")
             .field("api_key_configured", &!self.api_key.trim().is_empty())
             .field("budget_ledger", &self.budget_ledger)
-            .field("luna_only", &self.luna_only)
+            .field("hosted_only", &self.hosted_only)
             .field("planning", &self.planning)
             .field("selection", &self.selection)
             .field("research", &self.research)
@@ -154,27 +158,8 @@ impl DiscoveryReliabilityProvider {
             .parent()
             .ok_or_else(|| invalid("invalid budget ledger path"))?
             .join("research-cache");
-        let luna_only =
-            env_bool("FERREX_DISCOVERY_RELIABILITY_LUNA_ONLY", false)?;
-        let stage =
-            |name: &str| -> IntelligenceProviderResult<DiscoveryStageSettings> {
-                let settings = DiscoveryStageSettings {
-                    model: env::var(format!(
-                        "FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"
-                    ))
-                    .unwrap_or_else(|_| {
-                        if luna_only { LUNA_MODEL } else { SUPER_MODEL }.into()
-                    }),
-                    provider: env::var(format!(
-                        "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
-                    ))
-                    .unwrap_or_else(|_| {
-                        if luna_only { "openai" } else { "nvidia" }.into()
-                    }),
-                };
-                validate_stage_settings(&settings)?;
-                Ok(settings)
-            };
+        let hosted_only = Self::configured_hosted_only()?;
+        let stage = Self::configured_stage;
         Self::new(DiscoveryReliabilityProviderConfig {
             evaluation_policy: crate::api::types::semantic_discovery::DiscoveryEvaluationPolicy {
                 version: 1,
@@ -194,7 +179,7 @@ impl DiscoveryReliabilityProvider {
                 .transpose()?,
             budget_ledger,
             research_cache,
-            luna_only,
+            hosted_only,
             planning: stage("PLANNING")?,
             selection: stage("SELECTION")?,
             research: stage("RESEARCH")?,
@@ -217,12 +202,48 @@ impl DiscoveryReliabilityProvider {
         self.inner.config.evaluation_policy
     }
 
-    pub fn luna_only(&self) -> bool {
-        self.inner.config.luna_only
+    pub fn hosted_only(&self) -> bool {
+        self.inner.config.hosted_only
     }
 
-    pub fn configured_luna_only() -> IntelligenceProviderResult<bool> {
-        env_bool("FERREX_DISCOVERY_RELIABILITY_LUNA_ONLY", false)
+    pub fn configured_hosted_only() -> IntelligenceProviderResult<bool> {
+        if env::var_os("FERREX_DISCOVERY_RELIABILITY_HOSTED_ONLY").is_some() {
+            env_bool("FERREX_DISCOVERY_RELIABILITY_HOSTED_ONLY", true)
+        } else {
+            // Existing deployments keep their routing policy during upgrades.
+            env_bool("FERREX_DISCOVERY_RELIABILITY_LUNA_ONLY", true)
+        }
+    }
+
+    pub fn configured_stage(
+        name: &str,
+    ) -> IntelligenceProviderResult<DiscoveryStageSettings> {
+        let settings = DiscoveryStageSettings {
+            model: env::var(format!(
+                "FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"
+            ))
+            .unwrap_or_else(|_| DEFAULT_HOSTED_MODEL.into()),
+            provider: env::var(format!(
+                "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
+            ))
+            .unwrap_or_else(|_| DEFAULT_HOSTED_PROVIDER.into()),
+        };
+        validate_stage_settings(&settings)?;
+        Ok(settings)
+    }
+
+    pub fn hosted_settings(
+        &self,
+        stage: DiscoveryGenerationStage,
+    ) -> DiscoveryStageSettings {
+        match stage {
+            DiscoveryGenerationStage::Planning => {
+                self.inner.config.planning.clone()
+            }
+            DiscoveryGenerationStage::Selection => {
+                self.inner.config.selection.clone()
+            }
+        }
     }
 
     pub fn budget_snapshot(
@@ -260,12 +281,13 @@ fn env_number<T: std::str::FromStr>(
 fn validate_stage_settings(
     settings: &DiscoveryStageSettings,
 ) -> IntelligenceProviderResult<()> {
-    if !matches!(
-        settings.model.as_str(),
-        SUPER_MODEL | "nvidia/nemotron-3-super-120b-a12b" | LUNA_MODEL
-    ) || settings.provider.trim().is_empty()
+    if settings.model.starts_with(ASTRA_MODEL)
+        || settings.model.trim().is_empty()
+        || settings.model.len() > 256
+        || !settings.model.contains('/')
+        || settings.model.chars().any(char::is_whitespace)
+        || settings.provider.trim().is_empty()
         || settings.provider.len() > 128
-        || (settings.model == LUNA_MODEL && settings.provider != "openai")
     {
         return Err(invalid(
             "unsupported discovery model or unbounded stage settings",

@@ -318,8 +318,8 @@ impl ExplorationState {
             .filter(|profile| profile.is_default)
             .find_map(|profile| {
                 let selected = match profile.id.as_str() {
-                    "luna" if profile.model == LUNA_COMPARISON_MODEL => {
-                        DiscoveryPipelineProfile::Luna
+                    "luna" if hosted_model_available(&profile.model) => {
+                        DiscoveryPipelineProfile::Hosted
                     }
                     "super" if profile.model == NEMOTRON_MODEL => {
                         DiscoveryPipelineProfile::Super
@@ -332,20 +332,25 @@ impl ExplorationState {
             return Some(profile);
         }
         [
-            DiscoveryPipelineProfile::Luna,
+            DiscoveryPipelineProfile::Hosted,
             DiscoveryPipelineProfile::Super,
         ]
         .into_iter()
         .find(|profile| caps.profiles.contains(profile))
     }
-    fn luna_comparison_relevant(&self) -> bool {
+    fn hosted_comparison_relevant(&self) -> bool {
         self.current.as_ref().is_some_and(|operation| {
             operation.record.proposal.as_ref().is_some_and(|proposal| {
-                proposal.model != LUNA_COMPARISON_MODEL
-                    && !(operation.rule.pipeline.planner_profile
-                        == DiscoveryPipelineProfile::Luna
-                        && operation.rule.pipeline.selector_profile
-                            == DiscoveryPipelineProfile::Luna)
+                self.profiles
+                    .iter()
+                    .find(|profile| profile.id == "luna")
+                    .is_some_and(|profile| {
+                        proposal.model != profile.model
+                            && !proposal
+                                .model
+                                .strip_prefix(&profile.model)
+                                .is_some_and(|suffix| suffix.starts_with('-'))
+                    })
             })
         })
     }
@@ -355,20 +360,20 @@ impl ExplorationState {
     ) -> bool {
         let id = match profile {
             DiscoveryComparisonProfile::Local => "local",
-            DiscoveryComparisonProfile::Luna => "luna",
+            DiscoveryComparisonProfile::Hosted => "luna",
         };
         self.profiles.iter().any(|configured| {
             configured.id == id
-                && (profile != DiscoveryComparisonProfile::Luna
-                    || configured.model == LUNA_COMPARISON_MODEL)
+                && (profile != DiscoveryComparisonProfile::Hosted
+                    || hosted_model_available(&configured.model))
         })
     }
     fn comparison_ready(&self, profile: DiscoveryComparisonProfile) -> bool {
         if !self.can_edit() || !self.comparison_available(profile) {
             return false;
         }
-        if profile == DiscoveryComparisonProfile::Luna
-            && !self.luna_comparison_relevant()
+        if profile == DiscoveryComparisonProfile::Hosted
+            && !self.hosted_comparison_relevant()
         {
             return false;
         }
@@ -379,7 +384,7 @@ impl ExplorationState {
         {
             return false;
         }
-        if profile == DiscoveryComparisonProfile::Luna {
+        if profile == DiscoveryComparisonProfile::Hosted {
             let proposal = self
                 .current
                 .as_ref()
@@ -866,7 +871,7 @@ pub enum Message {
     Instruction(String),
     SubmitRefinement,
     CompareLocal,
-    CompareLuna,
+    CompareHosted,
     Apply,
     Cancel,
     CheckStatus,
@@ -1460,9 +1465,14 @@ fn command_with_profile(
     Some(command)
 }
 
+fn hosted_model_available(model: &str) -> bool {
+    !model.trim().is_empty()
+        && !model.starts_with(ferrex_core::infra::intelligence::ASTRA_MODEL)
+}
+
 fn discovery_label(profile: Option<DiscoveryPipelineProfile>) -> &'static str {
     match profile {
-        Some(DiscoveryPipelineProfile::Luna) => "Discover · gpt-6-luna",
+        Some(DiscoveryPipelineProfile::Hosted) => "Discover",
         Some(DiscoveryPipelineProfile::Super) => "Discover · Super",
         _ => "Discover",
     }
@@ -1488,9 +1498,9 @@ async fn verify_failed_model(
             let profiles = api.discovery_profiles().await.map_err(|_| "Could not check comparison availability. Refresh models before trying again.")?;
             profiles.iter().any(|profile| match request.profile {
                 DiscoveryComparisonProfile::Local => profile.id == "local",
-                DiscoveryComparisonProfile::Luna => {
+                DiscoveryComparisonProfile::Hosted => {
                     profile.id == "luna"
-                        && profile.model == LUNA_COMPARISON_MODEL
+                        && hosted_model_available(&profile.model)
                 }
             })
         }
@@ -3283,9 +3293,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             };
             begin(state, Command::Refine(request))
         }
-        Message::CompareLocal | Message::CompareLuna => {
+        Message::CompareLocal | Message::CompareHosted => {
             let profile = match msg {
-                Message::CompareLuna => DiscoveryComparisonProfile::Luna,
+                Message::CompareHosted => DiscoveryComparisonProfile::Hosted,
                 _ => DiscoveryComparisonProfile::Local,
             };
             let e = &state.domains.ui.state.exploration;

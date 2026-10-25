@@ -71,7 +71,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
     )
     .await;
     state.domains.ui.state.exploration.profiles = vec![luna_profile()];
-    let task = update_task(&mut state, Message::CompareLuna);
+    let task = update_task(&mut state, Message::CompareHosted);
     let Command::Compare(request) = state
         .domains
         .ui
@@ -84,7 +84,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
     else {
         panic!()
     };
-    assert_eq!(request.profile, DiscoveryComparisonProfile::Luna);
+    assert_eq!(request.profile, DiscoveryComparisonProfile::Hosted);
     assert_eq!(request.base_proposal_id, first.record.proposal_id);
     assert_eq!(
         Some(&request.base_revision),
@@ -290,7 +290,7 @@ async fn new_native_generation_uses_super_and_luna_requires_exact_capability_and
     let mut wrong = luna_profile();
     wrong.model = "openai/gpt-6-astra".into();
     state.domains.ui.state.exploration.profiles = vec![wrong];
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(state.domains.ui.state.exploration.pending().is_none());
     state.domains.ui.state.exploration.profiles = vec![luna_profile()];
     state
@@ -303,7 +303,7 @@ async fn new_native_generation_uses_super_and_luna_requires_exact_capability_and
         .unwrap()
         .additions
         .push(ids()[3]);
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(state.domains.ui.state.exploration.pending().is_none());
     assert!(api.discovery_comparison_requests().is_empty());
     assert_eq!(
@@ -329,14 +329,14 @@ async fn new_native_generation_uses_super_and_luna_requires_exact_capability_and
         .additions
         .clear();
     act(&mut state, Message::Keep(ids()[0])).await;
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(
         state.domains.ui.state.exploration.pending().is_none(),
         "unapplied Keep must enter the frozen proposal through Refine first"
     );
     act(&mut state, Message::Keep(ids()[0])).await;
     act(&mut state, Message::Exclude(ids()[1])).await;
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(
         state.domains.ui.state.exploration.pending().is_none(),
         "unapplied Exclude must enter the frozen proposal through Refine first"
@@ -376,9 +376,9 @@ async fn pending_refine_and_save_drafts_block_comparison_without_losing_decision
             .ui
             .state
             .exploration
-            .comparison_ready(DiscoveryComparisonProfile::Luna)
+            .comparison_ready(DiscoveryComparisonProfile::Hosted)
     );
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(state.domains.ui.state.exploration.pending().is_none());
     assert_eq!(
         serde_json::to_value(
@@ -402,7 +402,7 @@ async fn pending_refine_and_save_drafts_block_comparison_without_losing_decision
             .ui
             .state
             .exploration
-            .comparison_ready(DiscoveryComparisonProfile::Luna)
+            .comparison_ready(DiscoveryComparisonProfile::Hosted)
     );
     act(&mut state, Message::ReviewSave).await;
     act(
@@ -430,9 +430,9 @@ async fn pending_refine_and_save_drafts_block_comparison_without_losing_decision
             .ui
             .state
             .exploration
-            .comparison_ready(DiscoveryComparisonProfile::Luna)
+            .comparison_ready(DiscoveryComparisonProfile::Hosted)
     );
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(state.domains.ui.state.exploration.pending().is_none());
     assert_eq!(
         serde_json::to_value(
@@ -457,6 +457,6 @@ async fn pending_refine_and_save_drafts_block_comparison_without_losing_decision
             .ui
             .state
             .exploration
-            .comparison_ready(DiscoveryComparisonProfile::Luna)
+            .comparison_ready(DiscoveryComparisonProfile::Hosted)
     );
 }

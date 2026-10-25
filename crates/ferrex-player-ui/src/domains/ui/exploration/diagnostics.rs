@@ -213,8 +213,8 @@ pub(super) fn execute(
         };
         if target_count > caps.max_requested_count
             || !pipeline_supported(&p.pipeline, caps)
-            || p.pipeline.planner_profile != DiscoveryPipelineProfile::Luna
-            || p.pipeline.selector_profile != DiscoveryPipelineProfile::Luna
+            || p.pipeline.planner_profile != DiscoveryPipelineProfile::Hosted
+            || p.pipeline.selector_profile != DiscoveryPipelineProfile::Hosted
         {
             return fail("unsupported_diagnostic_pipeline");
         }

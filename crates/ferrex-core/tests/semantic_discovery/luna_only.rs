@@ -16,7 +16,7 @@ const LUNA_RECEIPT_MODEL: &str = "openai/gpt-6-luna-scripted-20261007";
 struct LunaOnlyProvider(Arc<ScriptedProvider>);
 #[async_trait]
 impl DiscoveryPipelineProvider for LunaOnlyProvider {
-    fn luna_only(&self) -> bool {
+    fn hosted_only(&self) -> bool {
         true
     }
     async fn chat(
@@ -24,7 +24,7 @@ impl DiscoveryPipelineProvider for LunaOnlyProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-        assert_eq!(request.profile, DiscoveryModelProfile::Luna);
+        assert_eq!(request.profile, DiscoveryModelProfile::Hosted);
         let mut response = self.0.chat(request, options).await?;
         assert_eq!(response.response_model, LUNA_MODEL);
         assert_eq!(response.provider, "openai");
@@ -46,7 +46,7 @@ impl DiscoveryPipelineProvider for LunaOnlyProvider {
         self.0.research(request, options).await
     }
 }
-fn only_luna_manager(
+fn only_hosted_manager(
     pool: &PgPool,
     provider: Arc<ScriptedProvider>,
 ) -> IntelligenceRunManager {
@@ -80,15 +80,15 @@ fn qualified_keep(provider: &ScriptedProvider, f: &Fixture) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn luna_only_advertises_actual_default_and_rejects_both_super_stages_before_reservation(
+async fn hosted_only_advertises_actual_default_and_rejects_both_super_stages_before_reservation(
     pool: PgPool,
 ) {
     let f = fixture(&pool, 4).await;
     let provider = ScriptedProvider::with_profile(vec![], LUNA_MODEL, "openai");
-    let runtime = only_luna_manager(&pool, provider.clone());
+    let runtime = only_hosted_manager(&pool, provider.clone());
     assert_eq!(
         runtime.discovery_pipeline_profiles(),
-        vec![DiscoveryPipelineProfile::Luna]
+        vec![DiscoveryPipelineProfile::Hosted]
     );
     let profiles = runtime.discovery_provider_profiles();
     assert_eq!(profiles.len(), 1);
@@ -105,7 +105,7 @@ async fn luna_only_advertises_actual_default_and_rejects_both_super_stages_befor
         generic.discovery_pipeline_profiles(),
         vec![
             DiscoveryPipelineProfile::Super,
-            DiscoveryPipelineProfile::Luna
+            DiscoveryPipelineProfile::Hosted
         ]
     );
     assert!(generic.discovery_provider_profiles()[0].is_default);
@@ -116,10 +116,10 @@ async fn luna_only_advertises_actual_default_and_rejects_both_super_stages_befor
         ),
         (
             DiscoveryPipelineProfile::Super,
-            DiscoveryPipelineProfile::Luna,
+            DiscoveryPipelineProfile::Hosted,
         ),
         (
-            DiscoveryPipelineProfile::Luna,
+            DiscoveryPipelineProfile::Hosted,
             DiscoveryPipelineProfile::Super,
         ),
     ] {
@@ -139,7 +139,7 @@ async fn luna_only_advertises_actual_default_and_rejects_both_super_stages_befor
             .await
             .unwrap_err();
         assert!(
-            matches!(error, ferrex_core::error::MediaError::InvalidMedia(ref text) if text.contains("Only the Luna"))
+            matches!(error, ferrex_core::error::MediaError::InvalidMedia(ref text) if text.contains("Only the configured hosted"))
         );
         assert!(
             f.repository
@@ -157,7 +157,7 @@ async fn luna_only_advertises_actual_default_and_rejects_both_super_stages_befor
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
+async fn hosted_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -203,7 +203,7 @@ async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
         "openai",
     );
     qualified_keep(&luna, &f);
-    let runtime = only_luna_manager(&pool, luna.clone());
+    let runtime = only_hosted_manager(&pool, luna.clone());
     // A Continue inherits the historical profile. Policy does not rewrite that
     // stored plan/provenance or dispatch Super under a Luna display label.
     let instruction = DiscoveryRefinementRequest {
@@ -237,7 +237,7 @@ async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
         )
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("Only the Luna"));
+    assert!(error.to_string().contains("Only the configured hosted"));
     assert!(
         f.repository
             .operation(&f.corpus, effective.request_id)
@@ -262,8 +262,8 @@ async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
         DiscoveryPipelineProfile::Super
     );
     f.request.request_id = Uuid::new_v4();
-    f.request.pipeline.planner_profile = DiscoveryPipelineProfile::Luna;
-    f.request.pipeline.selector_profile = DiscoveryPipelineProfile::Luna;
+    f.request.pipeline.planner_profile = DiscoveryPipelineProfile::Hosted;
+    f.request.pipeline.selector_profile = DiscoveryPipelineProfile::Hosted;
     let prepared = runtime
         .prepare_discovery(
             f.corpus.clone(),
@@ -294,7 +294,7 @@ async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
         assert!(
             requests
                 .iter()
-                .all(|request| request.profile == DiscoveryModelProfile::Luna)
+                .all(|request| request.profile == DiscoveryModelProfile::Hosted)
         );
     }
     assert_eq!(

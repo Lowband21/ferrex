@@ -224,12 +224,12 @@ data class DiscoveryRequest(
 @Serializable
 enum class DiscoveryPipelineProfile {
     @SerialName("super") Super,
-    @SerialName("luna") Luna,
+    @SerialName("luna") Hosted,
 }
 @Serializable
 data class DiscoveryPipelineOptions(
-    @SerialName("planner_profile") val plannerProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Luna,
-    @SerialName("selector_profile") val selectorProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Luna,
+    @SerialName("planner_profile") val plannerProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Hosted,
+    @SerialName("selector_profile") val selectorProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Hosted,
     @SerialName("classifier_enabled") val classifierEnabled: Boolean = true,
     @SerialName("max_evaluated_candidates") val maxEvaluatedCandidates: Int = 4096,
 )

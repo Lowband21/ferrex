@@ -71,7 +71,7 @@ mod identity_selection;
 mod typed_scripted_provider;
 
 #[path = "semantic_discovery/luna_only.rs"]
-mod luna_only;
+mod hosted_only;
 
 #[path = "semantic_discovery/required_pipeline.rs"]
 mod required_pipeline;

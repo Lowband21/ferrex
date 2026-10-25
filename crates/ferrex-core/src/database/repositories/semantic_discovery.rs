@@ -501,7 +501,7 @@ impl SemanticDiscoveryRepository {
             packet["eligibility"] = serde_json::to_value(eligibility)?;
         }
         let evidence_revision = canonical_hash(&packet)?;
-        if request.profile == DiscoveryComparisonProfile::Luna
+        if request.profile == DiscoveryComparisonProfile::Hosted
             && base.evaluation.is_some()
         {
             // The runtime next builds and validates a bounded packet from the

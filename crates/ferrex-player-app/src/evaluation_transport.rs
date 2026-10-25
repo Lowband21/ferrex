@@ -457,11 +457,11 @@ async fn process(
             || prepared["pipeline"] != json!(admission.pipeline)
             || !caps.enabled
             || !matches!(caps.version, 1 | 2 | 3)
-            || !caps.profiles.contains(&DiscoveryPipelineProfile::Luna)
+            || !caps.profiles.contains(&DiscoveryPipelineProfile::Hosted)
             || admission.pipeline.planner_profile
-                != DiscoveryPipelineProfile::Luna
+                != DiscoveryPipelineProfile::Hosted
             || admission.pipeline.selector_profile
-                != DiscoveryPipelineProfile::Luna
+                != DiscoveryPipelineProfile::Hosted
             || (admission.pipeline.classifier_enabled
                 && !caps.classifier_available)
             || admission.pipeline.max_evaluated_candidates

@@ -6,41 +6,42 @@ use crate::{
         IntelligenceChatCompletion, IntelligenceTokenUsage,
     },
     infra::intelligence::{
-        DiscoveryChatTurnRequest, DiscoveryGenerationStage,
-        DiscoveryModelProfile, DiscoveryReliabilityProvider, LUNA_MODEL,
+        DEFAULT_HOSTED_MODEL, DiscoveryChatTurnRequest,
+        DiscoveryGenerationStage, DiscoveryModelProfile,
+        DiscoveryReliabilityProvider, DiscoveryStageSettings,
     },
 };
 
-const LUNA_PACKET_CANDIDATES: usize = 48;
+const HOSTED_PACKET_CANDIDATES: usize = 48;
 // Leave the existing correction-message reserve inside the adapter's 64 KiB cap.
-const LUNA_PACKET_BYTES: usize = 56 * 1024;
+const HOSTED_PACKET_BYTES: usize = 56 * 1024;
 
-fn luna_wire_schema(schema: &IntelligenceJsonSchema) -> Value {
+fn hosted_wire_schema(schema: &IntelligenceJsonSchema) -> Value {
     selection::selection_wire_schema(&schema.schema)
 }
 
-fn luna_turn_request(
+fn hosted_turn_request(
     messages: &[IntelligenceChatMessage],
     schema: &IntelligenceJsonSchema,
     validation_schema: Option<&IntelligenceJsonSchema>,
 ) -> Result<DiscoveryChatTurnRequest> {
     Ok(DiscoveryChatTurnRequest {
         stage: DiscoveryGenerationStage::Selection,
-        profile: DiscoveryModelProfile::Luna,
+        profile: DiscoveryModelProfile::Hosted,
         output_recovery: false,
         messages: messages
             .iter()
             .map(serde_json::to_value)
             .collect::<std::result::Result<Vec<_>, _>>()?,
         tools: Vec::new(),
-        response_schema: Some(luna_wire_schema(schema)),
+        response_schema: Some(hosted_wire_schema(schema)),
         validation_schema: Some(
             validation_schema.unwrap_or(schema).schema.clone(),
         ),
     })
 }
 
-fn luna_messages(
+fn hosted_messages(
     context: &DiscoveryComparisonContext,
     mut messages: Vec<IntelligenceChatMessage>,
     rows: &[EvaluatedCandidate],
@@ -54,7 +55,7 @@ fn luna_messages(
         .unwrap_or(context.base_proposal.coverage.candidate_works);
     packet["comparison_packet"] = json!({"candidate_count":context.base_proposal.candidates.len(),
         "frozen_candidate_count":total,"complete":context.base_proposal.candidates.len()==total,
-        "max_candidate_count":LUNA_PACKET_CANDIDATES,
+        "max_candidate_count":HOSTED_PACKET_CANDIDATES,
         "source_primary_count":context.base_proposal.choices.len(),
         "source_primary_included_count":context.base_proposal.choices.iter().filter(|choice|
             context.base_proposal.candidates.iter().any(|candidate|candidate.metadata.media_id==choice.media_id)).count()});
@@ -72,7 +73,7 @@ fn luna_messages(
                 .iter()
                 .find(|row| row.evidence.reference == candidate["reference"])
                 .ok_or_else(|| {
-                    invalid("Frozen Luna candidate evidence is unavailable")
+                    invalid("Frozen Hosted candidate evidence is unavailable")
                 })?;
             if canonical_hash(&row.evidence)? != row.evidence_hash
                 || row.judgment.as_ref().is_some_and(|judgment| {
@@ -81,7 +82,8 @@ fn luna_messages(
                 })
             {
                 return Err(MediaError::Conflict(
-                    "Frozen Luna evidence or classifier binding changed".into(),
+                    "Frozen Hosted evidence or classifier binding changed"
+                        .into(),
                 ));
             }
             candidate["evidence_hash"] = json!(row.evidence_hash);
@@ -110,7 +112,7 @@ fn luna_messages(
     Ok(messages)
 }
 
-fn luna_packet_revision(
+fn hosted_packet_revision(
     context: &DiscoveryComparisonContext,
     messages: &[IntelligenceChatMessage],
 ) -> Result<String> {
@@ -135,15 +137,44 @@ impl IntelligenceRunManager {
         cache.clone().ok_or_else(|| invalid("The reliability pipeline is disabled or has no shared experiment budget"))
     }
 
-    fn discovery_luna_only(&self) -> bool {
+    pub(super) fn hosted_stage_settings(
+        &self,
+        stage: DiscoveryGenerationStage,
+    ) -> DiscoveryStageSettings {
+        if let Some(settings) =
+            self.reliability_provider.lock().ok().and_then(|provider| {
+                provider.as_ref().and_then(|p| p.hosted_settings(stage))
+            })
+        {
+            return settings;
+        }
+        let name = match stage {
+            DiscoveryGenerationStage::Planning => "PLANNING",
+            DiscoveryGenerationStage::Selection => "SELECTION",
+        };
+        let model =
+            std::env::var(format!("FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"))
+                .ok()
+                .or_else(|| self.config.default_model.clone())
+                .unwrap_or_else(|| DEFAULT_HOSTED_MODEL.into());
+        let provider = std::env::var(format!(
+            "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
+        ))
+        .unwrap_or_else(|_| {
+            model.split('/').next().unwrap_or("inception").into()
+        });
+        DiscoveryStageSettings { model, provider }
+    }
+
+    fn discovery_hosted_only(&self) -> bool {
         self.reliability_provider
             .lock()
             .ok()
             .and_then(|provider| {
-                provider.as_ref().map(|provider| provider.luna_only())
+                provider.as_ref().map(|provider| provider.hosted_only())
             })
             .unwrap_or_else(|| {
-                DiscoveryReliabilityProvider::configured_luna_only()
+                DiscoveryReliabilityProvider::configured_hosted_only()
                     .unwrap_or(true)
             })
     }
@@ -160,41 +191,44 @@ impl IntelligenceRunManager {
         if !enabled
             || !self.config.enabled
             || self.config.provider_name != "openrouter"
-            || !matches!(
-                self.config.default_model.as_deref(),
-                Some(NEMOTRON_MODEL | LUNA_MODEL)
-            )
+            || self
+                .config
+                .default_model
+                .as_ref()
+                .is_none_or(|model| model.trim().is_empty())
         {
             return Vec::new();
         }
-        if self.discovery_luna_only() {
-            vec![DiscoveryPipelineProfile::Luna]
+        if self.discovery_hosted_only() {
+            vec![DiscoveryPipelineProfile::Hosted]
         } else {
             vec![
                 DiscoveryPipelineProfile::Super,
-                DiscoveryPipelineProfile::Luna,
+                DiscoveryPipelineProfile::Hosted,
             ]
         }
     }
 
     pub fn discovery_provider_profiles(&self) -> Vec<DiscoveryProviderProfile> {
-        let only_luna = self.discovery_luna_only();
+        let only_hosted = self.discovery_hosted_only();
+        let hosted =
+            self.hosted_stage_settings(DiscoveryGenerationStage::Selection);
         self.discovery_pipeline_profiles()
             .into_iter()
             .map(|profile| match profile {
-                DiscoveryPipelineProfile::Luna => DiscoveryProviderProfile {
+                DiscoveryPipelineProfile::Hosted => DiscoveryProviderProfile {
                     id: "luna".into(),
-                    model: LUNA_MODEL.into(),
-                    is_default: only_luna
+                    model: hosted.model.clone(),
+                    is_default: only_hosted
                         || self.config.default_model.as_deref()
-                            == Some(LUNA_MODEL),
+                            != Some(NEMOTRON_MODEL),
                 },
                 DiscoveryPipelineProfile::Super => DiscoveryProviderProfile {
                     id: "super".into(),
                     model: NEMOTRON_MODEL.into(),
-                    is_default: !only_luna
+                    is_default: !only_hosted
                         && self.config.default_model.as_deref()
-                            != Some(LUNA_MODEL),
+                            == Some(NEMOTRON_MODEL),
                 },
                 DiscoveryPipelineProfile::Astra => {
                     unreachable!("Astra is never an available profile")
@@ -203,18 +237,24 @@ impl IntelligenceRunManager {
             .collect()
     }
 
-    /// Luna supports reviewed planning/selection and explicit frozen comparisons.
-    pub fn luna_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
+    /// Hosted supports reviewed planning/selection and explicit frozen comparisons.
+    pub fn hosted_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
         self.discovery_provider_profiles()
             .into_iter()
             .find(|profile| profile.id == "luna")
+            .map(|mut profile| {
+                profile.model = self
+                    .hosted_stage_settings(DiscoveryGenerationStage::Selection)
+                    .model;
+                profile
+            })
     }
 
     /// This profile exists only on the dedicated loopback-only manager created
     /// by server bootstrap. Normal Discovery never selects it implicitly.
     pub fn local_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
         (self.config.enabled
-            && !self.discovery_luna_only()
+            && !self.discovery_hosted_only()
             && self.config.provider_name == "local-discovery-comparison")
             .then(|| self.config.default_model.clone())
             .flatten()
@@ -235,7 +275,9 @@ impl IntelligenceRunManager {
     ) -> Result<PreparedDiscoveryRun> {
         let profile = match request.profile {
             DiscoveryComparisonProfile::Local => self.local_discovery_profile(),
-            DiscoveryComparisonProfile::Luna => self.luna_discovery_profile(),
+            DiscoveryComparisonProfile::Hosted => {
+                self.hosted_discovery_profile()
+            }
         }
         .ok_or_else(|| {
             invalid("The requested comparison profile is not configured")
@@ -243,8 +285,8 @@ impl IntelligenceRunManager {
         let mut context = repository
             .prepare_comparison_request(&corpus, request, profile.model)
             .await?;
-        if context.request.profile == DiscoveryComparisonProfile::Luna {
-            self.prepare_luna_packet(&repository, &corpus, &mut context)
+        if context.request.profile == DiscoveryComparisonProfile::Hosted {
+            self.prepare_hosted_packet(&repository, &corpus, &mut context)
                 .await?;
         }
         let mut effective = context.base_proposal.request.clone();
@@ -262,27 +304,27 @@ impl IntelligenceRunManager {
         .await
     }
 
-    async fn prepare_luna_packet(
+    async fn prepare_hosted_packet(
         &self,
         repository: &SemanticDiscoveryRepository,
         corpus: &AuthorizedCorpus,
         context: &mut DiscoveryComparisonContext,
     ) -> Result<()> {
         let parent = &context.base_proposal;
-        if parent.request.pinned_media_ids.len() > LUNA_PACKET_CANDIDATES {
+        if parent.request.pinned_media_ids.len() > HOSTED_PACKET_CANDIDATES {
             return Err(invalid(
-                "Required Keeps exceed the bounded Luna packet; no model was called",
+                "Required Keeps exceed the bounded Hosted packet; no model was called",
             ));
         }
         let rows = if parent.evaluation.is_some() {
             if parent.query_plan.is_none() {
                 return Err(invalid(
-                    "Frozen Luna evaluation has no query plan",
+                    "Frozen Hosted evaluation has no query plan",
                 ));
             }
             let mut preferred = parent.request.pinned_media_ids.clone();
             for choice in &parent.choices {
-                if preferred.len() >= LUNA_PACKET_CANDIDATES {
+                if preferred.len() >= HOSTED_PACKET_CANDIDATES {
                     break;
                 }
                 if !preferred.contains(&choice.media_id) {
@@ -308,7 +350,7 @@ impl IntelligenceRunManager {
                 .evaluated_window(
                     parent.id,
                     0,
-                    LUNA_PACKET_CANDIDATES,
+                    HOSTED_PACKET_CANDIDATES,
                     DiscoveryConsideredSort::Relevance,
                 )
                 .await?
@@ -320,7 +362,7 @@ impl IntelligenceRunManager {
                     rows.push(candidate);
                 }
             }
-            rows.truncate(LUNA_PACKET_CANDIDATES);
+            rows.truncate(HOSTED_PACKET_CANDIDATES);
             rows
         } else {
             Vec::new()
@@ -346,7 +388,7 @@ impl IntelligenceRunManager {
                     candidates.push(evidence.clone());
                 }
             }
-            candidates.truncate(LUNA_PACKET_CANDIDATES);
+            candidates.truncate(HOSTED_PACKET_CANDIDATES);
             candidates
         };
         let mut request = parent.request.clone();
@@ -362,21 +404,21 @@ impl IntelligenceRunManager {
                 &context.base_proposal.coverage,
                 context.base_proposal.eligibility.is_some(),
             )?;
-            let messages = luna_messages(context, messages, &rows)?;
-            if serde_json::to_vec(&luna_turn_request(
+            let messages = hosted_messages(context, messages, &rows)?;
+            if serde_json::to_vec(&hosted_turn_request(
                 &messages,
                 &schema,
                 Some(&schema),
             )?)?
             .len()
-                <= LUNA_PACKET_BYTES
+                <= HOSTED_PACKET_BYTES
             {
                 context.evidence_revision =
-                    luna_packet_revision(context, &messages)?;
+                    hosted_packet_revision(context, &messages)?;
                 break;
             }
             let index = candidates.iter().rposition(|candidate| !request.pinned_media_ids.contains(&candidate.metadata.media_id))
-                .ok_or_else(|| invalid("Required Keeps exceed the Luna input-byte budget; no model was called"))?;
+                .ok_or_else(|| invalid("Required Keeps exceed the Hosted input-byte budget; no model was called"))?;
             candidates.remove(index);
         }
         repository
@@ -385,7 +427,7 @@ impl IntelligenceRunManager {
         Ok(())
     }
 
-    pub(super) async fn luna_comparison_messages(
+    pub(super) async fn hosted_comparison_messages(
         &self,
         run: &PreparedDiscoveryRun,
         messages: Vec<IntelligenceChatMessage>,
@@ -393,7 +435,7 @@ impl IntelligenceRunManager {
         let context = run
             .comparison
             .as_ref()
-            .ok_or_else(|| invalid("Luna comparison context is missing"))?;
+            .ok_or_else(|| invalid("Hosted comparison context is missing"))?;
         let rows = if context.base_proposal.evaluation.is_some() {
             run.repository
                 .evaluated_for_ids(
@@ -409,12 +451,12 @@ impl IntelligenceRunManager {
         } else {
             Vec::new()
         };
-        let messages = luna_messages(context, messages, &rows)?;
-        if luna_packet_revision(context, &messages)?
+        let messages = hosted_messages(context, messages, &rows)?;
+        if hosted_packet_revision(context, &messages)?
             != context.evidence_revision
         {
             return Err(MediaError::Conflict(
-                "Frozen Luna packet revision changed".into(),
+                "Frozen Hosted packet revision changed".into(),
             ));
         }
         Ok(messages)
@@ -422,7 +464,7 @@ impl IntelligenceRunManager {
 
     /// Adapts the frozen-packet comparison to the existing shared-budget transport.
     /// The advisory local schema stays permissive; the hosted wire schema is strict.
-    pub(super) async fn luna_discovery_completion(
+    pub(super) async fn hosted_discovery_completion(
         &self,
         run: &PreparedDiscoveryRun,
         request: IntelligenceChatCompletionRequest,
@@ -432,21 +474,23 @@ impl IntelligenceRunManager {
             |message: &str| IntelligenceProviderError::InvalidRequest {
                 message: message.into(),
             };
-        if request.model.as_deref() != Some(LUNA_MODEL) {
+        let hosted =
+            self.hosted_stage_settings(DiscoveryGenerationStage::Selection);
+        if request.model.as_deref() != Some(hosted.model.as_str()) {
             return Err(invalid_request(
-                "Luna comparison has an unexpected model binding",
+                "Hosted comparison has an unexpected model binding",
             ));
         }
         let provider = run.reliability.as_ref().ok_or_else(|| {
-            invalid_request("Luna comparison has no shared-budget provider")
+            invalid_request("Hosted comparison has no shared-budget provider")
         })?;
-        let turn = luna_turn_request(
+        let turn = hosted_turn_request(
             &request.messages,
             &request.response_schema,
             request.validation_schema.as_ref(),
         )
         .map_err(|_| {
-            invalid_request("Luna comparison messages could not be encoded")
+            invalid_request("Hosted comparison messages could not be encoded")
         })?;
         let response = provider.chat(turn, options).await?;
         // The real adapter checks the pinned endpoint and receipt. Also keep this
@@ -456,33 +500,33 @@ impl IntelligenceRunManager {
             .rsplit_once('-')
             .map(|(family, _)| family)
             .unwrap_or(&response.model_snapshot);
-        if family != LUNA_MODEL
-            || !response.provider.eq_ignore_ascii_case("openai")
-            || (response.response_model != LUNA_MODEL
+        if (response.model_snapshot != hosted.model && family != hosted.model)
+            || !response.provider.eq_ignore_ascii_case(&hosted.provider)
+            || (response.response_model != hosted.model
                 && response.response_model != response.model_snapshot)
             || !response.tool_calls.is_empty()
         {
             return Err(IntelligenceProviderError::ProviderRejectedOptions {
-                message: "Luna comparison received a different model/provider or unexpected tools".into(),
+                message: "Hosted comparison received a different model/provider or unexpected tools".into(),
             });
         }
         let content = response.content.as_deref().ok_or_else(|| {
             IntelligenceProviderError::MalformedOutput {
-                message: "Luna comparison omitted its selection".into(),
+                message: "Hosted comparison omitted its selection".into(),
             }
         })?;
         let content = serde_json::from_str(content).map_err(|_| {
             IntelligenceProviderError::MalformedOutput {
-                message: "Luna comparison returned invalid selection JSON"
+                message: "Hosted comparison returned invalid selection JSON"
                     .into(),
             }
         })?;
-        let receipt = json!({"profile":"luna","requested_model":LUNA_MODEL,
+        let receipt = json!({"profile":"luna","requested_model":hosted.model,
             "endpoint_model_snapshot":response.model_snapshot,"response_model":response.response_model,
             "provider":response.provider,"usage":response.usage});
         Ok((
             IntelligenceChatCompletion {
-                model: LUNA_MODEL.into(),
+                model: hosted.model,
                 content,
                 attempts: 1,
                 usage: IntelligenceTokenUsage {
@@ -508,7 +552,7 @@ impl IntelligenceRunManager {
             .revalidate_comparison_packet(&run.corpus, parent)
             .await?;
         let copied_plan = if context.request.profile
-            == DiscoveryComparisonProfile::Luna
+            == DiscoveryComparisonProfile::Hosted
             && parent.evaluation.is_some()
         {
             let revision = run
@@ -559,7 +603,9 @@ impl IntelligenceRunManager {
                         row.evidence.metadata.media_id == choice.media_id
                     })
                     .ok_or_else(|| {
-                        invalid("Luna choice is outside its copied evaluation")
+                        invalid(
+                            "Hosted choice is outside its copied evaluation",
+                        )
                     })?;
                 choice.uncertain = None;
                 let read_handles = row
@@ -598,7 +644,7 @@ impl IntelligenceRunManager {
         self.check_discovery_authority(run).await?;
         let label = match context.request.profile {
             DiscoveryComparisonProfile::Local => "local",
-            DiscoveryComparisonProfile::Luna => "Luna",
+            DiscoveryComparisonProfile::Hosted => "Hosted",
         };
         let mut notices = vec![format!(
             "Explicit {label} comparison using the original authorized candidate packet and constraints; no new retrieval, classification or research"
@@ -609,9 +655,9 @@ impl IntelligenceRunManager {
             .map(|snapshot| snapshot.evaluated_count)
             .unwrap_or(parent.coverage.candidate_works);
         let packet_partial = parent.candidates.len() < packet_total;
-        let partial = packet_partial.then(|| format!("Luna inspected a bounded packet of {} of {packet_total} frozen candidates; this is not a full-corpus model comparison",parent.candidates.len()));
-        if context.request.profile == DiscoveryComparisonProfile::Luna {
-            notices.push(format!("Luna packet coverage: {} of {packet_total} frozen candidates; required Keeps and source primary choices precede advisory-relevance alternatives, subject to the input-byte bound",parent.candidates.len()));
+        let partial = packet_partial.then(|| format!("The configured model inspected a bounded packet of {} of {packet_total} frozen candidates; this is not a full-corpus model comparison",parent.candidates.len()));
+        if context.request.profile == DiscoveryComparisonProfile::Hosted {
+            notices.push(format!("Hosted packet coverage: {} of {packet_total} frozen candidates; required Keeps and source primary choices precede advisory-relevance alternatives, subject to the input-byte bound",parent.candidates.len()));
             if let Some(reason) = &partial {
                 notices.push(reason.clone());
             }

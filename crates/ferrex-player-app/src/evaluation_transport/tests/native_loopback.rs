@@ -233,7 +233,7 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
         plan_edit_v1: false,
         version: 3,
         enabled: true,
-        profiles: vec![DiscoveryPipelineProfile::Luna],
+        profiles: vec![DiscoveryPipelineProfile::Hosted],
         classifier_available: true,
         max_evaluated_candidates: 4096,
         max_requested_count: 10000,

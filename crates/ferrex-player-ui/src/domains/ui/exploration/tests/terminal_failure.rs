@@ -138,7 +138,7 @@ async fn stopped_super_explicitly_uses_a_fresh_luna_request_without_changing_his
             .failed_operation
             .clone()
             .unwrap();
-        model_recovery::luna_only(&mut state, &api).await;
+        model_recovery::hosted_only(&mut state, &api).await;
         let e = &state.domains.ui.state.exploration;
         assert!(
             !e.failed_retry_available(),
@@ -185,11 +185,11 @@ async fn stopped_super_explicitly_uses_a_fresh_luna_request_without_changing_his
         assert_ne!(fresh.request_id, original.request_id);
         assert_eq!(
             fresh.pipeline.planner_profile,
-            DiscoveryPipelineProfile::Luna
+            DiscoveryPipelineProfile::Hosted
         );
         assert_eq!(
             fresh.pipeline.selector_profile,
-            DiscoveryPipelineProfile::Luna
+            DiscoveryPipelineProfile::Hosted
         );
         let mut comparable = fresh.clone();
         comparable.request_id = original.request_id;
@@ -531,7 +531,7 @@ async fn failed_comparison_preserves_parent_and_save_and_rejects_stale_parent_re
         is_default: false,
     }]);
     act(&mut state, Message::RefreshModels).await;
-    let task = update_task(&mut state, Message::CompareLuna);
+    let task = update_task(&mut state, Message::CompareHosted);
     let Command::Compare(request) = state
         .domains
         .ui

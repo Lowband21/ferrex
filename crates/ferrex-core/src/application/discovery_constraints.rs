@@ -97,10 +97,10 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
     }
     if !matches!(
         request.pipeline.planner_profile,
-        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Hosted
     ) || !matches!(
         request.pipeline.selector_profile,
-        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Hosted
     ) {
         return Err(invalid(
             "Discovery requires a supported planning and selection profile",

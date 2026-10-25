@@ -61,7 +61,7 @@ pub fn update(
             | crate::domains::ui::exploration::Message::Create
             | crate::domains::ui::exploration::Message::SubmitRefinement
             | crate::domains::ui::exploration::Message::CompareLocal
-            | crate::domains::ui::exploration::Message::CompareLuna
+            | crate::domains::ui::exploration::Message::CompareHosted
             | crate::domains::ui::exploration::Message::Retry))) {
         state.domains.search.state.error = Some("Discovery is controlled by the research inbox in this session.".into());
         return Task::none();

@@ -43,7 +43,7 @@ async fn native_prepare_dispatch_uses_exact_controller_request_and_restart_only_
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.json");
     let (mut state, api) = fixture(&path).await;
-    model_recovery::luna_only(&mut state, &api).await;
+    model_recovery::hosted_only(&mut state, &api).await;
     let p = prepare(
         &mut state,
         Action::PrepareDiscover {
@@ -58,11 +58,11 @@ async fn native_prepare_dispatch_uses_exact_controller_request_and_restart_only_
     assert_eq!(request.prompt, "Serious acting in comedies");
     assert_eq!(
         request.pipeline.planner_profile,
-        DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Hosted
     );
     assert_eq!(
         request.pipeline.selector_profile,
-        DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Hosted
     );
     let result = operation(&state, request.clone(), &ids()[..3]);
     api.set_reviewed_operation(result);
@@ -97,7 +97,7 @@ async fn native_prepare_dispatch_uses_exact_controller_request_and_restart_only_
 async fn stale_native_decisions_and_authority_cannot_use_prepared_admission() {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, api) = fixture(&dir.path().join("journal.json")).await;
-    model_recovery::luna_only(&mut state, &api).await;
+    model_recovery::hosted_only(&mut state, &api).await;
     let p = prepare(
         &mut state,
         Action::PrepareDiscover {
@@ -127,7 +127,7 @@ async fn capability_drift_after_admission_blocks_network_and_restart_does_not_re
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.json");
     let (mut state, api) = fixture(&path).await;
-    model_recovery::luna_only(&mut state, &api).await;
+    model_recovery::hosted_only(&mut state, &api).await;
     let p = prepare(
         &mut state,
         Action::PrepareDiscover {
@@ -153,7 +153,7 @@ async fn native_continue_and_refine_preserve_reviewed_identity_and_decisions() {
     for continuing in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let (mut state, api) = fixture(&dir.path().join("journal.json")).await;
-        model_recovery::luna_only(&mut state, &api).await;
+        model_recovery::hosted_only(&mut state, &api).await;
         let mut parent = start(&mut state, &api).await;
         let proposal = parent.record.proposal.as_mut().unwrap();
         proposal.evaluation = Some(DiscoveryEvaluationSnapshot {

@@ -1133,7 +1133,7 @@ mod tests {
     fn diagnostics_projects_only_public_model_transcript_and_numeric_usage() {
         let request = DiscoveryChatTurnRequest {
             stage: DiscoveryGenerationStage::Planning,
-            profile: DiscoveryModelProfile::Luna,
+            profile: DiscoveryModelProfile::Hosted,
             output_recovery: false,
             messages: vec![
                 json!({"role":"assistant","content":"public response",

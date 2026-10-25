@@ -39,7 +39,7 @@ fn comparison(p: &DiscoveryProposal) -> DiscoveryComparisonContext {
             request_id: p.request.request_id,
             base_proposal_id: p.id,
             base_revision: "frozen-parent".into(),
-            profile: DiscoveryComparisonProfile::Luna,
+            profile: DiscoveryComparisonProfile::Hosted,
         },
         rule: DiscoveryRule::from_request(&p.request),
         base_proposal: p.clone(),

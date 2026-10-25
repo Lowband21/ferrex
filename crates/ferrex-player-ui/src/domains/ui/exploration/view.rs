@@ -175,7 +175,7 @@ fn action_key(message: &Message, label: &str) -> String {
         Message::Start => "start".into(),
         Message::DiscoverPrimary => "discover-primary".into(),
         Message::CompareLocal => "compare-local".into(),
-        Message::CompareLuna => "compare-luna".into(),
+        Message::CompareHosted => "compare-hosted".into(),
         Message::AddConsideredPage => "add-considered-page".into(),
         Message::PreviousConsidered => "previous-considered".into(),
         Message::CloseConsidered => "close-considered".into(),
@@ -305,13 +305,20 @@ pub fn controls(
         primary_mode,
         scale
     ),];
-    if e.luna_comparison_relevant()
-        && e.comparison_available(DiscoveryComparisonProfile::Luna)
+    if e.hosted_comparison_relevant()
+        && e.comparison_available(DiscoveryComparisonProfile::Hosted)
     {
         controls = controls.push(action(
-            "Compare · gpt-6-luna",
-            Message::CompareLuna,
-            e.comparison_ready(DiscoveryComparisonProfile::Luna),
+            format!(
+                "Compare · {}",
+                e.profiles
+                    .iter()
+                    .find(|profile| profile.id == "luna")
+                    .map(|profile| profile.model.as_str())
+                    .unwrap_or("configured model")
+            ),
+            Message::CompareHosted,
+            e.comparison_ready(DiscoveryComparisonProfile::Hosted),
             false,
             scale,
         ));
@@ -842,7 +849,9 @@ fn pending_heading(
             Command::Refine(_) => "Refining…",
             Command::Compare(request) => match request.profile {
                 DiscoveryComparisonProfile::Local => "Comparing Local…",
-                DiscoveryComparisonProfile::Luna => "Comparing Luna…",
+                DiscoveryComparisonProfile::Hosted => {
+                    "Comparing configured model…"
+                }
             },
             Command::Create(_) => "Saving collection…",
         }
@@ -987,8 +996,8 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             actions = actions.push(
                 container(action(
                     match e.failed_primary_profile() {
-                        Some(DiscoveryPipelineProfile::Luna) => {
-                            "Try with gpt-6-luna"
+                        Some(DiscoveryPipelineProfile::Hosted) => {
+                            "Try with configured model"
                         }
                         Some(DiscoveryPipelineProfile::Super) => {
                             "Try with Super"

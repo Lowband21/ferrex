@@ -41,12 +41,21 @@ impl LunaProvider {
 }
 #[async_trait]
 impl DiscoveryPipelineProvider for LunaProvider {
+    fn hosted_settings(
+        &self,
+        _stage: DiscoveryGenerationStage,
+    ) -> Option<ferrex_core::infra::intelligence::DiscoveryStageSettings> {
+        Some(ferrex_core::infra::intelligence::DiscoveryStageSettings {
+            model: LUNA_MODEL.into(),
+            provider: "openai".into(),
+        })
+    }
     async fn chat(
         &self,
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-        assert_eq!(request.profile, DiscoveryModelProfile::Luna);
+        assert_eq!(request.profile, DiscoveryModelProfile::Hosted);
         assert_eq!(request.stage, DiscoveryGenerationStage::Selection);
         assert!(request.tools.is_empty());
         assert_eq!(options.max_retries, Some(0));
@@ -238,7 +247,7 @@ async fn parent(
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.id,
         base_revision: op.proposal_revision.unwrap(),
-        profile: DiscoveryComparisonProfile::Luna,
+        profile: DiscoveryComparisonProfile::Hosted,
     };
     (f, ordinary, parent, request)
 }
@@ -250,7 +259,10 @@ async fn luna_comparison_binds_exact_packet_corrects_once_and_replays_without_di
     let (f, ordinary, parent, request) = parent(&pool).await;
     let luna = LunaProvider::new(vec![LunaStep::BadIdentity, LunaStep::Valid]);
     let runtime = luna_manager(&pool, ordinary.clone(), luna.clone());
-    assert_eq!(runtime.luna_discovery_profile().unwrap().model, LUNA_MODEL);
+    assert_eq!(
+        runtime.hosted_discovery_profile().unwrap().model,
+        LUNA_MODEL
+    );
     assert!(runtime.local_discovery_profile().is_none());
     let prepared = runtime
         .prepare_discovery_comparison(
@@ -320,7 +332,7 @@ async fn luna_comparison_binds_exact_packet_corrects_once_and_replays_without_di
         .await
         .unwrap();
     let result = operation.comparison.unwrap();
-    assert_eq!(result.request.profile, DiscoveryComparisonProfile::Luna);
+    assert_eq!(result.request.profile, DiscoveryComparisonProfile::Hosted);
     assert_eq!(result.requested_model, LUNA_MODEL);
     assert_eq!(result.actual_model.as_deref(), Some(LUNA_MODEL));
     assert_eq!(result.provider_requests, 2);
@@ -621,7 +633,7 @@ async fn pipeline_parent(
         request_id: Uuid::new_v4(),
         base_proposal_id: source.id,
         base_revision: operation.proposal_revision.unwrap(),
-        profile: DiscoveryComparisonProfile::Luna,
+        profile: DiscoveryComparisonProfile::Hosted,
     };
     (f, ordinary, source, request)
 }

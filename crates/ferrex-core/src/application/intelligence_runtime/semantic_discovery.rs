@@ -334,8 +334,8 @@ impl IntelligenceRunManager {
                 DiscoveryComparisonProfile::Local => {
                     self.local_discovery_profile()
                 }
-                DiscoveryComparisonProfile::Luna => {
-                    self.luna_discovery_profile()
+                DiscoveryComparisonProfile::Hosted => {
+                    self.hosted_discovery_profile()
                 }
             };
             if profile.is_none_or(|profile| profile.model != context.model)
@@ -348,10 +348,11 @@ impl IntelligenceRunManager {
                 )
                 .into());
             }
-        } else if !(self.config.default_model.as_deref()
-            == Some(NEMOTRON_MODEL)
-            || self.config.default_model.as_deref()
-                == Some(crate::infra::intelligence::LUNA_MODEL))
+        } else if self
+            .config
+            .default_model
+            .as_ref()
+            .is_none_or(|model| model.trim().is_empty())
             || self.config.provider_name != "openrouter"
         {
             return Err(invalid(
@@ -359,8 +360,8 @@ impl IntelligenceRunManager {
             ).into());
         }
         validate_discovery_request(&request)?;
-        let luna_comparison = comparison.as_ref().is_some_and(|context| {
-            context.request.profile == DiscoveryComparisonProfile::Luna
+        let hosted_comparison = comparison.as_ref().is_some_and(|context| {
+            context.request.profile == DiscoveryComparisonProfile::Hosted
         });
         if background {
             return Err(invalid(
@@ -369,7 +370,7 @@ impl IntelligenceRunManager {
         }
         // Ordinary discovery has one reviewed path. Only an explicitly selected
         // frozen Local comparison uses the separate completion provider.
-        let reliability = if comparison.is_none() || luna_comparison {
+        let reliability = if comparison.is_none() || hosted_comparison {
             Some(self.discovery_reliability_provider()?)
         } else {
             None
@@ -377,14 +378,14 @@ impl IntelligenceRunManager {
         if comparison.is_none()
             && reliability
                 .as_ref()
-                .is_some_and(|provider| provider.luna_only())
+                .is_some_and(|provider| provider.hosted_only())
             && (request.pipeline.planner_profile
-                != DiscoveryPipelineProfile::Luna
+                != DiscoveryPipelineProfile::Hosted
                 || request.pipeline.selector_profile
-                    != DiscoveryPipelineProfile::Luna)
+                    != DiscoveryPipelineProfile::Hosted)
         {
             return Err(invalid(
-                "Only the Luna discovery profile is enabled; start a new Luna discovery",
+                "Only the configured hosted discovery profile is enabled; start a new discovery",
             ).into());
         }
         let eligibility = comparison
@@ -432,19 +433,19 @@ impl IntelligenceRunManager {
                 .or_else(|| {
                     Some(
                         match request.pipeline.planner_profile {
-                            DiscoveryPipelineProfile::Luna => {
-                                crate::infra::intelligence::LUNA_MODEL
+                            DiscoveryPipelineProfile::Hosted => {
+                                self.hosted_stage_settings(crate::infra::intelligence::DiscoveryGenerationStage::Planning).model
                             }
-                            DiscoveryPipelineProfile::Super => NEMOTRON_MODEL,
+                            DiscoveryPipelineProfile::Super => NEMOTRON_MODEL.to_owned(),
                             DiscoveryPipelineProfile::Astra => {
-                                crate::infra::intelligence::ASTRA_MODEL
+                                crate::infra::intelligence::ASTRA_MODEL.to_owned()
                             }
                         }
                         .into(),
                     )
                 }),
             caps: Default::default(),
-            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Luna)=>"luna",None=>match request.pipeline.planner_profile{DiscoveryPipelineProfile::Luna=>"luna",DiscoveryPipelineProfile::Astra=>"unsupported_astra",DiscoveryPipelineProfile::Super=>"super"}},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
+            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Hosted)=>"luna",None=>match request.pipeline.planner_profile{DiscoveryPipelineProfile::Hosted=>"luna",DiscoveryPipelineProfile::Astra=>"unsupported_astra",DiscoveryPipelineProfile::Super=>"super"}},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
         };
         let run_id = match self
             .create_queued_run(
@@ -531,7 +532,7 @@ impl IntelligenceRunManager {
         }
         let token = CancellationToken::new();
         self.register_active(run_id, slot, token.clone());
-        let usage_known = reliability.is_none() || luna_comparison;
+        let usage_known = reliability.is_none() || hosted_comparison;
         Ok(PreparedDiscoveryRun {
             proposal_id,
             run_id,
@@ -739,9 +740,9 @@ impl IntelligenceRunManager {
                 .as_ref()
                 .map(|context| context.request.profile)
             {
-                Some(DiscoveryComparisonProfile::Local) => "local",
-                Some(DiscoveryComparisonProfile::Luna) => "openai",
-                None => NEMOTRON_PROVIDER,
+                Some(DiscoveryComparisonProfile::Local) => "local".to_owned(),
+                Some(DiscoveryComparisonProfile::Hosted) => self.hosted_stage_settings(crate::infra::intelligence::DiscoveryGenerationStage::Selection).provider,
+                None => NEMOTRON_PROVIDER.to_owned(),
             }
             .into(),
             free_only: run.comparison.is_none(),
@@ -763,9 +764,9 @@ impl IntelligenceRunManager {
             ));
         }
         let messages = if run.comparison.as_ref().is_some_and(|context| {
-            context.request.profile == DiscoveryComparisonProfile::Luna
+            context.request.profile == DiscoveryComparisonProfile::Hosted
         }) {
-            self.luna_comparison_messages(run, messages).await?
+            self.hosted_comparison_messages(run, messages).await?
         } else {
             messages
         };
@@ -776,7 +777,7 @@ impl IntelligenceRunManager {
             .saturating_duration_since(Instant::now())
             .min(self.config.model_timeout);
         let remaining = if run.comparison.as_ref().is_some_and(|context| {
-            context.request.profile == DiscoveryComparisonProfile::Luna
+            context.request.profile == DiscoveryComparisonProfile::Hosted
         }) {
             remaining.min(Duration::from_secs(90))
         } else {
@@ -832,8 +833,8 @@ impl IntelligenceRunManager {
             .await?;
         let response = tokio::select! {_=run.token.cancelled()=>return Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(remaining,async {
             let options = IntelligenceProviderRequestOptions{timeout:Some(remaining),max_retries:Some(0),cancellation_token:Some(run.token.clone())};
-            if run.comparison.as_ref().is_some_and(|context| context.request.profile == DiscoveryComparisonProfile::Luna) {
-                self.luna_discovery_completion(run,request,options).await
+            if run.comparison.as_ref().is_some_and(|context| context.request.profile == DiscoveryComparisonProfile::Hosted) {
+                self.hosted_discovery_completion(run,request,options).await
             } else {
                 self.provider.complete_chat(request,options).await.map(|response|(response,Value::Null))
             }

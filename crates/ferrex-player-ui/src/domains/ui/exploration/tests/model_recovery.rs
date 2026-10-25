@@ -7,7 +7,7 @@ pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
         enabled: true,
         profiles: vec![
             DiscoveryPipelineProfile::Super,
-            DiscoveryPipelineProfile::Luna,
+            DiscoveryPipelineProfile::Hosted,
         ],
         classifier_available: true,
         max_evaluated_candidates: 100_000,
@@ -15,9 +15,9 @@ pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
     }
 }
 
-pub(super) async fn luna_only(state: &mut State, api: &TestApiService) {
+pub(super) async fn hosted_only(state: &mut State, api: &TestApiService) {
     let mut caps = capabilities();
-    caps.profiles = vec![DiscoveryPipelineProfile::Luna];
+    caps.profiles = vec![DiscoveryPipelineProfile::Hosted];
     api.set_discovery_pipeline_capabilities(caps);
     api.set_discovery_profiles(vec![DiscoveryProviderProfile {
         id: "luna".into(),
@@ -28,28 +28,34 @@ pub(super) async fn luna_only(state: &mut State, api: &TestApiService) {
 }
 
 #[tokio::test]
-async fn luna_only_generation_and_continue_keep_the_supported_parent_without_same_model_comparison()
+async fn hosted_only_generation_and_continue_keep_the_supported_parent_without_same_model_comparison()
  {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, api) = fixture(&dir.path().join("luna-primary.json")).await;
-    luna_only(&mut state, &api).await;
+    hosted_only(&mut state, &api).await;
+    api.set_discovery_profiles(vec![DiscoveryProviderProfile {
+        id: "luna".into(),
+        model: "inception/mercury-3".into(),
+        is_default: true,
+    }]);
+    act(&mut state, Message::RefreshModels).await;
     let mut parent = start(&mut state, &api).await;
     assert_eq!(api.discovery_requests().len(), 1);
     let submitted = &api.discovery_requests()[0];
     assert_eq!(
         submitted.pipeline.planner_profile,
-        DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Hosted
     );
     assert_eq!(
         submitted.pipeline.selector_profile,
-        DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Hosted
     );
     assert_eq!(
         parent.rule.pipeline.planner_profile,
-        DiscoveryPipelineProfile::Luna
+        DiscoveryPipelineProfile::Hosted
     );
     let proposal = parent.record.proposal.as_mut().unwrap();
-    proposal.model = LUNA_COMPARISON_MODEL.into();
+    proposal.model = "inception/mercury-3".into();
     proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
         version: 2,
         revision: "luna-partial".into(),
@@ -67,7 +73,7 @@ async fn luna_only_generation_and_continue_keep_the_supported_parent_without_sam
     state.domains.ui.state.exploration.current = Some(parent.clone());
     api.set_reviewed_operation(parent.clone());
     assert!(state.domains.ui.state.exploration.can_continue());
-    act(&mut state, Message::CompareLuna).await;
+    act(&mut state, Message::CompareHosted).await;
     assert!(api.discovery_comparison_requests().is_empty());
     assert!(state.domains.ui.state.exploration.pending().is_none());
     act(&mut state, Message::Keep(ids()[0])).await;

@@ -341,8 +341,8 @@ mod tests {
             prompt: "Dramatic performances in comedy".into(),
             target_count: 12,
             pipeline: DiscoveryPipelineOptions {
-                planner_profile: DiscoveryPipelineProfile::Luna,
-                selector_profile: DiscoveryPipelineProfile::Luna,
+                planner_profile: DiscoveryPipelineProfile::Hosted,
+                selector_profile: DiscoveryPipelineProfile::Hosted,
                 ..Default::default()
             },
             library_ids: vec![],
@@ -363,7 +363,7 @@ mod tests {
             plan_edit_v1: false,
             version: 2,
             enabled: true,
-            profiles: vec![DiscoveryPipelineProfile::Luna],
+            profiles: vec![DiscoveryPipelineProfile::Hosted],
             classifier_available: true,
             max_evaluated_candidates: 4096,
             max_requested_count: 10000,

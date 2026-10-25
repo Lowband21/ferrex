@@ -169,7 +169,7 @@ fn remember_usage_known(
     receipt_known: bool,
 ) {
     // A missing receipt is sticky across later known responses and concurrent
-    // receipt completion; explicit Luna comparisons begin with known=true.
+    // receipt completion; explicit hosted comparisons begin with known=true.
     known.fetch_and(receipt_known, std::sync::atomic::Ordering::Relaxed);
 }
 fn failure_stage(stage: DiscoveryGenerationStage) -> DiscoveryFailureStage {
@@ -401,8 +401,14 @@ pub trait DiscoveryPipelineProvider: Send + Sync {
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryEvaluationPolicy::default()
     }
-    fn luna_only(&self) -> bool {
+    fn hosted_only(&self) -> bool {
         false
+    }
+    fn hosted_settings(
+        &self,
+        _stage: DiscoveryGenerationStage,
+    ) -> Option<crate::infra::intelligence::DiscoveryStageSettings> {
+        None
     }
     fn paid_work_stopped(&self) -> bool {
         false
@@ -435,8 +441,14 @@ impl DiscoveryPipelineProvider for DiscoveryReliabilityProvider {
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryReliabilityProvider::evaluation_policy(self)
     }
-    fn luna_only(&self) -> bool {
-        DiscoveryReliabilityProvider::luna_only(self)
+    fn hosted_only(&self) -> bool {
+        DiscoveryReliabilityProvider::hosted_only(self)
+    }
+    fn hosted_settings(
+        &self,
+        stage: DiscoveryGenerationStage,
+    ) -> Option<crate::infra::intelligence::DiscoveryStageSettings> {
+        Some(DiscoveryReliabilityProvider::hosted_settings(self, stage))
     }
     fn paid_work_stopped(&self) -> bool {
         self.budget_snapshot()
@@ -476,7 +488,7 @@ impl DiscoveryPipelineProvider for DiscoveryReliabilityProvider {
 fn profile(p: DiscoveryPipelineProfile) -> DiscoveryModelProfile {
     match p {
         DiscoveryPipelineProfile::Super => DiscoveryModelProfile::Super,
-        DiscoveryPipelineProfile::Luna => DiscoveryModelProfile::Luna,
+        DiscoveryPipelineProfile::Hosted => DiscoveryModelProfile::Hosted,
         DiscoveryPipelineProfile::Astra => DiscoveryModelProfile::Astra,
     }
 }

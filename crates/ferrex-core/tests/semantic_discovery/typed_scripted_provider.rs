@@ -64,6 +64,15 @@ pub(super) fn bind_intent_sources(plan: &mut Value, packet: &Value) {
 
 #[async_trait]
 impl DiscoveryPipelineProvider for ScriptedProvider {
+    fn hosted_settings(
+        &self,
+        _stage: DiscoveryGenerationStage,
+    ) -> Option<ferrex_core::infra::intelligence::DiscoveryStageSettings> {
+        Some(ferrex_core::infra::intelligence::DiscoveryStageSettings {
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+        })
+    }
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryEvaluationPolicy {
             candidate_window: self.candidate_window.load(Ordering::Relaxed),

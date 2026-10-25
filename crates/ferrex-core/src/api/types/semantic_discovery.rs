@@ -298,10 +298,13 @@ pub struct DiscoveryOperation {
 #[serde(rename_all = "snake_case")]
 pub enum DiscoveryComparisonProfile {
     Local,
-    /// Explicit, bounded comparison of a stored packet through OpenRouter Luna.
+    /// Explicit, bounded comparison of a stored packet through the configured OpenRouter model.
     /// This does not select a pipeline planning or tool-loop profile.
-    Luna,
+    // Legacy wire ID retained for existing clients and stored records.
+    #[serde(rename = "luna")]
+    Hosted,
 }
+/// Historical fixture model; runtime routing comes from advertised configuration.
 pub const LUNA_COMPARISON_MODEL: &str = "openai/gpt-6-luna";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,7 +391,9 @@ pub struct DiscoverySupplement {
 pub enum DiscoveryPipelineProfile {
     #[default]
     Super,
-    Luna,
+    // Legacy wire ID retained for existing clients and stored records.
+    #[serde(rename = "luna")]
+    Hosted,
     Astra,
 }
 fn default_evaluation_limit() -> usize {
