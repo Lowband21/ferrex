@@ -4,7 +4,7 @@ import android.content.Context
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.auth.EncryptedAuthStorage
-import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +37,7 @@ class RemoteRuntimeProjectionTest {
             TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",reconnectScope=backgroundScope)
         val host=PlaybackSessionHost(bind={ error("controller-only trace has no local launch") },
             changes=MutableStateFlow(Unit),makePlayer={ error("controller-only trace has no player") },ownerScope=backgroundScope)
-        val runtime=RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { null }
+        val runtime=RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }
         try {
             // Keep the transport quiescent: submitting over an outage still replaces
             // the previous controller interaction before any server result arrives.
@@ -63,7 +63,7 @@ class RemoteRuntimeProjectionTest {
         val auth=AuthManager(FerrexApiClient(http,config),EncryptedAuthStorage { context.getSharedPreferences("runtime-ordering",Context.MODE_PRIVATE) },config,credentials,
             TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",reconnectScope=backgroundScope)
         val host=PlaybackSessionHost(bind={ error("no local launch") },changes=MutableStateFlow(Unit),makePlayer={ error("no native player") },ownerScope=backgroundScope)
-        return Fixture(RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { null },host,http)
+        return Fixture(RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) },host,http)
     }
     private fun session(item: Item)=Session(id(),OwnerRev(1u),item,Rendering.Playing,Timeline(id(),0u,0u,1_000_000))
     private fun device(key: DeviceKey,session: Session,volume: UInt=700_000u,receipts: List<Remembered> = emptyList())=

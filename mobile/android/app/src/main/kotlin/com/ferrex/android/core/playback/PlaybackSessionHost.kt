@@ -148,14 +148,19 @@ internal class PlaybackSessionHost(
         if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) {
             playbackAdmissionRefused("legacy_launch", "session_changed"); return false
         }
-        return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
+        return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences())) is PlaybackAdmission.Ready
     }
+
+    /** A received load consumes one bound target, preserving the remote protocol's ownership/role. */
+    fun launchReceived(target: BoundPlaybackTarget, positionSeconds: Double, startPaused: Boolean): PlaybackAdmission<Unit> =
+        launchBound(target.route.copy(startPositionSeconds = positionSeconds, startOver = false), null,
+            target.session, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
 
     fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null): Boolean {
         onOrdinarySourceSelection()
         // Even ordinary connected contexts require an issued preparation/identified progress owner.
         if (execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState)
+        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState) is PlaybackAdmission.Ready
     }
 
     /** Real empty player allocation before idle authorization. No media item/prepare or counter prediction. */
@@ -178,7 +183,7 @@ internal class PlaybackSessionHost(
     fun launchAllocatedExecution(execution: PlaybackExecution, generation: Long, isAuthorized: () -> Boolean): Boolean {
         if (allocated == null || live != null || nativeGeneration != generation || !readiness.isCompleted ||
             !isAuthorized() || execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized, execution.startState)
+        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized, execution.startState) is PlaybackAdmission.Ready
     }
 
     private fun launchBound(
@@ -186,20 +191,21 @@ internal class PlaybackSessionHost(
         context: PlaybackContext?, changes: Flow<*>, allocatedGeneration: Long? = null,
         initialPreparationAuthorized: () -> Boolean = { true },
         startState: PlaybackStartState? = null,
-    ): Boolean {
+    ): PlaybackAdmission<Unit> {
         // Source owners resolve an active transfer before issuing a new load.
         // A late callback cannot bypass that gate by queuing finish() and then
         // continuing straight into another native source.
         val refused = when {
-            cleared -> "host_closed"
-            transferResolutionRequired() -> "transfer_unresolved"
-            !dependencies.isCurrent() -> "authority_changed"
-            allocatedGeneration == null && !requestService() -> "service_start_refused"
+            cleared -> PlaybackAdmissionFailure.HostClosed
+            transferResolutionRequired() -> PlaybackAdmissionFailure.TransferUnresolved
+            !dependencies.isCurrent() -> PlaybackAdmissionFailure.AuthorityChanged
+            allocatedGeneration == null && !requestService() -> PlaybackAdmissionFailure.ServiceUnavailable
             else -> null
         }
-        if (refused != null) { playbackAdmissionRefused("bound_launch", refused); return false }
+        if (refused != null) { playbackAdmissionRefused("bound_launch", refused.code); return PlaybackAdmission.Refused(refused) }
         val reserved = if (allocatedGeneration != null) {
-            if (allocated == null || live != null || nativeGeneration != allocatedGeneration || !initialPreparationAuthorized()) return false
+            if (allocated == null || live != null || nativeGeneration != allocatedGeneration || !initialPreparationAuthorized())
+                return PlaybackAdmission.Refused(PlaybackAdmissionFailure.NativeChanged)
             allocated.also { allocated = null }
         } else null
         finish(priorityStop = true)
@@ -355,7 +361,7 @@ internal class PlaybackSessionHost(
             }
             controller.prepare()
         }
-        return true
+        return PlaybackAdmission.Ready(Unit)
     }
 
     private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true

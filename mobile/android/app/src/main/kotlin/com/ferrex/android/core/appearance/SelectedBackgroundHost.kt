@@ -87,7 +87,8 @@ internal fun SelectedBackgroundHost(
                 }
             }
             val displayed = remember(repository) { repository.state.map { it.selectedImage }.distinctUntilChanged() }
-            val handle by displayed.collectAsState(initial = repository.state.value.selectedImage)
+            val initialImage = remember(repository) { repository.state.value.selectedImage }
+            val handle by displayed.collectAsState(initial = initialImage)
             // This opaque base is visible only before the worker publishes its verified
             // saved image/fallback. The saved material already includes its ink blend.
             Box(Modifier.matchParentSize().background(Color(0xFF0A1117)))

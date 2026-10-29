@@ -9,7 +9,8 @@ import android.net.Network
 import android.os.SystemClock
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.api.AuthInterceptor
-import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.playback.BoundPlaybackTarget
+import com.ferrex.android.core.playback.PlaybackAdmission
 import com.ferrex.android.core.playback.PlaybackSessionHost
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
 import kotlinx.coroutines.*
@@ -21,7 +22,7 @@ import java.util.UUID
 
 /** Main-looper remote owner retained by the application/service graph. */
 internal class RemoteRuntime(context: Context,private val auth: AuthManager,private val credentials: AuthInterceptor,
-    private val host: PlaybackSessionHost,http: OkHttpClient,parent: CoroutineScope,route: suspend (Item)->PlaybackRouteContract?) : AutoCloseable {
+    private val host: PlaybackSessionHost,http: OkHttpClient,parent: CoroutineScope,admit: suspend (Item)->PlaybackAdmission<BoundPlaybackTarget>) : AutoCloseable {
     private val scope=CoroutineScope(parent.coroutineContext+SupervisorJob(parent.coroutineContext[Job])+Dispatchers.Main.immediate)
     private val link=RemoteLink(http)
     private val clock=RemoteClock()
@@ -64,7 +65,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun refreshOutputs() {
         wirelessOutput=runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in WIRELESS_OUTPUTS } }.getOrDefault(false)
     }
-    private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,route,
+    private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,admit,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
         initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null),overflow={ lost() },

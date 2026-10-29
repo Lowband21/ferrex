@@ -25,9 +25,11 @@ internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentit
 
 internal sealed interface OrdinaryLaunchResult {
     data object Started : OrdinaryLaunchResult
-    data class Unavailable(val failure: OrdinaryHttpResult.Failure? = null, val admission: AdmissionFailure? = null) : OrdinaryLaunchResult {
+    data class Unavailable(val failure: OrdinaryHttpResult.Failure? = null, val admission: AdmissionFailure? = null,
+        val targetFailure: PlaybackAdmissionFailure? = null) : OrdinaryLaunchResult {
         val message: String get() = when {
             admission != null -> admission.message
+            targetFailure != null -> targetFailure.message
             failure?.delivery == CompanionDelivery.Uncertain ->
                 "Playback could not be confirmed. Press Play to check the original request."
             failure?.code == "watch_state_initialization_required" ->
@@ -45,7 +47,6 @@ internal enum class AdmissionFailure(val message: String) {
     DestinationChanged("The playback destination changed. Select this device and try Play again."),
     CallerChanged("The selected screen changed. Reopen the title and try Play again."),
     AuthorityChanged("Your session changed. Reopen the title and try Play again."),
-    MetadataUnavailable("Playback details could not be verified. Reopen the title and Retry."),
     NativeChanged("Playback changed on this device. Try Play again to use the current player."),
     ChannelExitUnconfirmed("The channel has not finished closing. Check its status before playing another title."),
 }
@@ -73,7 +74,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val localSelected: () -> Boolean,
     private val leaseRemaining: () -> Long,
     private val progressCommitted: () -> Unit,
-    private val prepareAuthorized: suspend (PlaybackRouteContract) -> Boolean,
+    private val prepareAuthorized: suspend (PlaybackRouteContract) -> PlaybackAdmission<Unit>,
     private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
@@ -195,10 +196,16 @@ internal class AndroidOrdinaryPlaybackRoot(
                 else -> null
             }
             currentAdmission()?.let { refuse(it); return@launch }
-            if ((!authorized(route) && !prepareAuthorized(route)) || !authorized(route)) {
-                refuse(currentAdmission() ?: AdmissionFailure.MetadataUnavailable)
-                return@launch
+            fun refuseTarget(failure: PlaybackAdmissionFailure) {
+                playbackAdmissionRefused("local_target", failure.code)
+                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(targetFailure = failure))
             }
+            if (!authorized(route)) {
+                val target = prepareAuthorized(route)
+                currentAdmission()?.let { refuse(it); return@launch }
+                if (target is PlaybackAdmission.Refused) { refuseTarget(target.failure); return@launch }
+            }
+            if (!authorized(route)) { refuseTarget(PlaybackAdmissionFailure.TargetChanged); return@launch }
             currentAdmission()?.let { refuse(it); return@launch }
             val outgoing = host.context as? ChannelExecutionContext
             if (outgoing != null) {
@@ -213,7 +220,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             }
             currentAdmission()?.let { refuse(it); return@launch }
             if (!authorized(route)) {
-                refuse(AdmissionFailure.MetadataUnavailable)
+                refuseTarget(PlaybackAdmissionFailure.TargetChanged)
                 return@launch
             }
             val owner = original?.entry ?: entry(authority)

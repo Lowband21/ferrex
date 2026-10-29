@@ -22,14 +22,23 @@ class RemoteAdapterCancellationTest {
     private val hosts=mutableListOf<PlaybackSessionHost>()
     @Before fun main() { Dispatchers.setMain(dispatcher) }
     @After fun close() { hosts.forEach { it.close() }; Dispatchers.resetMain() }
-    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null,native: Boolean=false)=PlaybackSessionHost(
-        bind={ route -> BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},preparationSource=PlaybackPreparationSource {
-            if(gate!=null) withContext(NonCancellable) { gate.await() }
-            ApiResult.Success(PreparedPlayback(route,"https://example.test/synthetic",0,60))
-        }) },changes=MutableStateFlow(Unit),makePlayer={FakePlayer(native).also(made::add)},ownerScope=scope,
-    ).also(hosts::add)
+    private val binders=mutableMapOf<PlaybackSessionHost,(PlaybackRouteContract)->BoundPlaybackSession>()
+    private fun host(scope: CoroutineScope,gate: CompletableDeferred<Unit>?=null,native: Boolean=false): PlaybackSessionHost {
+        val bind: (PlaybackRouteContract)->BoundPlaybackSession = { route ->
+            BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},preparationSource=PlaybackPreparationSource {
+                if(gate!=null) withContext(NonCancellable) { gate.await() }
+                ApiResult.Success(PreparedPlayback(route,"https://example.test/synthetic",0,60))
+            })
+        }
+        return PlaybackSessionHost(bind=bind,changes=MutableStateFlow(Unit),makePlayer={FakePlayer(native).also(made::add)},ownerScope=scope)
+            .also { hosts+=it;binders[it]=bind }
+    }
+    private fun admitted(host: PlaybackSessionHost,route: PlaybackRouteContract)=
+        PlaybackAdmission.Ready(BoundPlaybackTarget(route,binders.getValue(host)(route)))
     private fun adapter(host: PlaybackSessionHost,scope: CoroutineScope,resolve: suspend (Item)->PlaybackRouteContract?)=
-        RemoteAdapter(host,scope,RemoteClock(),{boot},{1L},resolve,{}, {_,_->},DeviceState("fixture",true,false,1_000_000u,null))
+        RemoteAdapter(host,scope,RemoteClock(),{boot},{1L},{ item ->
+            resolve(item)?.let { admitted(host,it) } ?: PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable)
+        },{}, {_,_->},DeviceState("fixture",true,false,1_000_000u,null))
     private fun load(session: Id,item: Item,role: Role)=CommandPayload(id(),null,
         CommandBody.Load(Load(session,OwnerRev(1u),item,From.Start,if(role==Role.Follower) Start.Prepare else Start.Playing,emptyList(),role)))
     @Test fun fifoDiscardThenReplacementRejectsOldUncancellableMetadataCompletion()=runTest(dispatcher) {
@@ -66,7 +75,7 @@ class RemoteAdapterCancellationTest {
         val old=Item(id(),Kind.Video)
         val next=Item(id(),Kind.Video)
         val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},
-            { testScheduler.currentTime * 1000 },{ route(it) },{}, {_,_->},
+            { testScheduler.currentTime * 1000 },{ admitted(host,route(it)) },{}, {_,_->},
             DeviceState("fixture",true,false,1_000_000u,null))
         try {
             adapter.command(load(id(),old,Role.Leader))
@@ -85,7 +94,7 @@ class RemoteAdapterCancellationTest {
     }
     @Test fun releasePreviouslyWithoutRendererAppliesAfterLateLoad()=runTest(dispatcher) {
         val host=host(backgroundScope)
-        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{testScheduler.currentTime*1000},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null))
+        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{testScheduler.currentTime*1000},{admitted(host,route(it))},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null))
         val session=id()
         val release=CommandPayload(id(),null,CommandBody.Release(Release(session,OwnerRev(2u))))
         adapter.command(release)
@@ -102,7 +111,7 @@ class RemoteAdapterCancellationTest {
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) }
         var at=0L
         val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},
             DeviceState("fixture",true,false,1_000_000u,null), sampleFacts={
                 OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,false,true,false,true,1f,1f,null)
             })
@@ -131,7 +140,7 @@ class RemoteAdapterCancellationTest {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) }; var at=0L; var playing=true
         val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},
             DeviceState("fixture",true,false,1_000_000u,null),sampleFacts=facts@{
                 val active=host.activeRoute ?: return@facts null
                 OrdinaryPlaybackFacts(host.launchId,active.logicalMediaId,at,at,0,0,playing,!playing,false,true,1f,1f,null)
@@ -158,7 +167,7 @@ class RemoteAdapterCancellationTest {
             var at=0L;var position=0L;var playing=false;var buffering=false;var playWhenReady=false
             val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
             // Like Media3: after Play, a starting output reports playWhenReady (not paused) before it advances.
-            val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
+            val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
                 sampleFacts={OrdinaryPlaybackFacts(launch=host.launchId,logicalId=item.id.value,sampledUs=at,requestedUs=at,uncertaintyUs=0,positionUs=position.takeUnless {buffering},playing=playing && !buffering,paused=!playWhenReady && !buffering,loading=false,rendered=true,rate=made.last().speed,volume=1f,failure=null)})
             adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
             val player=made.last();player.nativeCalls.clear();player.seekPositions.clear()
@@ -215,7 +224,7 @@ class RemoteAdapterCancellationTest {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;var requested=0L
         val events=mutableListOf<Pair<String,Any>>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},
             {events+="State" to it},{c,r->events+="Result" to (c to r)},DeviceState("fixture",true,false,1_000_000u,null),
             sampleFacts={OrdinaryPlaybackFacts(host.launchId,item.id.value,at,requested,0,0,false,true,false,true,1f,1f,null)})
         adapter.command(load(session,item,Role.Follower));runCurrent();at=1;requested=1;adapter.sample(null)
@@ -237,7 +246,7 @@ class RemoteAdapterCancellationTest {
     @Test fun nextKeepsFiveSecondControlBoundWhileOrdinaryReplacementMetadataIsPending()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val old=Item(id(),Kind.Video);val next=Item(id(),Kind.Video);val replacement=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;val gate=CompletableDeferred<Unit>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{item -> if(item==next) withContext(NonCancellable) {gate.await()};route(item)}, {},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{item -> if(item==next) withContext(NonCancellable) {gate.await()};admitted(host,route(item))}, {},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
             sampleFacts=facts@{ val active=host.activeRoute ?: return@facts null;OrdinaryPlaybackFacts(host.launchId,active.logicalMediaId,at,at,0,0,true,false,false,true,1f,1f,null) })
         val initial=load(session,old,Role.Leader)
         adapter.command(initial.copy(body=CommandBody.Load((initial.body as CommandBody.Load).value.copy(queue=listOf(next)))))
@@ -252,7 +261,7 @@ class RemoteAdapterCancellationTest {
     @Test fun prematureAdoptDoesNotCancelOrdinaryLoadAndLateRepeatCorrectsTheRenderedOwner()=runTest(dispatcher) {
         val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val gate=CompletableDeferred<Unit>()
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{gate.await();route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{gate.await();admitted(host,route(it))},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
             sampleFacts=facts@{if(host.activeRoute==null)return@facts null;OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,false,true,false,true,1f,1f,null)})
         val adopt=CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item)))
         adapter.command(load(session,item,Role.Follower));runCurrent()
@@ -270,7 +279,7 @@ class RemoteAdapterCancellationTest {
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) }
         var at=0L
         val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{c,r->results+=c to r},
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},
             DeviceState("fixture",true,false,1_000_000u,null), sampleFacts={
                 OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,true,false,false,true,1f,1f,null)
             })
@@ -292,7 +301,7 @@ class RemoteAdapterCancellationTest {
     @Test fun bufferingAdoptObservationExpiresWithoutBlockingReplacementLoad()=runTest(dispatcher) {
         val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val next=Item(id(),Kind.Video)
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var playing=true
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
             sampleFacts=facts@{val active=host.activeRoute ?: return@facts null;OrdinaryPlaybackFacts(host.launchId,active.logicalMediaId,at,at,0,0,playing,false,false,true,1f,1f,null)})
         adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
         adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item))))
@@ -303,7 +312,7 @@ class RemoteAdapterCancellationTest {
     }
     @Test fun fullAdapterQueueRetiresOnlyItsLinkInsteadOfDroppingTheCommand()=runTest(dispatcher) {
         val host=host(backgroundScope);val gate=CompletableDeferred<Unit>();var overflows=0
-        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{0L},{gate.await();route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),overflow={overflows++})
+        val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{0L},{gate.await();admitted(host,route(it))},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),overflow={overflows++})
         adapter.command(load(id(),Item(id(),Kind.Video),Role.Follower));runCurrent()
         repeat(65) {adapter.command(load(id(),Item(id(),Kind.Video),Role.Leader))}
         assertEquals(1,overflows);assertNull(host.activeRoute)
@@ -312,7 +321,7 @@ class RemoteAdapterCancellationTest {
     @Test fun mainLoopDeadlineStillRunsWhileNativeObservationIsSuspended()=runTest(dispatcher) {
         val host=host(backgroundScope);val session=id();val item=Item(id(),Kind.Video);val next=Item(id(),Kind.Video)
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var blocked=false;val gate=CompletableDeferred<Unit>()
-        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{route(it)},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{_,_->},DeviceState("fixture",true,false,1_000_000u,null),
             sampleFacts=facts@{if(blocked) {gate.await();return@facts null};OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,true,false,false,true,1f,1f,null)})
         adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
         adapter.command(CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item))))

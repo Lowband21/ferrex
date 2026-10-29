@@ -258,7 +258,7 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channels, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/stream", 0, 60)) },
-                        ::localSelected, { 60000 }, {}, { true })
+                        ::localSelected, { 60000 }, {}, { PlaybackAdmission.Ready(Unit) })
                     when (scenario) {
                         "remote-local" -> choose(local)
                         "local-remote" -> choose(remote)
@@ -387,7 +387,7 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channel.controller, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/ordinary", position ?: 0, 60)) },
-                        { true }, { 60000 }, {}, { true })
+                        { true }, { 60000 }, {}, { PlaybackAdmission.Ready(Unit) })
                     suspend fun installReceived(): PlaybackRouteContract = withContext(main) {
                         val b = a.copy(viewingId = rxId(209), mediaId = MediaId(MediaId.Kind.Movie, rxId(210)), deliveryId = rxId(211))
                         val bRoute = route.copy(targetMediaId = rxId(222).value, logicalMediaId = b.mediaId.id.value,

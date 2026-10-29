@@ -216,30 +216,19 @@ internal class AndroidAuthDependencies(
             java.io.File(context.filesDir, "auth/enrollment-recovery.json")),
     )
 
-    val playbackSessions = com.ferrex.android.core.playback.PlaybackSessionDependencies(
+    internal val playbackTargets by lazy {
+        com.ferrex.android.core.playback.PlaybackTargetAdmission(::libraryIndexBinding,
+            { libraryRepository.state.value }, collectionOccurrenceResolver)
+    }
+
+    val playbackSessions by lazy { com.ferrex.android.core.playback.PlaybackSessionDependencies(
         authManager.sessionState, ContentAccessAuthority.state, authInterceptor, collectionScope,
         onInvalidated = authManager::invalidateSessionFromPlayback,
-        resolveLibrary = { route ->
-            val cached = libraryRepository.state.value
-            val source = com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute)
-            if (source == null || cached.scope?.let(ContentAccessAuthority::isCurrent) != true) {
-                com.ferrex.android.core.playback.playbackAdmissionRefused("legacy_library", if (source == null) "source_missing" else "cache_scope_not_current")
-                null
-            }
-            else when (val detail = com.ferrex.android.core.detail.DetailCache.resolve(cached,
-                source.copy(mediaType = route.mediaType, mediaId = route.logicalMediaId))) {
-                is com.ferrex.android.core.detail.DetailLoadResult.Movie -> detail.detail.libraryId
-                is com.ferrex.android.core.detail.DetailLoadResult.Episode -> detail.detail.libraryId
-                else -> {
-                    com.ferrex.android.core.playback.playbackAdmissionRefused("legacy_library", "cache_metadata_missing")
-                    null
-                }
-            }
-        },
+        targets = playbackTargets,
         onProgress = { route ->
             watchStateInvalidationBus.notifyWatchStateChanged("playback progress:${route.logicalMediaId}")
         },
-    )
+    ) }
 
     @Volatile private var connectedPlaybackRoot: AndroidConnectedPlaybackRoot? = null
     /** Main-looper singleton shared by the service and all phone/TV attachments. */
@@ -247,7 +236,7 @@ internal class AndroidAuthDependencies(
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!closed) { "Android dependencies are closed" }
         return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
-            libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver)
+            libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver, playbackTargets)
             .also { connectedPlaybackRoot = it }
     }
 

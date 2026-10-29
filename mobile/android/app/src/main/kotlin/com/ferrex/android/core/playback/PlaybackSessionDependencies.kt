@@ -35,9 +35,7 @@ internal class PlaybackSessionDependencies(
     private val onProgress: (PlaybackRouteContract) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
-    private val resolveLibrary: (PlaybackRouteContract) -> String? = {
-        MediaRoutePersistence.decodeRouteString(it.sourceDetailRoute)?.libraryId
-    },
+    private val targets: PlaybackTargetAdmission,
 ) {
     @Volatile private var closed = false
     fun close() { closed = true }
@@ -55,16 +53,28 @@ internal class PlaybackSessionDependencies(
         .build()
 
     fun bind(route: PlaybackRouteContract): BoundPlaybackSession? {
-        fun refused(reason: String): BoundPlaybackSession? {
-            playbackAdmissionRefused("legacy_binding", reason)
-            return null
+        val target = targets.find(route) ?: return null
+        return (bindTarget(target, route) as? PlaybackAdmission.Ready)?.value?.session
+    }
+
+    suspend fun admitVideo(id: String): PlaybackAdmission<BoundPlaybackTarget> {
+        if (closed) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.AuthorityChanged)
+        return when (val target = targets.resolveVideo(id)) {
+            is PlaybackAdmission.Ready -> bindTarget(target.value)
+            is PlaybackAdmission.Refused -> target
         }
-        if (closed) return refused("closed")
-        val binding = RouteRestoreBinding.current(sessions.value, authorities.value, now()) ?: return refused("authority_unavailable")
-        val library = resolveLibrary(route) ?: return refused("library_unresolved")
-        if (library !in binding.permittedLibraries) return refused("library_not_permitted")
-        fun current() = !closed && RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
-        if (!current()) return refused("authority_changed")
+    }
+
+    /** Consume the resolved proof, without consulting the browse archive or trusting a route's owner. */
+    fun bindTarget(target: ResolvedPlaybackTarget, route: PlaybackRouteContract = target.route): PlaybackAdmission<BoundPlaybackTarget> {
+        val binding = target.authority.route
+        fun current() = !closed && target.isCurrent() && RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
+        if (!current()) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.AuthorityChanged)
+        if (!target.matches(route)) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetChanged)
+        return PlaybackAdmission.Ready(BoundPlaybackTarget(route, bindSession(route, binding, ::current)))
+    }
+
+    private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean): BoundPlaybackSession {
         val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
@@ -171,7 +181,7 @@ internal class PlaybackSessionDependencies(
             streamUrl = urlFactory,
             resume = resume,
             progress = progress,
-            isCurrent = ::current,
+            isCurrent = current,
             onInvalidated = { if (current()) onInvalidated() },
             onProgress = { if (current()) onProgress(route) },
             sessionKey = binding.sessionKey,

@@ -4,6 +4,10 @@ import com.ferrex.android.core.api.*
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.*
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.detail.*
+import com.ferrex.android.core.library.LibraryRepositoryState
+import com.ferrex.android.navigation.RouteRestoreBinding
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -31,12 +35,16 @@ class PlaybackSessionDispatchTest {
     private val auth = AuthInterceptor()
     private val sessions = MutableStateFlow<SessionState>(SessionState.Loading)
     private val authorities = MutableStateFlow(ContentAccessState())
-    private val source = MediaRouteArgs(BrowseMediaType.Movie, "movie", "library", BrowseSourceSurface.LibraryGrid)
-    private val route = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, null, true, source.toRouteString())
+    private val movieId = "10000000-0000-4000-8000-000000000001"
+    private val fileId = "20000000-0000-4000-8000-000000000001"
+    private val libraryId = "30000000-0000-4000-8000-000000000001"
+    private val source = MediaRouteArgs(BrowseMediaType.Movie, movieId, libraryId, BrowseSourceSurface.LibraryGrid)
+    private val route = PlaybackRouteContract(fileId, movieId, BrowseMediaType.Movie, null, true, source.toRouteString())
     private var now = 1000L
     private var invalidated = 0
     private var committed = 0
-    private val grant = ContentAccessSnapshot("user", "server", 1, 1, listOf("library"),
+    private val metadata = mutableListOf<PlaybackTargetAdmission>()
+    private val grant = ContentAccessSnapshot("user", "server", 1, 1, listOf(libraryId),
         Instant.ofEpochMilli(0).toString(), Instant.ofEpochMilli(10000).toString())
 
     @Before fun setup() { server.start(); other.start(); login(server.url("/").toString(), "old", "login") }
@@ -46,10 +54,22 @@ class PlaybackSessionDispatchTest {
         sessions.value = SessionState.Authenticated(url, CurrentUser("user", "name"), false,
             sessionKey = generation, loginGeneration = generation)
         authorities.value = ContentAccessState(url.trimEnd('/'), "user", grant, authorities.value.epoch + 1)
+        // This dispatch fixture supplies a fresh authorized Details read after each login.
+        metadata.forEach(::retainMetadata)
     }
-    private fun dependencies(scope: CoroutineScope, dispatcher: CoroutineDispatcher) = PlaybackSessionDependencies(
-        sessions, authorities, auth, scope, { invalidated++ }, { committed++ }, dispatcher, { now },
-    )
+    private fun authority() = RouteRestoreBinding.current(sessions.value, authorities.value, now)?.let { LibraryIndexBinding(it, 1, 1) }
+    private fun retainMetadata(targets: PlaybackTargetAdmission) {
+        authority()?.let { targets.retain(it, DetailLoadResult.Movie(source, MovieDetail(movieId, libraryId, "Fixture", null, null,
+            null, null, null, null, emptyList(), null, null, null, fileId, null, DetailImageSet()))) }
+    }
+    private fun dependencies(scope: CoroutineScope, dispatcher: CoroutineDispatcher): PlaybackSessionDependencies {
+        val targets = PlaybackTargetAdmission(::authority, { LibraryRepositoryState() }, object : CollectionOccurrenceResolver {
+            override suspend fun resolve(authority: CollectionAuthority, id: CollectionMediaId): ApiResult<DetailLoadResult> = error("No metadata IO in dispatch tests")
+        })
+        metadata += targets
+        retainMetadata(targets)
+        return PlaybackSessionDependencies(sessions, authorities, auth, scope, { invalidated++ }, { committed++ }, dispatcher, { now }, targets)
+    }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 
     @Test fun queuedTicketResumeAndProgressCannotBorrowReplacementLoginOrOrigin() = runTest {
@@ -181,7 +201,7 @@ class PlaybackSessionDispatchTest {
                         return MockResponse().setResponseCode(204)
                     }
                 }
-                val testRoute = route.copy(logicalMediaId = transition)
+                val testRoute = route
                 try {
                     withContext(main) {
                         assertTrue(owner.launch(testRoute))
@@ -200,6 +220,7 @@ class PlaybackSessionDispatchTest {
                         when (transition) {
                             "back" -> owner.finish()
                             "ended" -> {
+                                player.position = player.durationMs // Actual EOF sample; the test exercises write ordering.
                                 player.events.ended()
                                 owner.finish()
                                 owner.finish()
@@ -213,6 +234,7 @@ class PlaybackSessionDispatchTest {
                                 owner.finish()
                             }
                             "replay" -> {
+                                player.position = player.durationMs
                                 player.events.ended()
                                 player.position = 20000
                                 player.events.activity()

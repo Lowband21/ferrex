@@ -16,6 +16,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.CommandButton
 import com.ferrex.android.core.companion.CompanionDisplayedCommand
@@ -69,14 +70,14 @@ class FerrexPlaybackService : MediaSessionService() {
                 @Suppress("DEPRECATION")
                 override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int =
                     if (owner.notificationControlsCurrent && session.player.isCommandAvailable(playerCommand)) SessionResult.RESULT_SUCCESS
-                    else SessionResult.RESULT_ERROR_INVALID_STATE
+                    else SessionError.ERROR_INVALID_STATE
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
                     val displayed = nextAction
                     if (displayed == null || customCommand.customAction != nextSessionCommand().customAction || !owner.notificationControlsCurrent)
-                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
                     val sent = owner.requestRemote(displayed, owner.controlGeneration)
                     val result = Futures.transform(sent, { SessionResult(SessionResult.RESULT_SUCCESS) }, MoreExecutors.directExecutor())
-                    return Futures.catching(result, Throwable::class.java, { SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE) }, MoreExecutors.directExecutor())
+                    return Futures.catching(result, Throwable::class.java, { SessionResult(SessionError.ERROR_INVALID_STATE) }, MoreExecutors.directExecutor())
                 }
             })
             .build().also(::addSession)
@@ -168,6 +169,10 @@ class FerrexPlaybackService : MediaSessionService() {
         it.playWhenReady && (it.playbackState == Player.STATE_READY || it.playbackState == Player.STATE_BUFFERING)
     } == true
 
+    // Every notification below is MediaStyle with the active platform MediaSession token.
+    // Media session notifications are exempt from POST_NOTIFICATIONS (Android 13+):
+    // https://developer.android.com/develop/ui/views/notifications/notification-permission#media-sessions
+    @android.annotation.SuppressLint("NotificationPermission")
     private fun updateNotification() {
         val mediaSession = session ?: return
         val owner = host ?: return

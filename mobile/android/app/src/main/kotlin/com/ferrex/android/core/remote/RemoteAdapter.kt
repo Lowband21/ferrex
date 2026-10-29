@@ -8,7 +8,7 @@ import java.util.UUID
 /** The host is the sole playback owner. This adapter contains no Media3 API or alternate runtime. */
 internal class RemoteAdapter(private val host: PlaybackSessionHost,private val scope: CoroutineScope,
     private val clock: RemoteClock,private val boot: () -> Id,private val nowUs: () -> Long,
-    private val route: suspend (Item) -> PlaybackRouteContract?,private val output: (DeviceState) -> Unit,
+    private val admit: suspend (Item) -> PlaybackAdmission<BoundPlaybackTarget>,private val output: (DeviceState) -> Unit,
     private val result: (CommandPayload,CommandResult) -> Unit, private val initial: DeviceState,
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
     private val overflow: () -> Unit = {},
@@ -68,6 +68,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         if(body !is CommandBody.Release && body !is CommandBody.Discard && body !is CommandBody.Adopt) receipts.addLast(command to value)
     }
     private fun reject(command: CommandPayload,message: String) = complete(command,CommandResult.Err(Detail(message.take(256))))
+    private fun refuseLoad(command: CommandPayload, stage: String, failure: PlaybackAdmissionFailure) {
+        playbackAdmissionRefused(stage, failure.code)
+        pending=null
+        reject(command, failure.message)
+    }
     private fun expired(command: CommandPayload): Boolean {
         if(command.body is CommandBody.Release || command.body is CommandBody.Discard) return false
         val arrival=arrivals[command.id] ?: (nowUs() to (command.body is CommandBody.Control || command.body is CommandBody.Volume))
@@ -94,12 +99,14 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 template=Session(value.session,value.owner_rev,value.item,Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),value.role,value.queue)
                 pending=Pending(command,nowUs())
                 load=scope.launch {
-                    val resolved=route(value.item)
+                    val resolved=admit(value.item)
                     ensureActive()
                     if(pending?.command!=command) return@launch
-                    if(resolved==null) { pending=null; reject(command,"This item is not available to play."); return@launch }
+                    if(resolved is PlaybackAdmission.Refused) { refuseLoad(command,"remote_target",resolved.failure); return@launch }
+                    val target=(resolved as PlaybackAdmission.Ready).value
                     val position=when(val from=value.from) { From.Start -> 0.0; is From.At -> from.value.us.toDouble()/1_000_000 }
-                    if(!host.launch(resolved.copy(startPositionSeconds=position,startOver=false),startPaused=value.start!=Start.Playing,origin=PlaybackInputOrigin.Receiver)) { pending=null; reject(command,"Playback could not start."); return@launch }
+                    val launch=host.launchReceived(target,position,startPaused=value.start!=Start.Playing)
+                    if(launch is PlaybackAdmission.Refused) { refuseLoad(command,"remote_launch",launch.failure); return@launch }
                     launched=host.launchId
                     state=state.copy(session=template); publish()
                 }
