@@ -184,6 +184,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             fun refuse(reason: AdmissionFailure) {
                 DiagnosticLog.warn("OrdinaryPlayback", "Local admission refused: reason=${reason.name}",
                     source = DiagnosticLog.Source.Playback)
+                android.util.Log.w("FerrexPlayback", "local_admission_refused reason=${reason.name}")
                 if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(admission = reason))
             }
             fun currentAdmission(): AdmissionFailure? = when {

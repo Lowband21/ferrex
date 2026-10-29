@@ -1,6 +1,7 @@
 package com.ferrex.android.core.detail
 
 import com.ferrex.android.core.playback.ordinaryPlaybackTarget
+import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -189,9 +190,70 @@ class DetailCacheModelsTest {
         assertEquals(ids.movie.toString(), serverResume.logicalMediaId)
         assertFalse(serverResume.startOver)
         assertNull(serverResume.startPositionSeconds)
-        assertEquals("media/movie/${ids.movie}?source=home_continue_watching", serverResume.sourceDetailRoute)
+        assertEquals(route.copy(libraryId = library.id).toRouteString(), serverResume.sourceDetailRoute)
         assertEquals(45.0, localResume.startPositionSeconds!!, 0.0)
         assertFalse(localResume.startOver)
+    }
+
+    @Test
+    fun coldDetailsCarryResolvedOwnerIntoPlaybackAcrossAllCallerTypes() {
+        val ids = Ids()
+        val movies = LibraryInfo(ids.movieLibrary.toString(), "Movies", LibraryKind.Movies)
+        val shows = LibraryInfo(ids.seriesLibrary.toString(), "Series", LibraryKind.Series)
+        val state = LibraryRepositoryState(
+            movieLibraries = listOf(CachedMovieLibrary(movies, MovieLibraryAccessor(moviePayload(ids)))),
+            seriesLibraries = listOf(CachedSeriesLibrary(shows, SeriesLibraryAccessor(seriesPayload(ids, includeEpisode = true)))),
+        )
+        val watch = WatchRepositoryState(media = mapOf(
+            ids.episode.toString() to WatchMediaProgress(ids.episode.toString(), positionSeconds = 123.0, durationSeconds = 1_200.0),
+        ))
+        val routes = listOf(
+            MediaRouteArgs(BrowseMediaType.Movie, ids.movie.toString(), null, BrowseSourceSurface.HomeContinueWatching),
+            MediaRouteArgs(BrowseMediaType.Episode, ids.episode.toString(), null, BrowseSourceSurface.HomeContinueWatching),
+            MediaRouteArgs(BrowseMediaType.Series, ids.series.toString(), null, BrowseSourceSurface.HomeShelf),
+            MediaRouteArgs(BrowseMediaType.Season, ids.season.toString(), null, BrowseSourceSurface.LibraryGrid),
+        )
+
+        routes.forEach { caller ->
+            val detail = DetailCache.resolve(state, caller)
+            val actualWatch = if (detail is DetailLoadResult.Season) {
+                val demand = seasonResumeDemand(detail.route, detail.episodes)
+                watch.copy(parentResume = com.ferrex.android.core.watch.WatchParentResumeRead(demand,
+                    com.ferrex.android.core.watch.WatchParentResumePhase.Ready, demand.episodes.map { it.mediaId }))
+            } else watch
+            // The page maps a cold navigation route, as TV does after resolving Details.
+            val action = DetailPageMapper.toPage(detail, actualWatch).actions.first {
+                it.enabled && it.kind in setOf(DetailPageActionKind.Resume, DetailPageActionKind.Play)
+            }
+            val contract = requireNotNull(action.playbackContract)
+            val owner = if (caller.mediaType == BrowseMediaType.Movie) movies.id else shows.id
+            assertEquals(caller.copy(libraryId = owner), MediaRoutePersistence.decodeRouteString(contract.sourceDetailRoute))
+            val selected = requireNotNull(ordinaryPlaybackTarget(contract))
+            val authoritative = DetailCache.resolve(state, selected)
+            val actualFile = when (authoritative) {
+                is DetailLoadResult.Movie -> authoritative.detail.playbackTargetId
+                is DetailLoadResult.Episode -> authoritative.detail.playbackTargetId
+                else -> null
+            }
+            assertEquals(actualFile, contract.targetMediaId)
+            if (caller.mediaType == BrowseMediaType.Episode) {
+                assertEquals(123.0, requireNotNull(contract.startPositionSeconds), 0.0)
+                assertFalse(contract.startOver)
+            }
+        }
+    }
+
+    @Test
+    fun detailsCannotReplaceAnExplicitDifferentLibraryOrForgeTheLogicalTarget() {
+        val ids = Ids()
+        val library = LibraryInfo(ids.seriesLibrary.toString(), "Series", LibraryKind.Series)
+        val state = LibraryRepositoryState(seriesLibraries = listOf(CachedSeriesLibrary(
+            library, SeriesLibraryAccessor(seriesPayload(ids, includeEpisode = true)))))
+        val caller = MediaRouteArgs(BrowseMediaType.Episode, ids.episode.toString(), null, BrowseSourceSurface.HomeContinueWatching)
+        val episode = (DetailCache.resolve(state, caller) as DetailLoadResult.Episode).detail
+        assertNull(DetailRouteContracts.episodeStartOver(episode, caller.copy(libraryId = uuid(999).toString())))
+        val accepted = requireNotNull(DetailRouteContracts.episodeStartOver(episode, caller))
+        assertNull(ordinaryPlaybackTarget(accepted.copy(logicalMediaId = uuid(998).toString())))
     }
 
     @Test

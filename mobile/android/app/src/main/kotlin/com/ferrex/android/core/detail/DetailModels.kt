@@ -253,6 +253,33 @@ suspend fun WatchRepository.refreshDetailProgress(
 }
 
 object DetailRouteContracts {
+    /**
+     * A cold Details visit may have only a logical identity in its navigation route.
+     * Carry the owner learned from the resolved detail into the playback route, while
+     * retaining the caller's type, identity and source for the return journey.  The
+     * playback admission layer still verifies this owner and the exact file against
+     * current authorized metadata before issuing a viewing.
+     */
+    private fun playbackRoute(
+        target: String,
+        logicalId: String,
+        type: BrowseMediaType,
+        sourceRoute: MediaRouteArgs,
+        owner: String,
+        position: Double?,
+        startOver: Boolean,
+    ): PlaybackRouteContract? {
+        if (owner.isBlank() || (sourceRoute.libraryId != null && sourceRoute.libraryId != owner)) return null
+        return PlaybackRouteContract(
+            targetMediaId = target,
+            logicalMediaId = logicalId,
+            mediaType = type,
+            startPositionSeconds = position,
+            startOver = startOver,
+            sourceDetailRoute = sourceRoute.copy(libraryId = owner).toRouteString(),
+        )
+    }
+
     fun continuePlayback(result: DetailLoadResult, watchState: WatchRepositoryState): PlaybackRouteContract? = when (result) {
         is DetailLoadResult.Movie -> movieResume(result.detail, watchState.mediaProgress(result.detail.id), result.route)
             ?: movieServerResume(result.detail, result.route)
@@ -270,62 +297,27 @@ object DetailRouteContracts {
     fun movieResume(movie: MovieDetail, progress: WatchMediaProgress?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
         if (progress == null || progress.mediaId != movie.id || !progress.hasResumePosition) return null
         return movie.playbackTargetId?.let { target ->
-            PlaybackRouteContract(
-                targetMediaId = target,
-                logicalMediaId = movie.id,
-                mediaType = BrowseMediaType.Movie,
-                startPositionSeconds = progress.positionSeconds,
-                startOver = false,
-                sourceDetailRoute = sourceRoute.toRouteString(),
-            )
+            playbackRoute(target, movie.id, BrowseMediaType.Movie, sourceRoute, movie.libraryId, progress.positionSeconds, false)
         }
     }
 
     fun movieStartOver(movie: MovieDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = movie.playbackTargetId?.let { target ->
-        PlaybackRouteContract(
-            targetMediaId = target,
-            logicalMediaId = movie.id,
-            mediaType = BrowseMediaType.Movie,
-            startPositionSeconds = null,
-            startOver = true,
-            sourceDetailRoute = sourceRoute.toRouteString(),
-        )
+        playbackRoute(target, movie.id, BrowseMediaType.Movie, sourceRoute, movie.libraryId, null, true)
     }
 
     private fun movieServerResume(movie: MovieDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = movie.playbackTargetId?.let { target ->
-        PlaybackRouteContract(
-            targetMediaId = target,
-            logicalMediaId = movie.id,
-            mediaType = BrowseMediaType.Movie,
-            startPositionSeconds = null,
-            startOver = false,
-            sourceDetailRoute = sourceRoute.toRouteString(),
-        )
+        playbackRoute(target, movie.id, BrowseMediaType.Movie, sourceRoute, movie.libraryId, null, false)
     }
 
     fun episodeResume(episode: EpisodeDetail, progress: WatchMediaProgress?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
         if (progress == null || progress.mediaId != episode.id || !progress.hasResumePosition) return null
         return episode.playbackTargetId?.let { target ->
-            PlaybackRouteContract(
-                targetMediaId = target,
-                logicalMediaId = episode.id,
-                mediaType = BrowseMediaType.Episode,
-                startPositionSeconds = progress.positionSeconds,
-                startOver = false,
-                sourceDetailRoute = sourceRoute.toRouteString(),
-            )
+            playbackRoute(target, episode.id, BrowseMediaType.Episode, sourceRoute, episode.libraryId, progress.positionSeconds, false)
         }
     }
 
     fun episodeStartOver(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->
-        PlaybackRouteContract(
-            targetMediaId = target,
-            logicalMediaId = episode.id,
-            mediaType = BrowseMediaType.Episode,
-            startPositionSeconds = null,
-            startOver = true,
-            sourceDetailRoute = sourceRoute.toRouteString(),
-        )
+        playbackRoute(target, episode.id, BrowseMediaType.Episode, sourceRoute, episode.libraryId, null, true)
     }
 
     fun seasonResumeRead(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): WatchParentResumeRead? =
@@ -339,14 +331,7 @@ object DetailRouteContracts {
     }
 
     private fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->
-        PlaybackRouteContract(
-            targetMediaId = target,
-            logicalMediaId = episode.id,
-            mediaType = BrowseMediaType.Episode,
-            startPositionSeconds = null,
-            startOver = false,
-            sourceDetailRoute = sourceRoute.toRouteString(),
-        )
+        playbackRoute(target, episode.id, BrowseMediaType.Episode, sourceRoute, episode.libraryId, null, false)
     }
 
     fun seriesNext(series: SeriesBundleDetail, nextEpisode: WatchNextEpisode?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
@@ -359,16 +344,7 @@ object DetailRouteContracts {
         } ?: series.firstPlayableEpisode
         val shouldResumeServerProgress = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
         return if (shouldResumeServerProgress) {
-            episode?.playbackTargetId?.let { target ->
-                PlaybackRouteContract(
-                    targetMediaId = target,
-                    logicalMediaId = episode.id,
-                    mediaType = BrowseMediaType.Episode,
-                    startPositionSeconds = null,
-                    startOver = false,
-                    sourceDetailRoute = sourceRoute.toRouteString(),
-                )
-            }
+            episode?.let { episodeServerResume(it, sourceRoute) }
         } else {
             episode?.let { episodeStartOver(it, sourceRoute) }
         }

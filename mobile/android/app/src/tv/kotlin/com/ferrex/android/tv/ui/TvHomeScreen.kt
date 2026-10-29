@@ -756,6 +756,12 @@ internal fun TvHomeScreen(
     }
 
     fun launchPlayback(contract: PlaybackRouteContract) {
+        val detailCaller = childScreen as? TvHomeChild.Detail
+        if (detailCaller != null && detailCaller.route.libraryId == null &&
+            com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(contract.sourceDetailRoute)?.libraryId != null) {
+            // Fixed reason only: no media, account or server identifiers in device logs.
+            android.util.Log.i("FerrexPlayback", "detail_owner_added_to_playback_route type=${contract.mediaType.routeValue}")
+        }
         when (
             val decision = PlaybackLaunchPolicy.tv(
                 route = contract,
