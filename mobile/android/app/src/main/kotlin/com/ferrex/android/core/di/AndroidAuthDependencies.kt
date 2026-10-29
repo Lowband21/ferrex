@@ -222,12 +222,18 @@ internal class AndroidAuthDependencies(
         resolveLibrary = { route ->
             val cached = libraryRepository.state.value
             val source = com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute)
-            if (source == null || cached.scope?.let(ContentAccessAuthority::isCurrent) != true) null
+            if (source == null || cached.scope?.let(ContentAccessAuthority::isCurrent) != true) {
+                com.ferrex.android.core.playback.playbackAdmissionRefused("legacy_library", if (source == null) "source_missing" else "cache_scope_not_current")
+                null
+            }
             else when (val detail = com.ferrex.android.core.detail.DetailCache.resolve(cached,
                 source.copy(mediaType = route.mediaType, mediaId = route.logicalMediaId))) {
                 is com.ferrex.android.core.detail.DetailLoadResult.Movie -> detail.detail.libraryId
                 is com.ferrex.android.core.detail.DetailLoadResult.Episode -> detail.detail.libraryId
-                else -> null
+                else -> {
+                    com.ferrex.android.core.playback.playbackAdmissionRefused("legacy_library", "cache_metadata_missing")
+                    null
+                }
             }
         },
         onProgress = { route ->

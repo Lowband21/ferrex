@@ -142,10 +142,12 @@ internal class PlaybackSessionHost(
         startPaused: Boolean = false,
         origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
     ): Boolean {
-        if (cleared) return false
+        if (cleared) { playbackAdmissionRefused("legacy_launch", "host_closed"); return false }
         if(origin==PlaybackInputOrigin.Local) onOrdinarySourceSelection()
-        val dependencies = bind(route) ?: return false
-        if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) return false
+        val dependencies = bind(route) ?: run { playbackAdmissionRefused("legacy_launch", "binding_unavailable"); return false }
+        if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) {
+            playbackAdmissionRefused("legacy_launch", "session_changed"); return false
+        }
         return launchBound(route, caller, dependencies, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
     }
 
@@ -188,7 +190,14 @@ internal class PlaybackSessionHost(
         // Source owners resolve an active transfer before issuing a new load.
         // A late callback cannot bypass that gate by queuing finish() and then
         // continuing straight into another native source.
-        if (cleared || transferResolutionRequired() || !dependencies.isCurrent() || (allocatedGeneration == null && !requestService())) return false
+        val refused = when {
+            cleared -> "host_closed"
+            transferResolutionRequired() -> "transfer_unresolved"
+            !dependencies.isCurrent() -> "authority_changed"
+            allocatedGeneration == null && !requestService() -> "service_start_refused"
+            else -> null
+        }
+        if (refused != null) { playbackAdmissionRefused("bound_launch", refused); return false }
         val reserved = if (allocatedGeneration != null) {
             if (allocated == null || live != null || nativeGeneration != allocatedGeneration || !initialPreparationAuthorized()) return false
             allocated.also { allocated = null }

@@ -55,12 +55,16 @@ internal class PlaybackSessionDependencies(
         .build()
 
     fun bind(route: PlaybackRouteContract): BoundPlaybackSession? {
-        if (closed) return null
-        val binding = RouteRestoreBinding.current(sessions.value, authorities.value, now()) ?: return null
-        val library = resolveLibrary(route) ?: return null
-        if (library !in binding.permittedLibraries) return null
+        fun refused(reason: String): BoundPlaybackSession? {
+            playbackAdmissionRefused("legacy_binding", reason)
+            return null
+        }
+        if (closed) return refused("closed")
+        val binding = RouteRestoreBinding.current(sessions.value, authorities.value, now()) ?: return refused("authority_unavailable")
+        val library = resolveLibrary(route) ?: return refused("library_unresolved")
+        if (library !in binding.permittedLibraries) return refused("library_not_permitted")
         fun current() = !closed && RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
-        if (!current()) return null
+        if (!current()) return refused("authority_changed")
         val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
