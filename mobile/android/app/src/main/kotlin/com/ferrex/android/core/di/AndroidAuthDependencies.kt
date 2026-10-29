@@ -237,7 +237,7 @@ internal class AndroidAuthDependencies(
         check(!closed) { "Android dependencies are closed" }
         return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
             libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver, playbackTargets)
-            .also { connectedPlaybackRoot = it }
+            .also { connectedPlaybackRoot = it; it.remote.visible = playbackVisibility.visible }
     }
 
     private fun collectionAuthority(): CollectionAuthority? =
@@ -379,6 +379,10 @@ internal class AndroidAuthDependencies(
         override fun onActivityDestroyed(activity: Activity) = Unit
     }
 
+    private val playbackVisibility = com.ferrex.android.core.playback.PlaybackActivityVisibility { visible ->
+        connectedPlaybackRoot?.remote?.visible = visible
+    }
+
     private var started = false
     private var closed = false
     private var networkCallbackRegistered = false
@@ -391,6 +395,7 @@ internal class AndroidAuthDependencies(
         networkCallbackRegistered = connectivityManager != null
         started = true
         (context as? Application)?.registerActivityLifecycleCallbacks(leaseLifecycle)
+        (context as? Application)?.registerActivityLifecycleCallbacks(playbackVisibility)
         contentAccessMonitor.start(authScope)
         authScope.launch(Dispatchers.Main.immediate) {
             if (!closed) connectedPlayback().channels.state.collect { globalWatchOwner.capabilitiesChanged() }
@@ -438,6 +443,8 @@ internal class AndroidAuthDependencies(
         closed = true
         try {
             (context as? Application)?.unregisterActivityLifecycleCallbacks(leaseLifecycle)
+            (context as? Application)?.unregisterActivityLifecycleCallbacks(playbackVisibility)
+            playbackVisibility.close()
             if (networkCallbackRegistered) {
                 networkCallbackRegistered = false
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)

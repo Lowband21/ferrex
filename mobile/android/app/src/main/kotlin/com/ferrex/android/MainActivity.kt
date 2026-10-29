@@ -33,9 +33,6 @@ class MainActivity : ComponentActivity() {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
     }
 
-    override fun onStart() { super.onStart(); playbackRoot?.remote?.visible=true }
-    override fun onStop() { playbackRoot?.remote?.visible=false; super.onStop() }
-
     private fun applyNativeQaWindow(intent: android.content.Intent?) {
         if (!BuildConfig.DEBUG || intent?.hasExtra("ferrex.remote.qa.keep_screen_on") != true) return
         val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
