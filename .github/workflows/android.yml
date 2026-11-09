@@ -9,6 +9,12 @@ on:
       - "scripts/remote/RemoteWireGolden.kt"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
+      - "crates/ferrex-presentation/**"
+      - "crates/ferrex-presentation-ffi/**"
+      - "crates/ferrex-uniffi-bindgen/**"
+      - "fixtures/presentation/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/android.yml"
   pull_request:
     branches: ["dev", "main"]
@@ -18,6 +24,12 @@ on:
       - "scripts/remote/RemoteWireGolden.kt"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
+      - "crates/ferrex-presentation/**"
+      - "crates/ferrex-presentation-ffi/**"
+      - "crates/ferrex-uniffi-bindgen/**"
+      - "fixtures/presentation/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/android.yml"
 
 permissions:
@@ -43,6 +55,16 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;28.2.13676358"
 
+      - name: Set up Rust for the presentation FFI
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        # Matches the cargo-ndk in the flake's devShell.
+        run: cargo install cargo-ndk --locked --version 4.1.2
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -67,5 +89,9 @@ jobs:
           :app:testTvDebugUnitTest
           :app:lintMobileDebug
           :app:lintTvDebug
+          :app:minifyMobileReleaseWithR8
+          -Pferrex.rustBuild=direct
           --no-daemon
           --stacktrace
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358

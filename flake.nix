@@ -949,8 +949,14 @@
 
           rustToolchain = pkgs.rust-bin.stable."1.92.0".default;
           # Android targets for the shared presentation FFI (cargo-ndk builds and
-          # the purity guard's `cargo check --target aarch64-linux-android`).
-          androidRustTargets = [ "aarch64-linux-android" "x86_64-linux-android" ];
+          # the purity guard's `cargo check --target aarch64-linux-android`). The
+          # ABI set matches decoder-ffmpeg and JNA so 32-bit devices keep working.
+          androidRustTargets = [
+            "aarch64-linux-android"
+            "armv7-linux-androideabi"
+            "i686-linux-android"
+            "x86_64-linux-android"
+          ];
           rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default.override {
             targets = androidRustTargets;
           };

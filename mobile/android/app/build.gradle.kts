@@ -13,6 +13,9 @@ android {
     namespace = "com.ferrex.android"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
+    // Lets AGP strip packaged native libraries with the pinned NDK when one is
+    // provided; an sdkmanager NDK does not run on NixOS, so none is auto-installed.
+    providers.environmentVariable("ANDROID_NDK_HOME").orNull?.let { ndkPath = it }
 
     defaultConfig {
         applicationId = "com.ferrex.android"
@@ -20,6 +23,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = providers.gradleProperty("ferrexVersionName").orElse("0.1.0").get()
+        // The ABIs every native module ships (decoder-ffmpeg, presentation FFI). JNA's AAR
+        // also carries legacy armeabi/mips libraries, which would otherwise be packaged.
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
 
     flavorDimensions += "device"
@@ -81,7 +87,17 @@ android {
         buildConfig = true
     }
 
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            // JVM unit tests cannot load Android .so files; JNA loads the host cdylib.
+            test.dependsOn(":presentation-ffi:buildPresentationHost")
+            test.systemProperty(
+                "jna.library.path",
+                project(":presentation-ffi").layout.buildDirectory.dir("generated/hostLib").get().asFile.absolutePath,
+            )
+        }
+    }
 
     lint {
         lintConfig = file("lint.xml")
@@ -128,6 +144,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.media3.exoplayer)
     implementation(project(":decoder-ffmpeg"))
+    implementation(project(":presentation-ffi"))
     implementation("androidx.media3:media3-session:1.5.1")
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.ui)
@@ -139,4 +156,6 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockwebserver)
+    // Plain JNA jar: carries linux-x86-64/libjnidispatch.so for host unit tests.
+    testImplementation(libs.jna)
 }
