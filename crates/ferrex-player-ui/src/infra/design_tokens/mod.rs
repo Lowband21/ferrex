@@ -23,6 +23,7 @@
 
 pub mod animation;
 pub mod fonts;
+pub mod generated;
 pub mod icons;
 pub mod presets;
 pub mod spacing;
@@ -289,5 +290,51 @@ mod tests {
             SizeProvider::new(ScalingContext::new().with_user_scale(0.5));
         // Even at 0.5 scale, a 10px font should floor to 8px
         assert!(provider.scale_font(10.0) >= 8.0);
+    }
+}
+
+#[cfg(test)]
+mod shipped_tests {
+    use super::{FontTokens, SpacingTokens};
+    use ferrex_design::{DesignBundle, Platform};
+
+    /// Desktop typography and spacing equal design/tokens/shipped.json, the
+    /// source the generated constants come from (zero visual diff, D3).
+    #[test]
+    fn compiled_tokens_match_the_shipped_bundle() {
+        let bundle = DesignBundle::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../design/tokens/shipped.json"
+        ))
+        .unwrap();
+        for platform in [Platform::Desktop, Platform::DesktopTenfoot] {
+            let shipped = bundle.resolve(platform).unwrap();
+            let font = FontTokens::BASE;
+            let space = SpacingTokens::BASE;
+            for (name, compiled) in [
+                ("font.size.display", font.display),
+                ("font.size.title_lg", font.title_lg),
+                ("font.size.title", font.title),
+                ("font.size.subtitle", font.subtitle),
+                ("font.size.body_lg", font.body_lg),
+                ("font.size.body", font.body),
+                ("font.size.caption", font.caption),
+                ("font.size.small", font.small),
+                ("font.size.micro", font.micro),
+                ("font.size.min", FontTokens::MIN_SIZE),
+                ("space.xs", space.xs),
+                ("space.sm", space.sm),
+                ("space.md", space.md),
+                ("space.lg", space.lg),
+                ("space.xl", space.xl),
+                ("space.xxl", space.xxl),
+            ] {
+                assert_eq!(
+                    shipped.dimension(name),
+                    Some(compiled),
+                    "{platform:?} {name}"
+                );
+            }
+        }
     }
 }

@@ -10,6 +10,7 @@ use std::{
 };
 
 pub mod background;
+pub mod codegen;
 pub mod publication;
 pub use publication::{CurrentDesign, PublishedDesign, publish};
 
@@ -80,13 +81,16 @@ pub enum Platform {
     DesktopTenfoot,
     AndroidMobile,
     AndroidTv,
+    /// Built on the shared core in Phase 3 (D4); resolves the base tokens today.
+    Ios,
 }
 impl Platform {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Desktop,
         Self::DesktopTenfoot,
         Self::AndroidMobile,
         Self::AndroidTv,
+        Self::Ios,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -94,6 +98,7 @@ impl Platform {
             Self::DesktopTenfoot => "desktop_tenfoot",
             Self::AndroidMobile => "android_mobile",
             Self::AndroidTv => "android_tv",
+            Self::Ios => "ios",
         }
     }
 }
@@ -101,7 +106,7 @@ impl std::str::FromStr for Platform {
     type Err = DesignError;
     fn from_str(value: &str) -> Result<Self> {
         Self::ALL.into_iter().find(|p| p.as_str() == value)
-            .ok_or_else(|| DesignError(format!("unknown platform '{value}'; use desktop, desktop_tenfoot, android_mobile or android_tv")))
+            .ok_or_else(|| DesignError(format!("unknown platform '{value}'; use desktop, desktop_tenfoot, android_mobile, android_tv or ios")))
     }
 }
 

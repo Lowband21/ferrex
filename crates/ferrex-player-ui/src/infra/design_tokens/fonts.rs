@@ -1,7 +1,10 @@
 //! Font size tokens for consistent typography scaling
 //!
 //! Uses semantic names rather than pixel values to ensure consistent
-//! usage across the application.
+//! usage across the application. Base values are generated from
+//! `design/tokens/shipped.json` (see [`super::generated`]).
+
+use super::generated as shipped;
 
 /// Semantic font size tokens
 ///
@@ -45,19 +48,19 @@ pub struct FontTokens {
 impl FontTokens {
     /// Base (unscaled) font sizes
     pub const BASE: Self = Self {
-        display: 32.0,
-        title_lg: 28.0,
-        title: 24.0,
-        subtitle: 20.0,
-        body_lg: 18.0,
-        body: 16.0,
-        caption: 14.0,
-        small: 12.0,
-        micro: 10.0,
+        display: shipped::FONT_SIZE_DISPLAY,
+        title_lg: shipped::FONT_SIZE_TITLE_LG,
+        title: shipped::FONT_SIZE_TITLE,
+        subtitle: shipped::FONT_SIZE_SUBTITLE,
+        body_lg: shipped::FONT_SIZE_BODY_LG,
+        body: shipped::FONT_SIZE_BODY,
+        caption: shipped::FONT_SIZE_CAPTION,
+        small: shipped::FONT_SIZE_SMALL,
+        micro: shipped::FONT_SIZE_MICRO,
     };
 
     /// Minimum font size floor (for readability)
-    pub const MIN_SIZE: f32 = 8.0;
+    pub const MIN_SIZE: f32 = shipped::FONT_SIZE_MIN;
 
     /// Create scaled font tokens
     ///

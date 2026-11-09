@@ -1,0 +1,812 @@
+{
+  "schema_version": 1,
+  "revision": "shipped-001",
+  "source": {
+    "kind": "compiled-values",
+    "reference": "FontTokens::BASE, SpacingTokens::BASE, FerrexDesignTokens.kt, ModernBrowseTheme.kt",
+    "revision": "uomkpxwz"
+  },
+  "tokens": {
+    "alpha.status.disabled_container": {
+      "$type": "number",
+      "$value": 0.05
+    },
+    "alpha.status.disabled_content": {
+      "$type": "number",
+      "$value": 0.42
+    },
+    "alpha.status.primary_container": {
+      "$type": "number",
+      "$value": 0.2
+    },
+    "alpha.status.secondary_container": {
+      "$type": "number",
+      "$value": 0.72
+    },
+    "color.accent": {
+      "$type": "color",
+      "$value": "#85C6C8FF",
+      "$description": "Palette.SignalCyan; runtime preview key"
+    },
+    "color.background": {
+      "$type": "color",
+      "$value": "#050A12FF",
+      "$description": "Palette.SlateCanvas; runtime preview key"
+    },
+    "color.browse.canvas": {
+      "$type": "color",
+      "$value": "#0A1117FF"
+    },
+    "color.browse.details_action": {
+      "$type": "color",
+      "$value": "#1B343CFF"
+    },
+    "color.browse.drawer": {
+      "$type": "color",
+      "$value": "#102129FF"
+    },
+    "color.browse.muted": {
+      "$type": "color",
+      "$value": "#B3C0C2FF"
+    },
+    "color.browse.play_action": {
+      "$type": "color",
+      "$value": "#B77A53FF"
+    },
+    "color.browse.text": {
+      "$type": "color",
+      "$value": "#F2F2EBFF"
+    },
+    "color.poster.fallback": {
+      "$type": "color",
+      "$value": "#1E293BFF"
+    },
+    "color.poster.scrim": {
+      "$type": "color",
+      "$value": "#020617CC"
+    },
+    "color.private.violet": {
+      "$type": "color",
+      "$value": "#A78BFAFF"
+    },
+    "color.private.violet_dim": {
+      "$type": "color",
+      "$value": "#312E81FF"
+    },
+    "color.signal.blue": {
+      "$type": "color",
+      "$value": "#38BDF8FF"
+    },
+    "color.signal.cyan_dim": {
+      "$type": "color",
+      "$value": "#164E63FF"
+    },
+    "color.slate.black": {
+      "$type": "color",
+      "$value": "#020617FF"
+    },
+    "color.slate.elevated": {
+      "$type": "color",
+      "$value": "#172033FF"
+    },
+    "color.slate.line": {
+      "$type": "color",
+      "$value": "#334155FF"
+    },
+    "color.slate.surface": {
+      "$type": "color",
+      "$value": "#111827FF"
+    },
+    "color.status.error": {
+      "$type": "color",
+      "$value": "#FB7185FF"
+    },
+    "color.status.error_dim": {
+      "$type": "color",
+      "$value": "#7F1D1DFF"
+    },
+    "color.status.success": {
+      "$type": "color",
+      "$value": "#34D399FF"
+    },
+    "color.status.warning": {
+      "$type": "color",
+      "$value": "#FBBF24FF"
+    },
+    "color.surface": {
+      "$type": "color",
+      "$value": "#0B1220FF",
+      "$description": "Palette.SlatePanel; runtime preview key"
+    },
+    "color.text.muted": {
+      "$type": "color",
+      "$value": "#94A3B8FF"
+    },
+    "color.text.primary": {
+      "$type": "color",
+      "$value": "#F8FAFCFF",
+      "$description": "runtime preview key"
+    },
+    "color.text.secondary": {
+      "$type": "color",
+      "$value": "#CBD5E1FF",
+      "$description": "runtime preview key"
+    },
+    "color.wash.focus": {
+      "$type": "color",
+      "$value": "#38BDF833"
+    },
+    "color.wash.violet": {
+      "$type": "color",
+      "$value": "#A78BFA2E"
+    },
+    "focus.tv.button_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 58,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.destructive.focused_scale": {
+      "$type": "number",
+      "$value": 1.035
+    },
+    "focus.tv.focused_border": {
+      "$type": "dimension",
+      "$value": {
+        "value": 3,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.focused_elevation": {
+      "$type": "dimension",
+      "$value": {
+        "value": 6,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.focused_scale": {
+      "$type": "number",
+      "$value": 1.045
+    },
+    "focus.tv.helper.focused_border": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.helper.focused_elevation": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.helper.focused_scale": {
+      "$type": "number",
+      "$value": 1.02
+    },
+    "focus.tv.media_art.focused_border": {
+      "$type": "dimension",
+      "$value": {
+        "value": 2,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.media_art.focused_elevation": {
+      "$type": "dimension",
+      "$value": {
+        "value": 4,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.media_art.focused_scale": {
+      "$type": "number",
+      "$value": 1.025
+    },
+    "focus.tv.recovery.focused_scale": {
+      "$type": "number",
+      "$value": 1.04
+    },
+    "focus.tv.resting_border": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.resting_focus_border": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0,
+        "unit": "logical"
+      }
+    },
+    "focus.tv.resting_scale": {
+      "$type": "number",
+      "$value": 1
+    },
+    "font.size.body": {
+      "$type": "dimension",
+      "$value": {
+        "value": 16,
+        "unit": "logical"
+      }
+    },
+    "font.size.body_lg": {
+      "$type": "dimension",
+      "$value": {
+        "value": 18,
+        "unit": "logical"
+      }
+    },
+    "font.size.caption": {
+      "$type": "dimension",
+      "$value": {
+        "value": 14,
+        "unit": "logical"
+      }
+    },
+    "font.size.display": {
+      "$type": "dimension",
+      "$value": {
+        "value": 32,
+        "unit": "logical"
+      }
+    },
+    "font.size.micro": {
+      "$type": "dimension",
+      "$value": {
+        "value": 10,
+        "unit": "logical"
+      }
+    },
+    "font.size.min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 8,
+        "unit": "logical"
+      }
+    },
+    "font.size.small": {
+      "$type": "dimension",
+      "$value": {
+        "value": 12,
+        "unit": "logical"
+      }
+    },
+    "font.size.subtitle": {
+      "$type": "dimension",
+      "$value": {
+        "value": 20,
+        "unit": "logical"
+      }
+    },
+    "font.size.title": {
+      "$type": "dimension",
+      "$value": {
+        "value": 24,
+        "unit": "logical"
+      }
+    },
+    "font.size.title_lg": {
+      "$type": "dimension",
+      "$value": {
+        "value": 28,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.card_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 48,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.compact_max_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 620,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.expanded_max_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 760,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.horizontal_spacing": {
+      "$type": "dimension",
+      "$value": {
+        "value": 6,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.min_cell_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 96,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.phone.min_interactive_size": {
+      "$type": "dimension",
+      "$value": {
+        "value": 48,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.tv.card_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 252,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.tv.control_panel_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 560,
+        "unit": "logical"
+      }
+    },
+    "grid.dense.tv.min_cell_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 128,
+        "unit": "logical"
+      }
+    },
+    "motion.focus": {
+      "$type": "duration",
+      "$value": {
+        "value": 120,
+        "unit": "ms"
+      },
+      "$description": "runtime preview key"
+    },
+    "motion.poster_reveal": {
+      "$type": "duration",
+      "$value": {
+        "value": 180,
+        "unit": "ms"
+      }
+    },
+    "motion.surface": {
+      "$type": "duration",
+      "$value": {
+        "value": 160,
+        "unit": "ms"
+      },
+      "$description": "runtime preview key"
+    },
+    "poster.aspect_ratio": {
+      "$type": "number",
+      "$value": 0.6666667,
+      "$description": "2:3 poster"
+    },
+    "poster.phone_compact_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 150,
+        "unit": "logical"
+      }
+    },
+    "poster.phone_grid_min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 148,
+        "unit": "logical"
+      }
+    },
+    "poster.tv_card_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 338,
+        "unit": "logical"
+      }
+    },
+    "poster.tv_grid_min": {
+      "$type": "dimension",
+      "$value": {
+        "value": 190,
+        "unit": "logical"
+      }
+    },
+    "poster.width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 180,
+        "unit": "logical"
+      },
+      "$description": "Poster.PhoneWidth; Poster.TvWidth on android_tv; runtime preview key"
+    },
+    "radius.card": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0,
+        "unit": "logical"
+      },
+      "$description": "ShapeRadii.DecorativeContainer; runtime preview key"
+    },
+    "radius.control": {
+      "$type": "dimension",
+      "$value": {
+        "value": 14,
+        "unit": "logical"
+      },
+      "$description": "ShapeRadii.Button; runtime preview key"
+    },
+    "radius.dialog_picker": {
+      "$type": "dimension",
+      "$value": {
+        "value": 22,
+        "unit": "logical"
+      }
+    },
+    "radius.focus_surface": {
+      "$type": "dimension",
+      "$value": {
+        "value": 16,
+        "unit": "logical"
+      }
+    },
+    "radius.pill": {
+      "$type": "dimension",
+      "$value": {
+        "value": 999,
+        "unit": "logical"
+      }
+    },
+    "space.lg": {
+      "$type": "dimension",
+      "$value": {
+        "value": 16,
+        "unit": "logical"
+      },
+      "$description": "runtime preview key"
+    },
+    "space.md": {
+      "$type": "dimension",
+      "$value": {
+        "value": 12,
+        "unit": "logical"
+      },
+      "$description": "runtime preview key"
+    },
+    "space.none": {
+      "$type": "dimension",
+      "$value": {
+        "value": 0,
+        "unit": "logical"
+      }
+    },
+    "space.screen.phone_horizontal": {
+      "$type": "dimension",
+      "$value": {
+        "value": 24,
+        "unit": "logical"
+      }
+    },
+    "space.screen.phone_vertical": {
+      "$type": "dimension",
+      "$value": {
+        "value": 32,
+        "unit": "logical"
+      }
+    },
+    "space.screen.tv_horizontal": {
+      "$type": "dimension",
+      "$value": {
+        "value": 56,
+        "unit": "logical"
+      }
+    },
+    "space.screen.tv_vertical": {
+      "$type": "dimension",
+      "$value": {
+        "value": 40,
+        "unit": "logical"
+      }
+    },
+    "space.sm": {
+      "$type": "dimension",
+      "$value": {
+        "value": 8,
+        "unit": "logical"
+      },
+      "$description": "runtime preview key"
+    },
+    "space.xl": {
+      "$type": "dimension",
+      "$value": {
+        "value": 20,
+        "unit": "logical"
+      }
+    },
+    "space.xs": {
+      "$type": "dimension",
+      "$value": {
+        "value": 6,
+        "unit": "logical"
+      }
+    },
+    "space.xxl": {
+      "$type": "dimension",
+      "$value": {
+        "value": 24,
+        "unit": "logical"
+      }
+    },
+    "space.xxs": {
+      "$type": "dimension",
+      "$value": {
+        "value": 4,
+        "unit": "logical"
+      }
+    },
+    "space.xxxl": {
+      "$type": "dimension",
+      "$value": {
+        "value": 28,
+        "unit": "logical"
+      }
+    },
+    "tv.action_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 360,
+        "unit": "logical"
+      }
+    },
+    "tv.action_min_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 180,
+        "unit": "logical"
+      }
+    },
+    "tv.action_panel_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 420,
+        "unit": "logical"
+      }
+    },
+    "tv.detail_artwork_max_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 340,
+        "unit": "logical"
+      }
+    },
+    "tv.detail_artwork_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 220,
+        "unit": "logical"
+      }
+    },
+    "tv.detail_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1320,
+        "unit": "logical"
+      }
+    },
+    "tv.detail_vertical_padding": {
+      "$type": "dimension",
+      "$value": {
+        "value": 46,
+        "unit": "logical"
+      }
+    },
+    "tv.diagnostics_action_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 620,
+        "unit": "logical"
+      }
+    },
+    "tv.diagnostics_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1180,
+        "unit": "logical"
+      }
+    },
+    "tv.form_action_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 920,
+        "unit": "logical"
+      }
+    },
+    "tv.full_screen_vertical_padding": {
+      "$type": "dimension",
+      "$value": {
+        "value": 36,
+        "unit": "logical"
+      }
+    },
+    "tv.home_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 1560,
+        "unit": "logical"
+      }
+    },
+    "tv.player_action_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 520,
+        "unit": "logical"
+      }
+    },
+    "tv.player_chrome_bottom_padding": {
+      "$type": "dimension",
+      "$value": {
+        "value": 48,
+        "unit": "logical"
+      }
+    },
+    "tv.player_chrome_horizontal_padding": {
+      "$type": "dimension",
+      "$value": {
+        "value": 48,
+        "unit": "logical"
+      }
+    },
+    "tv.player_chrome_top_padding": {
+      "$type": "dimension",
+      "$value": {
+        "value": 32,
+        "unit": "logical"
+      }
+    },
+    "tv.player_panel_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 720,
+        "unit": "logical"
+      }
+    },
+    "tv.player_picker_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 780,
+        "unit": "logical"
+      }
+    },
+    "tv.player_progress_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 560,
+        "unit": "logical"
+      }
+    },
+    "tv.player_safe_button_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 112,
+        "unit": "logical"
+      }
+    },
+    "tv.recovery_action_max_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 560,
+        "unit": "logical"
+      }
+    },
+    "tv.search_result_min_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 132,
+        "unit": "logical"
+      }
+    },
+    "tv.search_thumbnail_width": {
+      "$type": "dimension",
+      "$value": {
+        "value": 84,
+        "unit": "logical"
+      }
+    },
+    "tv.track_list_max_height": {
+      "$type": "dimension",
+      "$value": {
+        "value": 380,
+        "unit": "logical"
+      }
+    }
+  },
+  "platform_overrides": {
+    "desktop": {
+      "space.xs": {
+        "$type": "dimension",
+        "$value": {
+          "value": 4,
+          "unit": "logical"
+        }
+      },
+      "space.md": {
+        "$type": "dimension",
+        "$value": {
+          "value": 16,
+          "unit": "logical"
+        }
+      },
+      "space.lg": {
+        "$type": "dimension",
+        "$value": {
+          "value": 24,
+          "unit": "logical"
+        }
+      },
+      "space.xl": {
+        "$type": "dimension",
+        "$value": {
+          "value": 40,
+          "unit": "logical"
+        }
+      },
+      "space.xxl": {
+        "$type": "dimension",
+        "$value": {
+          "value": 64,
+          "unit": "logical"
+        }
+      }
+    },
+    "desktop_tenfoot": {
+      "space.xs": {
+        "$type": "dimension",
+        "$value": {
+          "value": 4,
+          "unit": "logical"
+        }
+      },
+      "space.md": {
+        "$type": "dimension",
+        "$value": {
+          "value": 16,
+          "unit": "logical"
+        }
+      },
+      "space.lg": {
+        "$type": "dimension",
+        "$value": {
+          "value": 24,
+          "unit": "logical"
+        }
+      },
+      "space.xl": {
+        "$type": "dimension",
+        "$value": {
+          "value": 40,
+          "unit": "logical"
+        }
+      },
+      "space.xxl": {
+        "$type": "dimension",
+        "$value": {
+          "value": 64,
+          "unit": "logical"
+        }
+      }
+    },
+    "android_tv": {
+      "poster.width": {
+        "$type": "dimension",
+        "$value": {
+          "value": 190,
+          "unit": "logical"
+        }
+      }
+    }
+  }
+}

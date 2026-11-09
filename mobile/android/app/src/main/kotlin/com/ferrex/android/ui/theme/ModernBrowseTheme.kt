@@ -9,6 +9,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.ExperimentalTextApi
 import com.ferrex.android.R
+import com.ferrex.android.ui.theme.generated.FerrexTokens as Tokens
 
 /** Shared approved Inter/teal identity; copper is reserved for explicit playback actions. */
 @OptIn(ExperimentalTextApi::class)
@@ -24,13 +25,13 @@ object ModernBrowseTheme {
         inter(FontWeight.SemiBold),
         inter(FontWeight.Bold),
     )
-    val Canvas = Color(0xFF0A1117)
-    val Drawer = Color(0xFF102129)
-    val Text = Color(0xFFF2F2EB)
-    val Muted = Color(0xFFB3C0C2)
+    val Canvas = Color(Tokens.ColorBrowseCanvas)
+    val Drawer = Color(Tokens.ColorBrowseDrawer)
+    val Text = Color(Tokens.ColorBrowseText)
+    val Muted = Color(Tokens.ColorBrowseMuted)
     val Teal get() = FerrexDesignTokens.Palette.SignalCyan
-    val PlayAction = Color(0xFFB77A53)
-    val DetailsAction = Color(0xFF1B343C)
+    val PlayAction = Color(Tokens.ColorBrowsePlayAction)
+    val DetailsAction = Color(Tokens.ColorBrowseDetailsAction)
     val Copper = PlayAction // Compatibility alias for the approved044 Play role.
 }
 

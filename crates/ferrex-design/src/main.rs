@@ -1,10 +1,15 @@
 use ferrex_design::{
     DesignBundle, DesignError, DesignManifest, Platform, Result, StoryContract,
-    publication::write_json_atomic, publish,
+    codegen::{self, GenRequest},
+    publication::write_json_atomic,
+    publish,
 };
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
-const USAGE: &str = "Usage:\n  ferrex-design validate BUNDLE.json [MANIFEST.json STORY.json...]\n  ferrex-design export BUNDLE.json PLATFORM OUTPUT.json\n  ferrex-design publish BUNDLE.json MANIFEST.json PREVIEW_DIR STORY.json...\nPlatforms: desktop, desktop_tenfoot, android_mobile, android_tv\nPublication validates all platforms and stories before advancing current.json.";
+const USAGE: &str = "Usage:\n  ferrex-design validate BUNDLE.json [MANIFEST.json STORY.json...]\n  ferrex-design export BUNDLE.json PLATFORM OUTPUT.json\n  ferrex-design publish BUNDLE.json MANIFEST.json PREVIEW_DIR STORY.json...\n  ferrex-design gen-tokens BUNDLE.json --lang rust|kotlin|swift --platform P [--platform P]... [--include NAME]... [--package PKG] OUTPUT\n  ferrex-design gen-tokens --check GENERATED...\nPlatforms: desktop, desktop_tenfoot, android_mobile, android_tv, ios\nPaths are relative to the repository root (the working directory).\nPublication validates all platforms and stories before advancing current.json.";
 
 fn main() {
     if let Err(error) = run() {
@@ -60,6 +65,17 @@ fn run() -> Result<()> {
             for property in &manifest.unsupported_properties {
                 eprintln!("excluded fast-path property: {property}");
             }
+        }
+        "gen-tokens" if args.len() >= 3 && args[1] == "--check" => {
+            for output in &args[2..] {
+                codegen::check(Path::new("."), output)?;
+                println!("current {output}");
+            }
+        }
+        "gen-tokens" if args.len() > 1 => {
+            let request = GenRequest::parse(&args[1..])?;
+            codegen::generate(Path::new("."), &request)?;
+            println!("generated {}", request.output);
         }
         _ => return Err(DesignError(USAGE.into())),
     }

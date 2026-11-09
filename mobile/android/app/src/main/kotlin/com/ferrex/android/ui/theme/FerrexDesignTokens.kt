@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.generated.FerrexTokens as Tokens
 import kotlin.math.floor
 
 /** TV focus treatment families used by Theater Plate action, recovery, helper, and media-art surfaces. */
@@ -136,59 +137,59 @@ private fun Dp.finiteDpValue(): Float = value.takeIf { it.isFinite() && it > 0f 
 object FerrexDesignTokens {
     /** Approved dark slate / cyan / violet palette for active Android chrome and Compose surfaces. */
     object Palette {
-        val SlateBlack = Color(0xFF020617)
-        val SlateCanvas get() = FerrexDesignPreviewTokens.color("color.background", Color(0xFF050A12))
-        val SlatePanel get() = FerrexDesignPreviewTokens.color("color.surface", Color(0xFF0B1220))
-        val SlateSurface = Color(0xFF111827)
-        val SlateElevated = Color(0xFF172033)
-        val SlateLine = Color(0xFF334155)
-        val TextPrimary get() = FerrexDesignPreviewTokens.color("color.text.primary", Color(0xFFF8FAFC))
-        val TextSecondary get() = FerrexDesignPreviewTokens.color("color.text.secondary", Color(0xFFCBD5E1))
-        val TextMuted = Color(0xFF94A3B8)
+        val SlateBlack = Color(Tokens.ColorSlateBlack)
+        val SlateCanvas get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorBackground, Color(Tokens.ColorBackground))
+        val SlatePanel get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorSurface, Color(Tokens.ColorSurface))
+        val SlateSurface = Color(Tokens.ColorSlateSurface)
+        val SlateElevated = Color(Tokens.ColorSlateElevated)
+        val SlateLine = Color(Tokens.ColorSlateLine)
+        val TextPrimary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextPrimary, Color(Tokens.ColorTextPrimary))
+        val TextSecondary get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorTextSecondary, Color(Tokens.ColorTextSecondary))
+        val TextMuted = Color(Tokens.ColorTextMuted)
 
-        val SignalCyan get() = FerrexDesignPreviewTokens.color("color.accent", Color(0xFF85C6C8))
-        val SignalCyanDim = Color(0xFF164E63)
-        val SignalBlue = Color(0xFF38BDF8)
-        val PrivateViolet = Color(0xFFA78BFA)
-        val PrivateVioletDim = Color(0xFF312E81)
+        val SignalCyan get() = FerrexDesignPreviewTokens.color(Tokens.Keys.ColorAccent, Color(Tokens.ColorAccent))
+        val SignalCyanDim = Color(Tokens.ColorSignalCyanDim)
+        val SignalBlue = Color(Tokens.ColorSignalBlue)
+        val PrivateViolet = Color(Tokens.ColorPrivateViolet)
+        val PrivateVioletDim = Color(Tokens.ColorPrivateVioletDim)
 
-        val Success = Color(0xFF34D399)
-        val Warning = Color(0xFFFBBF24)
-        val Error = Color(0xFFFB7185)
-        val ErrorDim = Color(0xFF7F1D1D)
+        val Success = Color(Tokens.ColorStatusSuccess)
+        val Warning = Color(Tokens.ColorStatusWarning)
+        val Error = Color(Tokens.ColorStatusError)
+        val ErrorDim = Color(Tokens.ColorStatusErrorDim)
         val Cache get() = PrivateViolet
         val Offline get() = TextMuted
 
-        val PosterScrim = Color(0xCC020617)
-        val PosterFallback = Color(0xFF1E293B)
-        val FocusWash = Color(0x3338BDF8)
-        val VioletWash = Color(0x2EA78BFA)
+        val PosterScrim = Color(Tokens.ColorPosterScrim)
+        val PosterFallback = Color(Tokens.ColorPosterFallback)
+        val FocusWash = Color(Tokens.ColorWashFocus)
+        val VioletWash = Color(Tokens.ColorWashViolet)
     }
 
     /** Spacing scale used by primary phone surfaces and TV focus components. */
     object Space {
-        val None = 0.dp
-        val Xxs = 4.dp
-        val Xs = 6.dp
-        val Sm get() = FerrexDesignPreviewTokens.dimension("space.sm", 8f).dp
-        val Md get() = FerrexDesignPreviewTokens.dimension("space.md", 12f).dp
-        val Lg get() = FerrexDesignPreviewTokens.dimension("space.lg", 16f).dp
-        val Xl = 20.dp
-        val Xxl = 24.dp
-        val Xxxl = 28.dp
-        val ScreenPhoneHorizontal = 24.dp
-        val ScreenPhoneVertical = 32.dp
-        val ScreenTvHorizontal = 56.dp
-        val ScreenTvVertical = 40.dp
+        val None = Tokens.SpaceNone.dp
+        val Xxs = Tokens.SpaceXxs.dp
+        val Xs = Tokens.SpaceXs.dp
+        val Sm get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.SpaceSm, Tokens.SpaceSm).dp
+        val Md get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.SpaceMd, Tokens.SpaceMd).dp
+        val Lg get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.SpaceLg, Tokens.SpaceLg).dp
+        val Xl = Tokens.SpaceXl.dp
+        val Xxl = Tokens.SpaceXxl.dp
+        val Xxxl = Tokens.SpaceXxxl.dp
+        val ScreenPhoneHorizontal = Tokens.SpaceScreenPhoneHorizontal.dp
+        val ScreenPhoneVertical = Tokens.SpaceScreenPhoneVertical.dp
+        val ScreenTvHorizontal = Tokens.SpaceScreenTvHorizontal.dp
+        val ScreenTvVertical = Tokens.SpaceScreenTvVertical.dp
     }
 
     /** Radii document which chrome may stay rounded and which decorative containers must be flat. */
     object ShapeRadii {
-        val DecorativeContainer get() = FerrexDesignPreviewTokens.dimension("radius.card", 0f).dp
-        val Button get() = FerrexDesignPreviewTokens.dimension("radius.control", 14f).dp
-        val FocusSurface = 16.dp
-        val DialogPicker = 22.dp
-        val Pill = 999.dp
+        val DecorativeContainer get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.RadiusCard, Tokens.RadiusCard).dp
+        val Button get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.RadiusControl, Tokens.RadiusControl).dp
+        val FocusSurface = Tokens.RadiusFocusSurface.dp
+        val DialogPicker = Tokens.RadiusDialogPicker.dp
+        val Pill = Tokens.RadiusPill.dp
     }
 
     /** Shape tokens for action buttons, layout-only containers, dialogs/pickers, and focus rings. */
@@ -205,45 +206,45 @@ object FerrexDesignTokens {
 
     /** Motion durations in milliseconds; keep short enough for D-pad repeat and recovery flows. */
     object Motion {
-        val FocusMillis get() = FerrexDesignPreviewTokens.duration("motion.focus", 120)
-        val SurfaceMillis get() = FerrexDesignPreviewTokens.duration("motion.surface", 160)
-        const val PosterRevealMillis = 180
+        val FocusMillis get() = FerrexDesignPreviewTokens.duration(Tokens.Keys.MotionFocus, Tokens.MotionFocus)
+        val SurfaceMillis get() = FerrexDesignPreviewTokens.duration(Tokens.Keys.MotionSurface, Tokens.MotionSurface)
+        const val PosterRevealMillis = Tokens.MotionPosterReveal
     }
 
     /** Poster and card treatment tokens shared by phone and TV media rows/grids. */
     object Poster {
-        const val AspectRatio = 2f / 3f
-        val PhoneCompactWidth = 150.dp
-        val PhoneWidth get() = FerrexDesignPreviewTokens.dimension("poster.width", 180f).dp
-        val PhoneGridMin = 148.dp
-        val TvWidth get() = FerrexDesignPreviewTokens.dimension("poster.width", 190f).dp
-        val TvGridMin = 190.dp
-        val TvCardMinHeight = 338.dp
+        const val AspectRatio = Tokens.PosterAspectRatio
+        val PhoneCompactWidth = Tokens.PosterPhoneCompactWidth.dp
+        val PhoneWidth get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.PosterWidth, Tokens.AndroidMobile.PosterWidth).dp
+        val PhoneGridMin = Tokens.PosterPhoneGridMin.dp
+        val TvWidth get() = FerrexDesignPreviewTokens.dimension(Tokens.Keys.PosterWidth, Tokens.AndroidTv.PosterWidth).dp
+        val TvGridMin = Tokens.PosterTvGridMin.dp
+        val TvCardMinHeight = Tokens.PosterTvCardMinHeight.dp
     }
 
     /** Dense full-library grid primitives used only by Android library grid routes. */
     object DenseLibraryGrid {
         val phone get() = DenseLibraryGridSpec(
-            minCellWidth = 96.dp,
-            horizontalSpacing = 6.dp,
+            minCellWidth = Tokens.GridDensePhoneMinCellWidth.dp,
+            horizontalSpacing = Tokens.GridDensePhoneHorizontalSpacing.dp,
             verticalSpacing = Space.Sm,
             contentPaddingHorizontal = Space.None,
             contentPaddingVertical = Space.Xs,
-            cardMinHeight = 48.dp,
-            minInteractiveSize = 48.dp,
+            cardMinHeight = Tokens.GridDensePhoneCardMinHeight.dp,
+            minInteractiveSize = Tokens.GridDensePhoneMinInteractiveSize.dp,
         )
         val tv get() = DenseLibraryGridSpec(
-            minCellWidth = 128.dp,
+            minCellWidth = Tokens.GridDenseTvMinCellWidth.dp,
             horizontalSpacing = Space.Md,
             verticalSpacing = Space.Lg,
             contentPaddingHorizontal = Space.None,
             contentPaddingVertical = Space.Sm,
-            cardMinHeight = 252.dp,
+            cardMinHeight = Tokens.GridDenseTvCardMinHeight.dp,
             minInteractiveSize = Focus.TvButtonMinHeight,
         )
-        val phoneCompactMaxHeight = 620.dp
-        val phoneExpandedMaxHeight = 760.dp
-        val tvControlPanelMaxWidth = 560.dp
+        val phoneCompactMaxHeight = Tokens.GridDensePhoneCompactMaxHeight.dp
+        val phoneExpandedMaxHeight = Tokens.GridDensePhoneExpandedMaxHeight.dp
+        val tvControlPanelMaxWidth = Tokens.GridDenseTvControlPanelMaxWidth.dp
         val tvTopControlGridGap = Space.Lg
         val tvCardHorizontalPadding = Space.Sm
         val tvCardVerticalPadding = Space.Sm
@@ -252,49 +253,49 @@ object FerrexDesignTokens {
 
     /** 10-foot layout and player-chrome dimensions that preserve TV ergonomics. */
     object Tv {
-        val HomeMaxWidth = 1560.dp
-        val DetailMaxWidth = 1320.dp
-        val DiagnosticsMaxWidth = 1180.dp
-        val FormActionMaxWidth = 920.dp
-        val ActionPanelMaxWidth = 420.dp
-        val RecoveryActionMaxWidth = 560.dp
-        val DiagnosticsActionMaxWidth = 620.dp
-        val PlayerPanelMaxWidth = 720.dp
-        val PlayerPickerMaxWidth = 780.dp
-        val PlayerActionMaxWidth = 520.dp
-        val PlayerProgressWidth = 560.dp
-        val PlayerSafeButtonWidth = 112.dp
-        val SearchThumbnailWidth = 84.dp
-        val DetailArtworkMinHeight = 220.dp
-        val DetailArtworkMaxHeight = 340.dp
-        val TrackListMaxHeight = 380.dp
-        val ActionMinWidth = 180.dp
-        val ActionMaxWidth = 360.dp
-        val SearchResultMinHeight = 132.dp
-        val FullScreenVerticalPadding = 36.dp
-        val DetailVerticalPadding = 46.dp
-        val PlayerChromeTopPadding = 32.dp
-        val PlayerChromeBottomPadding = 48.dp
-        val PlayerChromeHorizontalPadding = 48.dp
+        val HomeMaxWidth = Tokens.TvHomeMaxWidth.dp
+        val DetailMaxWidth = Tokens.TvDetailMaxWidth.dp
+        val DiagnosticsMaxWidth = Tokens.TvDiagnosticsMaxWidth.dp
+        val FormActionMaxWidth = Tokens.TvFormActionMaxWidth.dp
+        val ActionPanelMaxWidth = Tokens.TvActionPanelMaxWidth.dp
+        val RecoveryActionMaxWidth = Tokens.TvRecoveryActionMaxWidth.dp
+        val DiagnosticsActionMaxWidth = Tokens.TvDiagnosticsActionMaxWidth.dp
+        val PlayerPanelMaxWidth = Tokens.TvPlayerPanelMaxWidth.dp
+        val PlayerPickerMaxWidth = Tokens.TvPlayerPickerMaxWidth.dp
+        val PlayerActionMaxWidth = Tokens.TvPlayerActionMaxWidth.dp
+        val PlayerProgressWidth = Tokens.TvPlayerProgressWidth.dp
+        val PlayerSafeButtonWidth = Tokens.TvPlayerSafeButtonWidth.dp
+        val SearchThumbnailWidth = Tokens.TvSearchThumbnailWidth.dp
+        val DetailArtworkMinHeight = Tokens.TvDetailArtworkMinHeight.dp
+        val DetailArtworkMaxHeight = Tokens.TvDetailArtworkMaxHeight.dp
+        val TrackListMaxHeight = Tokens.TvTrackListMaxHeight.dp
+        val ActionMinWidth = Tokens.TvActionMinWidth.dp
+        val ActionMaxWidth = Tokens.TvActionMaxWidth.dp
+        val SearchResultMinHeight = Tokens.TvSearchResultMinHeight.dp
+        val FullScreenVerticalPadding = Tokens.TvFullScreenVerticalPadding.dp
+        val DetailVerticalPadding = Tokens.TvDetailVerticalPadding.dp
+        val PlayerChromeTopPadding = Tokens.TvPlayerChromeTopPadding.dp
+        val PlayerChromeBottomPadding = Tokens.TvPlayerChromeBottomPadding.dp
+        val PlayerChromeHorizontalPadding = Tokens.TvPlayerChromeHorizontalPadding.dp
     }
 
     /** Status and recovery semantics used by shared action/status components. */
     object StatusAlpha {
-        const val PrimaryContainer = 0.20f
-        const val SecondaryContainer = 0.72f
-        const val DisabledContainer = 0.05f
-        const val DisabledContent = 0.42f
+        const val PrimaryContainer = Tokens.AlphaStatusPrimaryContainer
+        const val SecondaryContainer = Tokens.AlphaStatusSecondaryContainer
+        const val DisabledContainer = Tokens.AlphaStatusDisabledContainer
+        const val DisabledContent = Tokens.AlphaStatusDisabledContent
     }
 
     /** Focus styling adapters for Android TV D-pad surfaces. */
     object Focus {
-        const val TvFocusedScale = 1.045f
-        const val TvRestingScale = 1f
-        val TvFocusedBorder = 3.dp
-        val TvRestingBorder = 1.dp
-        val TvRestingFocusBorder = 0.dp
-        val TvFocusedElevation = 6.dp
-        val TvButtonMinHeight = 58.dp
+        const val TvFocusedScale = Tokens.FocusTvFocusedScale
+        const val TvRestingScale = Tokens.FocusTvRestingScale
+        val TvFocusedBorder = Tokens.FocusTvFocusedBorder.dp
+        val TvRestingBorder = Tokens.FocusTvRestingBorder.dp
+        val TvRestingFocusBorder = Tokens.FocusTvRestingFocusBorder.dp
+        val TvFocusedElevation = Tokens.FocusTvFocusedElevation.dp
+        val TvButtonMinHeight = Tokens.FocusTvButtonMinHeight.dp
 
         fun tvTreatment(role: TvFocusTreatmentRole): TvFocusTreatmentTokens = when (role) {
             TvFocusTreatmentRole.Action -> TvFocusTreatmentTokens(
@@ -309,16 +310,16 @@ object FerrexDesignTokens {
             TvFocusTreatmentRole.MediaArt -> TvFocusTreatmentTokens(
                 role = role,
                 restingScale = TvRestingScale,
-                focusedScale = 1.025f,
+                focusedScale = Tokens.FocusTvMediaArtFocusedScale,
                 restingBorder = TvRestingFocusBorder,
-                focusedBorder = 2.dp,
-                focusedElevation = 4.dp,
+                focusedBorder = Tokens.FocusTvMediaArtFocusedBorder.dp,
+                focusedElevation = Tokens.FocusTvMediaArtFocusedElevation.dp,
                 mediaGroundingClearance = Space.Sm,
             )
             TvFocusTreatmentRole.Recovery -> TvFocusTreatmentTokens(
                 role = role,
                 restingScale = TvRestingScale,
-                focusedScale = 1.04f,
+                focusedScale = Tokens.FocusTvRecoveryFocusedScale,
                 restingBorder = TvRestingFocusBorder,
                 focusedBorder = TvFocusedBorder,
                 focusedElevation = TvFocusedElevation,
@@ -327,7 +328,7 @@ object FerrexDesignTokens {
             TvFocusTreatmentRole.Destructive -> TvFocusTreatmentTokens(
                 role = role,
                 restingScale = TvRestingScale,
-                focusedScale = 1.035f,
+                focusedScale = Tokens.FocusTvDestructiveFocusedScale,
                 restingBorder = TvRestingFocusBorder,
                 focusedBorder = TvFocusedBorder,
                 focusedElevation = TvFocusedElevation,
@@ -336,10 +337,10 @@ object FerrexDesignTokens {
             TvFocusTreatmentRole.Helper -> TvFocusTreatmentTokens(
                 role = role,
                 restingScale = TvRestingScale,
-                focusedScale = 1.02f,
+                focusedScale = Tokens.FocusTvHelperFocusedScale,
                 restingBorder = TvRestingFocusBorder,
-                focusedBorder = 2.dp,
-                focusedElevation = 2.dp,
+                focusedBorder = Tokens.FocusTvHelperFocusedBorder.dp,
+                focusedElevation = Tokens.FocusTvHelperFocusedElevation.dp,
                 mediaGroundingClearance = Space.None,
             )
         }

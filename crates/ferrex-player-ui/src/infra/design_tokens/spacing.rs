@@ -1,6 +1,9 @@
 //! Spacing tokens for consistent margins, padding, and gaps
 //!
-//! Uses a semantic scale rather than arbitrary pixel values.
+//! Uses a semantic scale rather than arbitrary pixel values. Base values are
+//! generated from `design/tokens/shipped.json` (see [`super::generated`]).
+
+use super::generated as shipped;
 
 /// Semantic spacing tokens for margins, padding, and gaps
 ///
@@ -33,12 +36,12 @@ pub struct SpacingTokens {
 impl SpacingTokens {
     /// Base (unscaled) spacing values
     pub const BASE: Self = Self {
-        xs: 4.0,
-        sm: 8.0,
-        md: 16.0,
-        lg: 24.0,
-        xl: 40.0,
-        xxl: 64.0,
+        xs: shipped::SPACE_XS,
+        sm: shipped::SPACE_SM,
+        md: shipped::SPACE_MD,
+        lg: shipped::SPACE_LG,
+        xl: shipped::SPACE_XL,
+        xxl: shipped::SPACE_XXL,
     };
 
     /// Create scaled spacing tokens
