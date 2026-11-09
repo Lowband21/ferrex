@@ -948,7 +948,12 @@
           gst = pkgsPlayer.gst_1_28_4;
 
           rustToolchain = pkgs.rust-bin.stable."1.92.0".default;
-          rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default;
+          # Android targets for the shared presentation FFI (cargo-ndk builds and
+          # the purity guard's `cargo check --target aarch64-linux-android`).
+          androidRustTargets = [ "aarch64-linux-android" "x86_64-linux-android" ];
+          rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default.override {
+            targets = androidRustTargets;
+          };
 
           ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
           ffmpegPkgPlayer =
@@ -1006,6 +1011,7 @@
           playerShell = pkgsPlayer.mkShell {
             nativeBuildInputs = with pkgsPlayer; [
               rustToolchainPlayer
+              cargo-ndk
               pkg-config
               llvmPackages.clang
               just

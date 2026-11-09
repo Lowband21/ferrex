@@ -2205,7 +2205,6 @@ dependencies = [
  "rkyv",
  "serde",
  "sqlx",
- "tmdb-api",
  "url",
  "uuid",
 ]
@@ -2575,6 +2574,17 @@ dependencies = [
  "ferrex-core",
  "ferrex-player-api",
  "uuid",
+]
+
+[[package]]
+name = "ferrex-presentation"
+version = "0.1.2-alpha"
+
+[[package]]
+name = "ferrex-presentation-ffi"
+version = "0.1.2-alpha"
+dependencies = [
+ "ferrex-presentation",
 ]
 
 [[package]]

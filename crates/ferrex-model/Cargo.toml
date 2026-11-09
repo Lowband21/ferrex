@@ -28,7 +28,6 @@ sqlx = ["dep:sqlx"]
 [dependencies]
 serde = { workspace = true, optional = true }
 rkyv = { workspace = true, optional = true }
-tmdb-api.workspace = true
 uuid.workspace = true
 chrono = { workspace = true, optional = true }
 url.workspace = true

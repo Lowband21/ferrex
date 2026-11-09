@@ -20,6 +20,8 @@ members = [
   "crates/ferrex-player-settings",
   "crates/ferrex-player-user-admin",
   "crates/ferrex-model",
+  "crates/ferrex-presentation",
+  "crates/ferrex-presentation-ffi",
   "crates/ferrex-contracts",
   "crates/ferrex-flatbuffers",
   "crates/ferrexctl",

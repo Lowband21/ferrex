@@ -146,4 +146,7 @@ if printf '%s\n' "$settings_tree" \
   exit 1
 fi
 
+# Shared presentation crates: dependency allowlist, purity gate, Android target.
+"$repo_root/scripts/check-presentation-purity.sh"
+
 echo "player crate dependency boundary check passed"

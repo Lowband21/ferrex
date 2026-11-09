@@ -1,0 +1,17 @@
+[package]
+name = "ferrex-presentation-ffi"
+description = "Foreign-language bindings for ferrex-presentation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+ferrex-presentation = { path = "../ferrex-presentation" }
