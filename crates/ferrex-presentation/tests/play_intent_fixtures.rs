@@ -168,6 +168,14 @@ fn build() -> BTreeMap<String, Value> {
         vec![activate(saved, row(3_000_000, Some(2_400_000)))],
     );
     assert_eq!(start(&s), Some(2_400_000));
+    // The clamp's equality boundary; restarting here is the undecided
+    // alternative rule.
+    let s = f.trace(
+        "at_duration_resumes_at_duration",
+        "A saved position equal to the known duration resumes at the duration.",
+        vec![activate(saved, row(1_440_000, Some(1_440_000)))],
+    );
+    assert_eq!(start(&s), Some(1_440_000));
     let s = f.trace(
         "in_progress_resumes",
         "Progress 600 of 1500 s resumes at 10:00.",

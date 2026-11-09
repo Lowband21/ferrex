@@ -4,8 +4,9 @@
 #
 # 1. Direct dependency allowlist for ferrex-presentation and its FFI wrapper.
 # 2. No banned runtime crate anywhere in their normal dependency trees.
-# 3. Source gate for clocks, threads, randomness, globals, I/O and UI runtimes.
-# 4. The FFI crate type-checks for aarch64-linux-android.
+# 3. The libraries compile only src/: no build script, no lib path elsewhere.
+# 4. Source gate for clocks, threads, randomness, globals, I/O and UI runtimes.
+# 5. The FFI crate type-checks for aarch64-linux-android.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,15 +52,69 @@ for crate in ferrex-presentation ferrex-presentation-ffi; do
   fi
 done
 
-# Clock, thread, randomness, global, I/O and UI-runtime use in library sources.
-# Tests and fixture writers live under tests/ and are not part of the shipped library.
-banned_source='\bInstant\b|SystemTime::now|\bstd::thread\b|\bthread::spawn\b|\btokio\b|\breqwest\b|\biced(_[[:alnum:]_]+)?\b|new_v4|new_v7|now_v7|\bgetrandom\b|\brand::|\bstd::(fs|net|process|env)\b|\bstatic[[:space:]]+mut\b|thread_local!|\bOnceLock\b|\bLazyLock\b|\bprintln!|\beprintln!|\blog::'
+# Everything the shipped libraries compile lives under src/: the lib target is
+# src/lib.rs and no build script generates code. Tests and fixture writers stay
+# under tests/; rule 4 bans #[path] and include! so src/ cannot pull them in.
+check_layout() {
+  local crate="$1" package dir lib
+  package="$(printf '%s' "$metadata" | jq -c --arg crate "$crate" '.packages[] | select(.name == $crate)')"
+  dir="$(printf '%s' "$package" | jq -r '.manifest_path | rtrimstr("/Cargo.toml")')"
+  if printf '%s' "$package" | jq -e 'any(.targets[]; any(.kind[]; . == "custom-build"))' >/dev/null; then
+    fail "$crate has a build script"
+  fi
+  lib="$(printf '%s' "$package" | jq -r '.targets[] | select(any(.kind[]; test("lib$"))) | .src_path')"
+  [[ "$lib" == "$dir/src/lib.rs" ]] || fail "$crate library root is $lib, not src/lib.rs"
+}
+
+check_layout ferrex-presentation
+check_layout ferrex-presentation-ffi
+
+# Source gate over src/. Words are banned outright, comments included, so an
+# import alias or grouped `use` cannot hide one. Each pattern is matched per
+# line, then over whole files, which catches a token split across lines
+# (`path\n=`, `now\n(`). Under it: core::sync::atomic needs a static to be
+# global, and core::arch, raw pointers, extern blocks and static mut need
+# unsafe or a pointer, so those words close what remains without std.
+gate=(
+  'a clock' '\bInstant\b|\bSystemTime\b|\bUNIX_EPOCH\b|\b[Tt]imestamp\b|\bnow[[:space:]]*\(|\b(new|now)_v[0-9]+\b'
+  'randomness' '\bRandomState\b|\bHashMap\b|\bHashSet\b|\bgetrandom\b|\brand\b'
+  'a thread' '\bthread::|\bthread_local\b|\bspawn\b|\bsleep\b'
+  'global state' "(^|[^'[:alnum:]_])static\\b|\\bAtomic[[:alnum:]_]*|\\batomic\\b|\\bOnceLock\\b|\\bLazyLock\\b|\\bOnceCell\\b|\\bLazyCell\\b"
+  'unsafe code or an address' '\bunsafe\b|\bextern\b|\basm\b|\barch\b|\bas_ptr\b|\bptr_eq\b|\baddr_of(_mut)?\b|\bptr::|\*const\b|\*mut\b|\bexpose_provenance\b'
+  'I/O or logging' '\b(print|println|eprint|eprintln|dbg)\b|\b(fs|io|net|process|env)::|\blog\b|\btracing\b|\btrace\b|\bdeps\b|__private'
+  'a file outside src/' '\bpath[[:space:]]*=|\binclude(_str|_bytes)?\b'
+  'a UI or network runtime' '\btokio\b|\breqwest\b|\biced(_[[:alnum:]_]+)?\b'
+)
+violations=0
+violation() {
+  echo "presentation purity: $*" >&2
+  violations=$((violations + 1))
+}
+scan() {
+  local src="$1" what="$2" pattern="$3" mode code
+  for mode in -n -lz; do
+    code=0
+    grep -R "$mode" -E "$pattern" "$src" || code=$?
+    case "$code" in
+      0) violation "$src uses $what (I1)"; return ;;
+      1) ;;
+      *) fail "the $what pattern did not run (grep exit $code)" ;;
+    esac
+  done
+}
 for src in crates/ferrex-presentation/src crates/ferrex-presentation-ffi/src; do
   [[ -d "$src" ]] || fail "$src is missing"
-  if grep -R -nE "$banned_source" "$src"; then
-    fail "$src uses a clock, thread, randomness, global, I/O or UI runtime (I1)"
-  fi
+  for ((i = 0; i < ${#gate[@]}; i += 2)); do
+    scan "$src" "${gate[i]}" "${gate[i + 1]}"
+  done
 done
+# The core crate names no std item at all. The FFI wrapper's one std item is the
+# handle lock (user plan, section 2.1).
+scan crates/ferrex-presentation/src std '\bstd\b'
+if grep -R -nwE 'std' crates/ferrex-presentation-ffi/src | grep -vE '^[^:]+:[0-9]+:use std::sync::Mutex;$'; then
+  violation "crates/ferrex-presentation-ffi/src uses std beyond use std::sync::Mutex (I1)"
+fi
+((violations == 0)) || fail "$violations source gate violation(s)"
 
 cargo check --locked --target aarch64-linux-android -p ferrex-presentation-ffi --all-features
 

@@ -28,7 +28,7 @@ pub struct AccountKey(pub String);
 #[serde(transparent)]
 pub struct ServerKey(pub String);
 
-/// Value-typed replacement for `Arc::as_ptr` and closure identity checks.
+/// Value-typed replacement for `Arc` pointer and closure identity checks.
 ///
 /// The host bumps `epoch` on every verified session or client rebuild. A result
 /// whose authority differs from the controller's current one is dropped inside
