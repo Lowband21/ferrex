@@ -1,0 +1,17 @@
+{
+  "description": "With everything watched, the first episode plays.",
+  "expected": "00000000-0000-4000-8000-000000000064",
+  "kind": "next_episode",
+  "rows": [
+    {
+      "media": "00000000-0000-4000-8000-000000000064",
+      "watch": "completed"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000065",
+      "watch": "completed"
+    }
+  ],
+  "server_playable": null,
+  "version": 1
+}

@@ -4657,6 +4657,9 @@ impl TenFootWatchInfo {
                 ((self.position / self.duration).clamp(0.0, 1.0) * 100.0)
                     as u32
             ))
+        } else if self.in_progress {
+            // Unknown duration still resumes (D2); there is no percentage.
+            Some(format!("Resume at {}", timestamp_label(self.position)))
         } else if self.has_watch_state {
             Some("Watched".to_string())
         } else {
@@ -4671,10 +4674,16 @@ fn watch_info_for_media(state: &State, media_id: &MediaID) -> TenFootWatchInfo {
     };
 
     if let Some(item) = watch_state.get_by_media_id(media_id.as_uuid()) {
+        // The shared start rule (D2): Resume exactly when Play resumes.
+        let resume =
+            crate::domains::ui::playback_ui::start::saved_start_seconds(
+                Some(watch_state),
+                *media_id,
+            );
         return TenFootWatchInfo {
             has_watch_state: true,
-            in_progress: item.position > 0.0 && item.duration > 0.0,
-            position: item.position,
+            in_progress: resume.is_some(),
+            position: resume.unwrap_or(item.position),
             duration: item.duration,
         };
     }

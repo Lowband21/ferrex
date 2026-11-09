@@ -1,0 +1,105 @@
+{
+  "description": "Progress arriving after Back is dropped.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000001",
+            "progress": "unread",
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": "back",
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 1,
+          "result": {
+            "progress": {
+              "fact": {
+                "recorded": {
+                  "row": {
+                    "completed": false,
+                    "duration_ms": null,
+                    "pending_mutation": false,
+                    "position_ms": 600000
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "read_progress": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000001",
+            "op": 1
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "resolving": {
+          "copy": {
+            "en": "Checking resume position…",
+            "key": "play_intent.resolving"
+          }
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": "idle",
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

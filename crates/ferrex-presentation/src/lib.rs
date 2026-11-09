@@ -6,6 +6,7 @@
 //! `ferrex-presentation-ffi` with the `uniffi` feature enabled.
 
 pub mod core;
+pub mod play_intent;
 
 pub use crate::core::{
     AccountKey, Authority, Controller, CopyText, Now, OpId, ServerKey, Step,

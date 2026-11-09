@@ -1,0 +1,81 @@
+{
+  "description": "An explicit 12.25 s start wins over saved progress.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000001",
+            "progress": {
+              "recorded": {
+                "row": {
+                  "completed": false,
+                  "duration_ms": 1500000,
+                  "pending_mutation": false,
+                  "position_ms": 600000
+                }
+              }
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": {
+              "at": {
+                "seconds": 12.25
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "launch": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "decision": {
+              "intent": "resume",
+              "media": "00000000-0000-4000-8000-000000000001",
+              "source": "explicit",
+              "start_ms": 12250
+            },
+            "op": 1
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "launching": {
+          "decision": {
+            "intent": "resume",
+            "media": "00000000-0000-4000-8000-000000000001",
+            "source": "explicit",
+            "start_ms": 12250
+          }
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,49 @@
+{
+  "description": "Offline: the host's connection message explains the block.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000001",
+            "progress": "absent",
+            "readiness": {
+              "network_actions": false,
+              "network_message": "Reconnect before starting playback or updating watch state.",
+              "substrate": true
+            },
+            "start": "saved"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "blocked": {
+          "copy": {
+            "en": "Reconnect before starting playback or updating watch state.",
+            "key": "play_intent.blocked.offline"
+          },
+          "reason": "offline"
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

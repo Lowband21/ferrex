@@ -9,7 +9,7 @@ pub use ferrex_player_media::selectors::{
     select_first_episode_for_series_with_repo,
     select_next_episode_for_season_with_repo,
     select_next_episode_for_series_with_repo,
-    select_next_from_ordered_episodes,
+    select_next_from_ordered_episodes, series_episode_rows_with_repo,
 };
 
 /// For a series: choose the first in-progress episode, else the first
@@ -20,6 +20,19 @@ pub fn select_next_episode_for_series(
     series_id: SeriesID,
 ) -> Option<EpisodeID> {
     select_next_episode_for_series_with_repo(
+        &state.domains.ui.state.repo_accessor,
+        state.domains.media.state.get_watch_state().as_ref(),
+        series_id,
+    )
+}
+
+/// A series' episodes in canonical order with their watch states, for the
+/// shared next-episode rule.
+pub fn series_episode_rows(
+    state: &State,
+    series_id: SeriesID,
+) -> Vec<ferrex_presentation::play_intent::EpisodeRow> {
+    series_episode_rows_with_repo(
         &state.domains.ui.state.repo_accessor,
         state.domains.media.state.get_watch_state().as_ref(),
         series_id,

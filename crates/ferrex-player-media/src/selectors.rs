@@ -5,6 +5,9 @@ use ferrex_core::player_prelude::{
 };
 use ferrex_model::{EpisodeReference, Media};
 use ferrex_player_library::repository::{Accessor, ReadOnly};
+use ferrex_presentation::play_intent::{
+    self, EpisodeRow, EpisodeWatch, MediaKey,
+};
 
 pub fn select_next_episode_for_series_with_repo(
     accessor: &Accessor<ReadOnly>,
@@ -45,8 +48,9 @@ pub fn select_next_episode_for_season_with_repo(
     select_next_from_ordered_episodes(watch_state, &episodes)
 }
 
-/// Choose the first in-progress episode, else the first unwatched episode,
-/// else the first episode of `episodes`.
+/// The shared next-episode rule (`ferrex_presentation::play_intent::next_episode`)
+/// over local state: the first in-progress episode, else the first unwatched
+/// episode, else the first episode of `episodes`.
 ///
 /// `episodes` must already be in canonical play order: for a season, sorted
 /// by episode number; for a series, the per-season lists concatenated and
@@ -57,27 +61,43 @@ pub fn select_next_from_ordered_episodes(
     watch_state: Option<&UserWatchState>,
     episodes: &[ferrex_core::player_prelude::EpisodeReference],
 ) -> Option<EpisodeID> {
-    if episodes.is_empty() {
-        return None;
-    }
+    play_intent::next_episode(&episode_rows(watch_state, episodes), None)
+        .map(|key| EpisodeID(key.0))
+}
 
-    if let Some(watch_state) = watch_state {
-        if let Some(in_progress) = episodes.iter().find(|episode| {
-            watch_state.in_progress.contains_key(&episode.id.to_uuid())
-        }) {
-            return Some(in_progress.id);
-        }
-
-        if let Some(unwatched) = episodes.iter().find(|episode| {
+/// Watch states for `episodes`, kept in their given order.
+pub fn episode_rows(
+    watch_state: Option<&UserWatchState>,
+    episodes: &[ferrex_core::player_prelude::EpisodeReference],
+) -> Vec<EpisodeRow> {
+    episodes
+        .iter()
+        .map(|episode| {
             let id = episode.id.to_uuid();
-            !watch_state.in_progress.contains_key(&id)
-                && !watch_state.completed.contains(&id)
-        }) {
-            return Some(unwatched.id);
-        }
-    }
+            let watch = match watch_state {
+                Some(watch) if watch.in_progress.contains_key(&id) => {
+                    EpisodeWatch::InProgress
+                }
+                Some(watch) if watch.completed.contains(&id) => {
+                    EpisodeWatch::Completed
+                }
+                _ => EpisodeWatch::Unwatched,
+            };
+            EpisodeRow {
+                media: MediaKey(id),
+                watch,
+            }
+        })
+        .collect()
+}
 
-    Some(episodes[0].id)
+/// A series' episodes in canonical play order, with their watch states.
+pub fn series_episode_rows_with_repo(
+    accessor: &Accessor<ReadOnly>,
+    watch_state: Option<&UserWatchState>,
+    series_id: SeriesID,
+) -> Vec<EpisodeRow> {
+    episode_rows(watch_state, &ordered_series_episodes(accessor, &series_id))
 }
 
 fn resolve_episode_using_accessor(

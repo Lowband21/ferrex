@@ -13,10 +13,6 @@ workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib", "lib"]
 
-[features]
-default = ["uniffi"]
-uniffi = ["dep:uniffi", "ferrex-presentation/uniffi"]
-
 [dependencies]
-ferrex-presentation = { path = "../ferrex-presentation" }
-uniffi = { workspace = true, optional = true }
+ferrex-presentation = { path = "../ferrex-presentation", features = ["uniffi"] }
+uniffi = { workspace = true }

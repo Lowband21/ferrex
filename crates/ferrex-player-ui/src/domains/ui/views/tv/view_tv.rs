@@ -825,14 +825,15 @@ fn episode_watch_info(
         return EpisodeWatchInfo::Completed;
     }
     match watch_state.get_by_media_id(&id) {
-        Some(item)
-            if item.media_id == id
-                && item.position.is_finite()
-                && item.duration.is_finite()
-                && item.position > 0.0
-                && item.duration > item.position =>
-        {
-            EpisodeWatchInfo::Resume(item.position)
+        // The shared start rule (D2): the label and the start position agree.
+        Some(item) if item.media_id == id => {
+            match crate::domains::ui::playback_ui::start::saved_start_seconds(
+                Some(watch_state),
+                MediaID::Episode(episode_id),
+            ) {
+                Some(position) => EpisodeWatchInfo::Resume(position),
+                None => EpisodeWatchInfo::Unknown,
+            }
         }
         Some(_) => EpisodeWatchInfo::Unknown,
         None => EpisodeWatchInfo::NoSavedPosition,
@@ -1581,13 +1582,36 @@ mod tests {
             episode_watch_info(Some(&watch), id),
             EpisodeWatchInfo::NoSavedPosition
         );
-        for (position, duration, item_id) in [
-            (0.0, 1440.0, id.to_uuid()),
-            (522.0, 0.0, id.to_uuid()),
-            (1440.0, 1440.0, id.to_uuid()),
-            (f32::NAN, 1440.0, id.to_uuid()),
-            (522.0, f32::INFINITY, id.to_uuid()),
-            (522.0, 1440.0, Uuid::from_u128(31)),
+        // D2: an unknown duration resumes at the recorded position, and a
+        // known duration clamps an overshoot, exactly as playback starts.
+        for (position, duration, item_id, expected) in [
+            (0.0, 1440.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
+            (522.0, 0.0, id.to_uuid(), EpisodeWatchInfo::Resume(522.0)),
+            (
+                1440.0,
+                1440.0,
+                id.to_uuid(),
+                EpisodeWatchInfo::Resume(1440.0),
+            ),
+            (
+                1500.0,
+                1440.0,
+                id.to_uuid(),
+                EpisodeWatchInfo::Resume(1440.0),
+            ),
+            (f32::NAN, 1440.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
+            (
+                522.0,
+                f32::INFINITY,
+                id.to_uuid(),
+                EpisodeWatchInfo::Resume(522.0),
+            ),
+            (
+                522.0,
+                1440.0,
+                Uuid::from_u128(31),
+                EpisodeWatchInfo::Unknown,
+            ),
         ] {
             watch.in_progress.insert(
                 id.to_uuid(),
@@ -1598,10 +1622,7 @@ mod tests {
                     last_watched: 0,
                 },
             );
-            assert_eq!(
-                episode_watch_info(Some(&watch), id),
-                EpisodeWatchInfo::Unknown
-            );
+            assert_eq!(episode_watch_info(Some(&watch), id), expected);
         }
         watch.in_progress.insert(
             id.to_uuid(),

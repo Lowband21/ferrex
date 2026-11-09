@@ -34,6 +34,7 @@ ferrex-model = { path = "../ferrex-model", features = ["serde", "rkyv", "chrono"
 ferrex-player-api = { workspace = true }
 ferrex-player-foundation = { workspace = true }
 ferrex-player-library = { workspace = true }
+ferrex-presentation = { path = "../ferrex-presentation" }
 
 chrono.workspace = true
 log.workspace = true

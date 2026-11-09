@@ -1,0 +1,77 @@
+{
+  "description": "A saved position past the known duration clamps to the duration.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000001",
+            "progress": {
+              "recorded": {
+                "row": {
+                  "completed": false,
+                  "duration_ms": 2400000,
+                  "pending_mutation": false,
+                  "position_ms": 3000000
+                }
+              }
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "launch": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "decision": {
+              "intent": "resume",
+              "media": "00000000-0000-4000-8000-000000000001",
+              "source": "saved",
+              "start_ms": 2400000
+            },
+            "op": 1
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "launching": {
+          "decision": {
+            "intent": "resume",
+            "media": "00000000-0000-4000-8000-000000000001",
+            "source": "saved",
+            "start_ms": 2400000
+          }
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

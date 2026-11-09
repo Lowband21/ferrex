@@ -3,8 +3,10 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchStateTransport
-import kotlin.math.min
-import kotlin.math.roundToLong
+import com.ferrex.presentation.core.ProgressFact
+import com.ferrex.presentation.core.StartChoice
+import com.ferrex.presentation.ffi.progressRowFromSeconds
+import com.ferrex.presentation.ffi.startChoice
 
 interface PlaybackResumeProgressProvider {
     suspend fun fetchResumeProgress(logicalMediaId: String): ApiResult<WatchMediaProgress?>
@@ -21,13 +23,14 @@ object PlaybackStartPositionResolver {
     fun requiresServerResume(route: PlaybackRouteContract): Boolean =
         !route.startOver && route.startPositionSeconds == null
 
+    /** The shared Rust resume rule (D2), in milliseconds; desktop applies the same rule. */
     fun fromServerProgress(progress: WatchMediaProgress?): Long {
-        if (progress == null || progress.isCompleted || progress.positionSeconds <= 0.0) return 0L
-        val boundedPositionSeconds = if (progress.durationSeconds > 0.0) {
-            min(progress.positionSeconds, progress.durationSeconds)
-        } else {
-            progress.positionSeconds
+        val fact = progress?.let {
+            ProgressFact.Recorded(progressRowFromSeconds(it.positionSeconds, it.durationSeconds, it.isCompleted, it.pendingMutation))
+        } ?: ProgressFact.Absent
+        return when (val choice = startChoice(fact)) {
+            is StartChoice.Resume -> choice.positionMs.toLong()
+            is StartChoice.Beginning -> 0L
         }
-        return (boundedPositionSeconds * 1000.0).roundToLong().coerceAtLeast(0L)
     }
 }

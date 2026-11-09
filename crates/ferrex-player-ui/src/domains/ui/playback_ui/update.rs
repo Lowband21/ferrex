@@ -12,6 +12,7 @@ use ferrex_core::player_prelude::{
 use ferrex_player_playback::contract::{
     BackendRequest, PlaybackTarget, default_in_process_mpv_target,
 };
+use ferrex_presentation::play_intent::{self, MediaKey};
 use iced::Task;
 
 fn unavailable(state: &mut State) -> DomainUpdateResult {
@@ -89,18 +90,12 @@ fn play_media_with_mpv_mode(
         }
     };
 
-    let mut resume_opt = None;
-    let mut watch_duration_hint = None;
-    if let Some(watch_state) = &state.domains.media.state.user_watch_state
-        && let Some(item) = watch_state.get_by_media_id(media_id.as_uuid())
-    {
-        if item.position > 0.0 && item.duration > 0.0 {
-            resume_opt = Some(item.position);
-        }
-        if item.duration > 0.0 {
-            watch_duration_hint = Some(item.duration as f64);
-        }
-    }
+    let watch_state = state.domains.media.state.user_watch_state.as_ref();
+    let resume_opt = super::start::saved_start_seconds(watch_state, media_id);
+    let watch_duration_hint = watch_state
+        .and_then(|watch| watch.get_by_media_id(media_id.as_uuid()))
+        .filter(|item| item.duration > 0.0)
+        .map(|item| item.duration as f64);
     let metadata_duration_hint = media_file
         .media_file_metadata
         .as_ref()
@@ -164,11 +159,9 @@ pub fn update_playback_ui(
         return super::ordinary::update(state, message);
     }
     if let PlaybackMessage::PlayMediaWithIdAt(_, position) = &message
-        && (!position.is_finite() || *position < 0.0)
+        && let Err(copy) = play_intent::explicit_start(f64::from(*position))
     {
-        state.domains.ui.state.error_message = Some(
-            "Saved position is invalid. Play from beginning instead.".into(),
-        );
+        state.domains.ui.state.error_message = Some(copy.en);
         return DomainUpdateResult::task(Task::none());
     }
     if let PlaybackMessage::ResolvedOrdinary {
@@ -302,17 +295,14 @@ fn fence_prepared_start(
                 media,
                 media_id,
             )) => {
-                let saved = watch.as_ref().and_then(|watch| {
-                    watch.get_by_media_id(media_id.as_uuid())
-                });
                 let position = if replay {
                     Some(0.0)
                 } else {
                     position.or_else(|| {
-                        saved
-                            .as_ref()
-                            .filter(|item| item.position > 0.0)
-                            .map(|item| item.position)
+                        super::start::saved_start_seconds(
+                            watch.as_ref(),
+                            media_id,
+                        )
                     })
                 };
                 DomainMessage::Ui(
@@ -484,11 +474,15 @@ fn update_playback_ui_inner(
             play_media_with_mpv_mode(state, media_id, true)
         }
         PlaybackMessage::PlaySeriesNextEpisode(series_id) => {
-            // Prefer identity-based next-episode from server, fall back to local selection
-            let fallback_next =
-                crate::domains::media::selectors::select_next_episode_for_series(
-                    state, series_id,
-                );
+            // The shared rule prefers the server's playable next-up and falls
+            // back to local selection over the episodes read here.
+            let rows = crate::domains::media::selectors::series_episode_rows(
+                state, series_id,
+            );
+            let next = move |server: Option<uuid::Uuid>| {
+                play_intent::next_episode(&rows, server.map(MediaKey))
+                    .map(|key| EpisodeID(key.0))
+            };
 
             // Resolve TMDB series id from repository (SeriesReference)
             let tmdb_series_id = match state
@@ -511,13 +505,10 @@ fn update_playback_ui_inner(
             ) {
                 DomainUpdateResult::task(resolve_ordinary_task(
                     async move {
-                        match api.get_series_next_episode(tmdb_id).await {
-                            Ok(Some(next)) => next
-                                .playable_media_id
-                                .map(EpisodeID)
-                                .or(fallback_next),
-                            _ => fallback_next,
-                        }
+                        next(match api.get_series_next_episode(tmdb_id).await {
+                            Ok(Some(next_up)) => next_up.playable_media_id,
+                            _ => None,
+                        })
                     },
                     epoch,
                     attempt,
@@ -525,7 +516,7 @@ fn update_playback_ui_inner(
                 ))
             } else {
                 DomainUpdateResult::task(resolve_ordinary_task(
-                    async move { fallback_next },
+                    async move { next(None) },
                     epoch,
                     attempt,
                     server_url,

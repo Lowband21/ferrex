@@ -369,23 +369,18 @@ pub fn handle_event(
         CrossDomainEvent::MediaPlayWithId(media_file, media_id) => {
             log::info!("[CrossDomain] Play media with ID: {:?}", media_id);
 
-            // Derive resume position from media domain watch state (resume-at-last-position by default)
-            let mut resume_opt: Option<f32> = None;
-            let mut watch_duration_hint: Option<f64> = None;
-            if let Some(watch_state) =
-                &state.domains.media.state.user_watch_state
-                && let Some(item) =
-                    watch_state.get_by_media_id(media_id.as_uuid())
-            {
-                // Use the last known position from watch state
-                if item.position > 0.0 && item.duration > 0.0 {
-                    resume_opt = Some(item.position);
-                }
-
-                if item.duration > 0.0 {
-                    watch_duration_hint = Some(item.duration as f64);
-                }
-            }
+            // The shared start rule (D2) decides the resume position.
+            let watch_state =
+                state.domains.media.state.user_watch_state.as_ref();
+            let resume_opt =
+                crate::domains::ui::playback_ui::start::saved_start_seconds(
+                    watch_state,
+                    media_id,
+                );
+            let watch_duration_hint = watch_state
+                .and_then(|watch| watch.get_by_media_id(media_id.as_uuid()))
+                .filter(|item| item.duration > 0.0)
+                .map(|item| item.duration as f64);
 
             // Prefer metadata duration when available, fall back to watch cache hint
             let metadata_duration_hint = media_file

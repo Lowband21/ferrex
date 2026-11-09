@@ -1,0 +1,8 @@
+{
+  "description": "No episodes and no server next-up: nothing plays.",
+  "expected": null,
+  "kind": "next_episode",
+  "rows": [],
+  "server_playable": null,
+  "version": 1
+}

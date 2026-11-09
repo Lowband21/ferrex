@@ -1,0 +1,21 @@
+{
+  "description": "The server's playable next-up wins over local state.",
+  "expected": "00000000-0000-4000-8000-0000000000c8",
+  "kind": "next_episode",
+  "rows": [
+    {
+      "media": "00000000-0000-4000-8000-000000000064",
+      "watch": "completed"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000065",
+      "watch": "in_progress"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000066",
+      "watch": "unwatched"
+    }
+  ],
+  "server_playable": "00000000-0000-4000-8000-0000000000c8",
+  "version": 1
+}

@@ -1,0 +1,25 @@
+{
+  "description": "With nothing in progress, the first unwatched episode plays.",
+  "expected": "00000000-0000-4000-8000-000000000066",
+  "kind": "next_episode",
+  "rows": [
+    {
+      "media": "00000000-0000-4000-8000-000000000064",
+      "watch": "completed"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000065",
+      "watch": "completed"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000066",
+      "watch": "unwatched"
+    },
+    {
+      "media": "00000000-0000-4000-8000-000000000067",
+      "watch": "unwatched"
+    }
+  ],
+  "server_playable": null,
+  "version": 1
+}

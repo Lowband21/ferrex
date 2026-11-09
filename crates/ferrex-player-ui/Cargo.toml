@@ -46,6 +46,7 @@ ferrex-player-foundation = { workspace = true }
 ferrex-player-repository = { workspace = true }
 ferrex-player-library = { workspace = true }
 ferrex-player-media = { workspace = true }
+ferrex-presentation = { path = "../ferrex-presentation" }
 ferrex-player-metadata = { workspace = true }
 ferrex-player-playback = { workspace = true }
 ferrex-player-search = { workspace = true }
