@@ -22,6 +22,7 @@ members = [
   "crates/ferrex-model",
   "crates/ferrex-presentation",
   "crates/ferrex-presentation-ffi",
+  "crates/ferrex-uniffi-bindgen",
   "crates/ferrex-contracts",
   "crates/ferrex-flatbuffers",
   "crates/ferrexctl",
@@ -292,6 +293,10 @@ url = "2.5"
 # tmdb
 tmdb-api = "1.0.0-alpha.5"
 
+# Foreign-language bindings for ferrex-presentation. Scaffolding and bindgen
+# must use exactly this version or the library fails its contract check at load.
+uniffi = { version = "=0.32.2", default-features = false }
+
 # Testing
 mockall = "0.14"
 
@@ -361,6 +366,15 @@ opt-level = 2
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+# Android presentation FFI libraries. Unwinding turns a Rust panic into a
+# uniffi InternalException (as in host tests) instead of aborting the app.
+# Stripping symbols keeps .dynsym, which JNA needs; bindings are generated from
+# the unstripped host library.
+[profile.android-ffi]
+inherits = "release"
+panic = "unwind"
+strip = "symbols"
 
 [patch.crates-io]
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced" }

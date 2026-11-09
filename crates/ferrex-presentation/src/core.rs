@@ -1,0 +1,121 @@
+//! The controller shape every presentation area shares (user plan, section 2.1).
+
+use serde::{Deserialize, Serialize};
+
+/// Host-supplied time. Controllers never read a clock (I1).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Now {
+    /// Monotonic microseconds from the host's clock.
+    pub mono_us: u64,
+    /// Wall-clock Unix milliseconds, for display and expiry only.
+    pub unix_ms: i64,
+}
+
+/// Stable account identity, as the host knows it.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AccountKey(pub String);
+
+/// Stable server identity, as the host knows it.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct ServerKey(pub String);
+
+/// Value-typed replacement for `Arc::as_ptr` and closure identity checks.
+///
+/// The host bumps `epoch` on every verified session or client rebuild. A result
+/// whose authority differs from the controller's current one is dropped inside
+/// `step` (I2); hosts never filter results themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Authority {
+    /// Signed-in account.
+    pub account: AccountKey,
+    /// Server the account is signed in to.
+    pub server: ServerKey,
+    /// Host-minted session generation.
+    pub epoch: u64,
+    /// Content corpus revision the session was verified against.
+    pub corpus_revision: u64,
+}
+
+/// Operation identity, minted by the controller and never by the host.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Default,
+    Serialize,
+    Deserialize,
+)]
+#[serde(transparent)]
+pub struct OpId(pub u64);
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(AccountKey, String);
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(ServerKey, String);
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(OpId, u64);
+
+/// Rust-owned, state-dependent copy (I4, D5): a stable key for later
+/// localization and the English text hosts display today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CopyText {
+    /// Stable localization key.
+    pub key: String,
+    /// English text.
+    pub en: String,
+}
+
+impl CopyText {
+    /// Copy with a stable key and its English text.
+    pub fn new(key: &str, en: impl Into<String>) -> Self {
+        Self {
+            key: key.to_owned(),
+            en: en.into(),
+        }
+    }
+}
+
+/// The result of one controller step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step<V, E> {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Present only when the view changed.
+    pub view: Option<V>,
+    /// Work for the host, each tagged with its `OpId` and `Authority`.
+    pub effects: Vec<E>,
+    /// The host delivers a tick at this monotonic time; Rust owns no timers.
+    pub wake_at_us: Option<u64>,
+}
+
+/// A deterministic presentation controller.
+pub trait Controller {
+    /// Completed host intents and effect results.
+    type Event;
+    /// Work the host executes and reports back.
+    type Effect;
+    /// The screen view the host renders.
+    type View;
+    /// Apply one event at host time `now`.
+    fn step(
+        &mut self,
+        event: Self::Event,
+        now: Now,
+    ) -> Step<Self::View, Self::Effect>;
+}

@@ -1,0 +1,16 @@
+[package]
+name = "ferrex-uniffi-bindgen"
+description = "uniffi-bindgen pinned to the presentation FFI crate's uniffi version"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+# Kept out of ferrex-presentation-ffi so its Android builds never compile the CLI.
+uniffi = { workspace = true, features = ["cli", "cargo-metadata"] }

@@ -2,3 +2,14 @@
 //!
 //! The crate performs no I/O and reads no clock, thread, randomness or global
 //! state; `scripts/check-presentation-purity.sh` enforces that boundary.
+//! Desktop uses it as a plain Rust dependency. Mobile hosts reach it through
+//! `ferrex-presentation-ffi` with the `uniffi` feature enabled.
+
+pub mod core;
+
+pub use crate::core::{
+    AccountKey, Authority, Controller, CopyText, Now, OpId, ServerKey, Step,
+};
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
