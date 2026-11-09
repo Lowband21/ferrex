@@ -3,6 +3,7 @@ package com.ferrex.android.qa
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import com.ferrex.presentation.core.Activation
 import com.ferrex.presentation.core.Authority
@@ -15,13 +16,15 @@ import com.ferrex.presentation.core.ProgressRow
 import com.ferrex.presentation.core.Readiness
 import com.ferrex.presentation.core.StartRequest
 import com.ferrex.presentation.ffi.PlayIntentHandle
+import com.ferrex.presentation.ffi.startChoice
 import java.io.File
 import java.util.UUID
 import org.json.JSONObject
 
 /**
  * Test-APK-only bridge benchmark (user plan, section 2.4): the round trip of one play-intent
- * event through uniffi (lower, `step`, lift) on the device's real JNA path.
+ * event through uniffi (lower, `step`, lift) on the device's real JNA path. Each timed step runs on
+ * the main thread, where hosts run controllers (user plan, section 2).
  *
  * Run: adb shell am instrument -w -r -e samples 2000
  *   com.ferrex.android.debug.test/com.ferrex.android.qa.PresentationBridgeBenchmarkInstrumentation
@@ -45,7 +48,7 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
         var code = Activity.RESULT_CANCELED
         val runId = UUID.randomUUID().toString()
         try {
-            val handle = PlayIntentHandle()
+            val handle = onMain { PlayIntentHandle() }
             val authority = Authority(account = "benchmark", server = "https://benchmark.invalid", epoch = 1u, corpusRevision = 1u)
             val media = "00000000-0000-4000-8000-000000000001"
             val ready = Readiness(networkActions = true, networkMessage = null, substrate = true)
@@ -55,13 +58,20 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             val timings = linkedMapOf(
                 "activate_recorded" to LongArray(samples), "activate_unread" to LongArray(samples),
                 "progress_result" to LongArray(samples), "back" to LongArray(samples),
+                // Baseline: one free-function call, without a handle or a controller step.
+                "free_call" to LongArray(samples),
             )
             var clock = 0UL
             fun timed(kind: String, index: Int, event: PlayIntentEvent): List<PlayIntentEffect> {
                 clock += 1_000UL
-                val started = SystemClock.elapsedRealtimeNanos()
-                val step = handle.step(event, Now(monoUs = clock, unixMs = 0))
-                val elapsed = SystemClock.elapsedRealtimeNanos() - started
+                val now = Now(monoUs = clock, unixMs = 0)
+                // The hand-off to the main thread is outside the timed interval.
+                val (step, elapsed) = onMain {
+                    check(Looper.myLooper() == Looper.getMainLooper()) { "benchmark step is off the main thread" }
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val result = handle.step(event, now)
+                    result to SystemClock.elapsedRealtimeNanos() - started
+                }
                 if (index >= 0) timings.getValue(kind)[index] = elapsed
                 return step.effects
             }
@@ -72,10 +82,17 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 val launched = timed("progress_result", index, PlayIntentEvent.Effect(read.op, EffectResult.Progress(ProgressFact.Recorded(row))))
                 check(launched.single() is PlayIntentEffect.Launch) { "progress result did not launch" }
                 timed("back", index, PlayIntentEvent.Back)
+                val (_, free) = onMain {
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val choice = startChoice(ProgressFact.Recorded(row))
+                    choice to SystemClock.elapsedRealtimeNanos() - started
+                }
+                if (index >= 0) timings.getValue("free_call")[index] = free
             }
             val journal = JSONObject().put("run_id", runId).put("samples", samples)
                 .put("android_api", android.os.Build.VERSION.SDK_INT).put("device", android.os.Build.MODEL)
                 .put("abi", android.os.Build.SUPPORTED_ABIS.firstOrNull()).put("budget_p95_ns", BUDGET_P95_NS)
+                .put("thread", "main")
             var within = true
             for ((kind, values) in timings) {
                 values.sort()
@@ -98,6 +115,14 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             result.putString("run_id", runId)
             finish(code, result)
         }
+    }
+
+    private fun <T> onMain(value: () -> T): T {
+        var result: T? = null
+        var failure: Throwable? = null
+        runOnMainSync { try { result = value() } catch (error: Throwable) { failure = error } }
+        failure?.let { throw it }
+        @Suppress("UNCHECKED_CAST") return result as T
     }
 
     private companion object {

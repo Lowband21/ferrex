@@ -39,6 +39,8 @@ fun Exec.rustInputs() {
         inputs.files(repoRoot.dir(crate).asFileTree.matching { exclude("target/**") })
     }
     inputs.files(repoRoot.file("Cargo.toml"), repoRoot.file("Cargo.lock"), repoRoot.file("flake.nix"), repoRoot.file("flake.lock"))
+    // build-rust.py reads the NDK pin and minSdk (cargo-ndk -P) from here.
+    inputs.file(rootProject.layout.projectDirectory.file("decoder-ffmpeg/native-config.json"))
     inputs.file("scripts/build-rust.py")
     workingDir(repoRoot)
 }
