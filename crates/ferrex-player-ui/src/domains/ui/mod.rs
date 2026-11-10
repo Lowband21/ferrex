@@ -90,14 +90,11 @@ pub struct UIDomainState {
     pub tenfoot_shell: shell_ui::tenfoot::ShellState,
     pub home_rows: home_rows::runtime::Controller,
     pub library_surfaces: views::library_surface::LibrarySurfaces,
-    pub(crate) collection_return:
-        Option<shell_ui::return_point::CollectionReturn>,
     pub channels: channels::ChannelsState,
     pub artwork: artwork::ArtworkState,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,
     pub search_sessions: search_sessions::Sessions,
-    pub(crate) search_detail_return: Option<search_surface::SearchDetailReturn>,
     pub view: ViewState,
 
     pub repo_accessor: Accessor<ReadOnly>,
@@ -162,9 +159,8 @@ pub struct UIDomainState {
     pub library_maintenance_confirmation: Option<LibraryMaintenanceAction>,
     pub library_maintenance_in_flight: Option<LibraryMaintenanceAction>,
 
-    // Navigation history for back button functionality
-    pub navigation_history: Vec<ViewState>,
-    pub(crate) playback_origin: Option<playback_ui::origin::PlaybackOrigin>,
+    /// The shared navigation controller and the frames' visual cache (D17).
+    pub navigation: shell_ui::navigation::NavigationHost,
     /// The shared play-intent controller every Play activation steps.
     pub(crate) play_intent: playback_ui::intent::DesktopPlayIntent,
     /// The watch cache's last read failed and nothing is cached (D12).

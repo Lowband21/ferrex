@@ -83,8 +83,8 @@ pub struct ChannelsState {
     pub(crate) personal_parent: Option<(
         authoring::personal::model::Authority,
         Uuid,
-        super::shell_ui::return_point::NavigationReturnPoint,
-        Option<super::shell_ui::tenfoot::DetailReturn>,
+        ferrex_presentation::navigation::FrameId,
+        Option<(String, super::shell_ui::tenfoot::RemotePoint)>,
     )>,
     /// A tagged finite definition continues through its existing authoring path.
     pub(crate) personal_finite: bool,
@@ -427,7 +427,7 @@ pub(crate) fn home_play_or_resume(
     state.domains.ui.state.channels.home_playback =
         Some((None, caller, origin.clone()));
     if deferred.is_some() {
-        state.domains.ui.state.playback_origin = Some(origin);
+        super::playback_ui::origin::start(state, origin);
     }
     let channels = &mut state.domains.ui.state.channels;
     channels.mode = ChannelModeResponse {
@@ -622,7 +622,7 @@ fn send_command(
     s.terminal_binding = terminal_binding;
     s.upcoming_apply = upcoming_apply;
     if let Some(origin) = admitted_home {
-        state.domains.ui.state.playback_origin = Some(origin);
+        super::playback_ui::origin::start(state, origin);
     }
     retry_command(state)
 }
@@ -3891,6 +3891,6 @@ pub(super) fn install_home_transition(
         })
         .map(|(_, _, origin)| origin.clone())
     {
-        state.domains.ui.state.playback_origin = Some(origin);
+        super::playback_ui::origin::start(state, origin);
     }
 }

@@ -43,7 +43,7 @@ use ferrex_presentation::{
     play_intent::{EffectResult, MediaKey},
 };
 
-const SCROLL_Y: f32 = 618.5;
+const SCROLL_Y: f32 = 618.0;
 const EPISODE: EpisodeID = EpisodeID(Uuid::from_u128(0x301));
 const SERIES: SeriesID = SeriesID(Uuid::from_u128(0x302));
 const SEASON: SeasonID = SeasonID(Uuid::from_u128(0x303));
@@ -66,24 +66,24 @@ async fn fixture() -> State {
         .register_library(LIBRARY, LibraryType::Series);
     assert!(state.tab_manager.set_active_tab(TabId::Library(LIBRARY)));
     let ui = &mut state.domains.ui.state;
-    ui.view = ViewState::EpisodeDetail {
-        episode_id: EPISODE,
-        backdrop_handle: None,
-    };
-    ui.navigation_history = vec![
-        ViewState::Library,
-        ViewState::SeriesDetail {
-            series_id: SERIES,
-            backdrop_handle: None,
-        },
-        ViewState::SeasonDetail {
-            series_id: SERIES,
-            season_id: SEASON,
-            backdrop_handle: None,
-        },
-    ];
     ui.scope = Scope::Library(LIBRARY);
     ui.current_library_id = Some(LIBRARY);
+    // Library, then the series, season and episode open as frames.
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[
+            ViewState::Library,
+            ViewState::SeriesDetail { series_id: SERIES },
+            ViewState::SeasonDetail {
+                series_id: SERIES,
+                season_id: SEASON,
+            },
+            ViewState::EpisodeDetail {
+                episode_id: EPISODE,
+            },
+        ],
+    );
+    let ui = &mut state.domains.ui.state;
     ui.background_shader_state.scroll_offset = SCROLL_Y;
     let anchor = CarouselKey::DetailEpisodeSiblings(SEASON.to_uuid());
     ui.carousel_focus.set_keyboard_active(Some(anchor.clone()));
@@ -96,11 +96,12 @@ fn assert_origin_restored(state: &State) {
     assert!(
         matches!(ui.view, ViewState::EpisodeDetail { episode_id, .. } if episode_id == EPISODE)
     );
-    assert!(matches!(ui.navigation_history.as_slice(), [
-        ViewState::Library,
-        ViewState::SeriesDetail { series_id, .. },
-        ViewState::SeasonDetail { series_id: season_series, season_id, .. }
-    ] if *series_id == SERIES && *season_series == SERIES && *season_id == SEASON));
+    assert_eq!(ui.navigation.depth(), 4);
+    assert!(matches!(
+        crate::domains::ui::shell_ui::navigation::below_view(state),
+        Some(ViewState::SeasonDetail { series_id, season_id })
+            if series_id == SERIES && season_id == SEASON
+    ));
     assert_eq!(ui.scope, Scope::Library(LIBRARY));
     assert_eq!(ui.current_library_id, Some(LIBRARY));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(LIBRARY));
@@ -114,8 +115,8 @@ fn assert_origin_restored(state: &State) {
         "return must not revive stale hover"
     );
     assert!(
-        ui.playback_origin.is_none(),
-        "one return consumes the captured origin"
+        !ui.navigation.playing(),
+        "one return consumes the playback layer"
     );
 }
 
@@ -176,38 +177,52 @@ fn assert_inert(result: DomainUpdateResult) {
     assert_eq!(result.task.units(), 0);
 }
 
+/// Back during playback: Rust closes the layer (ClosePlayback), so the caller
+/// frame is back at once; the player stops without navigating itself.
 async fn complete_ordinary_back(state: &mut State, exit: DomainUpdateResult) {
     assert!(exit.events.is_empty());
+    assert_origin_restored(state);
     let cancelled = state.domains.player.state.playback_attempt;
     let mut stream = iced_runtime::task::into_stream(exit.task).unwrap();
-    let Some(iced_runtime::Action::Output(DomainMessage::Player(
-        PlayerMessage::ResetAttempt(reset),
-    ))) = stream.next().await
-    else {
-        panic!("pending Back must queue a fenced player reset first")
-    };
-    assert_eq!(reset, cancelled);
-    let reset_result = update_player(state, PlayerMessage::ResetAttempt(reset));
+    let mut target = ScrollReceiver::default();
+    let mut reset = None;
+    while let Some(action) = stream.next().await {
+        match action {
+            iced_runtime::Action::Output(DomainMessage::Player(
+                PlayerMessage::ResetAttempt(attempt),
+            )) => reset = Some(attempt),
+            iced_runtime::Action::Output(DomainMessage::Ui(
+                UiMessage::Playback(PlaybackMessage::NavigateAfterPlayback {
+                    ..
+                }),
+            )) => panic!("Back already returned; the stop navigates nothing"),
+            iced_runtime::Action::Widget(mut operation) => operation
+                .scrollable(
+                    Some(&desktop_detail_scrollable_id()),
+                    Rectangle::default(),
+                    Rectangle::default(),
+                    Vector::ZERO,
+                    &mut target,
+                ),
+            _ => {}
+        }
+    }
+    assert_eq!(reset, Some(cancelled), "Back queues a fenced player reset");
+    let reset_result =
+        update_player(state, PlayerMessage::ResetAttempt(cancelled));
     assert!(
         reset_result
             .events
             .iter()
             .any(|e| matches!(e, CrossDomainEvent::PlaybackExited))
     );
-    assert_eq!(reset_result.task.units(), 0);
-    let Some(iced_runtime::Action::Output(DomainMessage::Ui(
-        UiMessage::Playback(terminal),
-    ))) = stream.next().await
-    else {
-        panic!("reset must be followed by terminal UI navigation")
-    };
-    assert!(
-        matches!(terminal, PlaybackMessage::NavigateAfterPlayback { attempt, home: false } if attempt == cancelled)
+    assert_eq!(
+        target.0,
+        [AbsoluteOffset {
+            x: Some(0.0),
+            y: Some(SCROLL_Y)
+        }]
     );
-    let restored = update_playback_ui(state, terminal);
-    assert!(stream.next().await.is_none());
-    assert_origin_restored(state);
-    assert_exact_detail_scroll(restored.task).await;
 }
 
 #[tokio::test]
@@ -219,7 +234,6 @@ async fn finished_playback_returns_exact_episode_history_and_nonzero_scroll() {
         url: "fixture".into(),
     };
     state.domains.ui.state.view = ViewState::Player;
-    state.domains.ui.state.navigation_history = vec![ViewState::Player];
     state.domains.ui.state.scope = Scope::Home;
     state.domains.ui.state.background_shader_state.scroll_offset = 0.0;
     state.domains.ui.state.carousel_focus.clear_all();
@@ -238,93 +252,170 @@ async fn finished_playback_returns_exact_episode_history_and_nonzero_scroll() {
     assert_exact_detail_scroll(result.task).await;
 }
 
-/// Records every absolute scroll a task applies to one scrollable id.
-async fn scrolls_applied_to(
+/// The scroll offsets a task applies to each of `ids`, in order.
+async fn scrolls_by_id(
     task: Task<DomainMessage>,
-    id: &iced::widget::Id,
-) -> Vec<AbsoluteOffset<Option<f32>>> {
-    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
-        return Vec::new();
-    };
-    let mut target = ScrollReceiver::default();
-    while let Some(action) = stream.next().await {
-        if let iced_runtime::Action::Widget(mut operation) = action {
-            operation.scrollable(
-                Some(id),
-                Rectangle::default(),
-                Rectangle::default(),
-                Vector::ZERO,
-                &mut target,
-            );
+    ids: &[iced::widget::Id],
+) -> Vec<Vec<AbsoluteOffset<Option<f32>>>> {
+    let mut targets: Vec<ScrollReceiver> =
+        ids.iter().map(|_| ScrollReceiver::default()).collect();
+    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Widget(mut operation) = action {
+                for (id, target) in ids.iter().zip(targets.iter_mut()) {
+                    operation.scrollable(
+                        Some(id),
+                        Rectangle::default(),
+                        Rectangle::default(),
+                        Vector::ZERO,
+                        target,
+                    );
+                }
+            }
         }
     }
-    target.0
+    targets.into_iter().map(|target| target.0).collect()
 }
 
-/// S10 on desktop: from a scrolled library grid, open the series, season and
-/// episode, play, stop, then Back to the grid. Stop returns to the same
-/// episode detail with its scroll; each Back returns one frame; the last
-/// restores the grid tab at the scroll position it was left at.
+fn at(y: f32) -> AbsoluteOffset<Option<f32>> {
+    AbsoluteOffset {
+        x: Some(0.0),
+        y: Some(y),
+    }
+}
+
+/// S10 through the desktop production path, standard and ten-foot: from a
+/// scrolled library grid, open a season and its episode (UiShellMessage),
+/// play (admission opens the layer), stop (the player's terminal message),
+/// then Back twice. Stop returns to the episode with its viewport; each Back
+/// returns one frame with the anchor Rust kept for that visit; the last
+/// returns to the grid at the viewport it was left at.
 #[tokio::test]
 async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
-    use crate::domains::ui::scroll_manager::ScrollState;
+    use crate::state::InterfaceMode;
     const GRID_Y: f32 = 2_412.0;
-    let mut state = fixture().await;
-    let tab = TabId::Library(LIBRARY);
-    state
-        .domains
-        .ui
-        .state
-        .scroll_manager
-        .save_tab_scroll(&tab, ScrollState::from_position(GRID_Y));
-    let grid_id = state
-        .tab_manager
-        .get_tab_mut(tab)
-        .and_then(|tab| tab.grid_state_mut())
-        .map(|grid| {
-            grid.scroll_position = GRID_Y;
-            grid.scrollable_id.clone()
-        })
-        .expect("the library tab has a grid");
+    const SEASON_Y: f32 = 377.0;
+    for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+        let tenfoot = mode.is_tenfoot();
+        let mut state = fixture().await;
+        state.interface_mode = mode;
+        // Start over at the grid root (the fixture's stack is replaced).
+        drop(update_shell_ui(&mut state, UiShellMessage::NavigateHome));
+        let tab = TabId::Library(LIBRARY);
+        drop(update_shell_ui(
+            &mut state,
+            UiShellMessage::SelectScope(Scope::Library(LIBRARY)),
+        ));
+        assert_eq!(state.domains.ui.state.navigation.depth(), 1);
+        let grid_id = state
+            .tab_manager
+            .get_tab_mut(tab)
+            .and_then(|tab| tab.grid_state_mut())
+            .map(|grid| {
+                grid.scroll_position = GRID_Y;
+                grid.scrollable_id.clone()
+            })
+            .expect("the library tab has a grid");
+        // Each ten-foot detail visit draws its own scrollable.
+        let detail_id = |state: &State| {
+            if tenfoot {
+                state.domains.ui.state.tenfoot_detail.scrollable_id.clone()
+            } else {
+                desktop_detail_scrollable_id()
+            }
+        };
+        let set_detail_y = |state: &mut State, y: f32| {
+            let ui = &mut state.domains.ui.state;
+            ui.background_shader_state.scroll_offset = y;
+            ui.tenfoot_detail.scroll_y = y;
+        };
+        let detail_y = |state: &State| {
+            let ui = &state.domains.ui.state;
+            if tenfoot {
+                ui.tenfoot_detail.scroll_y
+            } else {
+                ui.background_shader_state.scroll_offset
+            }
+        };
 
-    origin::capture(&mut state);
-    let attempt = state.domains.player.state.begin_playback_attempt().unwrap();
-    state.domains.ui.state.view = ViewState::Player;
-    state.domains.player.state.reset();
-    let stopped = update_playback_ui(
-        &mut state,
-        PlaybackMessage::NavigateAfterPlayback {
-            attempt,
-            home: false,
-        },
-    );
-    assert_origin_restored(&state);
-    assert_exact_detail_scroll(stopped.task).await;
+        // browse -> detail: a fresh visit starts at the top.
+        let opened = update_shell_ui(
+            &mut state,
+            UiShellMessage::ViewSeason(SERIES, SEASON),
+        );
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
+        ));
+        assert_eq!(state.domains.ui.state.navigation.depth(), 2);
+        let season_scroll = detail_id(&state);
+        assert_eq!(
+            scrolls_by_id(opened.task, std::slice::from_ref(&season_scroll))
+                .await,
+            [vec![at(0.0)]]
+        );
+        set_detail_y(&mut state, SEASON_Y);
+        drop(update_shell_ui(
+            &mut state,
+            UiShellMessage::ViewEpisode(EPISODE),
+        ));
+        assert_eq!(state.domains.ui.state.navigation.depth(), 3);
+        set_detail_y(&mut state, SCROLL_Y);
 
-    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
-    assert!(matches!(
-        state.domains.ui.state.view,
-        ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
-    ));
-    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
-    assert!(matches!(
-        state.domains.ui.state.view,
-        ViewState::SeriesDetail { series_id, .. } if series_id == SERIES
-    ));
-    let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
-    let ui = &state.domains.ui.state;
-    assert!(matches!(ui.view, ViewState::Library));
-    assert!(ui.navigation_history.is_empty());
-    assert_eq!(ui.scope, Scope::Library(LIBRARY));
-    assert_eq!(state.tab_manager.active_tab_id(), tab);
-    assert_eq!(
-        scrolls_applied_to(back.task, &grid_id).await,
-        [AbsoluteOffset {
-            x: Some(0.0),
-            y: Some(GRID_Y)
-        }],
-        "Back restores the grid at its viewport"
-    );
+        // play -> stop: admission opens the layer over the episode frame.
+        origin::capture(&mut state);
+        assert!(state.domains.ui.state.navigation.playing());
+        let attempt =
+            state.domains.player.state.begin_playback_attempt().unwrap();
+        state.domains.ui.state.view = ViewState::Player;
+        set_detail_y(&mut state, 0.0);
+        state.domains.player.state.reset();
+        let stopped = update_playback_ui(
+            &mut state,
+            PlaybackMessage::NavigateAfterPlayback {
+                attempt,
+                home: false,
+            },
+        );
+        assert!(!state.domains.ui.state.navigation.playing());
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::EpisodeDetail { episode_id } if episode_id == EPISODE
+        ));
+        assert_eq!(state.domains.ui.state.navigation.depth(), 3);
+        assert_eq!(
+            scrolls_by_id(stopped.task, &[detail_id(&state)]).await,
+            [vec![at(SCROLL_Y)]],
+            "{mode:?}: stop returns to the episode at its viewport"
+        );
+
+        // Back -> the season visit, at the anchor Rust kept for it.
+        let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
+        ));
+        assert_eq!(state.domains.ui.state.navigation.depth(), 2);
+        assert_eq!(detail_y(&state), SEASON_Y, "{mode:?}");
+        assert_eq!(detail_id(&state), season_scroll);
+        assert_eq!(
+            scrolls_by_id(back.task, &[season_scroll]).await,
+            [vec![at(SEASON_Y)]]
+        );
+
+        // Back -> the grid, at the viewport it was left at.
+        let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+        let ui = &state.domains.ui.state;
+        assert!(matches!(ui.view, ViewState::Library));
+        assert_eq!(ui.navigation.depth(), 1);
+        assert_eq!(ui.scope, Scope::Library(LIBRARY));
+        assert_eq!(state.tab_manager.active_tab_id(), tab);
+        assert_eq!(
+            scrolls_by_id(back.task, &[grid_id]).await,
+            [vec![at(GRID_Y)]],
+            "{mode:?}: Back restores the grid at its viewport"
+        );
+    }
 }
 
 #[tokio::test]
@@ -387,7 +478,7 @@ async fn older_finished_attempt_cannot_interrupt_a_new_pending_launch() {
         state.domains.ui.state.view,
         ViewState::LoadingVideo { .. }
     ));
-    assert!(state.domains.ui.state.playback_origin.is_some());
+    assert!(state.domains.ui.state.navigation.playing());
     assert_eq!(state.domains.player.state.playback_attempt, current);
 }
 
@@ -417,16 +508,21 @@ async fn duplicate_terminal_return_does_not_pop_restored_browse_history() {
     assert_origin_restored(&state);
 }
 
+/// A playback end after an account, server or session change restores
+/// nothing: the navigation controller dropped the layer at Bind (I2). An
+/// account or server change starts over at Home; a new session of the same
+/// account keeps the frames (identity-only return validity).
 #[tokio::test]
 async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
+    use crate::domains::ui::shell_ui::navigation;
     for change in 0..3 {
         let mut state = fixture().await;
+        drop(navigation::synchronize(&mut state));
         origin::capture(&mut state);
+        assert!(state.domains.ui.state.navigation.playing());
         let attempt =
             state.domains.player.state.begin_playback_attempt().unwrap();
         state.domains.player.state.reset();
-        state.domains.ui.state.view = ViewState::Library;
-        state.domains.ui.state.navigation_history.clear();
         state.domains.ui.state.background_shader_state.scroll_offset = 12.0;
         match change {
             0 => {
@@ -443,6 +539,9 @@ async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
                     Arc::new(TestApiService::new("http://127.0.0.1:9"))
             }
         }
+        // The top-level update binds the new authority after every message.
+        drop(navigation::synchronize(&mut state));
+        assert!(!state.domains.ui.state.navigation.playing());
         assert_inert(update_playback_ui(
             &mut state,
             PlaybackMessage::NavigateAfterPlayback {
@@ -450,13 +549,21 @@ async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
                 home: false,
             },
         ));
-        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-        assert!(state.domains.ui.state.navigation_history.is_empty());
         assert_eq!(
             state.domains.ui.state.background_shader_state.scroll_offset,
             12.0
         );
-        assert!(state.domains.ui.state.playback_origin.is_none());
+        assert!(
+            state.domains.ui.state.carousel_focus.hovered_key.is_some(),
+            "no playback presentation was applied"
+        );
+        let depth = state.domains.ui.state.navigation.depth();
+        if change < 2 {
+            assert_eq!(depth, 1, "another account or server starts at Home");
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        } else {
+            assert_eq!(depth, 4, "a new session keeps the frames");
+        }
     }
 }
 
@@ -469,7 +576,7 @@ async fn pending_launch_back_invalidates_lookup_then_restores_original_detail()
         &mut state,
         PlaybackMessage::PlaySeriesNextEpisode(SERIES),
     ));
-    assert!(state.domains.ui.state.playback_origin.is_some());
+    assert!(state.domains.ui.state.navigation.playing());
     let launch = state.domains.player.state.playback_attempt;
     state.domains.ui.state.view = ViewState::LoadingVideo {
         url: "pending".into(),
@@ -596,7 +703,7 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
             )
         };
         assert!(message.contains("not available to play"));
-        assert!(state.domains.ui.state.playback_origin.is_some());
+        assert!(state.domains.ui.state.navigation.playing());
         assert!(state.domains.player.state.current_media_id.is_none());
         let exit = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
         complete_ordinary_back(&mut state, exit).await;
@@ -693,7 +800,7 @@ async fn unreachable_server_blocks_play_with_rust_copy() {
         Some("Reconnect before starting playback.")
     );
     assert_eq!(state.domains.player.state.playback_attempt, attempt);
-    assert!(state.domains.ui.state.playback_origin.is_none());
+    assert!(!state.domains.ui.state.navigation.playing());
 }
 
 /// S7, desktop half: every golden activation and saved-progress fact that the

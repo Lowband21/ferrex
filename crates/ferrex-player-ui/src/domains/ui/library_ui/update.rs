@@ -811,9 +811,11 @@ mod filter_contract_tests {
                 Some(ferrex_core::api::types::ScalarRange::new(1980, 1989))
             );
         }
-        state.domains.ui.state.view = ViewState::UserSettings;
-        drop(accepted.origin.return_to_origin(&mut state));
-        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        // The captured origin names the Library root frame it was taken on.
+        assert_eq!(
+            accepted.origin.caller,
+            state.domains.ui.state.navigation.caller()
+        );
         assert_eq!(state.domains.ui.state.scope, Scope::Library(id));
         state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
         assert!(

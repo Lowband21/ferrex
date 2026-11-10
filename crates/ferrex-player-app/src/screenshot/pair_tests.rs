@@ -49,7 +49,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
     ], &evidence.join("01b-browse-position.png"), size);
     let initial_tab = state.tab_manager.active_tab_id();
     let initial_history =
-        format!("{:?}", state.domains.ui.state.navigation_history);
+        format!("{:?}", state.domains.ui.state.navigation.view());
     let initial_view = format!("{:?}", state.domains.ui.state.view);
     let initial_focus = format!("{:?}", state.domains.ui.state.carousel_focus);
     let (initial_scroll, initial_rail) =
@@ -148,7 +148,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
     assert_eq!(pair(&state).route, Route::Comparison);
     assert_eq!(state.tab_manager.active_tab_id(), initial_tab);
     assert_eq!(
-        format!("{:?}", state.domains.ui.state.navigation_history),
+        format!("{:?}", state.domains.ui.state.navigation.view()),
         initial_history
     );
 
@@ -301,7 +301,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
     assert_eq!(pair(&state).route, Route::Browse);
     assert_eq!(format!("{:?}", state.domains.ui.state.view), initial_view);
     assert_eq!(
-        format!("{:?}", state.domains.ui.state.navigation_history),
+        format!("{:?}", state.domains.ui.state.navigation.view()),
         initial_history
     );
     assert_eq!(

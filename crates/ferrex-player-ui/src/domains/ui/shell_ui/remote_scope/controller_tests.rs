@@ -1302,7 +1302,8 @@ async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_own
     let mut state =
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query.clear();
@@ -1424,10 +1425,11 @@ async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_own
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(matches!(
-        frame.state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                Some(ViewState::Library)
+            ));
 
     // A native caret also submits normally after the OSK has closed.
     let generation = frame.state.domains.search.state.generation;
@@ -1452,7 +1454,8 @@ async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_owners
     let mut state =
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query.clear();
@@ -1520,10 +1523,11 @@ async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_owners
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(matches!(
-        frame.state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                Some(ViewState::Library)
+            ));
 }
 
 #[tokio::test]
@@ -1535,7 +1539,8 @@ async fn d6_couch_search_pointer_close_targets_current_editor_and_retains_exact_
     let mut state =
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query = "Retained unsent intention".into();
@@ -1581,10 +1586,11 @@ async fn d6_couch_search_pointer_close_targets_current_editor_and_retains_exact_
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(matches!(
-        frame.state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                Some(ViewState::Library)
+            ));
 }
 
 #[tokio::test]

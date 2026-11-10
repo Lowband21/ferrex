@@ -1918,9 +1918,10 @@ fn search_detail_hydrates_only_a_current_authorized_card() {
             .get_movie_yoke(&id)
             .is_err()
     );
-    assert!(
-        crate::domains::ui::search_surface::return_from_detail(&mut state)
-            .is_none()
+    // No search frame was opened for a result that was never inspected.
+    assert_ne!(
+        format!("{:?}", state.domains.ui.state.navigation.view().top.surface),
+        "Search"
     );
 }
 
@@ -1945,7 +1946,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         .map(|r| r.group_id.clone())
         .collect::<Vec<_>>();
     let generation = state.domains.search.state.generation;
-    let depth = state.domains.ui.state.navigation_history.len();
+    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     let count = original.len();
     let mut steps = vec![Step::Input("type tab")];
     steps.extend((1..count).map(|_| {
@@ -2069,7 +2070,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         &evidence.join("03-exact-return.png"),
         size,
     );
-    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
     assert_eq!(
         state.domains.search.state.presentation,
         SearchPresentation::Overlay
@@ -3211,7 +3212,7 @@ fn native_search_route_detail_back() {
     state.domains.search.state = results;
     state.domains.search.state.presentation = SearchPresentation::Page;
     state.domains.ui.state.view = ViewState::Search(Route::Results(session));
-    let depth = state.domains.ui.state.navigation_history.len();
+    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1280., 900.);
     let media = state.domains.search.state.results[0]
         .media_ref
@@ -3263,7 +3264,7 @@ fn native_search_route_detail_back() {
         state.domains.search.state.presentation,
         SearchPresentation::Page
     );
-    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
     assert_eq!(state.domains.search.state.query, query);
     assert_eq!(state.domains.search.state.selected_index, Some(0));
     assert_eq!(

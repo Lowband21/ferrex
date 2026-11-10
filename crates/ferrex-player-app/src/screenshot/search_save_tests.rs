@@ -299,7 +299,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         .repo_accessor
         .delete(&target)
         .unwrap();
-    let depth = state.domains.ui.state.navigation_history.len();
+    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I, Message as M};
     let open = if style_reload {
@@ -490,7 +490,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
     let search = &state.domains.search.state;
     assert_eq!(search.presentation, SearchPresentation::Overlay);
     assert_eq!(search.query, "a");

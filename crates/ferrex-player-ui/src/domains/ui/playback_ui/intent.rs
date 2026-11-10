@@ -8,13 +8,10 @@
 //! host reports those transitions as events; it never filters results itself.
 
 use super::{PlaybackMessage, start};
-use crate::{
-    common::messages::DomainMessage, domains::library::startup::SessionScope,
-    state::State,
-};
+use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::player_prelude::{EpisodeID, Media, MediaID, SeriesID};
 use ferrex_presentation::{
-    AccountKey, Authority, Controller, Now, OpId, ServerKey,
+    Authority, Controller, Now, OpId,
     play_intent::{
         Activation, EffectResult, EpisodeChoice, LaunchDecision, MediaKey,
         PlayIntent, PlayIntentEffect, PlayIntentEvent, PlayIntentView,
@@ -94,34 +91,10 @@ impl HostScope {
     }
 }
 
-/// Everything whose change mints a new [`Authority::epoch`]: the session,
-/// the endpoint generation and the verified content corpus.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AuthorityKey {
-    session: Option<SessionScope>,
-    endpoint: Uuid,
-    corpus: Option<(i64, i64)>,
-}
-
-impl AuthorityKey {
-    fn capture(state: &State) -> Self {
-        Self {
-            session: SessionScope::capture(state),
-            endpoint: state.endpoint.generation,
-            corpus: state
-                .content_access
-                .as_ref()
-                .map(|access| (access.policy_revision, access.corpus_revision)),
-        }
-    }
-}
-
 /// The desktop's play-intent controller and the host facts it is fed from.
 #[derive(Debug, Default)]
 pub(crate) struct DesktopPlayIntent {
     controller: PlayIntent,
-    key: Option<AuthorityKey>,
-    epoch: u64,
     reported: Option<Authority>,
     awaiting: Option<HostScope>,
     requested: Option<MediaID>,
@@ -184,28 +157,9 @@ fn process_clock_us() -> u64 {
         .as_micros() as u64
 }
 
-/// The current authority, minting a new epoch whenever the session, the
-/// endpoint or the verified corpus changed (until D6 mints it).
+/// The current authority, minted with the navigation host's (until D6).
 pub(crate) fn authority(state: &mut State) -> Authority {
-    let key = AuthorityKey::capture(state);
-    let intent = &mut state.domains.ui.state.play_intent;
-    if intent.key.as_ref() != Some(&key) {
-        intent.epoch += 1;
-        intent.key = Some(key.clone());
-    }
-    Authority {
-        account: AccountKey(
-            key.session
-                .as_ref()
-                .map(|session| session.account_id.to_string())
-                .unwrap_or_default(),
-        ),
-        server: ServerKey(state.server_url.clone()),
-        epoch: intent.epoch,
-        corpus_revision: key
-            .corpus
-            .map_or(0, |(_, corpus)| corpus.max(0) as u64),
-    }
+    crate::domains::ui::shell_ui::navigation::authority(state)
 }
 
 /// Launch gate inputs from the desktop's connection health (D8): a signed-in

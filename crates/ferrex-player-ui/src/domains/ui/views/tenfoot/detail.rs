@@ -5514,7 +5514,6 @@ mod tests {
         state.domains.ui.state.view =
             crate::domains::ui::types::ViewState::EpisodeDetail {
                 episode_id: episode_id(2),
-                backdrop_handle: None,
             };
         let mut data = detail_data(&[]);
         data.eyebrow = "Episode Details".into();
@@ -7618,10 +7617,7 @@ mod tests {
         .unwrap();
         *state.media_repo.write() = Some(repo);
         state.domains.ui.state.view =
-            crate::domains::ui::types::ViewState::SeriesDetail {
-                series_id,
-                backdrop_handle: None,
-            };
+            crate::domains::ui::types::ViewState::SeriesDetail { series_id };
         assert!(LayoutWitness::capture(&state).is_some());
         assert!(presentation_active(&state));
         (state, series_id, season_ids, episode_ids)
@@ -8595,7 +8591,6 @@ mod tests {
             crate::domains::ui::types::ViewState::SeasonDetail {
                 series_id,
                 season_id: seasons[0],
-                backdrop_handle: None,
             };
         state.domains.media.state.user_watch_state = None;
         state.domains.ui.state.watch_status_unavailable = false;

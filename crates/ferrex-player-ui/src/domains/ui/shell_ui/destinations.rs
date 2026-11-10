@@ -189,7 +189,6 @@ fn select_destination(
     state: &mut State,
     destination: Destination,
 ) -> DomainUpdateResult {
-    state.domains.ui.state.collection_return = None;
     let scope = match destination {
         Destination::Home => Scope::Home,
         Destination::BrowseAll => Scope::BrowseAll,

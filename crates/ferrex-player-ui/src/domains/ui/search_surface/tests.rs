@@ -471,7 +471,7 @@ async fn cold_search_detail_installs_canonical_hierarchy_and_retains_typed_origi
         request,
         "same result must not duplicate its in-flight load"
     );
-    assert!(s.domains.ui.state.search_detail_return.is_none());
+    assert!(s.domains.ui.state.navigation.depth() == 1);
     finish(
         &mut s,
         media.clone(),
@@ -491,8 +491,11 @@ async fn cold_search_detail_installs_canonical_hierarchy_and_retains_typed_origi
         access.get_season_episodes(&bundle.seasons[0].id).unwrap()[0].id,
         bundle.episodes[0].id
     );
-    let origin = s.domains.ui.state.search_detail_return.as_ref().unwrap();
-    assert_eq!(origin.media, media);
+    // The overlay became the search frame the result's detail returns to.
+    assert_eq!(
+        s.domains.ui.state.navigation.view().top.surface,
+        ferrex_presentation::navigation::Surface::Search
+    );
     assert_eq!(s.domains.search.state.query, "original typed query");
     assert_eq!(s.domains.search.state.media_tab, SearchMediaTab::Series);
     assert_eq!(s.domains.search.state.tab_scroll_offsets, [19.0, 317.0]);
@@ -522,7 +525,7 @@ async fn failed_search_detail_load_is_retryable_without_changing_episode_identit
         .id;
     finish(&mut s, media.clone(), Err("transport failed".into()));
     assert!(s.domains.ui.state.search_sessions.detail_request.is_none());
-    assert!(s.domains.ui.state.search_detail_return.is_none());
+    assert!(s.domains.ui.state.navigation.depth() == 1);
     assert!(s.domains.search.state.presentation.is_open());
     assert!(
         s.domains
@@ -552,14 +555,8 @@ async fn failed_search_detail_load_is_retryable_without_changing_episode_identit
         Ok(rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap()),
     );
     assert_eq!(
-        s.domains
-            .ui
-            .state
-            .search_detail_return
-            .as_ref()
-            .unwrap()
-            .media,
-        media,
+        s.domains.ui.state.navigation.view().top.surface,
+        ferrex_presentation::navigation::Surface::Search,
         "episode match must still navigate to the episode after its parent bundle loads"
     );
 }
@@ -619,7 +616,7 @@ async fn stale_search_detail_callbacks_cannot_install_or_navigate() {
             "stale {replacement} callback installed canonical data"
         );
         assert!(
-            s.domains.ui.state.search_detail_return.is_none(),
+            s.domains.ui.state.navigation.depth() == 1,
             "stale {replacement} callback navigated"
         );
     }

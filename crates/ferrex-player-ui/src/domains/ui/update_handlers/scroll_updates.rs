@@ -20,13 +20,6 @@ pub fn handle_detail_view_scrolled(
 ) -> Task<UiMessage> {
     // Update scroll offset for fixed backdrop
     let scroll_offset = viewport.absolute_offset().y;
-    if !state.interface_mode.is_tenfoot() {
-        use crate::domains::ui::scroll_manager::{ScrollState, ViewIdentifier};
-        let ui = &mut state.domains.ui.state;
-        let key = ui.view.scroll_key(ui.scope.lib_id().map(|id| id.to_uuid()));
-        ui.scroll_manager
-            .save_state(key, ScrollState::from_viewport(viewport));
-    }
 
     log::debug!(
         "DetailViewScrolled: Updating background shader scroll offset to {}",
@@ -169,16 +162,11 @@ pub fn handle_tab_grid_scrolled(
     Task::none()
 }
 
-/// Set the ordinary detail widget and backdrop to the same retained offset.
-/// Forward navigation starts a fresh visit; Back restores the parent visit.
-pub fn desktop_detail_scroll(
-    state: &mut State,
-    fresh_visit: bool,
-) -> Task<UiMessage> {
+/// Start a fresh ordinary detail visit at the top, widget and backdrop
+/// alike. Back restores a visit from its navigation anchor instead.
+pub fn desktop_detail_scroll(state: &mut State) -> Task<UiMessage> {
     use crate::domains::ui::{
-        scroll_manager::{ScrollState, ViewIdentifier},
-        types::ViewState,
-        views::detail::desktop_detail_scrollable_id,
+        types::ViewState, views::detail::desktop_detail_scrollable_id,
     };
     if state.interface_mode.is_tenfoot()
         || !matches!(
@@ -191,130 +179,14 @@ pub fn desktop_detail_scroll(
     {
         return Task::none();
     }
-    let ui = &mut state.domains.ui.state;
-    let key = ui.view.scroll_key(ui.scope.lib_id().map(|id| id.to_uuid()));
-    let y = if fresh_visit {
-        ui.scroll_manager
-            .save_state(key, ScrollState::from_position(0.0));
-        0.0
-    } else {
-        ui.scroll_manager
-            .get_state(&key)
-            .map_or(0.0, |saved| saved.position)
-    };
-    ui.background_shader_state.set_vertical_scroll_px(y);
+    state
+        .domains
+        .ui
+        .state
+        .background_shader_state
+        .set_vertical_scroll_px(0.0);
     iced::widget::operation::scroll_to(
         desktop_detail_scrollable_id(),
-        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
     )
-}
-
-#[cfg(test)]
-mod detail_scroll_tests {
-    use super::*;
-    use crate::domains::ui::{
-        scroll_manager::{ScrollState, ViewIdentifier},
-        types::ViewState,
-        views::detail::desktop_detail_scrollable_id,
-    };
-    use ferrex_core::player_prelude::{EpisodeID, SeasonID, SeriesID};
-    use futures::StreamExt;
-    use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
-    use iced::{Rectangle, Vector, advanced::widget::operation::Scrollable};
-    use uuid::Uuid;
-
-    #[derive(Default)]
-    struct Receiver(Vec<AbsoluteOffset<Option<f32>>>);
-    impl Scrollable for Receiver {
-        fn snap_to(&mut self, _: RelativeOffset<Option<f32>>) {
-            panic!("absolute restoration required");
-        }
-        fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>) {
-            self.0.push(offset);
-        }
-        fn scroll_by(&mut self, _: AbsoluteOffset, _: Rectangle, _: Rectangle) {
-            panic!("absolute restoration required");
-        }
-    }
-    async fn assert_widget_offset(task: Task<UiMessage>, expected: f32) {
-        let mut stream = iced_runtime::task::into_stream(task)
-            .expect("native widget operation");
-        let mut target = Receiver::default();
-        let mut other = Receiver::default();
-        while let Some(action) = stream.next().await {
-            let iced_runtime::Action::Widget(mut operation) = action else {
-                panic!("only scroll expected");
-            };
-            operation.scrollable(
-                Some(&iced::widget::Id::new("other")),
-                Rectangle::default(),
-                Rectangle::default(),
-                Vector::ZERO,
-                &mut other,
-            );
-            operation.scrollable(
-                Some(&desktop_detail_scrollable_id()),
-                Rectangle::default(),
-                Rectangle::default(),
-                Vector::ZERO,
-                &mut target,
-            );
-        }
-        assert!(other.0.is_empty());
-        assert_eq!(
-            target.0,
-            vec![AbsoluteOffset {
-                x: Some(0.0),
-                y: Some(expected)
-            }]
-        );
-    }
-    #[tokio::test]
-    async fn desktop_detail_scroll_starts_children_at_top_and_restores_each_parent()
-     {
-        let mut state = State::new("http://127.0.0.1:9".into());
-        let series_id = SeriesID(Uuid::new_v4());
-        let series = ViewState::SeriesDetail {
-            series_id,
-            backdrop_handle: None,
-        };
-        let season = ViewState::SeasonDetail {
-            series_id,
-            season_id: SeasonID(Uuid::new_v4()),
-            backdrop_handle: None,
-        };
-        let episode = ViewState::EpisodeDetail {
-            episode_id: EpisodeID(Uuid::new_v4()),
-            backdrop_handle: None,
-        };
-        // Home-origin details have no library scope and must retain positions too.
-        state.domains.ui.state.scroll_manager.save_state(
-            series.scroll_key(None),
-            ScrollState::from_position(540.0),
-        );
-        state.domains.ui.state.view = season.clone();
-        assert_widget_offset(desktop_detail_scroll(&mut state, true), 0.0)
-            .await;
-        state.domains.ui.state.scroll_manager.save_state(
-            season.scroll_key(None),
-            ScrollState::from_position(180.0),
-        );
-        state.domains.ui.state.view = episode;
-        assert_widget_offset(desktop_detail_scroll(&mut state, true), 0.0)
-            .await;
-        state.domains.ui.state.view = season;
-        assert_widget_offset(desktop_detail_scroll(&mut state, false), 180.0)
-            .await;
-        assert_eq!(
-            state.domains.ui.state.background_shader_state.scroll_offset,
-            180.0
-        );
-        state.domains.ui.state.view = series;
-        assert_widget_offset(desktop_detail_scroll(&mut state, false), 540.0)
-            .await;
-        assert_eq!(
-            state.domains.ui.state.background_shader_state.scroll_offset,
-            540.0
-        );
-    }
 }

@@ -2008,12 +2008,19 @@ fn handle_archive_completed(
     match result {
         Ok(_response) => {
             collections_tab_mut(state).remove_collection(collection_id);
-            if matches!(state.domains.ui.state.view,
+            // The deleted collection's frame ended on its own: Back skips it.
+            let expired = if matches!(state.domains.ui.state.view,
                 ViewState::CollectionDetail { collection_id: current } if current == collection_id)
             {
-                state.domains.ui.state.view = ViewState::Library;
-            }
-            DomainUpdateResult::task(start_collections_refresh(state))
+                let frame = state.domains.ui.state.navigation.view().top.id;
+                crate::domains::ui::shell_ui::navigation::expire(state, frame)
+            } else {
+                Task::none()
+            };
+            DomainUpdateResult::task(Task::batch([
+                expired,
+                start_collections_refresh(state),
+            ]))
         }
         Err(message) => {
             let conflict = is_version_conflict(&message);
@@ -2381,20 +2388,21 @@ pub fn open_collection_detail(
     state: &mut State,
     collection_id: CollectionId,
 ) -> DomainUpdateResult {
-    if !matches!(
+    let new_view = ViewState::CollectionDetail { collection_id };
+    let opened = if matches!(
         state.domains.ui.state.view,
         ViewState::CollectionDetail { collection_id: current }
             if current == collection_id
     ) {
-        state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .push(state.domains.ui.state.view.clone());
-    }
-
-    let new_view = ViewState::CollectionDetail { collection_id };
+        Task::none()
+    } else {
+        crate::domains::ui::shell_ui::navigation::open(
+            state,
+            new_view.clone(),
+            None,
+        )
+        .unwrap_or_else(Task::none)
+    };
     state
         .domains
         .ui
@@ -2412,12 +2420,10 @@ pub fn open_collection_detail(
             state.window_size.height,
             None,
         );
-    state.domains.ui.state.view = new_view;
-
-    DomainUpdateResult::task(ensure_collection_detail_loaded(
-        state,
-        collection_id,
-    ))
+    DomainUpdateResult::task(Task::batch([
+        opened,
+        ensure_collection_detail_loaded(state, collection_id),
+    ]))
 }
 
 pub fn ensure_collection_detail_loaded(

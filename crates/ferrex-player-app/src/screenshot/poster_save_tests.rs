@@ -27,7 +27,7 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let mut state = PlayerScenario::DesktopLibraryHome.build(&config);
     state.api_service = api.clone();
-    let history_depth = state.domains.ui.state.navigation_history.len();
+    let history_depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I};
 
@@ -88,7 +88,7 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
     assert_eq!(
-        state.domains.ui.state.navigation_history.len(),
+        (state.domains.ui.state.navigation.depth() as usize - 1),
         history_depth
     );
     assert_eq!(api.collection_add_attempts(), 0);
@@ -147,7 +147,7 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
     assert_eq!(
-        state.domains.ui.state.navigation_history.len(),
+        (state.domains.ui.state.navigation.depth() as usize - 1),
         history_depth
     );
     assert!(state.domains.ui.state.poster_menu_open.is_none());

@@ -32,6 +32,7 @@ use ferrex_presentation::{
         RequestKey, SaveBinding, SaveFailure, SaveFocus, SaveLayer, SaveMedia,
         SaveMediaKind, SaveResult,
     },
+    navigation::CallerToken,
     play_intent::MediaKey,
 };
 use iced::{
@@ -45,7 +46,6 @@ use super::{
     messages::UiMessage,
     playback_ui::intent,
     scroll_manager::ScrollState,
-    shell_ui::Scope,
     tabs::{TabId, TabState},
     types::ViewState,
     views::{
@@ -104,7 +104,7 @@ impl From<SaveFocus> for CollectionSaveFocus {
 struct Account {
     user: Uuid,
     server: String,
-    api_identity: usize,
+    epoch: u64,
     admin: bool,
     content_scope: Option<(Uuid, i64, i64)>,
 }
@@ -504,7 +504,7 @@ fn account(state: &State) -> Option<Account> {
     Some(Account {
         user: user.id,
         server: state.server_url.clone(),
-        api_identity: Arc::as_ptr(&state.api_service) as *const () as usize,
+        epoch: super::shell_ui::navigation::epoch(state),
         content_scope: state.content_access.as_ref().map(|snapshot| {
             (
                 snapshot.server_id,
@@ -766,18 +766,6 @@ fn activate(state: &mut State, action: SaveActionKind) -> DomainUpdateResult {
         SaveActionKind::CreateAndSave => {
             return dispatch(state, CollectionSaveMessage::CreateAndSave);
         }
-        // Navigation stays with the host: View needs the original caller.
-        SaveActionKind::ViewCollection => {
-            let save = &state.domains.ui.state.collection_save;
-            let current = save
-                .origin
-                .as_ref()
-                .is_some_and(|(_, origin)| origin.is_current(state));
-            if !current {
-                state.domains.ui.state.collection_save.stale_origin = true;
-                return none();
-            }
-        }
         _ => {}
     }
     let result = step(state, CollectionSaveEvent::Activate { layer, action });
@@ -805,8 +793,12 @@ fn dismiss(state: &mut State) -> DomainUpdateResult {
         .origin
         .clone()
         .map(|(_, origin)| origin);
-    if let Some(origin) = origin.filter(|o| o.is_current(state)) {
-        let restore = restore_origin(state, &origin);
+    // The caller's presentation applies only to the frame it was left on.
+    if let Some(origin) = origin
+        .filter(|o| o.caller == state.domains.ui.state.navigation.caller())
+    {
+        let tab = state.tab_manager.active_tab_id();
+        let restore = restore_origin(state, &origin, tab, None);
         return join(result, DomainUpdateResult::task(restore));
     }
     // A late dismissal must never navigate from a different caller.
@@ -1314,14 +1306,8 @@ pub(crate) fn open_prepared(
 }
 
 fn view_collection(state: &mut State, id: CollectionId) -> DomainUpdateResult {
-    let Some((_, origin)) = state
-        .domains
-        .ui
-        .state
-        .collection_save
-        .origin
-        .clone()
-        .filter(|(_, o)| o.is_current(state))
+    let Some((_, origin)) =
+        state.domains.ui.state.collection_save.origin.clone()
     else {
         state.domains.ui.state.collection_save.stale_origin = true;
         return none();
@@ -1329,9 +1315,14 @@ fn view_collection(state: &mut State, id: CollectionId) -> DomainUpdateResult {
     let Some(account) = account(state) else {
         return none();
     };
+    // The navigation controller drops the open when the caller moved on.
+    let Some(entry) =
+        super::shell_ui::return_point::open_saved_collection(state, id, origin)
+    else {
+        state.domains.ui.state.collection_save.stale_origin = true;
+        return none();
+    };
     state.domains.ui.state.collection_save.visible = false;
-    let entry =
-        super::shell_ui::return_point::open_saved_collection(state, id, origin);
     // Mark existing caches loading, but replace their unfenced effects for this entry path.
     drop(collections::start_collection_detail_load(state, id));
     drop(collections::start_collection_items_load(
@@ -1451,13 +1442,6 @@ fn revisit_loaded(
     )
 }
 
-/// Compatibility entry for existing callers; shell is the sole return owner.
-pub fn return_from_collection(state: &mut State) -> Option<DomainUpdateResult> {
-    let synced = sync_account(state);
-    let result = super::shell_ui::return_point::return_from_collection(state)?;
-    Some(join(synced, result))
-}
-
 fn metadata(
     state: &State,
     media: MediaID,
@@ -1496,14 +1480,12 @@ fn metadata(
     }.map_err(|_| "Title details are not ready. Return to browsing and retry loading this title.".into())
 }
 
+/// The whole presentation of the frame a child returns to exactly (I6),
+/// with the token of that frame. The navigation controller drops an open
+/// whose caller is no longer on top, so this is never a write authority.
 #[derive(Debug, Clone)]
 pub(crate) struct OriginContext {
-    account: Account,
-    history: Vec<ViewState>,
-    view: ViewState,
-    scope: Scope,
-    active_tab: TabId,
-    current_library: Option<LibraryId>,
+    pub(crate) caller: CallerToken,
     poster: Option<PosterInstanceKey>,
     background: BackgroundShaderState,
     carousel_focus: CarouselFocus,
@@ -1512,7 +1494,6 @@ pub(crate) struct OriginContext {
     tenfoot_home: TenFootHomeState,
     scroll: Option<(Id, f32)>,
     library: super::shell_ui::return_point::LibraryPresentationReturn,
-    // Restoration data never serves as membership/write authority.
     search: Option<crate::domains::search::SearchState>,
 }
 
@@ -1522,114 +1503,6 @@ fn media_uuid(media: MediaID) -> Uuid {
         MediaID::Series(id) => id.0,
         MediaID::Season(id) => id.0,
         MediaID::Episode(id) => id.0,
-    }
-}
-
-fn same_route(a: &ViewState, b: &ViewState) -> bool {
-    match (a, b) {
-        (ViewState::Search(a), ViewState::Search(b)) => a == b,
-        (
-            ViewState::MovieDetail { movie_id: a, .. },
-            ViewState::MovieDetail { movie_id: b, .. },
-        ) => a == b,
-        (
-            ViewState::SeriesDetail { series_id: a, .. },
-            ViewState::SeriesDetail { series_id: b, .. },
-        ) => a == b,
-        (
-            ViewState::SeasonDetail {
-                series_id: a,
-                season_id: x,
-                ..
-            },
-            ViewState::SeasonDetail {
-                series_id: b,
-                season_id: y,
-                ..
-            },
-        ) => a == b && x == y,
-        (
-            ViewState::EpisodeDetail { episode_id: a, .. },
-            ViewState::EpisodeDetail { episode_id: b, .. },
-        ) => a == b,
-        (
-            ViewState::CollectionDetail { collection_id: a },
-            ViewState::CollectionDetail { collection_id: b },
-        ) => a == b,
-        (
-            ViewState::LoadingVideo { url: a },
-            ViewState::LoadingVideo { url: b },
-        ) => a == b,
-        (
-            ViewState::VideoError { message: a },
-            ViewState::VideoError { message: b },
-        ) => a == b,
-        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
-    }
-}
-
-impl OriginContext {
-    pub(crate) fn is_collections_directory(&self) -> bool {
-        matches!(self.view, ViewState::Library)
-            && self.scope == Scope::Collections
-            && self.active_tab == TabId::Collections
-    }
-
-    pub(crate) fn is_parent_of_current(&self, state: &State) -> bool {
-        let ui = &state.domains.ui.state;
-        account(state).as_ref() == Some(&self.account)
-            && ui.scope == self.scope
-            && ui.current_library_id == self.current_library
-            && state.tab_manager.active_tab_id() == self.active_tab
-            && ui.navigation_history.len() == self.history.len() + 1
-            && self
-                .history_matches(&ui.navigation_history[..self.history.len()])
-            && ui
-                .navigation_history
-                .last()
-                .is_some_and(|view| same_route(view, &self.view))
-    }
-
-    pub(crate) fn is_collection_child(&self, state: &State) -> bool {
-        let ui = &state.domains.ui.state;
-        ui.scope == Scope::Collections
-            && ui.current_library_id.is_none()
-            && state.tab_manager.active_tab_id() == TabId::Collections
-            && ui.navigation_history.len() == self.history.len() + 1
-            && self
-                .history_matches(&ui.navigation_history[..self.history.len()])
-            && ui
-                .navigation_history
-                .last()
-                .is_some_and(|view| same_route(view, &self.view))
-    }
-
-    pub(crate) fn return_to_origin(
-        &self,
-        state: &mut State,
-    ) -> Task<DomainMessage> {
-        state.domains.ui.state.navigation_history = self.history.clone();
-        state.domains.ui.state.view = self.view.clone();
-        state.domains.ui.state.scope = self.scope;
-        restore_origin(state, self)
-    }
-
-    fn history_matches(&self, history: &[ViewState]) -> bool {
-        history.len() == self.history.len()
-            && history
-                .iter()
-                .zip(&self.history)
-                .all(|(a, b)| same_route(a, b))
-    }
-
-    fn is_current(&self, state: &State) -> bool {
-        let ui = &state.domains.ui.state;
-        account(state).as_ref() == Some(&self.account)
-            && same_route(&ui.view, &self.view)
-            && ui.scope == self.scope
-            && state.tab_manager.active_tab_id() == self.active_tab
-            && ui.current_library_id == self.current_library
-            && self.history_matches(&ui.navigation_history)
     }
 }
 
@@ -1679,65 +1552,10 @@ pub(crate) fn capture_origin(
     state: &State,
     poster: Option<PosterInstanceKey>,
 ) -> Option<OriginContext> {
-    let account = account(state)?;
+    account(state)?;
     let ui = &state.domains.ui.state;
-    let library =
-        super::shell_ui::return_point::LibraryPresentationReturn::capture(
-            state,
-        );
-    let scroll = library.viewport().or_else(|| match &ui.view {
-        ViewState::MovieDetail { .. } | ViewState::SeriesDetail { .. } => {
-            if super::views::tenfoot::detail::is_tenfoot_detail_route(state) {
-                Some((
-                    ui.tenfoot_detail.scrollable_id.clone(),
-                    ui.tenfoot_detail.scroll_y,
-                ))
-            } else {
-                Some((
-                    super::views::detail::desktop_detail_scrollable_id(),
-                    ui.background_shader_state.scroll_offset,
-                ))
-            }
-        }
-        ViewState::Library => {
-            if state.interface_mode.is_tenfoot() && ui.scope == Scope::Home {
-                Some((
-                    ui.tenfoot_home.scrollable_id.clone(),
-                    ui.tenfoot_home.scroll_y,
-                ))
-            } else if let Some(TabState::Home(home)) = state
-                .tab_manager
-                .get_tab(TabId::Home)
-                .filter(|_| ui.scope == Scope::Home)
-            {
-                Some((home.focus.scrollable_id.clone(), home.focus.scroll_y))
-            } else if ui.scope == Scope::Collections {
-                match state.tab_manager.get_tab(TabId::Collections) {
-                    Some(TabState::Collections(tab)) => Some((
-                        tab.scrollable_id.clone(),
-                        ui.scroll_manager
-                            .get_tab_scroll(&TabId::Collections)
-                            .map_or(0.0, |scroll| scroll.position),
-                    )),
-                    _ => None,
-                }
-            } else {
-                state
-                    .tab_manager
-                    .active_tab()
-                    .grid_state()
-                    .map(|g| (g.scrollable_id.clone(), g.scroll_position))
-            }
-        }
-        _ => None,
-    });
     Some(OriginContext {
-        account,
-        history: ui.navigation_history.clone(),
-        view: ui.view.clone(),
-        scope: ui.scope,
-        active_tab: state.tab_manager.active_tab_id(),
-        current_library: ui.current_library_id,
+        caller: ui.navigation.caller(),
         poster,
         background: ui.background_shader_state.clone(),
         carousel_focus: ui.carousel_focus.clone(),
@@ -1747,8 +1565,11 @@ pub(crate) fn capture_origin(
         },
         tenfoot_detail: ui.tenfoot_detail.clone(),
         tenfoot_home: ui.tenfoot_home.clone(),
-        scroll,
-        library,
+        scroll: super::shell_ui::navigation::primary_scroll(state),
+        library:
+            super::shell_ui::return_point::LibraryPresentationReturn::capture(
+                state,
+            ),
         search: state
             .domains
             .search
@@ -1759,17 +1580,20 @@ pub(crate) fn capture_origin(
     })
 }
 
+/// Map a kept presentation back onto the frame shown now, which the
+/// navigation host has already put on screen; `y` is its anchor offset.
 pub(crate) fn restore_origin(
     state: &mut State,
     origin: &OriginContext,
+    tab: TabId,
+    y: Option<f32>,
 ) -> Task<DomainMessage> {
     // Restore offsets/focus only. Keep current catalog, filters, layout and item counts.
-    if !state.tab_manager.set_active_tab(origin.active_tab) {
+    if !state.tab_manager.set_active_tab(tab) {
         return Task::none();
     }
     stop_browse_motion(state);
     let ui = &mut state.domains.ui.state;
-    ui.current_library_id = origin.current_library;
     ui.background_shader_state = origin.background.clone();
     ui.carousel_focus = origin.carousel_focus.clone();
     let detail_height = ui.tenfoot_detail.viewport_height;
@@ -1778,11 +1602,14 @@ pub(crate) fn restore_origin(
     ui.tenfoot_detail.viewport_height = detail_height;
     ui.tenfoot_home = origin.tenfoot_home.clone();
     ui.tenfoot_home.viewport_height = home_height;
-    let mut scroll = origin.scroll.clone();
-    if matches!(origin.view, ViewState::Library)
+    let mut scroll = origin
+        .scroll
+        .clone()
+        .map(|(id, kept)| (id, y.unwrap_or(kept)));
+    if matches!(ui.view, ViewState::Library)
         && origin.library.viewport().is_none()
     {
-        match state.tab_manager.get_tab_mut(origin.active_tab) {
+        match state.tab_manager.get_tab_mut(tab) {
             Some(TabState::Library(library)) => {
                 if let Some((_, y)) = &scroll {
                     library.grid_state.scroll_position = *y;
@@ -1793,8 +1620,7 @@ pub(crate) fn restore_origin(
                         library.grid_state.scrollable_id.clone(),
                         snapshot.position,
                     ));
-                    ui.scroll_manager
-                        .save_tab_scroll(&origin.active_tab, snapshot);
+                    ui.scroll_manager.save_tab_scroll(&tab, snapshot);
                     ui.background_shader_state.set_vertical_scroll_px(
                         library.grid_state.scroll_position,
                     );
@@ -1914,6 +1740,9 @@ fn new_collection_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domains::ui::shell_ui::{
+        Scope, UiShellMessage, update_shell_ui,
+    };
     use chrono::Utc;
     use ferrex_core::domain::users::{rbac::UserPermissions, user::User};
     use ferrex_core::player_prelude::{Media, MovieBatchId};
@@ -2145,7 +1974,6 @@ mod tests {
             ScrollState::from_position(693.0),
         );
         let origin = capture_origin(&state, None).unwrap();
-        assert!(origin.is_collections_directory());
         let Some(TabState::Collections(tab)) =
             state.tab_manager.get_tab(TabId::Collections)
         else {
@@ -2202,7 +2030,11 @@ mod tests {
         } else {
             ViewState::Library
         };
-        state.domains.ui.state.navigation_history = vec![ViewState::Channels];
+        let current = state.domains.ui.state.view.clone();
+        super::super::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Channels, current],
+        );
         if presentation
             == crate::domains::search::types::SearchPresentation::DetachedWindow
         {
@@ -2252,7 +2084,8 @@ mod tests {
             let (mut state, api, media) =
                 tenfoot_search_fixture(presentation).await;
             let view = state.domains.ui.state.view.clone();
-            let history = state.domains.ui.state.navigation_history.clone();
+            let frames =
+                format!("{:?}", state.domains.ui.state.navigation.view());
             let active = state.domains.ui.state.search_sessions.active;
             let tab = state.tab_manager.active_tab_id();
             let grant = state.content_access.clone();
@@ -2276,20 +2109,13 @@ mod tests {
             assert!(state.domains.ui.state.collection_save.focus.is_some());
             send(&mut state, CollectionSaveMessage::Dismiss).await;
             assert!(!state.domains.ui.state.collection_save.visible);
-            assert!(same_route(&state.domains.ui.state.view, &view));
             assert_eq!(
-                state.domains.ui.state.navigation_history.len(),
-                history.len()
+                format!("{:?}", state.domains.ui.state.view),
+                format!("{view:?}")
             );
-            assert!(
-                state
-                    .domains
-                    .ui
-                    .state
-                    .navigation_history
-                    .iter()
-                    .zip(&history)
-                    .all(|(a, b)| same_route(a, b))
+            assert_eq!(
+                format!("{:?}", state.domains.ui.state.navigation.view()),
+                frames
             );
             assert_eq!(state.domains.ui.state.scope, Scope::Home);
             assert_eq!(state.tab_manager.active_tab_id(), tab);
@@ -2882,16 +2708,14 @@ mod tests {
         assert!(
             matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == summary.identity.id)
         );
-        let child = state.domains.ui.state.view.clone();
-        state.domains.ui.state.navigation_history.push(child);
-        state.domains.ui.state.view = ViewState::MovieDetail {
-            movie_id: MovieID(Uuid::new_v4()),
-            backdrop_handle: None,
-        };
-        assert!(
-            return_from_collection(&mut state).is_none(),
-            "child inspection must not consume collection return"
-        );
+        // A member's detail opens above the collection child.
+        drop(super::super::shell_ui::navigation::open(
+            &mut state,
+            ViewState::MovieDetail {
+                movie_id: MovieID(Uuid::new_v4()),
+            },
+            None,
+        ));
         drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
         assert!(matches!(
             state.domains.ui.state.view,
@@ -2914,7 +2738,7 @@ mod tests {
             state.domains.ui.state.background_shader_state.scroll_offset,
             317.0
         );
-        assert!(state.domains.ui.state.navigation_history.is_empty());
+        assert!(state.domains.ui.state.navigation.depth() == 1);
         // Reopen the retained receipt after moving to another library: the
         // receipt keeps Undo and the current caller wins.
         let other = LibraryId(Uuid::new_v4());
@@ -2948,6 +2772,7 @@ mod tests {
         let (mut state, api, summary, media) = fixture().await;
         let first = LibraryId(Uuid::new_v4());
         browse_origin(&mut state, first, 317.0);
+        let caller = state.domains.ui.state.navigation.caller();
         let poster = PosterInstanceKey::standalone(media_uuid(media));
         send(
             &mut state,
@@ -2992,8 +2817,8 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .1
-                .active_tab,
-            TabId::Library(first)
+                .caller,
+            caller
         );
         settle_all(&mut state, held).await;
         assert_eq!(
@@ -3002,19 +2827,26 @@ mod tests {
                 outcome: SaveOutcome::Added
             }
         );
-        // View needs the original caller; it moved on, so nothing navigates.
+        // View needs the original caller frame. Switching libraries keeps
+        // the Libraries root visit, so it opens; once the frame is left,
+        // the controller drops it and nothing navigates.
+        drop(super::super::shell_ui::navigation::open(
+            &mut state,
+            ViewState::UserSettings,
+            None,
+        ));
         send(
             &mut state,
             CollectionSaveMessage::Activate(SaveActionKind::ViewCollection),
         )
         .await;
         assert_eq!(state.domains.ui.state.scope, Scope::Library(other));
-        assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
-        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::UserSettings
+        ));
         assert!(state.domains.ui.state.collection_save.stale_origin);
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
-        assert!(state.domains.ui.state.navigation_history.is_empty());
+        assert_eq!(state.domains.ui.state.navigation.depth(), 2);
         // A mismatched poster cannot open or retarget anything.
         drop(update(
             &mut state,
@@ -3038,16 +2870,10 @@ mod tests {
         let MediaID::Movie(movie_id) = media else {
             unreachable!()
         };
-        state.domains.ui.state.view = ViewState::MovieDetail {
-            movie_id,
-            backdrop_handle: None,
-        };
-        state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .push(ViewState::Library);
+        super::super::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, ViewState::MovieDetail { movie_id }],
+        );
         state.domains.ui.state.background_shader_state.scroll_offset = 317.0;
         choose(&mut state, media, summary.identity.id).await;
         send(
@@ -3092,24 +2918,11 @@ mod tests {
                 .revisit_requests
                 .contains_key(&summary.identity.id)
         );
-        let origin = state.domains.ui.state.navigation_history.pop().unwrap();
-        state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .push(ViewState::Library);
-        assert!(
-            return_from_collection(&mut state).is_none(),
-            "an unrelated history origin must not consume this return"
-        );
-        state.domains.ui.state.navigation_history.pop();
-        state.domains.ui.state.navigation_history.push(origin);
-        drop(return_from_collection(&mut state).expect("owned return"));
+        drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
         assert!(
             matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id: current, .. } if current == movie_id)
         );
-        assert_eq!(state.domains.ui.state.navigation_history.len(), 1);
+        assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), 1);
         assert_eq!(
             state.domains.ui.state.background_shader_state.scroll_offset,
             317.0

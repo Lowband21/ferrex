@@ -1965,7 +1965,8 @@ struct HomeReturn {
     key: ChannelKey,
     window: iced::window::Id,
     channel_epoch: Uuid,
-    navigation: shell_ui::return_point::NavigationReturnPoint,
+    /// The frame the channel was opened over (D17).
+    caller: ferrex_presentation::navigation::FrameId,
     home: crate::domains::ui::views::tenfoot::home::TenFootHomeState,
     focus: Option<crate::domains::ui::tabs::HomeFocusState>,
     carousel: crate::domains::ui::views::virtual_carousel::CarouselFocus,
@@ -1980,10 +1981,7 @@ impl HomeReturn {
             key: action.key,
             window: action.window,
             channel_epoch: state.domains.ui.state.channels.epoch,
-            navigation: shell_ui::return_point::NavigationReturnPoint::capture(
-                &state.domains.ui.state,
-                &state.tab_manager,
-            ),
+            caller: state.domains.ui.state.navigation.view().top.id,
             home: state.domains.ui.state.tenfoot_home.clone(),
             focus: match state.tab_manager.get_tab(TabId::Home) {
                 Some(TabState::Home(h)) => Some(h.focus.clone()),
@@ -2015,7 +2013,7 @@ impl HomeReturn {
                 | ViewState::LoadingVideo { .. }
                 | ViewState::VideoError { .. }
         ) {
-            return state.domains.ui.state.playback_origin.is_some();
+            return state.domains.ui.state.navigation.playing();
         }
         if !matches!(state.domains.ui.state.view, ViewState::Channels) {
             return false;
@@ -2085,13 +2083,8 @@ fn open(state: &mut State, action: Action) -> Task<DomainMessage> {
         return Task::none();
     };
     let mut saved = HomeReturn::capture(state, &action);
-    let navigate = shell_ui::update_shell_ui(
-        state,
-        shell_ui::UiShellMessage::SelectDestination(
-            shell_ui::Destination::Channels,
-        ),
-    )
-    .task;
+    // The channel opens as a frame over Home, under Channels.
+    let navigate = shell_ui::navigation::open_channel_board(state);
     let open = match action.key.kind {
         ChannelKind::Personal => {
             crate::domains::ui::channels::update(
@@ -2178,9 +2171,8 @@ pub fn before_navigation(
             personal::Message::Back,
         ));
     }
-    saved
-        .navigation
-        .restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    let returned = shell_ui::navigation::return_to(state, saved.caller)
+        .unwrap_or_else(Task::none);
     state.domains.ui.state.tenfoot_home = saved.home;
     state.domains.ui.state.carousel_focus = saved.carousel;
     let scroll = if saved.channel.is_some() {
@@ -2214,6 +2206,7 @@ pub fn before_navigation(
         )
     });
     Some(DomainUpdateResult::task(Task::batch([
+        returned,
         scroll,
         crate::domains::ui::channels::personal_root::synchronize(state),
         super::reconcile(state),

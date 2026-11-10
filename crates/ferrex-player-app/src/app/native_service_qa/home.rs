@@ -172,12 +172,12 @@ pub(crate) fn observe(
         Some(json!({"index":index,"total":total,"left":index as f64 * (vc.item_width as f64 + vc.item_spacing as f64) - vc.scroll_x as f64,"width":vc.item_width,"viewport_width":vc.viewport_width,"retained_full_card_and_section_visible":vc.total_items==total && viewport.fully_visible(),"constructed":vc.total_items==total && vc.visible_range.contains(&index),"boundary":"retained registry metrics only; native viewport is observed separately"}))
     });
     let horizontal = tab.focus.ordered_keys.iter().filter_map(|key| state.domains.ui.state.carousel_registry.get(key).map(|vc| json!({"key":format!("{key:?}"),"x":vc.scroll_x,"first":vc.visible_range.start,"end":vc.visible_range.end,"viewport":vc.viewport_width}))).collect::<Vec<_>>();
-    let history = format!("{:?}", state.domains.ui.state.navigation_history);
+    let history = format!("{:?}", state.domains.ui.state.navigation.view());
     if history.len() > 8192 {
         return Err("QA history bound exceeded".into());
     }
     let visit = home_rows::visit(state);
-    let origin = json!({"visit":visit,"tab":format!("{:?}",state.tab_manager.active_tab_id()),"history_depth":state.domains.ui.state.navigation_history.len(),"history_sha256":format!("{:x}",Sha256::digest(history.as_bytes())),"active":format!("{:?}",tab.focus.active_carousel),"keyboard_active":format!("{:?}",state.domains.ui.state.carousel_focus.keyboard_active_key),"scroll_y":tab.focus.scroll_y,"horizontal":horizontal,"geometry":geometry});
+    let origin = json!({"visit":visit,"tab":format!("{:?}",state.tab_manager.active_tab_id()),"history_depth":(state.domains.ui.state.navigation.depth() as usize - 1),"history_sha256":format!("{:x}",Sha256::digest(history.as_bytes())),"active":format!("{:?}",tab.focus.active_carousel),"keyboard_active":format!("{:?}",state.domains.ui.state.carousel_focus.keyboard_active_key),"scroll_y":tab.focus.scroll_y,"horizontal":horizontal,"geometry":geometry});
     let ready = member.is_some()
         && poster_loaded
         && card_position

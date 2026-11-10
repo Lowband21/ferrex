@@ -70,7 +70,7 @@ fn capture(state: &State) -> BrowseContext {
     };
     BrowseContext {
         view: ui.view.clone(),
-        history: ui.navigation_history.clone(),
+        depth: ui.navigation.depth(),
         scope: ui.scope,
         tab: state.tab_manager.active_tab_id(),
         library: ui.current_library_id,
@@ -93,7 +93,6 @@ fn restore(state: &mut State) -> Task<DomainMessage> {
     state.tab_manager.set_active_tab(origin.tab);
     let ui = &mut state.domains.ui.state;
     ui.view = origin.view;
-    ui.navigation_history = origin.history;
     ui.scope = origin.scope;
     ui.current_library_id = origin.library;
     ui.background_shader_state = origin.background;
@@ -432,8 +431,7 @@ pub(crate) fn after_navigation(
             && session(state).unwrap().origin.as_ref().is_some_and(|o| {
                 format!("{:?}", o.view)
                     == format!("{:?}", state.domains.ui.state.view)
-                    && o.history.len()
-                        == state.domains.ui.state.navigation_history.len()
+                    && o.depth == state.domains.ui.state.navigation.depth()
             })
     });
     if should_return {

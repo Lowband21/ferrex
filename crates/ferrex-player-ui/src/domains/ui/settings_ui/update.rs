@@ -66,33 +66,28 @@ pub fn update_settings_ui(
         }
 
         SettingsUiMessage::ShowAdminDashboard => {
-            state.domains.ui.state.navigation_history.push(state.domains.ui.state.view.clone());
-            state.domains.ui.state.view = ViewState::UserSettings;
+            let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
             if crate::domains::settings::workspace::allowed(state,"users:create") || crate::domains::settings::workspace::allowed(state,"users:update") || crate::domains::settings::workspace::allowed(state,"users:manage_roles") || crate::domains::settings::workspace::allowed(state,"users:delete") {
                 state.domains.settings.current_section = crate::domains::settings::SettingsSection::Users;
-                crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
+                let mut entered = crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users);
+                entered.task = Task::batch([opened, entered.task]);
+                entered
             } else {
                 state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
                 let scroll = crate::domains::settings::workspace::begin_root_section(state);
-                DomainUpdateResult::task(Task::batch([Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll]))
+                DomainUpdateResult::task(Task::batch([opened, Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll]))
             }
         }
         SettingsUiMessage::HideAdminDashboard => {
-            state.domains.ui.state.view = ViewState::Library;
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(crate::domains::ui::shell_ui::navigation::back(
+                state,
+                ferrex_presentation::navigation::BackSource::Explicit,
+            ))
         }
 
         SettingsUiMessage::ShowLibraryManagement => {
-            // Save current view to navigation history
-            state
-                .domains
-                .ui
-                .state
-                .navigation_history
-                .push(state.domains.ui.state.view.clone());
-
+            let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
             state.domains.library.state.library_form_success = None;
-            state.domains.ui.state.view = ViewState::UserSettings;
             state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
             state.domains.library.state.show_library_management = true;
             let scroll = crate::domains::settings::workspace::begin_root_section(state);
@@ -102,7 +97,7 @@ pub fn update_settings_ui(
             ));
 
             let tasks = {
-                let tasks = vec![fetch_scans_task, scroll];
+                let tasks = vec![opened, fetch_scans_task, scroll];
 
                 #[cfg(feature = "demo")]
                 let tasks = {
@@ -132,18 +127,12 @@ pub fn update_settings_ui(
             DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())))
         }
         SettingsUiMessage::ShowSettings => {
-                // Save current view to navigation history
-                state
-                    .domains
-                    .ui
-                    .state
-                    .navigation_history
-                    .push(state.domains.ui.state.view.clone());
-
-                state.domains.ui.state.view = ViewState::UserSettings;
+                let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
 
                 if matches!(state.domains.settings.current_section, crate::domains::settings::SettingsSection::Profile) {
-                    return crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile);
+                    let mut entered = crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile);
+                    entered.task = Task::batch([opened, entered.task]);
+                    return entered;
                 }
                 let scroll = crate::domains::settings::workspace::begin_root_section(state);
 
@@ -151,6 +140,7 @@ pub fn update_settings_ui(
                 let svc = state.domains.auth.state.auth_service.clone();
 
                 DomainUpdateResult::task(Task::batch([
+                    opened,
                     Task::perform(
                         async move {
                             svc.is_current_user_auto_login_enabled()
@@ -169,11 +159,14 @@ pub fn update_settings_ui(
             crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
         }
         SettingsUiMessage::HideUserManagement => {
-            state.domains.ui.state.view = ViewState::Library;
+            let left = crate::domains::ui::shell_ui::navigation::back(
+                state,
+                ferrex_presentation::navigation::BackSource::Explicit,
+            );
             state.domains.library.state.show_library_management = false;
             state.domains.library.state.library_form_data = None; // Clear form when leaving management view
             state.domains.library.state.library_form_success = None;
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(left)
         }
          SettingsUiMessage::UserAdminDelete(user_id) => {
                 // Proxy to user_management domain delete confirm action

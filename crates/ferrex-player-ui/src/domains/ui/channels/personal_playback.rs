@@ -1035,7 +1035,9 @@ pub(crate) fn update(
                     | ViewState::LoadingVideo { .. }
                     | ViewState::VideoError { .. }
             ) {
-                tasks.push(super::super::playback_ui::origin::restore(state));
+                tasks.push(super::super::shell_ui::navigation::playback_ended(
+                    state,
+                ));
             }
             Task::batch(tasks)
         }
@@ -1280,9 +1282,11 @@ fn complete(
                             | ViewState::VideoError { .. }
                     )
                 {
-                    tasks.push(super::super::playback_ui::origin::restore(
-                        state,
-                    ));
+                    tasks.push(
+                        super::super::shell_ui::navigation::playback_ended(
+                            state,
+                        ),
+                    );
                 }
             }
             if continue_kind && mode.active_channel_id.is_none() {
@@ -2033,7 +2037,7 @@ fn install_home_operation(state: &mut State, id: Uuid) {
             origin.clone()
         });
     if let Some(origin) = origin {
-        state.domains.ui.state.playback_origin = Some(origin);
+        super::super::playback_ui::origin::start(state, origin);
     }
 }
 pub(crate) fn retire_home_operation(state: &mut State, id: Uuid) {

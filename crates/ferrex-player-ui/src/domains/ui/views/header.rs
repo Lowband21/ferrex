@@ -919,7 +919,7 @@ fn desktop_primary_header<'a>(
         let compact =
             sizes.viewport(bounds.width, bounds.height).design_width < 820.0;
         let mut navigation = row![].align_y(iced::Alignment::Center);
-        if !state.domains.ui.state.navigation_history.is_empty() {
+        if state.domains.ui.state.navigation.depth() > 1 {
             navigation = navigation.push(hint_tooltip(
                 shell_icon_button(
                     Icon::ChevronLeft,

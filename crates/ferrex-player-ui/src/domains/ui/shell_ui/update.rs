@@ -2,7 +2,6 @@ use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
     domains::ui::{
         collections, search_surface,
-        tabs::TabId,
         types::ViewState,
         update_handlers::{
             home_tab::{
@@ -15,10 +14,7 @@ use crate::{
     },
     state::State,
 };
-use iced::{
-    Task,
-    widget::{operation::scroll_to, scrollable::AbsoluteOffset},
-};
+use iced::Task;
 
 use super::{Scope, UiShellMessage};
 
@@ -37,27 +33,7 @@ pub fn update_shell_ui(
     {
         return result;
     }
-    let editor_transition = matches!(
-        message,
-        UiShellMessage::OpenDesktopEditor(_)
-            | UiShellMessage::ReturnFromDesktopEditor
-    );
-    let detail = super::tenfoot::capture_detail_navigation(state, &message);
-    let back = matches!(message, UiShellMessage::NavigateBack);
-    let previous_detail =
-        super::tenfoot::detail_scene(&state.domains.ui.state.view);
     let mut result = update_shell_ui_inner(state, message);
-    let restored = if editor_transition {
-        Task::none()
-    } else {
-        super::tenfoot::complete_detail_navigation(
-            state,
-            previous_detail,
-            detail,
-            back,
-        )
-    };
-    result.task = Task::batch([result.task, restored]);
     // Legacy All is not a couch destination. Normalize only once the caller
     // actually returns to Library; a mode change must retain an open child.
     if state.interface_mode.is_tenfoot()
@@ -110,38 +86,6 @@ fn update_shell_ui_inner(
             return search_surface::close(state);
         }
     }
-    if state.domains.ui.state.playback_origin.is_some() {
-        use crate::domains::player::{
-            messages::PlayerMessage, update::update_player,
-        };
-        match &message {
-            UiShellMessage::NavigateBack => {
-                return update_player(state, PlayerMessage::NavigateBack);
-            }
-            UiShellMessage::NavigateHome => {
-                return update_player(state, PlayerMessage::NavigateHome);
-            }
-            UiShellMessage::SelectDestination(_)
-            | UiShellMessage::SelectScope(_)
-            | UiShellMessage::SelectLibraryAndMode(_)
-            | UiShellMessage::ViewMovieDetails(_)
-            | UiShellMessage::ViewTvShow(_)
-            | UiShellMessage::ViewSeason(_, _)
-            | UiShellMessage::ViewEpisode(_)
-            | UiShellMessage::ViewCollection(_)
-            | UiShellMessage::OpenAccount
-            | UiShellMessage::OpenDesktopEditor(_) => {
-                crate::domains::ui::playback_ui::origin::abandon(state);
-                let mut stopped =
-                    update_player(state, PlayerMessage::StopForNavigation);
-                let mut navigated = update_shell_ui(state, message);
-                navigated.task = Task::batch([navigated.task, stopped.task]);
-                navigated.events.append(&mut stopped.events);
-                return navigated;
-            }
-            _ => {}
-        }
-    }
     match message {
         UiShellMessage::TenFoot(message) => {
             super::tenfoot::update(state, message)
@@ -169,16 +113,25 @@ fn update_shell_ui_inner(
             }
             // D14: choosing a destination drops the frames above its root,
             // so a later Back cannot land on another destination's frame.
-            state.domains.ui.state.navigation_history.clear();
+            let anchor = super::navigation::leaving(state);
             let mut result = super::destinations::select(state, destination);
+            let root = super::navigation::current_root(state);
             result.task = Task::batch([
                 result.task,
+                super::navigation::select_destination(state, root, anchor),
                 crate::domains::ui::views::tenfoot::prepare_library(state),
             ]);
             result
         }
         UiShellMessage::SelectScope(scope) => {
-            super::destinations::select_scope(state, scope)
+            let anchor = super::navigation::leaving(state);
+            let mut result = super::destinations::select_scope(state, scope);
+            let root = super::navigation::current_root(state);
+            result.task = Task::batch([
+                result.task,
+                super::navigation::select_destination(state, root, anchor),
+            ]);
+            result
         }
         UiShellMessage::OpenSearchOverlay => {
             search_surface::open_overlay(state, None)
@@ -273,25 +226,21 @@ fn update_shell_ui_inner(
             )
         }
         UiShellMessage::ViewMovieDetails(movie_ref) => {
-            let task =
-                navigation_updates::handle_view_movie_details(state, movie_ref);
-            DomainUpdateResult::task(task.map(DomainMessage::Ui))
+            DomainUpdateResult::task(
+                navigation_updates::handle_view_movie_details(state, movie_ref),
+            )
         }
-        UiShellMessage::ViewTvShow(series_id) => {
-            let task = navigation_updates::handle_view_series(state, series_id);
-            DomainUpdateResult::task(task.map(DomainMessage::Ui))
-        }
+        UiShellMessage::ViewTvShow(series_id) => DomainUpdateResult::task(
+            navigation_updates::handle_view_series(state, series_id),
+        ),
         UiShellMessage::ViewSeason(series_id, season_id) => {
-            let task = navigation_updates::handle_view_season(
+            DomainUpdateResult::task(navigation_updates::handle_view_season(
                 state, series_id, season_id,
-            );
-            DomainUpdateResult::task(task.map(DomainMessage::Ui))
+            ))
         }
-        UiShellMessage::ViewEpisode(episode_id) => {
-            let task =
-                navigation_updates::handle_view_episode(state, episode_id);
-            DomainUpdateResult::task(task.map(DomainMessage::Ui))
-        }
+        UiShellMessage::ViewEpisode(episode_id) => DomainUpdateResult::task(
+            navigation_updates::handle_view_episode(state, episode_id),
+        ),
         UiShellMessage::ViewCollection(collection_id) => {
             let mut result =
                 super::return_point::open_collection(state, collection_id);
@@ -326,36 +275,10 @@ fn update_shell_ui_inner(
             ))
         }
         UiShellMessage::NavigateHome => {
-            super::super::home_rows::runtime::start_visit(state);
-            // Clear navigation history when going home
-            state.domains.ui.state.navigation_history.clear();
-
-            // Reset UI state to library view
-            state.domains.ui.state.view = ViewState::Library;
-
-            // Reset theme colors to library defaults
-            state
-                .domains
-                .ui
-                .state
-                .background_shader_state
-                .reset_to_library_colors();
-
-            // Update background shader depth regions for library view
-            state
-                .domains
-                .ui
-                .state
-                .background_shader_state
-                .update_depth_lines(
-                    &state.domains.ui.state.view,
-                    state.window_size.width,
-                    state.window_size.height,
-                    None, // Curated view has no specific library
-                );
-
-            // Delegate all scope change logic to SelectScope
-            update_shell_ui(state, UiShellMessage::SelectScope(Scope::Home))
+            let navigated = super::navigation::home(state);
+            let mut result = draw_home(state);
+            result.task = Task::batch([navigated, result.task]);
+            result
         }
         UiShellMessage::NavigateBack => {
             if state.domains.ui.state.collection_save.visible {
@@ -393,241 +316,20 @@ fn update_shell_ui_inner(
                     crate::domains::library::messages::LibraryMessage::HideLibraryForm,
                 );
             }
-            if let Some(result) =
-                super::return_point::return_from_collection(state)
-            {
+            // Rust decides where Back lands (D14, S10); the host maps the
+            // frame it restores onto its own scroll and focus state.
+            let home = state.domains.ui.state.navigation.view().system_back
+                == ferrex_presentation::navigation::BackAction::ReturnHome;
+            let navigated = super::navigation::back(
+                state,
+                ferrex_presentation::navigation::BackSource::System,
+            );
+            if home {
+                let mut result = draw_home(state);
+                result.task = Task::batch([navigated, result.task]);
                 return result;
             }
-            if let Some(result) =
-                crate::domains::ui::collection_save::return_from_collection(
-                    state,
-                )
-            {
-                return result;
-            }
-            if let Some(result) =
-                crate::domains::ui::search_surface::return_from_detail(state)
-            {
-                return result;
-            }
-            // Navigate to the previous view in history
-            let library_id =
-                state.domains.ui.state.scope.lib_id().map(|id| id.to_uuid());
-
-            match state.domains.ui.state.navigation_history.pop() {
-                Some(ref previous_view) => {
-                    let _current_view = state.domains.ui.state.view.clone();
-                    if matches!(previous_view, _current_view) {
-                        log::warn!(
-                            "NavigateBack popped the same view as current: {:?}",
-                            previous_view
-                        );
-                    }
-                    state.domains.ui.state.view = previous_view.clone();
-
-                    // Restore scroll state when returning to views
-                    match &previous_view {
-                        ViewState::Library => {
-                            // Determine library context based on display mode
-                            let library_id =
-                                state.domains.ui.state.scope.lib_id();
-
-                            // Restore scroll state through TabManager with ScrollPositionManager
-                            let tab_id =
-                                state.domains.ui.state.scope.to_tab_id();
-
-                            // Use the scroll-aware tab switching which automatically restores position
-                            let scaled_layout =
-                                &state.domains.ui.state.scaled_layout;
-                            state.tab_manager.set_active_tab_with_scroll(
-                                tab_id,
-                                &mut state.domains.ui.state.scroll_manager,
-                                state.window_size.width,
-                                scaled_layout,
-                            );
-                            state.tab_manager.set_active_sort(
-                                state.domains.ui.state.sort_by,
-                                state.domains.ui.state.sort_order,
-                            );
-
-                            state.tab_manager.refresh_active_tab();
-
-                            // Explicitly restore scroll position after tab switch
-                            let scroll_task = if tab_id == TabId::Collections {
-                                collections::restore_collections_scroll(state)
-                            } else if let Some(tab) =
-                                state.tab_manager.get_tab(tab_id)
-                            {
-                                if let Some(grid_state) = tab.grid_state() {
-                                    let scroll_position =
-                                        grid_state.scroll_position;
-                                    let scrollable_id =
-                                        grid_state.scrollable_id.clone();
-                                    log::debug!(
-                                        "NavigateBack: Restoring scroll position {} for tab {:?}",
-                                        scroll_position,
-                                        tab_id
-                                    );
-                                    scroll_to::<DomainMessage>(
-                                        scrollable_id,
-                                        AbsoluteOffset {
-                                            x: 0.0,
-                                            y: scroll_position,
-                                        },
-                                    )
-                                } else {
-                                    Task::none()
-                                }
-                            } else {
-                                Task::none()
-                            };
-
-                            log::debug!(
-                                "NavigateBack: Restored tab state for library {:?}",
-                                library_id
-                            );
-
-                            // Reset colors and update depth regions for library view
-                            state
-                                .domains
-                                .ui
-                                .state
-                                .background_shader_state
-                                .reset_to_view_colors(previous_view);
-
-                            let library_id = state
-                                .domains
-                                .ui
-                                .state
-                                .scope
-                                .lib_id()
-                                .map(|id| id.to_uuid());
-
-                            state
-                                .domains
-                                .ui
-                                .state
-                                .background_shader_state
-                                .update_depth_lines(
-                                    &state.domains.ui.state.view,
-                                    state.window_size.width,
-                                    state.window_size.height,
-                                    library_id,
-                                );
-
-                            return DomainUpdateResult::task(Task::batch([scroll_task, crate::domains::ui::views::library_surface::restore_scroll(state),crate::domains::ui::views::tenfoot::prepare_library(state)]));
-                        }
-                        _ => {
-                            // Desktop detail viewport restoration follows the background update.
-                            log::debug!(
-                                "Navigated back to view: {:?}",
-                                previous_view
-                            );
-                        }
-                    }
-
-                    // Reset colors if returning to a non-detail view
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .background_shader_state
-                        .reset_to_view_colors(previous_view);
-
-                    // Update background shader depth regions for the restored view
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .background_shader_state
-                        .update_depth_lines(
-                            &state.domains.ui.state.view,
-                            state.window_size.width,
-                            state.window_size.height,
-                            library_id,
-                        );
-
-                    if let Some(restored) =
-                        super::return_point::restore_collection_child(state)
-                    {
-                        return restored;
-                    }
-                    DomainUpdateResult::task(
-                        crate::domains::ui::update_handlers::scroll_updates::desktop_detail_scroll(state, false)
-                            .map(DomainMessage::Ui),
-                    )
-                }
-                _ => {
-                    // D14: Back at a root other than Home goes Home on every
-                    // form factor; at Home it does nothing on desktop.
-                    if let Some(destination) = root_destination(state) {
-                        use ferrex_presentation::navigation::{
-                            BackAction, BackContext, BackSource, FormFactor,
-                            back_action,
-                        };
-                        let form = if state.interface_mode.is_tenfoot() {
-                            FormFactor::DesktopTenFoot
-                        } else {
-                            FormFactor::Desktop
-                        };
-                        match back_action(
-                            form,
-                            BackSource::System,
-                            BackContext::default(),
-                            false,
-                            1,
-                            destination,
-                        ) {
-                            BackAction::ReturnHome => {
-                                return update_shell_ui(
-                                    state,
-                                    UiShellMessage::NavigateHome,
-                                );
-                            }
-                            BackAction::StayOnSurface => {
-                                return DomainUpdateResult::task(Task::none());
-                            }
-                            _ => {}
-                        }
-                    }
-                    // No history - return to library view preserving current display mode
-                    // This handles the case where a user plays a video directly from a library grid
-                    // and then exits - we want to return to that library grid, not the home carousel
-                    state.domains.ui.state.view = ViewState::Library;
-
-                    // Preserve the current display mode and library context
-                    let library_id = state.domains.ui.state.scope.lib_id();
-
-                    log::debug!(
-                        "NavigateBack with no history: preserving display mode {:?}",
-                        state.domains.ui.state.scope
-                    );
-
-                    // Reset colors and update depth regions for library view
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .background_shader_state
-                        .reset_to_library_colors();
-
-                    let library_id = library_id.map(|id| id.to_uuid());
-
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .background_shader_state
-                        .update_depth_lines(
-                            &state.domains.ui.state.view,
-                            state.window_size.width,
-                            state.window_size.height,
-                            library_id,
-                        );
-
-                    DomainUpdateResult::task(Task::none())
-                }
-            }
+            DomainUpdateResult::task(navigated)
         }
         UiShellMessage::ApplySearchEdit { generation, edit } => {
             if generation != state.focus.input_generation()
@@ -662,7 +364,10 @@ fn update_shell_ui_inner(
 mod tests {
     use super::*;
     use crate::{
-        domains::{search::SearchPresentation, ui::types::ViewState},
+        domains::{
+            search::SearchPresentation,
+            ui::{tabs::TabId, types::ViewState},
+        },
         state::InterfaceMode,
     };
     use ferrex_core::player_prelude::{
@@ -799,12 +504,18 @@ mod tests {
         assert!(state.tab_manager.set_active_tab(TabId::Library(library_id)));
         state.domains.ui.state.scope = Scope::Library(library_id);
         state.domains.ui.state.current_library_id = Some(library_id);
-        state.domains.ui.state.view = ViewState::MovieDetail {
-            movie_id: MovieID(Uuid::from_u128(7)),
-            backdrop_handle: None,
-        };
-        state.domains.ui.state.navigation_history =
-            vec![ViewState::Library, ViewState::UserSettings];
+        drop(super::super::navigation::open(
+            &mut state,
+            ViewState::UserSettings,
+            None,
+        ));
+        drop(super::super::navigation::open(
+            &mut state,
+            ViewState::MovieDetail {
+                movie_id: MovieID(Uuid::from_u128(7)),
+            },
+            None,
+        ));
         state.domains.search.state.query = "space opera".to_string();
         state.domains.search.state.query = "space opera".to_string();
         state.domains.search.state.presentation = SearchPresentation::Overlay;
@@ -816,14 +527,8 @@ mod tests {
         state.domains.player.state.controls = false;
 
         let view_before = format!("{:?}", state.domains.ui.state.view);
-        let history_before = state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .iter()
-            .map(|view| format!("{view:?}"))
-            .collect::<Vec<_>>();
+        let frames_before =
+            format!("{:?}", state.domains.ui.state.navigation.view());
         let library_count = state.domains.library.state.libraries.len();
         let active_tab = state.tab_manager.active_tab_id();
         let player_url = state.domains.player.state.current_url.clone();
@@ -842,16 +547,10 @@ mod tests {
         assert_eq!(state.tab_manager.active_tab_id(), active_tab);
         assert_eq!(format!("{:?}", state.domains.ui.state.view), view_before);
         assert_eq!(
-            state
-                .domains
-                .ui
-                .state
-                .navigation_history
-                .iter()
-                .map(|view| format!("{view:?}"))
-                .collect::<Vec<_>>(),
-            history_before
+            format!("{:?}", state.domains.ui.state.navigation.view()),
+            frames_before
         );
+        assert_eq!(state.domains.ui.state.navigation.depth(), 3);
         assert_eq!(state.domains.search.state.query, "space opera");
         assert_eq!(state.domains.search.state.query, "space opera");
         assert_eq!(
@@ -869,18 +568,17 @@ mod tests {
     }
 }
 
-/// The destination whose root is shown, when the view is a root surface.
-fn root_destination(
-    state: &State,
-) -> Option<ferrex_presentation::navigation::NavDestination> {
-    use ferrex_presentation::navigation::NavDestination;
-    match state.domains.ui.state.view {
-        ViewState::Channels => Some(NavDestination::Channels),
-        ViewState::Library => Some(match state.domains.ui.state.scope {
-            Scope::Home => NavDestination::Home,
-            Scope::Collections => NavDestination::Collections,
-            Scope::BrowseAll | Scope::Library(_) => NavDestination::Libraries,
-        }),
-        _ => None,
-    }
+/// Draw Home's root after the controller returned there.
+fn draw_home(state: &mut State) -> DomainUpdateResult {
+    super::super::home_rows::runtime::start_visit(state);
+    state.domains.ui.state.view = ViewState::Library;
+    let ui = &mut state.domains.ui.state;
+    ui.background_shader_state.reset_to_library_colors();
+    ui.background_shader_state.update_depth_lines(
+        &ui.view,
+        state.window_size.width,
+        state.window_size.height,
+        None,
+    );
+    super::destinations::select_scope(state, Scope::Home)
 }

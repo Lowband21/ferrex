@@ -17,6 +17,7 @@ use crate::domains::ui::views::{
     },
 };
 use crate::{
+    common::messages::DomainMessage,
     domains::ui::{
         ViewState, messages::UiMessage, shell_ui::UiShellMessage, types,
         views::grid::macros,
@@ -182,16 +183,10 @@ fn prepare_depth_regions_for_transition(
 pub fn handle_view_movie_details(
     state: &mut State,
     movie_id: MovieID,
-) -> Task<UiMessage> {
+) -> Task<DomainMessage> {
     log::info!("Viewing movie details for id: {})", movie_id.as_str());
 
-    // Save current view to navigation history
-    state
-        .domains
-        .ui
-        .state
-        .navigation_history
-        .push(state.domains.ui.state.view.clone());
+    let mut opened: Option<Task<DomainMessage>> = None;
 
     // Ensure yoke is in the UI cache for detail view borrowing
     let movie_uuid = movie_id.to_uuid();
@@ -207,10 +202,7 @@ pub fn handle_view_movie_details(
         // Save current scroll position before navigating away
         save_current_scroll_state(state);
 
-        let new_view = ViewState::MovieDetail {
-            movie_id,
-            backdrop_handle: None,
-        };
+        let new_view = ViewState::MovieDetail { movie_id };
 
         // FIRST: Set up depth regions for the transition (this enables the fade animation)
         prepare_depth_regions_for_transition(state, &new_view);
@@ -317,7 +309,9 @@ pub fn handle_view_movie_details(
         //    .start_fade_slide(50.0); // 50px slide
 
         // Finally change the view state
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
 
         state
             .domains
@@ -326,7 +320,15 @@ pub fn handle_view_movie_details(
             .movie_yoke_cache
             .insert(movie_uuid, std::sync::Arc::new(yoke));
     }
-    super::scroll_updates::desktop_detail_scroll(state, true)
+    // A fresh visit starts at the top; a dropped open changes nothing.
+    match opened {
+        Some(task) => Task::batch([
+            task,
+            super::scroll_updates::desktop_detail_scroll(state)
+                .map(DomainMessage::Ui),
+        ]),
+        None => Task::none(),
+    }
 }
 
 #[cfg_attr(
@@ -340,16 +342,10 @@ pub fn handle_view_movie_details(
 pub fn handle_view_series(
     state: &mut State,
     series_id: SeriesID,
-) -> Task<UiMessage> {
+) -> Task<DomainMessage> {
     log::info!("Viewing series: {:?}", series_id);
 
-    // Save current view to navigation history
-    state
-        .domains
-        .ui
-        .state
-        .navigation_history
-        .push(state.domains.ui.state.view.clone());
+    let mut opened: Option<Task<DomainMessage>> = None;
 
     // Ensure yoke is in the UI cache for detail view borrowing
     let series_uuid = series_id.to_uuid();
@@ -365,10 +361,7 @@ pub fn handle_view_series(
         // Save current scroll position before navigating away
         save_current_scroll_state(state);
 
-        let new_view = ViewState::SeriesDetail {
-            series_id,
-            backdrop_handle: None,
-        };
+        let new_view = ViewState::SeriesDetail { series_id };
 
         // FIRST: Set up depth regions for the transition (this enables the fade animation)
         prepare_depth_regions_for_transition(state, &new_view);
@@ -427,7 +420,9 @@ pub fn handle_view_series(
         }
 
         // Finally change the view state
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
 
         let total_seasons = state
             .domains
@@ -473,7 +468,15 @@ pub fn handle_view_series(
             .series_yoke_cache
             .insert(series_uuid, std::sync::Arc::new(yoke));
     }
-    super::scroll_updates::desktop_detail_scroll(state, true)
+    // A fresh visit starts at the top; a dropped open changes nothing.
+    match opened {
+        Some(task) => Task::batch([
+            task,
+            super::scroll_updates::desktop_detail_scroll(state)
+                .map(DomainMessage::Ui),
+        ]),
+        None => Task::none(),
+    }
 }
 
 #[cfg_attr(
@@ -488,16 +491,10 @@ pub fn handle_view_season(
     state: &mut State,
     series_id: SeriesID,
     season_id: SeasonID,
-) -> Task<UiMessage> {
+) -> Task<DomainMessage> {
     log::info!("Viewing season {:?} of series {:?}", season_id, series_id);
 
-    // Save current view to navigation history
-    state
-        .domains
-        .ui
-        .state
-        .navigation_history
-        .push(state.domains.ui.state.view.clone());
+    let opened: Option<Task<DomainMessage>>;
 
     // Save current scroll position before navigating away
     save_current_scroll_state(state);
@@ -515,7 +512,6 @@ pub fn handle_view_season(
         let new_view = ViewState::SeasonDetail {
             series_id,
             season_id: season.id(),
-            backdrop_handle: None,
         };
 
         prepare_depth_regions_for_transition(state, &new_view);
@@ -571,7 +567,9 @@ pub fn handle_view_season(
             }
         }
 
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
 
         // Initialize episodes carousel for this season
         let total_eps = state
@@ -624,13 +622,22 @@ pub fn handle_view_season(
         let new_view = ViewState::SeasonDetail {
             series_id,
             season_id,
-            backdrop_handle: None,
         };
         prepare_depth_regions_for_transition(state, &new_view);
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
     }
 
-    super::scroll_updates::desktop_detail_scroll(state, true)
+    // A fresh visit starts at the top; a dropped open changes nothing.
+    match opened {
+        Some(task) => Task::batch([
+            task,
+            super::scroll_updates::desktop_detail_scroll(state)
+                .map(DomainMessage::Ui),
+        ]),
+        None => Task::none(),
+    }
 }
 
 #[cfg_attr(
@@ -644,16 +651,10 @@ pub fn handle_view_season(
 pub fn handle_view_episode(
     state: &mut State,
     episode_id: EpisodeID,
-) -> Task<UiMessage> {
+) -> Task<DomainMessage> {
     log::info!("Viewing episode: {}", episode_id.as_str());
 
-    // Save current view to navigation history
-    state
-        .domains
-        .ui
-        .state
-        .navigation_history
-        .push(state.domains.ui.state.view.clone());
+    let opened: Option<Task<DomainMessage>>;
 
     // Save current scroll position before navigating away
     save_current_scroll_state(state);
@@ -669,7 +670,6 @@ pub fn handle_view_episode(
         let episode = yoke.get();
         let new_view = ViewState::EpisodeDetail {
             episode_id: episode.id(),
-            backdrop_handle: None,
         };
 
         prepare_depth_regions_for_transition(state, &new_view);
@@ -714,7 +714,9 @@ pub fn handle_view_episode(
             }
         }
 
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
 
         let season_id = SeasonID(episode.season_id.0);
         if let Ok(episodes) = state
@@ -748,15 +750,22 @@ pub fn handle_view_episode(
             .episode_yoke_cache
             .insert(episode_uuid, std::sync::Arc::new(yoke));
     } else {
-        let new_view = ViewState::EpisodeDetail {
-            episode_id,
-            backdrop_handle: None,
-        };
+        let new_view = ViewState::EpisodeDetail { episode_id };
         prepare_depth_regions_for_transition(state, &new_view);
-        state.domains.ui.state.view = new_view;
+        opened = crate::domains::ui::shell_ui::navigation::open(
+            state, new_view, None,
+        );
     }
 
-    super::scroll_updates::desktop_detail_scroll(state, true)
+    // A fresh visit starts at the top; a dropped open changes nothing.
+    match opened {
+        Some(task) => Task::batch([
+            task,
+            super::scroll_updates::desktop_detail_scroll(state)
+                .map(DomainMessage::Ui),
+        ]),
+        None => Task::none(),
+    }
 }
 
 #[cfg_attr(

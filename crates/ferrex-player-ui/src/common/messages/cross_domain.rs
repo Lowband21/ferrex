@@ -243,7 +243,6 @@ pub fn handle_event(
             // Revoke pending save/undo completions even if the same user signs
             // back in before the old transport request finishes.
             state.domains.ui.state.collection_save = Default::default();
-            state.domains.ui.state.playback_origin = None;
             state.domains.media.state.pending_resume_position = None;
             state.domains.ui.state.channels =
                 crate::domains::ui::channels::ChannelsState {
@@ -736,7 +735,6 @@ pub(crate) fn clear_cached_content(state: &mut State) {
     ui.library_surfaces.browse_all = Default::default();
     ui.library_surfaces.browse_library = None;
     ui.collection_save = Default::default();
-    ui.search_detail_return = None;
     ui.channels = crate::domains::ui::channels::ChannelsState {
         epoch: uuid::Uuid::new_v4(),
         ..Default::default()
@@ -748,7 +746,6 @@ pub(crate) fn clear_cached_content(state: &mut State) {
     ui.series_yoke_cache.clear();
     ui.season_yoke_cache.clear();
     ui.episode_yoke_cache.clear();
-    ui.navigation_history.clear();
     ui.expanded_shows.clear();
     ui.poster_menu_states.clear();
     ui.poster_menu_open = None;

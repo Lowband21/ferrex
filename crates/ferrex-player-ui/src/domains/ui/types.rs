@@ -24,20 +24,16 @@ pub enum ViewState {
     },
     MovieDetail {
         movie_id: MovieID, // Store full reference for efficient access
-        backdrop_handle: Option<iced::widget::image::Handle>, // Cached backdrop handle
     },
     SeriesDetail {
         series_id: SeriesID, // Keep as string for now, will convert to SeriesID later
-        backdrop_handle: Option<iced::widget::image::Handle>, // Cached backdrop handle
     },
     SeasonDetail {
         series_id: SeriesID,
         season_id: SeasonID,
-        backdrop_handle: Option<iced::widget::image::Handle>, // Cached backdrop handle
     },
     EpisodeDetail {
         episode_id: EpisodeID, // Keep as string for now
-        backdrop_handle: Option<iced::widget::image::Handle>, // Cached backdrop handle
     },
     CollectionDetail {
         collection_id: CollectionId,

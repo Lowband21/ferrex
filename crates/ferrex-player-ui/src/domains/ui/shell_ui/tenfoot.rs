@@ -1,5 +1,5 @@
 //! Couch shell presentation and explicit same-app Desktop editor journeys.
-use super::{Destination, UiShellMessage, return_point::NavigationReturnPoint};
+use super::{Destination, UiShellMessage};
 use crate::{
     common::{
         focus::SpatialAction,
@@ -221,8 +221,8 @@ pub struct ShellState {
     last_move: Option<std::time::Instant>,
     pub remote: std::collections::HashMap<String, RemotePoint>,
     remote_order: std::collections::VecDeque<String>,
-    remote_authority: Option<(Uuid, String, usize)>,
-    detail_returns: Vec<DetailReturn>,
+    /// The session epoch the remembered remote points belong to.
+    remote_authority: Option<u64>,
 }
 #[derive(Debug)]
 pub struct ControllerEpoch(pub Uuid);
@@ -337,201 +337,59 @@ pub(crate) fn detail_scene(view: &ViewState) -> Option<DetailScene> {
     }
 }
 
-/// A nested Detail caller contains only presentation and rejection guards.
-#[derive(Debug)]
-pub(crate) struct DetailReturn {
-    scene: DetailScene,
-    depth: usize,
-    authority: ContentTaskAuthority,
-    presentation: tenfoot::detail::TenFootDetailState,
-    native: Option<(String, RemotePoint)>,
-}
-
-/// Reuse the existing guarded Detail return for the canonical channel child.
-/// Navigation/history remain owned by personal_parent's NavigationReturnPoint.
-pub(crate) fn capture_personal_detail_return(
+/// The native focus of a ten-foot detail, kept for a channel-authoring child
+/// that returns to it (the navigation controller restores the frame itself).
+pub(crate) fn capture_native_focus(
     state: &State,
-) -> Option<DetailReturn> {
+) -> Option<(String, RemotePoint)> {
     if !state.interface_mode.is_tenfoot() {
         return None;
     }
-    let scene = detail_scene(&state.domains.ui.state.view)?;
-    let media = match scene {
+    let media = match detail_scene(&state.domains.ui.state.view)? {
         DetailScene::Movie(id) => MediaID::Movie(id),
         DetailScene::Series(id) => MediaID::Series(id),
         DetailScene::Episode(id) => MediaID::Episode(id),
         DetailScene::Season(_, _) => return None,
     };
-    let native_scene = super::remote_scope::detail_scene_key(state, media);
-    Some(DetailReturn {
-        scene,
-        depth: state.domains.ui.state.navigation_history.len(),
-        authority: ContentTaskAuthority::capture(state)
-            .filter(|a| a.is_current(state))?,
-        presentation: state.domains.ui.state.tenfoot_detail.clone(),
-        native: state
-            .domains
-            .ui
-            .state
-            .tenfoot_shell
-            .remote
-            .get(&native_scene)
-            .cloned()
-            .map(|point| (native_scene, point)),
-    })
+    let scene = super::remote_scope::detail_scene_key(state, media);
+    let point = state.domains.ui.state.tenfoot_shell.remote.get(&scene)?;
+    Some((scene, point.clone()))
 }
 
-pub(crate) fn restore_personal_detail_return(
+/// Focus the preserved native action again, in a freshly bound return scope.
+/// The measured wrapper validates that it is still enabled on layout.
+pub(crate) fn restore_native_focus(
     state: &mut State,
-    saved: DetailReturn,
-) -> Task<DomainMessage> {
-    if !state.interface_mode.is_tenfoot()
-        || Some(saved.scene) != detail_scene(&state.domains.ui.state.view)
-        || saved.depth != state.domains.ui.state.navigation_history.len()
-        || !saved.authority.is_current(state)
-    {
-        return Task::none();
-    }
-    let id = saved.presentation.scrollable_id.clone();
-    let y = saved.presentation.scroll_y;
-    state.domains.ui.state.tenfoot_detail = saved.presentation;
-    // Use the preserved actual native action ID only in a freshly bound return
-    // scope. The measured wrapper validates that it is still enabled on layout.
-    let native_focus = saved.native.and_then(|(scene, point)| {
-        let focus = point.focus.clone();
-        drop(update(
-            state,
-            Message::RememberRemote {
-                scene,
-                point,
-                authority: Some(saved.authority.clone()),
-            },
-        ));
-        focus
-    });
-    crate::common::input_focus::synchronize(state);
-    let scroll = state.windows.get(crate::domains::ui::windows::WindowKind::Main)
-        .map(|window| {
-            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(
-                crate::common::input_focus::scope_id(window, state.focus.input_generation()),
-                iced::advanced::widget::operation::scrollable::scroll_to::<()>(
-                    id,
-                    iced::advanced::widget::operation::scrollable::AbsoluteOffset { x: None, y: Some(y) },
-                ),
-            )).map(|()| DomainMessage::NoOp)
-        }).unwrap_or_else(Task::none);
-    Task::batch([
-        scroll,
-        native_focus
-            .map(crate::common::input_focus::main)
-            .unwrap_or_else(Task::none),
-    ])
-}
-
-pub(crate) fn capture_detail_navigation(
-    state: &State,
-    message: &UiShellMessage,
-) -> Option<DetailReturn> {
-    if !state.interface_mode.is_tenfoot()
-        || !matches!(
-            message,
-            UiShellMessage::ViewMovieDetails(_)
-                | UiShellMessage::ViewTvShow(_)
-                | UiShellMessage::ViewSeason(_, _)
-                | UiShellMessage::ViewEpisode(_)
-                | UiShellMessage::ViewCollection(_)
-                | UiShellMessage::OpenAccount
-        )
-    {
-        return None;
-    }
-    Some(DetailReturn {
-        scene: detail_scene(&state.domains.ui.state.view)?,
-        depth: state.domains.ui.state.navigation_history.len(),
-        authority: ContentTaskAuthority::capture(state)
-            .filter(|a| a.is_current(state))?,
-        presentation: state.domains.ui.state.tenfoot_detail.clone(),
-        native: None,
-    })
-}
-
-pub(crate) fn complete_detail_navigation(
-    state: &mut State,
-    previous: Option<DetailScene>,
-    caller: Option<DetailReturn>,
-    back: bool,
+    (scene, point): (String, RemotePoint),
 ) -> Task<DomainMessage> {
     if !state.interface_mode.is_tenfoot() {
         return Task::none();
     }
-    let current = detail_scene(&state.domains.ui.state.view);
-    if current == previous {
-        return Task::none();
-    }
-    let depth = state.domains.ui.state.navigation_history.len();
-    if back {
-        let saved = state
-            .domains
-            .ui
-            .state
-            .tenfoot_shell
-            .detail_returns
-            .iter()
-            .rposition(|saved| {
-                saved.depth == depth && Some(saved.scene) == current
-            })
-            .map(|index| {
-                state
-                    .domains
-                    .ui
-                    .state
-                    .tenfoot_shell
-                    .detail_returns
-                    .remove(index)
-            });
-        state
-            .domains
-            .ui
-            .state
-            .tenfoot_shell
-            .detail_returns
-            .retain(|saved| saved.depth < depth);
-        if let Some(saved) =
-            saved.filter(|saved| saved.authority.is_current(state))
-        {
-            let id = saved.presentation.scrollable_id.clone();
-            let y = saved.presentation.scroll_y;
-            state.domains.ui.state.tenfoot_detail = saved.presentation;
-            return scroll_to(id, AbsoluteOffset { x: 0.0, y });
-        }
-    } else if let Some(caller) = caller
-        && depth > caller.depth
-    {
-        let frames = &mut state.domains.ui.state.tenfoot_shell.detail_returns;
-        frames.retain(|saved| saved.depth < caller.depth);
-        if frames.len() >= 64 {
-            frames.remove(0);
-        }
-        frames.push(caller);
-    }
-    if current.is_some() {
-        state.domains.ui.state.tenfoot_detail = Default::default();
-        return scroll_to(
-            state.domains.ui.state.tenfoot_detail.scrollable_id.clone(),
-            AbsoluteOffset { x: 0.0, y: 0.0 },
-        );
-    } else if depth == 0 {
-        state.domains.ui.state.tenfoot_shell.detail_returns.clear();
-    }
-    Task::none()
+    let focus = point.focus.clone();
+    let authority = ContentTaskAuthority::capture(state);
+    drop(update(
+        state,
+        Message::RememberRemote {
+            scene,
+            point,
+            authority,
+        },
+    ));
+    crate::common::input_focus::synchronize(state);
+    focus
+        .map(crate::common::input_focus::main)
+        .unwrap_or_else(Task::none)
 }
 
+/// The editor's visual return; the navigation controller owns the frame it
+/// was opened over (a [`Surface::Editor`] frame above it).
+///
+/// [`Surface::Editor`]: ferrex_presentation::navigation::Surface::Editor
 #[derive(Debug)]
 struct EditorReturn {
     target: EditorTarget,
-    authority: ContentTaskAuthority,
-    navigation: NavigationReturnPoint,
-    viewport: Option<(Id, f32)>,
+    caller: ferrex_presentation::navigation::FrameId,
+    viewport: Option<Id>,
     header_focus: Option<HeaderTarget>,
     library: super::return_point::LibraryPresentationReturn,
     personal: Option<personal::EditorPresentationReturn>,
@@ -551,22 +409,6 @@ pub fn editor_target(state: &State) -> Option<EditorTarget> {
         .editor
         .as_ref()
         .map(|saved| saved.target)
-}
-
-fn same_session(authority: &ContentTaskAuthority, state: &State) -> bool {
-    ContentTaskAuthority::capture(state).is_some_and(|current| {
-        authority.account_id == current.account_id
-            && authority.server_url == current.server_url
-            && authority.api_identity == current.api_identity
-            && match (&authority.snapshot, &current.snapshot) {
-                (Some(old), Some(current)) => {
-                    old.server_id == current.server_id
-                        && current.is_current_at(chrono::Utc::now())
-                }
-                (None, None) => true,
-                _ => false,
-            }
-    })
 }
 
 pub fn editor_available(state: &State, target: EditorTarget) -> bool {
@@ -704,22 +546,23 @@ pub fn enter_editor(
         );
         return DomainUpdateResult::task(Task::none());
     }
-    let authority = ContentTaskAuthority::capture(state).unwrap();
     let search = state.domains.search.state.presentation.is_open().then(|| {
         (
             state.domains.search.state.generation,
             state.domains.search.state.presentation,
         )
     });
+    let caller = state.domains.ui.state.navigation.view().top.id;
+    let viewport = viewport(state).map(|(id, _)| id);
+    let library =
+        super::return_point::LibraryPresentationReturn::capture(state);
+    // The editor opens as a frame over its caller (D17).
+    let opened = super::navigation::open_editor(state);
     state.domains.ui.state.tenfoot_shell.editor = Some(EditorReturn {
         target,
-        authority,
-        navigation: NavigationReturnPoint::capture(
-            &state.domains.ui.state,
-            &state.tab_manager,
-        ),
-        viewport: viewport(state),
-        library: super::return_point::LibraryPresentationReturn::capture(state),
+        caller,
+        viewport,
+        library,
         header_focus: state.domains.ui.state.tenfoot_shell.header_focus,
         personal: matches!(state.domains.ui.state.view, ViewState::Channels)
             .then(|| {
@@ -841,7 +684,7 @@ pub fn enter_editor(
             SettingsUiMessage::ShowUserManagement,
         ),
     };
-    result.task = Task::batch([suspend, result.task]);
+    result.task = Task::batch([opened, suspend, result.task]);
     result
 }
 
@@ -873,13 +716,6 @@ pub fn return_from_editor(state: &mut State) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     };
     state.interface_mode = InterfaceMode::TenFoot;
-    if !same_session(&saved.authority, state) {
-        // New authority must never receive the previous account's caller.
-        state.domains.ui.state.tenfoot_shell.header_focus = None;
-        state.domains.ui.state.tenfoot_shell.notice =
-            Some("Account or server changed.".into());
-        return super::destinations::select(state, Destination::Home);
-    }
     let replaced_search = saved
         .search
         .filter(|(generation, _)| {
@@ -893,17 +729,23 @@ pub fn return_from_editor(state: &mut State) -> DomainUpdateResult {
                 ),
             ),
         });
-    saved
-        .navigation
-        .clone()
-        .restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    // Back to the frame the editor was opened over; after an account or
+    // server change the controller has dropped it.
+    let Some(returned) = super::navigation::return_to(state, saved.caller)
+    else {
+        // New authority must never receive the previous account's caller.
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        state.domains.ui.state.tenfoot_shell.notice =
+            Some("Account or server changed.".into());
+        return super::destinations::select(state, Destination::Home);
+    };
     if let Some(current) = replaced_search {
         state.domains.ui.state.view = current;
         state.domains.search.state.presentation =
             crate::domains::search::types::SearchPresentation::Page;
     }
     state.domains.ui.state.tenfoot_shell.header_focus = saved.header_focus;
-    let mut tasks = Vec::new();
+    let mut tasks = vec![returned];
     if let Some(personal) = saved.personal.as_ref() {
         let current = &mut state.domains.ui.state.channels.personal;
         let mut presentation = personal.clone();
@@ -952,7 +794,18 @@ pub fn return_from_editor(state: &mut State) -> DomainUpdateResult {
             Some("Your previous selection is no longer available.".into());
         return super::destinations::select(state, destination);
     }
-    if let Some((id, y)) = saved.viewport {
+    // The frame's anchor decides where its viewport returns to.
+    if let Some(id) = saved.viewport {
+        let y = state
+            .domains
+            .ui
+            .state
+            .navigation
+            .view()
+            .top
+            .anchor
+            .as_ref()
+            .map_or(0.0, |anchor| anchor.offset as f32);
         tasks.push(scroll_to(id, AbsoluteOffset { x: 0.0, y }));
     }
     tasks.push(saved.library.restore(state));
@@ -1813,13 +1666,9 @@ pub fn sign_out_view<'a>(
 }
 
 pub fn synchronize(state: &mut State) {
-    let current = ContentTaskAuthority::capture(state).map(|authority| {
-        (
-            authority.account_id,
-            authority.server_url,
-            authority.api_identity,
-        )
-    });
+    let current = state
+        .is_authenticated
+        .then(|| super::navigation::epoch(state));
     let shell = &mut state.domains.ui.state.tenfoot_shell;
     if shell.remote_authority != current {
         shell.remote.clear();
@@ -2044,6 +1893,8 @@ mod polish_tests {
         );
         assert!(!editor_active(&state));
 
+        // The top-level update binds the authority after every message.
+        drop(super::super::navigation::synchronize(&mut state));
         drop(enter_editor(
             &mut state,
             EditorTarget::Settings(SettingsSection::Display),
@@ -2054,6 +1905,7 @@ mod polish_tests {
             user.id = Uuid::new_v4();
         }
         state.content_access = None;
+        drop(super::super::navigation::synchronize(&mut state));
         drop(return_from_editor(&mut state));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert_eq!(state.domains.ui.state.scope, super::super::Scope::Home);

@@ -440,21 +440,20 @@ fn update_playback_ui_inner(
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            // Consume the terminal receipt: duplicate delivery cannot pop the
-            // restored browse history a second time.
-            state.domains.player.state.last_finished_attempt = None;
-            if !home && state.domains.ui.state.playback_origin.is_some() {
-                return DomainUpdateResult::task(super::origin::restore(state));
+            // The navigation controller consumes the layer's end once and
+            // returns to the frame where Play was pressed (D15).
+            if home {
+                // The player stopped itself; Home then needs no second stop.
+                crate::domains::ui::shell_ui::navigation::abandon_playback(
+                    state,
+                );
+                return crate::domains::ui::shell_ui::update::update_shell_ui(
+                    state,
+                    UiShellMessage::NavigateHome,
+                );
             }
-            state.domains.ui.state.playback_origin = None;
-            let destination = if home {
-                UiShellMessage::NavigateHome
-            } else {
-                UiShellMessage::NavigateBack
-            };
-            crate::domains::ui::shell_ui::update::update_shell_ui(
-                state,
-                destination,
+            DomainUpdateResult::task(
+                crate::domains::ui::shell_ui::navigation::playback_ended(state),
             )
         }
 

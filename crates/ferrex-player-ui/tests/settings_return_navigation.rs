@@ -201,7 +201,11 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         state.domains.settings.workspace.route = previous_account_route;
         state.domains.ui.state.view = ViewState::UserSettings;
         state.domains.ui.state.scope = Scope::Home;
-        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        let current = state.domains.ui.state.view.clone();
+        ferrex_player_ui::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, current],
+        );
         let _ = update_settings_ui(
             &mut state,
             SettingsUiMessage::NavigateToSection(SettingsSection::Security),
@@ -231,10 +235,11 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
             state.domains.ui.state.view,
             ViewState::UserSettings
         ));
-        assert!(matches!(
-            state.domains.ui.state.navigation_history.as_slice(),
-            [ViewState::Library]
-        ));
+        assert!(state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                ferrex_player_ui::domains::ui::shell_ui::navigation::below_view(&state),
+                Some(ViewState::Library)
+            ));
         assert_eq!(offset(&state), 0.0);
         let profile_scope = scope(&state);
         let _ = dispatch(&mut state, Message::Scrolled(security_scope, 999.0));
@@ -272,10 +277,11 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
             state.focus.active_field_ids().is_none(),
             "hidden Profile fields must leave the focus group"
         );
-        assert!(matches!(
-            state.domains.ui.state.navigation_history.as_slice(),
-            [ViewState::Library]
-        ));
+        assert!(state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                ferrex_player_ui::domains::ui::shell_ui::navigation::below_view(&state),
+                Some(ViewState::Library)
+            ));
         let _ = dispatch(&mut state, Message::Scrolled(profile_scope, 999.0));
         assert_eq!(offset(&state), 240.0);
 
@@ -331,7 +337,7 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         };
         let _ = update_shell_ui(&mut state, message);
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-        assert!(state.domains.ui.state.navigation_history.is_empty());
+        assert!(state.domains.ui.state.navigation.depth() == 1);
         assert!(
             state.focus.active_field_ids().is_none(),
             "direct Profile Back must release its managed field group before the deferred shell exit"
@@ -785,7 +791,11 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
     let existing_id = existing.id;
     let mut state = isolated_state();
     state.domains.ui.state.view = ViewState::UserSettings;
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    ferrex_player_ui::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     let _ = update_settings_ui(
         &mut state,
         SettingsUiMessage::NavigateToSection(SettingsSection::Libraries),
@@ -857,10 +867,15 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
         state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(matches!(
-        state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    assert!(
+        state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                ferrex_player_ui::domains::ui::shell_ui::navigation::below_view(
+                    &state
+                ),
+                Some(ViewState::Library)
+            )
+    );
     // Reopening the same library starts a new measured visit at top. A queued
     // callback from the prior editor cannot replace this visit after resize.
     drop(

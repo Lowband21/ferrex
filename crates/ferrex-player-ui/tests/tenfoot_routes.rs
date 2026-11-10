@@ -33,7 +33,6 @@ async fn tenfoot_detail_route_requires_tenfoot_mode_and_detail_surface() {
     state.is_authenticated = true;
     state.domains.ui.state.view = ViewState::MovieDetail {
         movie_id: MovieID::new(),
-        backdrop_handle: None,
     };
 
     assert!(is_tenfoot_detail_route(&state));

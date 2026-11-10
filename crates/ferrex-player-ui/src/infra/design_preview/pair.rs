@@ -95,7 +95,8 @@ pub struct Session {
 #[derive(Debug, Clone)]
 pub struct BrowseContext {
     pub view: crate::domains::ui::types::ViewState,
-    pub history: Vec<crate::domains::ui::types::ViewState>,
+    /// The navigation depth the preview was entered at.
+    pub depth: u32,
     pub scope: crate::domains::ui::shell_ui::Scope,
     pub tab: crate::domains::ui::tabs::TabId,
     pub library: Option<ferrex_model::LibraryId>,

@@ -2632,7 +2632,7 @@ mod edit035_service {
                 "route":format!("{:?}",state.domains.ui.state.view),
                 "scope":format!("{:?}",state.domains.ui.state.scope),
                 "active_tab":format!("{:?}",state.tab_manager.active_tab_id()),
-                "history":format!("{:?}",state.domains.ui.state.navigation_history),
+                "history":format!("{:?}",state.domains.ui.state.navigation.view()),
                 "directory":{"scroll_y":directory_scroll,"query":null,"order":"server summary order","mode":"fixed collection cards","anchor":null,"focus":null,"limitation":"Directory has no query/sort/mode controls or retained anchor/focus identity; null is unavailable, not a verified widget focus."},
                 "retained_browse":{"query":crate::domains::ui::library_ui::browse_query_view(state),"search_draft":state.domains.search.state.query,"sort_by":format!("{:?}",state.domains.ui.state.sort_by),"sort_order":format!("{:?}",state.domains.ui.state.sort_order),"mode":surfaces.preferences.mode(library_surface::SurfaceId::Library(self.library)),"scroll_y":browse.map_or(0.0,|s|s.scroll_y),"anchor":browse.and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),"focus":browse.and_then(|s|s.focused.as_ref()).map(|k|k.0.clone())}
             });

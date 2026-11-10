@@ -1014,7 +1014,6 @@ mod tests {
         state.window_size = iced::Size::new(1_280.0, 720.0);
         state.domains.ui.state.view = ViewState::MovieDetail {
             movie_id: MovieID(Uuid::from_u128(1)),
-            backdrop_handle: None,
         };
         state
     }

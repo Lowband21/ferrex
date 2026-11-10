@@ -316,7 +316,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
         matches!(state.domains.ui.state.view, ViewState::SeasonDetail { season_id, .. } if season_id == season.id)
     );
     let history_before_inspection =
-        state.domains.ui.state.navigation_history.len();
+        (state.domains.ui.state.navigation.depth() as usize - 1);
     let code = format!(
         "S{:02}E{:02}",
         episode.season_number.value(),
@@ -336,7 +336,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
     assert_no_playback(&state);
     assert_eq!(state.domains.player.state.playback_attempt, initial_attempt);
     assert_eq!(
-        state.domains.ui.state.navigation_history.len(),
+        (state.domains.ui.state.navigation.depth() as usize - 1),
         history_before_inspection + 1
     );
     let observed = Arc::new(Mutex::new(WithheldPlayback::default()));

@@ -12,14 +12,6 @@ use crate::{
 pub(crate) mod viewport;
 
 #[derive(Debug)]
-pub(crate) struct SearchDetailReturn {
-    media: crate::infra::api_types::Media,
-    generation: u64,
-    authority: crate::common::messages::ContentTaskAuthority,
-    origin: super::collection_save::OriginContext,
-}
-
-#[derive(Debug)]
 pub(crate) struct DetailRequest {
     id: uuid::Uuid,
     media: ferrex_model::MediaID,
@@ -184,12 +176,14 @@ pub fn inspect_result(
     else {
         return DomainUpdateResult::task(Task::none());
     };
-    state.domains.ui.state.search_detail_return = Some(SearchDetailReturn {
-        media: media.clone(),
-        generation: state.domains.search.state.generation,
-        authority: authority.clone(),
-        origin,
-    });
+    // The overlay becomes a search frame under the result's detail, so Back
+    // from the detail returns to it; a replaced session expires it.
+    let caller = origin.caller;
+    if super::shell_ui::navigation::open_search_frame(state, caller, origin)
+        .is_none()
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     // Retain a detached window and its geometry while detail owns the main
     // window. Back reveals the same native surface, with its original caller.
     let retained = super::search_sessions::remember(state);
@@ -292,37 +286,6 @@ pub(crate) fn detail_loaded(
     }
 }
 
-pub fn return_from_detail(state: &mut State) -> Option<DomainUpdateResult> {
-    use super::types::ViewState;
-    use crate::infra::api_types::Media;
-    let context = state.domains.ui.state.search_detail_return.as_ref()?;
-    let exact_detail = match (&context.media, &state.domains.ui.state.view) {
-        (Media::Movie(m), ViewState::MovieDetail { movie_id, .. }) => {
-            m.id == *movie_id
-        }
-        (Media::Series(m), ViewState::SeriesDetail { series_id, .. }) => {
-            m.id == *series_id
-        }
-        (Media::Season(m), ViewState::SeasonDetail { season_id, .. }) => {
-            m.id == *season_id
-        }
-        (Media::Episode(m), ViewState::EpisodeDetail { episode_id, .. }) => {
-            m.id == *episode_id
-        }
-        _ => false,
-    };
-    if !exact_detail
-        || context.generation != state.domains.search.state.generation
-        || !context.authority.is_current(state)
-        || !context.origin.is_parent_of_current(state)
-    {
-        return None;
-    }
-    let context = state.domains.ui.state.search_detail_return.take().unwrap();
-    let restored = context.origin.return_to_origin(state);
-    Some(DomainUpdateResult::task(restored))
-}
-
 pub(crate) fn suspend_for_child(state: &mut State) -> Task<DomainMessage> {
     state.domains.search.state.presentation = SearchPresentation::Hidden;
     let hidden = state
@@ -411,11 +374,21 @@ pub fn close(state: &mut State) -> DomainUpdateResult {
         return super::search_sessions::back(state);
     }
     let retained = super::search_sessions::remember(state);
-    state.domains.ui.state.search_detail_return = None;
     state.domains.search.state.presentation = SearchPresentation::Hidden;
     state.domains.search.state.escape_pending = false;
     state.domains.search.state.save_focused = false;
     state.domains.search.state.tenfoot_keyboard.close();
+    let left = if state.domains.ui.state.navigation.view().top.surface
+        == ferrex_presentation::navigation::Surface::Search
+    {
+        super::shell_ui::navigation::back(
+            state,
+            ferrex_presentation::navigation::BackSource::Explicit,
+        )
+    } else {
+        Task::none()
+    };
+    let retained = Task::batch([retained, left]);
 
     if state.search_window_id.is_some() {
         let closed =

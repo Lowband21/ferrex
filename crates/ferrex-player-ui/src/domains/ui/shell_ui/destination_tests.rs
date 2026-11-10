@@ -49,7 +49,6 @@ async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_l
     for view in [
         ViewState::MovieDetail {
             movie_id: MovieID(Uuid::new_v4()),
-            backdrop_handle: None,
         },
         ViewState::UserSettings,
         ViewState::AdminDashboard,
@@ -82,7 +81,11 @@ async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_l
         state.domains.ui.state.scope = Scope::BrowseAll;
         state.domains.ui.state.current_library_id = None;
         state.domains.ui.state.view = view.clone();
-        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        let current = state.domains.ui.state.view.clone();
+        crate::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, current],
+        );
         state.domains.search.state.query = "Retained unsent intent".into();
         state.domains.search.state.generation = 49;
         state.domains.settings.preferences.user_scale = UserScale::Custom(1.7);
@@ -95,7 +98,7 @@ async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_l
             format!("{:?}", state.domains.ui.state.view),
             format!("{view:?}")
         );
-        assert_eq!(state.domains.ui.state.navigation_history.len(), 1);
+        assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), 1);
         assert_eq!(state.domains.ui.state.scope, Scope::BrowseAll);
         assert_eq!(state.domains.search.state.query, "Retained unsent intent");
         assert_eq!(state.domains.search.state.generation, 49);
@@ -163,10 +166,7 @@ async fn completion_detail_account_and_desktop_editor_back_restore_native_scroll
     let mut state = fixture().await;
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     let movie = MovieID(Uuid::new_v4());
-    state.domains.ui.state.view = ViewState::MovieDetail {
-        movie_id: movie,
-        backdrop_handle: None,
-    };
+    state.domains.ui.state.view = ViewState::MovieDetail { movie_id: movie };
     state.domains.ui.state.tenfoot_detail.scroll_y = 317.0;
     state.domains.ui.state.tenfoot_detail.viewport_height = 761.0;
     let id = state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
@@ -232,46 +232,27 @@ async fn completion_nested_detail_back_restores_each_presentation_and_rejects_ch
     let series = SeriesID(Uuid::new_v4());
     let season = SeasonID(Uuid::new_v4());
     let episode = EpisodeID(Uuid::new_v4());
-    let a = ViewState::SeriesDetail {
-        series_id: series,
-        backdrop_handle: None,
-    };
+    let a = ViewState::SeriesDetail { series_id: series };
     let b = ViewState::SeasonDetail {
         series_id: series,
         season_id: season,
-        backdrop_handle: None,
     };
-    state.domains.ui.state.view = a.clone();
+    use crate::domains::ui::shell_ui::navigation;
+    // Admission/hydration belongs to the existing metadata owner; the opens
+    // go through the navigation host the openers use.
+    navigation::stack(&mut state, &[ViewState::Library, a.clone()]);
     state.domains.ui.state.tenfoot_detail.scroll_y = 317.0;
     state.domains.ui.state.tenfoot_detail.viewport_height = 761.0;
     let a_scene = tenfoot::detail_scene(&a);
-    let saved = tenfoot::capture_detail_navigation(
-        &state,
-        &UiShellMessage::ViewSeason(series, season),
-    );
-    // Admission/hydration belongs to the existing metadata owner. Seed the
-    // admitted child and its actual history to isolate presentation return.
-    state.domains.ui.state.navigation_history.push(a.clone());
-    state.domains.ui.state.view = b.clone();
-    drop(tenfoot::complete_detail_navigation(
-        &mut state, a_scene, saved, false,
-    ));
+    drop(navigation::open(&mut state, b.clone(), None));
     assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 0.0);
     state.domains.ui.state.tenfoot_detail.scroll_y = 619.0;
-    let saved = tenfoot::capture_detail_navigation(
-        &state,
-        &UiShellMessage::ViewEpisode(episode),
-    );
-    state.domains.ui.state.navigation_history.push(b.clone());
-    state.domains.ui.state.view = ViewState::EpisodeDetail {
-        episode_id: episode,
-        backdrop_handle: None,
-    };
-    drop(tenfoot::complete_detail_navigation(
+    drop(navigation::open(
         &mut state,
-        tenfoot::detail_scene(&b),
-        saved,
-        false,
+        ViewState::EpisodeDetail {
+            episode_id: episode,
+        },
+        None,
     ));
     state.domains.search.state.query = "Current unsent intent".into();
     state.domains.player.state.pending_resume_position = Some(83.0);
@@ -290,18 +271,14 @@ async fn completion_nested_detail_back_restores_each_presentation_and_rejects_ch
         state.domains.player.state.pending_resume_position,
         Some(83.0)
     );
-    let saved = tenfoot::capture_detail_navigation(
-        &state,
-        &UiShellMessage::ViewSeason(series, season),
-    );
-    state.domains.ui.state.navigation_history.push(a);
-    state.domains.ui.state.view = b;
-    drop(tenfoot::complete_detail_navigation(
-        &mut state, a_scene, saved, false,
-    ));
+    // A new session of the same account keeps each visit's anchor (the
+    // navigation controller's identity-only return validity).
+    drop(navigation::open(&mut state, b, None));
     state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    drop(navigation::synchronize(&mut state));
     drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
-    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 0.0);
+    assert_eq!(tenfoot::detail_scene(&state.domains.ui.state.view), a_scene);
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 317.0);
 }
 
 #[tokio::test]
@@ -374,6 +351,8 @@ async fn editor_return_rejects_previous_account_and_back_hides_keyboard_first()
     let mut state = fixture().await;
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.domains.ui.state.view = ViewState::Channels;
+    // The top-level update binds the authority after every message.
+    drop(super::navigation::synchronize(&mut state));
     let _ = update_shell_ui(
         &mut state,
         UiShellMessage::OpenDesktopEditor(EditorTarget::Settings(
@@ -381,6 +360,7 @@ async fn editor_return_rejects_previous_account_and_back_hides_keyboard_first()
         )),
     );
     state.server_url = "http://replacement-server.invalid".into();
+    drop(super::navigation::synchronize(&mut state));
     let _ =
         update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
@@ -504,9 +484,12 @@ async fn retained_library_selection_from_detail_runs_once_and_drops_stale_frames
     );
     state.domains.ui.state.view = ViewState::MovieDetail {
         movie_id: MovieID(Uuid::new_v4()),
-        backdrop_handle: None,
     };
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     let selected = update_shell_ui(
         &mut state,
         UiShellMessage::SelectDestination(Destination::Browse(library)),
@@ -515,7 +498,7 @@ async fn retained_library_selection_from_detail_runs_once_and_drops_stale_frames
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
     assert_eq!(state.domains.ui.state.current_library_id, Some(library));
     // D14: the destination change drops the frames above its root.
-    assert!(state.domains.ui.state.navigation_history.is_empty());
+    assert!(state.domains.ui.state.navigation.depth() == 1);
     assert_eq!(selected.events.iter().filter(|event| matches!(event, CrossDomainEvent::LibrarySelected(id) if *id == library)).count(), 1);
     let repeated = update_shell_ui(
         &mut state,
@@ -576,8 +559,11 @@ async fn channels_and_collections_keep_authoring_identity_and_reject_stale_open(
 async fn channels_selection_fences_pending_playback_and_queued_terminals() {
     for legacy_open in [false, true] {
         let mut state = fixture().await;
-        state.domains.ui.state.navigation_history =
-            vec![ViewState::UserSettings];
+        let current = state.domains.ui.state.view.clone();
+        crate::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, ViewState::UserSettings, current],
+        );
         origin::capture(&mut state);
         let launch =
             state.domains.player.state.begin_playback_attempt().unwrap();
@@ -600,7 +586,7 @@ async fn channels_selection_fences_pending_playback_and_queued_terminals() {
         };
         let cancelled = state.domains.player.state.playback_attempt;
         assert!(cancelled > launch);
-        assert!(state.domains.ui.state.playback_origin.is_none());
+        assert!(!state.domains.ui.state.navigation.playing());
         assert_eq!(state.domains.player.state.pending_source_attempt, None);
         assert!(!state.domains.player.state.is_resolving_stream_url);
         assert_eq!(state.domains.media.state.pending_resume_position, None);
@@ -640,7 +626,7 @@ async fn channels_selection_fences_pending_playback_and_queued_terminals() {
         }
         // D14: the explicit destination dropped the frames above its root,
         // and no late terminal restored one.
-        assert!(state.domains.ui.state.navigation_history.is_empty());
+        assert!(state.domains.ui.state.navigation.depth() == 1);
     }
 }
 
@@ -815,14 +801,14 @@ async fn back_dismisses_search_before_consuming_a_captured_playback_return() {
     let mut state = fixture().await;
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     origin::capture(&mut state);
-    assert!(state.domains.ui.state.playback_origin.is_some());
+    assert!(state.domains.ui.state.navigation.playing());
     state.domains.ui.state.view = ViewState::Player;
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.tenfoot_keyboard.open();
     let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
     assert!(matches!(state.domains.ui.state.view, ViewState::Player));
-    assert!(state.domains.ui.state.playback_origin.is_some());
+    assert!(state.domains.ui.state.navigation.playing());
     assert!(state.domains.search.state.presentation.is_open());
     assert!(!state.domains.search.state.tenfoot_keyboard.is_open());
 }
@@ -973,7 +959,11 @@ async fn completion_finite_native_back_reaches_directory_without_rolling_back_a_
             ),
         ),
     ));
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     let draft = state
         .domains
         .ui
@@ -1204,7 +1194,7 @@ async fn new_unsaved_personal_draft_blocks_stale_channel_targets_without_losing_
     draft.title = "New unsaved intention".into();
     let before = (draft.id, draft.generation, draft.title.clone());
     state.domains.ui.state.channels.personal.draft = Some(draft);
-    let depth = state.domains.ui.state.navigation_history.len();
+    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     for target in [
         EditorTarget::Channel(b),
         EditorTarget::ChannelSettings(b),
@@ -1220,7 +1210,10 @@ async fn new_unsaved_personal_draft_blocks_stale_channel_targets_without_losing_
         );
         assert_eq!(state.interface_mode, crate::state::InterfaceMode::TenFoot);
         assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
-        assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+        assert_eq!(
+            (state.domains.ui.state.navigation.depth() as usize - 1),
+            depth
+        );
         assert!(!tenfoot::editor_active(&state));
         let draft = state
             .domains

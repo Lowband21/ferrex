@@ -104,7 +104,11 @@ impl Frame {
         }
         state.domains.ui.state.view = ViewState::UserSettings;
         state.domains.settings.current_section = section;
-        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        let current = state.domains.ui.state.view.clone();
+        crate::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, current],
+        );
         iced::advanced::graphics::text::font_system()
             .write()
             .unwrap()
@@ -348,7 +352,10 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(
+        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+        1
+    );
     let (event, status) = frame.escape(true);
     assert!(
         frame.route_escape(event, status, window).is_none(),
@@ -373,7 +380,7 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
         frame.state.domains.ui.state.view,
         ViewState::Library
     ));
-    assert!(frame.state.domains.ui.state.navigation_history.is_empty());
+    assert!(frame.state.domains.ui.state.navigation.depth() == 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -402,14 +409,17 @@ async fn native_settings_dropdown_escape_shared_quality_and_compact_selector() {
             frame.state.domains.settings.current_section,
             SettingsSection::Display
         );
-        assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+        assert_eq!(
+            (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+            1
+        );
         frame.release_escape();
         assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
         assert!(matches!(
             frame.state.domains.ui.state.view,
             ViewState::Library
         ));
-        assert!(frame.state.domains.ui.state.navigation_history.is_empty());
+        assert!(frame.state.domains.ui.state.navigation.depth() == 1);
     }
 }
 
@@ -452,7 +462,10 @@ async fn native_settings_dropdown_escape_confirmation_keeps_draft_before_page_ba
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(
+        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+        1
+    );
 
     frame.release_escape();
     assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
@@ -494,7 +507,10 @@ async fn native_settings_dropdown_escape_maintenance_cancels_before_page_back()
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(
+        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+        1
+    );
     assert_eq!(frame.routed_escape(true).await.1, 0);
     frame.release_escape();
     assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
@@ -586,7 +602,10 @@ async fn native_settings_dropdown_escape_rejects_other_and_replaced_windows() {
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(
+        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+        1
+    );
 
     let queued = frame.route_escape(event, status, owner).unwrap();
     frame
@@ -598,5 +617,8 @@ async fn native_settings_dropdown_escape_rejects_other_and_replaced_windows() {
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(
+        (frame.state.domains.ui.state.navigation.depth() as usize - 1),
+        1
+    );
 }

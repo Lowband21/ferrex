@@ -49,9 +49,11 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
     // Channels entry binds the authority epoch before capturing an origin.
     drop(super::super::personal_root::synchronize(&mut state));
     let channel = Uuid::new_v4();
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, ViewState::Channels],
+    );
     let ui = &mut state.domains.ui.state;
-    ui.view = ViewState::Channels;
-    ui.navigation_history = vec![ViewState::Library];
     ui.channels.personal.authority = Some(personal::model::Authority {
         epoch: ui.channels.epoch,
         account_id: user.id,
@@ -315,10 +317,15 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
         assert_eq!(state.windows.get(WindowKind::Main), main);
         if matches!(case, Case::Exit | Case::ReplayExit) {
             assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
-            assert!(matches!(
-                state.domains.ui.state.navigation_history.as_slice(),
-                [ViewState::Library]
-            ));
+            assert!(
+                state.domains.ui.state.navigation.depth() == 2
+                    && matches!(
+                        crate::domains::ui::shell_ui::navigation::below_view(
+                            &state
+                        ),
+                        Some(ViewState::Library)
+                    )
+            );
             let presentation =
                 &state.domains.ui.state.channels.personal.presentation;
             assert_eq!(
@@ -330,7 +337,7 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
                 presentation.focus,
                 Some(personal::model::FocusKey::Play(channel))
             );
-            assert!(state.domains.ui.state.playback_origin.is_none());
+            assert!(!state.domains.ui.state.navigation.playing());
             assert!(state.domains.player.state.current_media_id.is_none());
             assert!(state.domains.player.state.identified_playback.is_none());
             assert!(
@@ -343,10 +350,7 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
                 matches!(state.domains.ui.state.view, ViewState::Player),
                 "{case:?}"
             );
-            assert!(
-                state.domains.ui.state.playback_origin.is_some(),
-                "{case:?}"
-            );
+            assert!(state.domains.ui.state.navigation.playing(), "{case:?}");
             if matches!(case, Case::Continuation) {
                 let mut stream = iced_runtime::task::into_stream(task).unwrap();
                 let mut continuations = 0;
@@ -575,7 +579,7 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
             c.error.is_none(),
             "obsolete checkpoint failure is not the current Exit failure"
         );
-        assert!(state.domains.ui.state.playback_origin.is_some());
+        assert!(state.domains.ui.state.navigation.playing());
 
         // No network task is polled: admission uses the existing Runtime and
         // later engine state cannot replace the payload captured by that Back.
@@ -647,7 +651,7 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
             state.domains.ui.state.channels.personal.presentation.route,
             personal::model::Route::Board(channel)
         );
-        assert!(state.domains.ui.state.playback_origin.is_none());
+        assert!(!state.domains.ui.state.navigation.playing());
         assert!(state.domains.player.state.current_media_id.is_none());
     }
 }

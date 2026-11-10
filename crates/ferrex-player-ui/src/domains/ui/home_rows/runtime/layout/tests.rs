@@ -853,7 +853,7 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
                 state.domains.ui.state.repo_accessor.get(&episode).is_err(),
                 "wrong parent is refused before cache installation"
             );
-            assert!(state.domains.ui.state.playback_origin.is_none());
+            assert!(!state.domains.ui.state.navigation.playing());
             assert!(iced_runtime::task::into_stream(next).is_none());
         } else {
             assert!(state.domains.ui.state.repo_accessor.get(&episode).is_ok());
@@ -870,7 +870,7 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
                     ))
                     .is_err()
             );
-            assert!(state.domains.ui.state.playback_origin.is_some());
+            assert!(state.domains.ui.state.navigation.playing());
             assert_eq!(
                 state.domains.media.state.pending_resume_position,
                 Some(45.0)
@@ -937,7 +937,6 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
     }
     state.domains.ui.state.view = ViewState::MovieDetail {
         movie_id: MovieID(Uuid::from_u128(7)),
-        backdrop_handle: None,
     };
     assert!(begin(&mut state).is_none());
     assert!(

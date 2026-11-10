@@ -1270,7 +1270,6 @@ fn tenfoot_detail_state(config: &AppConfig) -> State {
     let movie_id = seed_movie_id(0);
     state.domains.ui.state.view = ViewState::MovieDetail {
         movie_id,
-        backdrop_handle: None,
     };
     state.domains.ui.state.tenfoot_detail.focus_id =
         Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary));

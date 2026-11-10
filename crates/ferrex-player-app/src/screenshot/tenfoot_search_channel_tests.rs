@@ -179,7 +179,7 @@ fn checkpoint(
             "id":format!("{:?}",draft.id), "generation":draft.generation,
             "title":draft.title,"editing":draft.editing,
         })),
-        "navigation_depth":state.domains.ui.state.navigation_history.len(),
+        "navigation_depth":(state.domains.ui.state.navigation.depth() as usize - 1),
         "playback_pending":p.playback_pending.map(|(id,intent)|json!({
             "id":id,"intent":format!("{intent:?}"),
         })),
@@ -244,7 +244,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
             .playback_pending
             .is_none()
     );
-    let caller_depth = state.domains.ui.state.navigation_history.len();
+    let caller_depth = (state.domains.ui.state.navigation.depth() as usize - 1);
 
     state = checkpoint(
         state,
@@ -287,7 +287,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
         Route::Board(a)
     );
     assert_eq!(
-        state.domains.ui.state.navigation_history.len(),
+        (state.domains.ui.state.navigation.depth() as usize - 1),
         caller_depth
     );
     assert_eq!(draft_identity(&state), edited);
@@ -337,7 +337,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
         tenfoot::editor_blocked_reason(&state, EditorTarget::Channel(b))
             .is_some()
     );
-    let blocked_depth = state.domains.ui.state.navigation_history.len();
+    let blocked_depth = (state.domains.ui.state.navigation.depth() as usize - 1);
 
     // A pointer attempt on the visible disabled control must not enter B or
     // replace A. Entry-level stale-action injection is covered by the existing
@@ -353,7 +353,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
     assert!(!tenfoot::editor_active(&state));
     assert_eq!(draft_identity(&state), edited);
     assert_eq!(
-        state.domains.ui.state.navigation_history.len(),
+        (state.domains.ui.state.navigation.depth() as usize - 1),
         blocked_depth
     );
 

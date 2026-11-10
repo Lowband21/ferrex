@@ -177,7 +177,6 @@ pub fn close_local_presentations(state: &mut State) -> Task<DomainMessage> {
         crate::domains::ui::windows::controller::close_search(state).task;
     ferrex_player_playback::video::close_video(&mut state.domains.player.state);
     state.domains.player.state.reset();
-    state.domains.ui.state.playback_origin = None;
     Task::batch([overlay, search])
 }
 

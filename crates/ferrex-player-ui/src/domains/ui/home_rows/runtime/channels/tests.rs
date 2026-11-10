@@ -26,7 +26,7 @@ use ferrex_core::api::types::{
         HomeRowSource, HomeRowSourceSupport, HomeRowState,
     },
 };
-use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
+use ferrex_model::{LibraryId, MediaID, MovieID};
 use ferrex_player_api::channels::{
     ChannelSummaryItemV1, ChannelSummaryKindV1, ChannelSummaryServerStateV1,
     HomeChannelSummariesV1, HomeChannelSummaryV1,
@@ -346,19 +346,6 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         let desktop_scroll = home.focus.scrollable_id.clone();
         let tenfoot_scroll =
             state.domains.ui.state.tenfoot_home.scrollable_id.clone();
-        let history_movie = MovieID(Uuid::from_u128(7));
-        let history_series = SeriesID(Uuid::from_u128(20));
-        state.domains.ui.state.navigation_history = vec![
-            ViewState::Library,
-            ViewState::MovieDetail {
-                movie_id: history_movie,
-                backdrop_handle: None,
-            },
-            ViewState::SeriesDetail {
-                series_id: history_series,
-                backdrop_handle: None,
-            },
-        ];
         let actual_press_viewport = visible_receipt(&state, &visible, true);
         drop(update(&mut state, actual_press_viewport));
         drop(update(&mut state, body));
@@ -404,23 +391,8 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         drop(super::super::reconcile(&mut state));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert_eq!(state.domains.ui.state.scope, Scope::Home);
-        let [
-            ViewState::Library,
-            ViewState::MovieDetail {
-                movie_id,
-                backdrop_handle: movie_backdrop,
-            },
-            ViewState::SeriesDetail {
-                series_id,
-                backdrop_handle: series_backdrop,
-            },
-        ] = state.domains.ui.state.navigation_history.as_slice()
-        else {
-            panic!("exact Library, Movie, Series history order must return");
-        };
-        assert_eq!(*movie_id, history_movie);
-        assert_eq!(*series_id, history_series);
-        assert!(movie_backdrop.is_none() && series_backdrop.is_none());
+        // The channel was a frame over Home; Back returned to Home's root.
+        assert_eq!(state.domains.ui.state.navigation.depth(), 1);
         assert_eq!(
             state.domains.ui.state.tenfoot_home.scrollable_id,
             tenfoot_scroll
@@ -709,7 +681,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         play_capture.caller = crate::domains::ui::playback_ui::origin::capture_home_channel_caller(
             &mut state, &play_capture.slot, ChannelAction::PlayOrResume);
         assert!(
-            state.domains.ui.state.playback_origin.is_none(),
+            !state.domains.ui.state.navigation.playing(),
             "initial candidate installs no origin"
         );
         drop(update(&mut state, play.clone()));
@@ -838,14 +810,16 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         );
         // The typed preparation completion above carries the initial candidate;
         // later presentation changes cannot replace the admitted return frame.
-        assert!(state.domains.ui.state.playback_origin.is_some());
+        assert!(state.domains.ui.state.navigation.playing());
         state.domains.ui.state.tenfoot_home.scroll_y = 999.0;
         if let Some(TabState::Home(home)) =
             state.tab_manager.get_tab_mut(TabId::Home)
         {
             home.focus.scroll_y = 999.0;
         }
-        drop(crate::domains::ui::playback_ui::origin::restore(&mut state));
+        drop(crate::domains::ui::shell_ui::navigation::playback_ended(
+            &mut state,
+        ));
         if mode.is_tenfoot() {
             assert_eq!(
                 state.domains.ui.state.tenfoot_home.scroll_y,

@@ -398,7 +398,7 @@ fn native_library_surface_post_save_collection_return() {
     let scope = state.domains.ui.state.scope;
     let tab = state.tab_manager.active_tab_id();
     let library = state.domains.ui.state.current_library_id;
-    let depth = state.domains.ui.state.navigation_history.len();
+    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1440.0, 900.0);
     state = stage(
         state,
@@ -472,7 +472,7 @@ fn native_library_surface_post_save_collection_return() {
     assert_eq!(state.domains.ui.state.scope, scope);
     assert_eq!(state.tab_manager.active_tab_id(), tab);
     assert_eq!(state.domains.ui.state.current_library_id, library);
-    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
 }
@@ -609,8 +609,8 @@ mod service_journey {
                 "library_count":state.domains.library.state.libraries.len(), "ids":ids,
                 "scope":format!("{:?}",state.domains.ui.state.scope),
                 "library_view":matches!(state.domains.ui.state.view,ViewState::Library),
-                "history_depth":state.domains.ui.state.navigation_history.len(), "scroll_y":scroll,
-                "history":format!("{:?}",state.domains.ui.state.navigation_history),
+                "history_depth":(state.domains.ui.state.navigation.depth() as usize - 1), "scroll_y":scroll,
+                "history":format!("{:?}",state.domains.ui.state.navigation.view()),
                 "view_mode":surfaces.preferences.mode(SurfaceId::Library(self.library)),
                 "anchor":surfaces.surfaces.get(&SurfaceId::Library(self.library)).and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),
                 "browse_query":crate::domains::ui::library_ui::browse_query_view(state),

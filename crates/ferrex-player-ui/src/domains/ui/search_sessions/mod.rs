@@ -111,6 +111,9 @@ pub struct Sessions {
     pending_restore: Option<Uuid>,
     cursor: Option<SearchCheckpoint>,
     history_return: Option<HistoryReturn>,
+    /// The routes a search page went through inside its navigation frame
+    /// (search-session internals, closed before a navigation Back).
+    routes: Option<(ferrex_presentation::navigation::FrameId, Vec<Route>)>,
 }
 
 #[derive(Debug)]
@@ -125,7 +128,8 @@ pub struct Rename {
 struct HistoryReturn {
     session: Uuid,
     authority: ContentTaskAuthority,
-    navigation: super::shell_ui::return_point::NavigationReturnPoint,
+    /// The route History was entered from, inside the same search frame.
+    view: ViewState,
     presentation: crate::domains::search::types::SearchPresentation,
     mode: crate::domains::search::types::SearchMode,
     keyboard: crate::domains::search::keyboard::TenFootKeyboardState,
@@ -151,6 +155,7 @@ impl Default for Sessions {
             pending_restore: None,
             cursor: None,
             history_return: None,
+            routes: None,
         }
     }
 }
@@ -445,14 +450,29 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
     let same = matches!(state.domains.ui.state.view,ViewState::Search(old)
         if old==route || (old.session().is_some() && old.session()==route.session())
             || (state.interface_mode.is_tenfoot() && old.session().is_some() && route.session().is_some()));
-    if !same {
-        state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .push(state.domains.ui.state.view.clone());
-    }
+    // Search opens as a frame over its caller; its routes change inside it.
+    let top = state.domains.ui.state.navigation.view().top.id;
+    let current = match &state.domains.ui.state.view {
+        ViewState::Search(route) => Some(*route),
+        _ => None,
+    };
+    let opened = match (same, current) {
+        (true, _) => Task::none(),
+        (false, Some(previous)) => {
+            let sessions = &mut state.domains.ui.state.search_sessions;
+            match sessions.routes.as_mut() {
+                Some((frame, routes)) if *frame == top => routes.push(previous),
+                _ => sessions.routes = Some((top, vec![previous])),
+            }
+            Task::none()
+        }
+        (false, None) => super::shell_ui::navigation::open(
+            state,
+            ViewState::Search(route),
+            None,
+        )
+        .unwrap_or_else(Task::none),
+    };
     state.domains.ui.state.view = ViewState::Search(route);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Page;
@@ -465,7 +485,7 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
             state.domains.search.state.tenfoot_keyboard.close();
         }
     }
-    Task::none()
+    opened
 }
 /// Start a fresh editor without dropping a running operation or its identity.
 pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
@@ -489,7 +509,6 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     s.focused = Some(Focus::Query);
     state.domains.search.state.generation = s.generation;
     state.domains.search.state.query = seed.unwrap_or_default();
-    state.domains.ui.state.search_detail_return = None;
     let presented = enter(state, Route::Entry(id));
     DomainUpdateResult::task(Task::batch([
         presented,
@@ -639,9 +658,7 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
         && saved.authority.is_current(state)
     {
         cancel_restore(state);
-        saved
-            .navigation
-            .restore(&mut state.domains.ui.state, &mut state.tab_manager);
+        state.domains.ui.state.view = saved.view;
         state.domains.search.state.presentation = saved.presentation;
         state.domains.search.state.mode = if state.interface_mode.is_tenfoot() {
             crate::domains::search::types::SearchMode::FullScreen
@@ -665,13 +682,26 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
     }
     cancel_restore(state);
     let saved = remember(state);
-    state.domains.ui.state.view = state
-        .domains
-        .ui
-        .state
-        .navigation_history
-        .pop()
-        .unwrap_or(ViewState::Library);
+    // An earlier route of this search frame first, then the frame itself.
+    let top = state.domains.ui.state.navigation.view().top.id;
+    let previous = match state.domains.ui.state.search_sessions.routes.as_mut()
+    {
+        Some((frame, routes)) if *frame == top => routes.pop(),
+        _ => None,
+    };
+    let left = match previous {
+        Some(route) => {
+            state.domains.ui.state.view = ViewState::Search(route);
+            Task::none()
+        }
+        None => {
+            state.domains.ui.state.search_sessions.routes = None;
+            super::shell_ui::navigation::back(
+                state,
+                ferrex_presentation::navigation::BackSource::Explicit,
+            )
+        }
+    };
     state.domains.search.state.tenfoot_keyboard.close();
     state.domains.search.state.presentation =
         if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
@@ -679,7 +709,7 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
         } else {
             crate::domains::search::types::SearchPresentation::Hidden
         };
-    DomainUpdateResult::task(saved)
+    DomainUpdateResult::task(Task::batch([saved, left]))
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     match msg {
@@ -732,19 +762,27 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 state.domains.ui.state.view,
                 ViewState::Search(Route::History)
             ) {
-                state.domains.ui.state.search_sessions.history_return =
-                    state.domains.search.state.presentation.is_open()
+                state.domains.ui.state.search_sessions.history_return = state
+                    .domains
+                    .search
+                    .state
+                    .presentation
+                    .is_open()
                     .then(|| ContentTaskAuthority::capture(state))
-                    .flatten().filter(|a| a.is_current(state))
+                    .flatten()
+                    .filter(|a| a.is_current(state))
                     .map(|authority| HistoryReturn {
                         session: state.domains.ui.state.search_sessions.active,
                         authority,
-                        navigation: super::shell_ui::return_point::NavigationReturnPoint::capture(
-                            &state.domains.ui.state, &state.tab_manager,
-                        ),
+                        view: state.domains.ui.state.view.clone(),
                         presentation: state.domains.search.state.presentation,
                         mode: state.domains.search.state.mode,
-                        keyboard: state.domains.search.state.tenfoot_keyboard.clone(),
+                        keyboard: state
+                            .domains
+                            .search
+                            .state
+                            .tenfoot_keyboard
+                            .clone(),
                     });
             }
             state.domains.search.state.tenfoot_keyboard.close();
@@ -1061,7 +1099,6 @@ fn forward(
         return DomainUpdateResult::task(Task::none());
     }
     let view = state.domains.ui.state.view.clone();
-    let detail = state.domains.ui.state.search_detail_return.take();
     let mut result = match message {
         DomainMessage::Search(m) => {
             crate::domains::search::update::update(state, m)
@@ -1078,17 +1115,8 @@ fn forward(
         let saved = persist(state);
         let _ = activate_memory(state, original);
         state.domains.ui.state.view = view;
-        state.domains.ui.state.search_detail_return = detail;
         result.task = Task::batch([result.task, saved]);
         result.events.clear();
-    } else {
-        state.domains.ui.state.search_detail_return = state
-            .domains
-            .ui
-            .state
-            .search_detail_return
-            .take()
-            .or(detail);
     }
     result
 }

@@ -1,7 +1,7 @@
-//! A playback session returns to its caller, without consuming browse history.
-use std::sync::Arc;
+//! A playback layer returns to the frame where Play was pressed (D15). The
+//! navigation controller owns that return; this is its visual half (I6).
 
-use ferrex_player_auth::AuthenticationFlow;
+use ferrex_presentation::navigation::CallerToken;
 use iced::{
     Task,
     widget::{Id, operation::scroll_to, scrollable::AbsoluteOffset},
@@ -9,7 +9,6 @@ use iced::{
 use uuid::Uuid;
 
 use super::super::{
-    shell_ui::return_point::NavigationReturnPoint,
     tabs::{HomeFocusState, TabId, TabState},
     types::ViewState,
     views::{
@@ -18,22 +17,17 @@ use super::super::{
     },
 };
 use crate::{
-    common::messages::{ContentTaskAuthority, DomainMessage},
+    common::messages::DomainMessage, domains::ui::shell_ui::navigation,
     infra::shader_widgets::background::state::BackgroundShaderState,
     state::State,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Account {
-    user: Uuid,
-    server: String,
-    api: usize,
-}
-
+/// The presentation of the frame Play was pressed on, restored when the
+/// navigation controller returns the layer to that frame.
 #[derive(Debug, Clone)]
 pub(crate) struct PlaybackOrigin {
-    account: Account,
-    navigation: NavigationReturnPoint,
+    /// The frame Play was pressed on.
+    pub(crate) caller: CallerToken,
     background: BackgroundShaderState,
     carousel_focus: CarouselFocus,
     detail: TenFootDetailState,
@@ -48,42 +42,26 @@ pub(crate) struct PlaybackOrigin {
     >,
 }
 
-fn account(state: &State) -> Option<Account> {
-    if !state.is_authenticated || !state.domains.auth.state.is_authenticated {
-        return None;
-    }
-    let AuthenticationFlow::Authenticated { user, .. } =
-        &state.domains.auth.state.auth_flow
-    else {
-        return None;
-    };
-    Some(Account {
-        user: user.id,
-        server: state.server_url.clone(),
-        api: Arc::as_ptr(&state.api_service) as *const () as usize,
-    })
-}
-
+/// Open the playback layer over the frame on top, unless one is open.
 pub(crate) fn capture(state: &mut State) {
-    let Some(current) = account(state) else {
-        return;
-    };
-    if state
-        .domains
-        .ui
-        .state
-        .playback_origin
-        .as_ref()
-        .is_some_and(|o| o.account == current)
-    {
+    if state.domains.ui.state.navigation.playing() || !state.is_authenticated {
         return;
     }
     if let Some(origin) = snapshot(state) {
-        state.domains.ui.state.playback_origin = Some(origin);
+        start(state, origin);
     }
 }
+
+/// Report the admitted start to the navigation controller (D15).
+pub(crate) fn start(state: &mut State, origin: PlaybackOrigin) {
+    let anchor = origin
+        .scroll
+        .as_ref()
+        .map(|(_, y)| navigation::anchor_at(*y));
+    navigation::play_started(state, origin.caller, origin, anchor);
+}
+
 fn snapshot(state: &State) -> Option<PlaybackOrigin> {
-    let account = account(state)?;
     let ui = &state.domains.ui.state;
     if matches!(
         ui.view,
@@ -94,54 +72,13 @@ fn snapshot(state: &State) -> Option<PlaybackOrigin> {
         return None;
     }
     let library = super::super::shell_ui::return_point::LibraryPresentationReturn::capture(state);
-    let scroll = library.viewport().or_else(|| match ui.view {
-        ViewState::MovieDetail { .. }
-        | ViewState::SeriesDetail { .. }
-        | ViewState::SeasonDetail { .. }
-        | ViewState::EpisodeDetail { .. } => {
-            if super::super::views::tenfoot::detail::is_tenfoot_detail_route(
-                state,
-            ) {
-                Some((
-                    ui.tenfoot_detail.scrollable_id.clone(),
-                    ui.tenfoot_detail.scroll_y,
-                ))
-            } else {
-                Some((
-                    super::super::views::detail::desktop_detail_scrollable_id(),
-                    ui.background_shader_state.scroll_offset,
-                ))
-            }
-        }
-        ViewState::Library => {
-            if state.interface_mode.is_tenfoot()
-                && ui.scope == super::super::shell_ui::Scope::Home
-            {
-                Some((
-                    ui.tenfoot_home.scrollable_id.clone(),
-                    ui.tenfoot_home.scroll_y,
-                ))
-            } else if let TabState::Home(home) = state.tab_manager.active_tab()
-            {
-                Some((home.focus.scrollable_id.clone(), home.focus.scroll_y))
-            } else {
-                state
-                    .tab_manager
-                    .active_tab()
-                    .grid_state()
-                    .map(|g| (g.scrollable_id.clone(), g.scroll_position))
-            }
-        }
-        _ => None,
-    });
     let origin = PlaybackOrigin {
-        account,
-        navigation: NavigationReturnPoint::capture(ui, &state.tab_manager),
+        caller: ui.navigation.caller(),
         background: ui.background_shader_state.clone(),
         carousel_focus: ui.carousel_focus.clone(),
         detail: ui.tenfoot_detail.clone(),
         home: ui.tenfoot_home.clone(),
-        scroll,
+        scroll: navigation::primary_scroll(state),
         library,
         home_focus: if matches!(ui.view, ViewState::Library)
             && ui.scope == super::super::shell_ui::Scope::Home
@@ -169,8 +106,6 @@ pub(crate) struct HomeChannelCaller {
     origin: PlaybackOrigin,
     slot: super::super::home_rows::ChannelSlot,
     action: super::super::home_rows::ChannelAction,
-    authority: ContentTaskAuthority,
-    endpoint: Uuid,
     window: iced::window::Id,
     mode: crate::state::InterfaceMode,
     input: u64,
@@ -186,8 +121,7 @@ impl HomeChannelCaller {
     }
     pub(crate) fn is_current(&self, state: &State) -> bool {
         use super::super::home_rows::runtime::channels;
-        self.authority.is_current(state)
-            && self.endpoint == state.endpoint.generation
+        self.origin.caller.epoch == navigation::epoch(state)
             && state.windows.get(super::super::windows::WindowKind::Main)
                 == Some(self.window)
             && state.windows.focused == Some(self.window)
@@ -200,7 +134,7 @@ impl HomeChannelCaller {
     /// Root calls this after its new-intent admission checks, before any old-kind
     /// transition. It carries this exact value on the original operation. Retry
     /// must use that value; it must never recapture current Home presentation.
-    /// Returning a candidate does not install ui.playback_origin.
+    /// Returning a candidate does not open the playback layer.
     pub(crate) fn for_admission(
         &self,
         state: &State,
@@ -218,8 +152,9 @@ pub(crate) fn capture_home_channel_caller(
     action: super::super::home_rows::ChannelAction,
 ) -> Option<HomeChannelCaller> {
     use super::super::{home_rows::runtime::channels, windows::WindowKind};
-    let authority =
-        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))?;
+    if !state.is_authenticated {
+        return None;
+    }
     let window = state.windows.get(WindowKind::Main)?;
     if state.windows.focused != Some(window)
         || channels::slot_card(state, slot).is_none()
@@ -245,8 +180,6 @@ pub(crate) fn capture_home_channel_caller(
         origin,
         slot: slot.clone(),
         action,
-        authority,
-        endpoint: state.endpoint.generation,
         window,
         mode: state.interface_mode,
         input: state.focus.input_generation(),
@@ -255,14 +188,13 @@ pub(crate) fn capture_home_channel_caller(
     })
 }
 
-pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
-    let Some(origin) = state.domains.ui.state.playback_origin.take() else {
-        return Task::none();
-    };
-    // A late terminal message cannot restore a prior account's UI.
-    if account(state).as_ref() != Some(&origin.account) {
-        return Task::none();
-    }
+/// Map the caller's presentation back after the navigation controller
+/// returned the layer to its frame and put that frame's route on screen.
+pub(crate) fn apply(
+    state: &mut State,
+    origin: PlaybackOrigin,
+    y: Option<f32>,
+) -> Task<DomainMessage> {
     if origin
         .home_channel
         .as_ref()
@@ -286,7 +218,6 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
         Task::none()
     };
     let ui = &mut state.domains.ui.state;
-    origin.navigation.restore(ui, &mut state.tab_manager);
     ui.background_shader_state = origin.background;
     ui.carousel_focus = origin.carousel_focus;
     ui.carousel_focus.clear_hover();
@@ -307,9 +238,18 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
     let scroll = if origin.home_channel.is_some() {
         Task::none()
     } else {
+        // The anchor the navigation controller returned decides the offset.
         origin
             .scroll
-            .map(|(id, y)| scroll_to(id, AbsoluteOffset { x: 0.0, y }))
+            .map(|(id, kept)| {
+                scroll_to(
+                    id,
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: y.unwrap_or(kept),
+                    },
+                )
+            })
             .unwrap_or_else(Task::none)
     };
     let library = origin.library.restore(state);
@@ -326,16 +266,4 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
         );
     }
     Task::batch([scroll, personal_restore, library])
-}
-
-/// Explicit navigation abandons a pending launch. It must not leave a delayed
-/// source or terminal navigation capable of replacing the newly chosen route.
-pub(crate) fn abandon(state: &mut State) {
-    if state.domains.ui.state.playback_origin.take().is_some() {
-        state.domains.player.state.begin_playback_attempt();
-        state.domains.media.state.pending_resume_position = None;
-        // A pending play intent is abandoned with it; its late result is
-        // dropped inside the controller (S6).
-        super::intent::back(state);
-    }
 }

@@ -265,13 +265,11 @@ impl State {
         let ui_state = UIDomainState {
             library_surfaces: Default::default(),
             home_rows: Default::default(),
-            collection_return: None,
             channels: Default::default(),
             artwork: Default::default(),
             collection_save: Default::default(),
             exploration: Default::default(),
             search_sessions: Default::default(),
-            search_detail_return: None,
             view: crate::domains::ui::types::ViewState::Library,
             repo_accessor: ui_accessor.clone(),
             // New zero-copy fields
@@ -316,8 +314,7 @@ impl State {
             season_episodes_carousel: None,
             library_maintenance_confirmation: None,
             library_maintenance_in_flight: None,
-            navigation_history: Vec::new(),
-            playback_origin: None,
+            navigation: Default::default(),
             play_intent: Default::default(),
             watch_status_unavailable: false,
             poster_anim_active_until: None,

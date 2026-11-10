@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod destination_tests;
 pub(crate) mod destinations;
+pub mod navigation;
 pub mod remote_scope;
 pub(crate) mod return_point;
 pub mod search_keyboard;

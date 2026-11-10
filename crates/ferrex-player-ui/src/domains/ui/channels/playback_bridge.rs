@@ -176,7 +176,7 @@ pub(super) fn retire_completed(
         state,
         crate::domains::player::messages::PlayerMessage::ResetAfterStop,
     );
-    crate::domains::ui::playback_ui::origin::abandon(state);
+    crate::domains::ui::shell_ui::navigation::abandon_playback(state);
     if return_to_guide {
         state.domains.ui.state.view = ViewState::Channels;
         state.domains.ui.state.channels.selected =

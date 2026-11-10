@@ -200,11 +200,18 @@ pub(super) fn update(
             .personal_parent
             .take()
             .unwrap();
-        parent.restore(&mut state.domains.ui.state, &mut state.tab_manager);
-        let detail = detail.map(|saved| {
-            crate::domains::ui::shell_ui::tenfoot::restore_personal_detail_return(state, saved)
-        }).unwrap_or_else(Task::none);
-        return Task::batch([bound, synchronize(state), detail]);
+        // Back to the frame the board was opened over (D17).
+        let returned =
+            crate::domains::ui::shell_ui::navigation::return_to(state, parent)
+                .unwrap_or_else(Task::none);
+        let detail = detail
+            .map(|native| {
+                crate::domains::ui::shell_ui::tenfoot::restore_native_focus(
+                    state, native,
+                )
+            })
+            .unwrap_or_else(Task::none);
+        return Task::batch([bound, returned, synchronize(state), detail]);
     }
     // Bind is a foundation event, never a way for a delayed task to rebind itself.
     if matches!(&message, personal::Message::Bind(a) if Some(a) != authority(state).as_ref())
@@ -252,12 +259,15 @@ fn apply(
                 tasks.push(super::refresh(state));
             }
             personal::Effect::OpenPersonal(id) => {
-                let parent = crate::domains::ui::shell_ui::return_point::NavigationReturnPoint::capture(&state.domains.ui.state, &state.tab_manager);
-                let detail = crate::domains::ui::shell_ui::tenfoot::capture_personal_detail_return(state);
+                let parent = state.domains.ui.state.navigation.view().top.id;
+                let detail =
+                    crate::domains::ui::shell_ui::tenfoot::capture_native_focus(
+                        state,
+                    );
                 let authority =
                     state.domains.ui.state.channels.personal.authority.clone();
-                tasks.push(crate::domains::ui::shell_ui::update_shell_ui(state,
-                    crate::domains::ui::shell_ui::UiShellMessage::SelectDestination(crate::domains::ui::shell_ui::Destination::Channels)).task);
+                // The board opens as a frame over its caller, under Channels.
+                tasks.push(crate::domains::ui::shell_ui::navigation::open_channel_board(state));
                 if let Some(authority) = authority {
                     state.domains.ui.state.channels.personal_parent =
                         Some((authority, id, parent, detail));
@@ -461,7 +471,11 @@ mod tests {
         let media = MediaID::Movie(MovieID(Uuid::new_v4()));
         let owner = state.windows.get(WindowKind::Main).unwrap();
         let epoch = state.domains.ui.state.channels.epoch;
-        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        let current = state.domains.ui.state.view.clone();
+        crate::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, current],
+        );
         let p = &mut state.domains.ui.state.channels.personal;
         p.boards.insert(
             channel,
@@ -625,10 +639,15 @@ mod tests {
         assert_eq!(current.key, "committed-turn");
         assert_eq!(current.items[0].position_ms, 18_000);
         assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
-        assert!(matches!(
-            state.domains.ui.state.navigation_history.as_slice(),
-            [ViewState::Library]
-        ));
+        assert!(
+            state.domains.ui.state.navigation.depth() == 2
+                && matches!(
+                    crate::domains::ui::shell_ui::navigation::below_view(
+                        &state
+                    ),
+                    Some(ViewState::Library)
+                )
+        );
         assert!(state.domains.ui.state.channels.commands.pending.is_none());
         assert_eq!(watch_record_keyboard_owner(&state), None);
     }
@@ -653,14 +672,16 @@ mod tests {
             series_id: 42,
         };
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
-        state.domains.ui.state.view = ViewState::SeriesDetail {
-            series_id: series,
-            backdrop_handle: None,
-        };
-        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        state.domains.ui.state.view =
+            ViewState::SeriesDetail { series_id: series };
+        let current = state.domains.ui.state.view.clone();
+        crate::domains::ui::shell_ui::navigation::stack(
+            &mut state,
+            &[ViewState::Library, current],
+        );
         state.domains.ui.state.tenfoot_detail.focus_id =
             Some(TenFootDetailFocusId::ChannelControls(media));
-        state.domains.ui.state.tenfoot_detail.scroll_y = 237.5;
+        state.domains.ui.state.tenfoot_detail.scroll_y = 237.0;
         let scroll =
             state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
         let native_scene = remote_scope::detail_scene_key(&state, media);
@@ -723,17 +744,17 @@ mod tests {
         assert!(
             matches!(state.domains.ui.state.view, ViewState::SeriesDetail { series_id, .. } if series_id == series)
         );
-        assert_eq!(state.domains.ui.state.navigation_history.len(), 1);
+        assert_eq!(state.domains.ui.state.navigation.depth(), 2);
         assert!(matches!(
-            state.domains.ui.state.navigation_history[0],
-            ViewState::Library
+            crate::domains::ui::shell_ui::navigation::below_view(&state),
+            Some(ViewState::Library)
         ));
         assert_eq!(
             state.domains.ui.state.tenfoot_detail.focus_id,
             Some(TenFootDetailFocusId::ChannelControls(media))
         );
         assert_eq!(state.domains.ui.state.tenfoot_detail.scrollable_id, scroll);
-        assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 237.5);
+        assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 237.0);
         assert_eq!(
             state.domains.ui.state.tenfoot_shell.remote[&native_scene].focus,
             Some(action)

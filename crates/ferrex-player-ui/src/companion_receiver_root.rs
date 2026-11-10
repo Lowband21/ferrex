@@ -503,9 +503,11 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
                             .is_ok()
                     })
             {
-                tasks.push(crate::domains::ui::playback_ui::origin::restore(
-                    state,
-                ));
+                tasks.push(
+                    crate::domains::ui::shell_ui::navigation::playback_ended(
+                        state,
+                    ),
+                );
             }
         }
     }

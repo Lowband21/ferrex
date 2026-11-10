@@ -102,13 +102,18 @@ async fn collection_child_keeps_browse_scope_query_and_occurrence_anchor() {
     ));
 }
 
+/// A new session of the same account keeps the frames (identity-only
+/// return validity): Back from the collection child returns to its caller.
 #[tokio::test]
-async fn replacing_api_while_collection_is_open_never_restores_old_caller() {
+async fn replacing_api_while_collection_is_open_keeps_its_caller_frame() {
     use crate::domains::ui::shell_ui::{
         Destination, Scope, UiShellMessage, update_shell_ui,
     };
     use ferrex_core::api::types::collections::CollectionId;
     let mut state = signed_in().await;
+    drop(crate::domains::ui::shell_ui::navigation::synchronize(
+        &mut state,
+    ));
     drop(update_shell_ui(
         &mut state,
         UiShellMessage::SelectDestination(Destination::BrowseAll),
@@ -120,9 +125,17 @@ async fn replacing_api_while_collection_is_open_never_restores_old_caller() {
     state.api_service = std::sync::Arc::new(
         ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9"),
     );
+    drop(crate::domains::ui::shell_ui::navigation::synchronize(
+        &mut state,
+    ));
+    let caller = state.domains.ui.state.navigation.view().below.clone();
     drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
-    assert_eq!(state.domains.ui.state.scope, Scope::Collections);
-    assert!(state.domains.ui.state.collection_return.is_none());
+    assert_eq!(state.domains.ui.state.navigation.depth(), 1);
+    assert_eq!(
+        caller.map(|frame| frame.id),
+        Some(state.domains.ui.state.navigation.view().top.id)
+    );
+    assert_ne!(state.domains.ui.state.scope, Scope::Collections);
 }
 
 #[tokio::test]

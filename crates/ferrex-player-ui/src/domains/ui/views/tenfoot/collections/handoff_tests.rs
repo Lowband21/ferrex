@@ -141,7 +141,11 @@ async fn d6_collections_handoff_reads_complete_snapshot_then_returns_exact_calle
         workspace.begin_edit().is_err(),
         "the observed page cannot itself establish a complete edit base"
     );
-    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let current = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     drop(nav::prepare(&mut state));
     let caller = nav::key("collection-controls", id.to_string(), "edit");
     assert!(
@@ -205,10 +209,13 @@ async fn d6_collections_handoff_reads_complete_snapshot_then_returns_exact_calle
     assert!(
         matches!(state.domains.ui.state.view,ViewState::CollectionDetail {collection_id} if collection_id==id)
     );
-    assert!(matches!(
-        state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    assert!(
+        state.domains.ui.state.navigation.depth() == 2
+            && matches!(
+                crate::domains::ui::shell_ui::navigation::below_view(&state),
+                Some(ViewState::Library)
+            )
+    );
     assert_eq!(
         state.domains.ui.state.tenfoot_library.focus.focused(),
         Some(&caller)
