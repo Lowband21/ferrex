@@ -126,6 +126,14 @@ struct DetailArtworkRenderOptions<'a> {
     shader_text_zone_height: Option<f32>,
 }
 
+/// A menu item's text: a disabled item adds its reason on a second line (I4).
+fn menu_item_label(item: &super::DetailActionMenuItem) -> String {
+    match &item.reason {
+        Some(reason) => format!("{}\n{reason}", item.label),
+        None => item.label.clone(),
+    }
+}
+
 pub fn detail_action_surface_mode(
     action: &DetailAction,
 ) -> DetailActionSurfaceMode {
@@ -2416,8 +2424,8 @@ fn view_action_menu(
         Vec::new();
     for item in &action.menu_items {
         let item_button =
-            button(text(item.label.clone()).size(sizes.font.small))
-                .on_press(item.on_press.clone())
+            button(text(menu_item_label(item)).size(sizes.font.small))
+                .on_press_maybe(item.on_press.clone())
                 .style(theme::Button::HeaderMenuSecondary.style());
         items.push(Item::new(item_button));
     }
@@ -2582,13 +2590,13 @@ fn view_action_menu_on_surface(
         Vec::new();
     for item in &action.menu_items {
         let item_button = button(styled_text(
-            item.label.clone(),
+            menu_item_label(item),
             menu_item_style,
             detail_text_color(menu_item_style.color_intent),
             Length::Shrink,
             false,
         ))
-        .on_press(item.on_press.clone())
+        .on_press_maybe(item.on_press.clone())
         .style(theme::Button::HeaderMenuSecondary.style());
         items.push(Item::new(item_button));
     }

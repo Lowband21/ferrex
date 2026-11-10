@@ -16,6 +16,7 @@
 pub mod components;
 pub mod layout;
 pub mod model;
+pub(crate) mod page;
 pub mod typography;
 
 const DESKTOP_DETAIL_SCROLLABLE_ID: &str = "ferrex.detail.desktop.scrollable";

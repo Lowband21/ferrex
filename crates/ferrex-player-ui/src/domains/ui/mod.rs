@@ -167,6 +167,8 @@ pub struct UIDomainState {
     pub(crate) playback_origin: Option<playback_ui::origin::PlaybackOrigin>,
     /// The shared play-intent controller every Play activation steps.
     pub(crate) play_intent: playback_ui::intent::DesktopPlayIntent,
+    /// The watch cache's last read failed and nothing is cached (D12).
+    pub(crate) watch_status_unavailable: bool,
 
     // Keep UI alive while poster flip animations are running
     pub poster_anim_active_until: Option<std::time::Instant>,

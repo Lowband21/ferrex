@@ -621,6 +621,8 @@ struct PanelBandMeasure {
 pub enum TenFootDetailAction {
     Primary,
     StartOver,
+    /// Retry watch state, beside Play from beginning (D12).
+    Retry,
     Save,
     Back,
 }
@@ -1087,7 +1089,11 @@ struct DetailActionSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TenFootDetailActivation {
     PlayMedia(MediaID),
+    /// Resume exactly where the label says, in milliseconds (D10).
+    PlayMediaAt(MediaID, u64),
     PlayMediaFromStart(MediaID),
+    /// Read the watch cache again (D12).
+    RefreshWatch,
     PlaySeriesNextEpisode(SeriesID),
     ViewSeason(SeriesID, SeasonID),
     ViewEpisode(EpisodeID),
@@ -1577,13 +1583,19 @@ impl TenFootDetailData {
                 iid: movie.details.primary_poster_iid,
                 placeholder: lucide_icons::Icon::Film,
             },
-            actions: action_specs(
-                Some(TenFootDetailActivation::PlayMedia(media_id)),
-                primary_label_for_watch_info(watch),
-                "",
-                start_over_available_for_watch_info(watch).then_some(
-                    TenFootDetailActivation::PlayMediaFromStart(media_id),
-                ),
+            actions: tenfoot_actions(
+                state,
+                ferrex_presentation::detail_page::DetailKind::Movie,
+                ferrex_presentation::detail_page::PlaybackFacts::Item {
+                    progress: crate::domains::ui::views::detail::page::progress(
+                        state, media_id,
+                    ),
+                    playable: true,
+                },
+                crate::domains::ui::views::detail::page::Targets {
+                    item: Some(media_id),
+                    ..Default::default()
+                },
             ),
             panels: credit_panels(
                 media_id,
@@ -1630,14 +1642,7 @@ impl TenFootDetailData {
         // deserializing every season and episode again.
         let next_episode =
             selectors::select_next_episode_from_ordered(state, &episodes);
-        let next_watch = next_episode
-            .map(|id| watch_info_for_media(state, &MediaID::Episode(id)))
-            .unwrap_or_default();
         let first_episode = episodes.first().map(|episode| episode.id);
-        let has_any_watch_state = episodes.iter().any(|episode| {
-            watch_info_for_media(state, &MediaID::Episode(episode.id))
-                .has_watch_state
-        });
 
         let mut metadata = Vec::new();
         if let Some(first_air_date) = series.details.first_air_date.as_ref() {
@@ -1716,17 +1721,19 @@ impl TenFootDetailData {
             &series.details.crew,
             &[],
         ));
-        let primary_activation = next_episode
-            .map(|_| TenFootDetailActivation::PlaySeriesNextEpisode(series_id));
-        let start_over_activation = first_episode.and_then(|id| {
-            has_any_watch_state.then_some(
-                TenFootDetailActivation::PlayMediaFromStart(MediaID::Episode(
-                    id,
-                )),
-            )
-        });
+        let actions = tenfoot_actions(
+            state,
+            ferrex_presentation::detail_page::DetailKind::Series,
+            episode_playback(state, next_episode, first_episode, false),
+            crate::domains::ui::views::detail::page::Targets {
+                next: next_episode.map(MediaID::Episode),
+                first: first_episode.map(MediaID::Episode),
+                series: Some(series_id),
+                ..Default::default()
+            },
+        );
 
-        let notice = if primary_activation.is_none() {
+        let notice = if next_episode.is_none() {
             Some("No playable episodes are available.".into())
         } else {
             None
@@ -1745,12 +1752,7 @@ impl TenFootDetailData {
                 iid: series.details.primary_poster_iid,
                 placeholder: lucide_icons::Icon::Tv,
             },
-            actions: action_specs(
-                primary_activation,
-                primary_label_for_watch_info(next_watch),
-                "",
-                start_over_activation,
-            ),
+            actions,
             panels,
             notice,
             sections: series_sections(&series.details),
@@ -1793,14 +1795,7 @@ impl TenFootDetailData {
         // read is empty in both), so choose from this list directly.
         let next_episode =
             selectors::select_next_episode_from_ordered(state, &episodes);
-        let next_watch = next_episode
-            .map(|id| watch_info_for_media(state, &MediaID::Episode(id)))
-            .unwrap_or_default();
         let first_episode = episodes.first().map(|episode| episode.id);
-        let has_any_watch_state = episodes.iter().any(|episode| {
-            watch_info_for_media(state, &MediaID::Episode(episode.id))
-                .has_watch_state
-        });
 
         let series_title = parent_series_title(state, series_id);
 
@@ -1824,17 +1819,18 @@ impl TenFootDetailData {
             metadata.push(format!("{} min avg", runtime));
         }
 
-        let primary_activation = next_episode
-            .map(|id| TenFootDetailActivation::PlayMedia(MediaID::Episode(id)));
-        let start_over_activation = first_episode.and_then(|id| {
-            has_any_watch_state.then_some(
-                TenFootDetailActivation::PlayMediaFromStart(MediaID::Episode(
-                    id,
-                )),
-            )
-        });
+        let actions = tenfoot_actions(
+            state,
+            ferrex_presentation::detail_page::DetailKind::Season,
+            episode_playback(state, next_episode, first_episode, true),
+            crate::domains::ui::views::detail::page::Targets {
+                next: next_episode.map(MediaID::Episode),
+                first: first_episode.map(MediaID::Episode),
+                ..Default::default()
+            },
+        );
 
-        let notice = if primary_activation.is_none() {
+        let notice = if next_episode.is_none() {
             Some("No playable episodes are available.".into())
         } else {
             None
@@ -1860,12 +1856,7 @@ impl TenFootDetailData {
                 iid: season.details.primary_poster_iid,
                 placeholder: lucide_icons::Icon::Tv,
             },
-            actions: action_specs(
-                primary_activation,
-                primary_label_for_watch_info(next_watch),
-                "",
-                start_over_activation,
-            ),
+            actions,
             panels: vec![TenFootDetailPanel {
                 id: TenFootDetailPanelId::SeasonEpisodes(season_id),
                 empty_message: if episodes_unavailable {
@@ -1986,13 +1977,19 @@ impl TenFootDetailData {
                 media_uuid: episode_id.to_uuid(),
                 iid: episode.details.primary_still_iid,
             },
-            actions: action_specs(
-                Some(TenFootDetailActivation::PlayMedia(media_id)),
-                primary_label_for_watch_info(watch),
-                "",
-                start_over_available_for_watch_info(watch).then_some(
-                    TenFootDetailActivation::PlayMediaFromStart(media_id),
-                ),
+            actions: tenfoot_actions(
+                state,
+                ferrex_presentation::detail_page::DetailKind::Episode,
+                ferrex_presentation::detail_page::PlaybackFacts::Item {
+                    progress: crate::domains::ui::views::detail::page::progress(
+                        state, media_id,
+                    ),
+                    playable: true,
+                },
+                crate::domains::ui::views::detail::page::Targets {
+                    item: Some(media_id),
+                    ..Default::default()
+                },
             ),
             panels: std::iter::once(TenFootDetailPanel {
                 id: TenFootDetailPanelId::EpisodeSiblings(episode.season_id),
@@ -4603,6 +4600,147 @@ fn action_specs(
     actions
 }
 
+/// D10-D12 on the ten-foot detail: the Rust action set in the shelf's slots.
+/// A disabled action keeps its slot, inert, with its reason as the subtitle
+/// (I4). Save and Play in MPV are not part of this shelf.
+fn tenfoot_actions(
+    state: &State,
+    kind: ferrex_presentation::detail_page::DetailKind,
+    playback: ferrex_presentation::detail_page::PlaybackFacts,
+    targets: crate::domains::ui::views::detail::page::Targets,
+) -> Vec<DetailActionSpec> {
+    use crate::domains::ui::views::detail::page;
+    use ferrex_presentation::Availability;
+    use ferrex_presentation::detail_page::{
+        self, DetailActionKind, DetailFacts, RecoveryKind,
+    };
+    let facts = DetailFacts {
+        kind,
+        playback,
+        watch: None,
+        save: None,
+        readiness: page::readiness(state),
+        policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        mpv: false,
+        recovery: vec![RecoveryKind::Back],
+        sections: Vec::new(),
+    };
+    let view = detail_page::project(&facts);
+    let mut specs = Vec::new();
+    for (index, action) in view.actions.iter().chain(&view.recovery).enumerate()
+    {
+        let slot = match action.kind {
+            DetailActionKind::StartOver => TenFootDetailAction::StartOver,
+            DetailActionKind::RetryWatch => TenFootDetailAction::Retry,
+            DetailActionKind::Recovery {
+                kind: RecoveryKind::Back,
+            } => TenFootDetailAction::Back,
+            _ if index == 0 => TenFootDetailAction::Primary,
+            _ => continue,
+        };
+        let (activation, subtitle) = match &action.availability {
+            Availability::Disabled { reason } => {
+                (TenFootDetailActivation::Inspect, reason.en.clone())
+            }
+            Availability::Enabled => {
+                match tenfoot_activation(action.effect, &targets) {
+                    Some(activation) => (activation, String::new()),
+                    None => continue,
+                }
+            }
+        };
+        specs.push(DetailActionSpec {
+            action: slot,
+            label: action.label.en.clone(),
+            subtitle,
+            activation,
+        });
+    }
+    specs
+}
+
+/// A ten-foot series or season's playback facts. With no episode the shelf
+/// keeps its notice and offers no start.
+fn episode_playback(
+    state: &State,
+    next: Option<EpisodeID>,
+    first: Option<EpisodeID>,
+    season: bool,
+) -> ferrex_presentation::detail_page::PlaybackFacts {
+    use crate::domains::ui::views::detail::page;
+    use ferrex_presentation::detail_page::PlaybackFacts;
+    use ferrex_presentation::play_intent::{EpisodeWatch, episode_watch};
+    if next.is_none() && first.is_none() {
+        return PlaybackFacts::NoPlayback;
+    }
+    let progress = next.map(|id| page::progress(state, MediaID::Episode(id)));
+    let next_is_first = next.is_some() && next == first;
+    PlaybackFacts::Episodes {
+        next: progress,
+        next_is_first,
+        has_first: first.is_some(),
+        server_resume: false,
+        // D7 picks the first episode only when every episode counts as watched.
+        completed: next_is_first
+            && progress.is_some_and(|fact| {
+                episode_watch(
+                    &fact,
+                    &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                ) == EpisodeWatch::Completed
+            }),
+        // D12 waits for progress on a season; a series start asks the server.
+        progress: if season {
+            page::episode_progress(state)
+        } else {
+            ferrex_presentation::detail_page::EpisodeProgress::Ready
+        },
+    }
+}
+
+fn tenfoot_activation(
+    effect: ferrex_presentation::detail_page::DetailEffect,
+    targets: &crate::domains::ui::views::detail::page::Targets,
+) -> Option<TenFootDetailActivation> {
+    use ferrex_presentation::detail_page::{
+        DetailEffect, PlaySubject, RecoveryKind, WatchCommand,
+    };
+    use ferrex_presentation::play_intent::{StartRequest, ms_from_seconds};
+    match effect {
+        // A series start asks the server for its next episode.
+        DetailEffect::Play {
+            subject: PlaySubject::Next,
+            start: StartRequest::Saved | StartRequest::At { .. },
+            ..
+        } if targets.series.is_some() => Some(
+            TenFootDetailActivation::PlaySeriesNextEpisode(targets.series?),
+        ),
+        DetailEffect::Play { subject, start, .. } => {
+            let media = targets.subject(subject)?;
+            Some(match start {
+                StartRequest::FromBeginning => {
+                    TenFootDetailActivation::PlayMediaFromStart(media)
+                }
+                StartRequest::At { seconds } => {
+                    TenFootDetailActivation::PlayMediaAt(
+                        media,
+                        ms_from_seconds(seconds)?,
+                    )
+                }
+                StartRequest::Saved => {
+                    TenFootDetailActivation::PlayMedia(media)
+                }
+            })
+        }
+        DetailEffect::Watch {
+            command: WatchCommand::Reload,
+        } => Some(TenFootDetailActivation::RefreshWatch),
+        DetailEffect::Recover {
+            kind: RecoveryKind::Back,
+        } => Some(TenFootDetailActivation::Back),
+        _ => None,
+    }
+}
+
 fn task_for_activation(
     activation: Option<TenFootDetailActivation>,
 ) -> Task<DomainMessage> {
@@ -4612,9 +4750,27 @@ fn task_for_activation(
                 PlaybackMessage::PlayMediaWithId(media_id).into(),
             ))
         }
+        Some(TenFootDetailActivation::PlayMediaAt(media_id, ms)) => {
+            Task::done(DomainMessage::Ui(
+                PlaybackMessage::PlayMediaWithIdAt(
+                    media_id,
+                    ferrex_presentation::play_intent::seconds_from_ms(ms)
+                        as f32,
+                )
+                .into(),
+            ))
+        }
         Some(TenFootDetailActivation::PlayMediaFromStart(media_id)) => {
             Task::done(DomainMessage::Ui(
                 PlaybackMessage::PlayMediaWithIdFromStart(media_id).into(),
+            ))
+        }
+        Some(TenFootDetailActivation::RefreshWatch) => {
+            Task::done(DomainMessage::Ui(
+                PlaybackMessage::Ordinary(
+                    crate::domains::ui::playback_ui::ordinary::Message::RefreshWatch,
+                )
+                .into(),
             ))
         }
         Some(TenFootDetailActivation::PlaySeriesNextEpisode(series_id)) => {
@@ -4691,14 +4847,6 @@ fn watch_info_for_media(state: &State, media_id: &MediaID) -> TenFootWatchInfo {
         ),
         progress,
     }
-}
-
-pub fn primary_label_for_watch_info(watch: TenFootWatchInfo) -> &'static str {
-    if watch.in_progress { "Resume" } else { "Play" }
-}
-
-pub fn start_over_available_for_watch_info(watch: TenFootWatchInfo) -> bool {
-    watch.has_watch_state
 }
 
 fn detail_media(state: &State) -> Option<MediaID> {
@@ -5207,6 +5355,7 @@ fn action_tone(action: TenFootDetailAction) -> DetailTone {
     match action {
         TenFootDetailAction::Primary => DetailTone::Accent,
         TenFootDetailAction::StartOver => DetailTone::Neutral,
+        TenFootDetailAction::Retry => DetailTone::Neutral,
         TenFootDetailAction::Save => DetailTone::Neutral,
         TenFootDetailAction::Back => DetailTone::Muted,
     }
@@ -8465,32 +8614,61 @@ mod tests {
             );
             assert_eq!(walk.episodes.first().map(|episode| episode.id), first);
 
+            // D10-D12: the shelf shows the shared set for the next episode.
             let data = TenFootDetailData::from_state(&state);
             let primary = &data.actions[0];
-            assert_eq!(
-                primary.label,
-                primary_label_for_watch_info(watch_info_for_media(
-                    &state,
-                    &MediaID::Episode(next.unwrap())
-                ))
-            );
             let start_over = data
                 .actions
                 .iter()
                 .find(|spec| spec.action == TenFootDetailAction::StartOver)
                 .map(|spec| spec.activation.clone());
-            let watched = state
+            let next = next.unwrap();
+            let progress = crate::domains::ui::views::detail::page::progress(
+                &state,
+                MediaID::Episode(next),
+            );
+            let resumable = matches!(
+                ferrex_presentation::play_intent::start_choice(
+                    &progress,
+                    &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                ),
+                ferrex_presentation::play_intent::StartChoice::Resume { .. }
+            );
+            let all_watched = state
                 .domains
                 .media
                 .state
                 .user_watch_state
                 .as_ref()
-                .is_some_and(|watch| {
-                    !watch.in_progress.is_empty() || !watch.completed.is_empty()
-                });
+                .is_some_and(|watch| watch.completed.len() == episodes.len());
+            if resumable {
+                assert!(
+                    primary.label.starts_with("Resume · "),
+                    "{}",
+                    primary.label
+                );
+                assert_eq!(
+                    primary.activation,
+                    TenFootDetailActivation::PlaySeriesNextEpisode(series_id)
+                );
+            } else if all_watched {
+                assert_eq!(primary.label, "Play again");
+                assert_eq!(
+                    primary.activation,
+                    TenFootDetailActivation::PlayMediaFromStart(
+                        MediaID::Episode(first.unwrap())
+                    )
+                );
+            } else {
+                assert!(
+                    ["Play", "Play next"].contains(&primary.label.as_str()),
+                    "{}",
+                    primary.label
+                );
+            }
             assert_eq!(
                 start_over,
-                watched.then(|| TenFootDetailActivation::PlayMediaFromStart(
+                resumable.then(|| TenFootDetailActivation::PlayMediaFromStart(
                     MediaID::Episode(first.unwrap())
                 ))
             );

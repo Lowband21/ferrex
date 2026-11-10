@@ -319,6 +319,7 @@ impl State {
             navigation_history: Vec::new(),
             playback_origin: None,
             play_intent: Default::default(),
+            watch_status_unavailable: false,
             poster_anim_active_until: None,
             motion_controller: MotionController::new(),
             carousel_registry: CarouselRegistry::new(),

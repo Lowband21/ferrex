@@ -459,14 +459,29 @@ impl DetailAction {
 #[derive(Debug, Clone)]
 pub struct DetailActionMenuItem {
     pub label: String,
-    pub on_press: UiMessage,
+    /// `None` for a disabled item, which then shows its `reason` (I4).
+    pub on_press: Option<UiMessage>,
+    pub reason: Option<String>,
 }
 
 impl DetailActionMenuItem {
     pub fn new(label: impl Into<String>, on_press: UiMessage) -> Self {
         Self {
             label: label.into(),
-            on_press,
+            on_press: Some(on_press),
+            reason: None,
+        }
+    }
+
+    pub fn disabled(
+        label: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        let reason = reason.into();
+        Self {
+            label: label.into(),
+            on_press: None,
+            reason: (!reason.trim().is_empty()).then_some(reason),
         }
     }
 }

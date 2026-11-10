@@ -167,6 +167,9 @@ fn update_shell_ui_inner(
                     Some("No libraries are available for this account.".into());
                 return DomainUpdateResult::task(Task::none());
             }
+            // D14: choosing a destination drops the frames above its root,
+            // so a later Back cannot land on another destination's frame.
+            state.domains.ui.state.navigation_history.clear();
             let mut result = super::destinations::select(state, destination);
             result.task = Task::batch([
                 result.task,
@@ -555,6 +558,38 @@ fn update_shell_ui_inner(
                     )
                 }
                 _ => {
+                    // D14: Back at a root other than Home goes Home on every
+                    // form factor; at Home it does nothing on desktop.
+                    if let Some(destination) = root_destination(state) {
+                        use ferrex_presentation::navigation::{
+                            BackAction, BackContext, BackSource, FormFactor,
+                            back_action,
+                        };
+                        let form = if state.interface_mode.is_tenfoot() {
+                            FormFactor::DesktopTenFoot
+                        } else {
+                            FormFactor::Desktop
+                        };
+                        match back_action(
+                            form,
+                            BackSource::System,
+                            BackContext::default(),
+                            false,
+                            1,
+                            destination,
+                        ) {
+                            BackAction::ReturnHome => {
+                                return update_shell_ui(
+                                    state,
+                                    UiShellMessage::NavigateHome,
+                                );
+                            }
+                            BackAction::StayOnSurface => {
+                                return DomainUpdateResult::task(Task::none());
+                            }
+                            _ => {}
+                        }
+                    }
                     // No history - return to library view preserving current display mode
                     // This handles the case where a user plays a video directly from a library grid
                     // and then exits - we want to return to that library grid, not the home carousel
@@ -831,5 +866,21 @@ mod tests {
         assert_eq!(state.domains.player.state.last_valid_position, 456.0);
         assert_eq!(state.domains.player.state.last_valid_duration, 7_200.0);
         assert!(!state.domains.player.state.controls);
+    }
+}
+
+/// The destination whose root is shown, when the view is a root surface.
+fn root_destination(
+    state: &State,
+) -> Option<ferrex_presentation::navigation::NavDestination> {
+    use ferrex_presentation::navigation::NavDestination;
+    match state.domains.ui.state.view {
+        ViewState::Channels => Some(NavDestination::Channels),
+        ViewState::Library => Some(match state.domains.ui.state.scope {
+            Scope::Home => NavDestination::Home,
+            Scope::Collections => NavDestination::Collections,
+            Scope::BrowseAll | Scope::Library(_) => NavDestination::Libraries,
+        }),
+        _ => None,
     }
 }

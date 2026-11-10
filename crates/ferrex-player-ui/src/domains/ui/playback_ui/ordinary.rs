@@ -51,6 +51,8 @@ pub enum Message {
         Result<ferrex_core::player_prelude::UserWatchState, ()>,
     ),
     Retry,
+    /// Read the watch cache again after its read failed (D12).
+    RefreshWatch,
 }
 
 #[derive(Debug, Clone)]
@@ -771,6 +773,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             tasks.push(drain(state));
             Task::batch(tasks)
         }
+        Message::RefreshWatch => refresh_projection(state),
         Message::Watch(id, value) => {
             let Some((expected, revision)) = state.ordinary_playback.watch_read
             else {
@@ -780,6 +783,8 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 return result(housekeeping);
             }
             state.ordinary_playback.watch_read = None;
+            state.domains.ui.state.watch_status_unavailable = value.is_err()
+                && state.domains.media.state.user_watch_state.is_none();
             if let Ok(watch) = value {
                 state.domains.media.state.user_watch_state = Some(watch);
                 crate::domains::ui::library_ui::all_libraries::invalidate(

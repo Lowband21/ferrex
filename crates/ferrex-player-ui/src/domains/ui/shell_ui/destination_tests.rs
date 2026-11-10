@@ -491,7 +491,7 @@ async fn browse_compatibility_destination_retains_concrete_choice_and_permission
 }
 
 #[tokio::test]
-async fn retained_library_selection_from_detail_runs_once_without_consuming_history()
+async fn retained_library_selection_from_detail_runs_once_and_drops_stale_frames()
  {
     let mut state = fixture().await;
     let library = LibraryId(Uuid::new_v4());
@@ -514,10 +514,8 @@ async fn retained_library_selection_from_detail_runs_once_without_consuming_hist
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
     assert_eq!(state.domains.ui.state.current_library_id, Some(library));
-    assert!(matches!(
-        state.domains.ui.state.navigation_history.as_slice(),
-        [ViewState::Library]
-    ));
+    // D14: the destination change drops the frames above its root.
+    assert!(state.domains.ui.state.navigation_history.is_empty());
     assert_eq!(selected.events.iter().filter(|event| matches!(event, CrossDomainEvent::LibrarySelected(id) if *id == library)).count(), 1);
     let repeated = update_shell_ui(
         &mut state,
@@ -640,10 +638,9 @@ async fn channels_selection_fences_pending_playback_and_queued_terminals() {
             assert_eq!(late.task.units(), 0);
             assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
         }
-        assert!(matches!(
-            state.domains.ui.state.navigation_history.as_slice(),
-            [ViewState::UserSettings]
-        ));
+        // D14: the explicit destination dropped the frames above its root,
+        // and no late terminal restored one.
+        assert!(state.domains.ui.state.navigation_history.is_empty());
     }
 }
 
@@ -1530,4 +1527,37 @@ async fn editor_parent_prefix_after_committed_save_does_not_pop_directory_twice(
     assert_eq!(p.presentation.route, Route::Directory);
     assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
     assert_eq!(p.presentation.board_scroll, 198.0);
+}
+
+/// D14 on desktop: Back at the Collections or a library root goes Home, in
+/// pointer and ten-foot modes; at Home it does nothing.
+#[tokio::test]
+async fn d14_back_at_a_non_home_root_goes_home_and_stays_at_home() {
+    for tenfoot in [false, true] {
+        let mut state = fixture().await;
+        if tenfoot != state.interface_mode.is_tenfoot() {
+            state.interface_mode = state.interface_mode.toggled();
+        }
+        let library = LibraryId(Uuid::new_v4());
+        state
+            .tab_manager
+            .register_library(library, LibraryType::Movies);
+        for scope in [Scope::Collections, Scope::Library(library)] {
+            let _ =
+                update_shell_ui(&mut state, UiShellMessage::SelectScope(scope));
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+            assert_eq!(state.domains.ui.state.scope, scope);
+            let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+            assert_eq!(
+                state.domains.ui.state.scope,
+                Scope::Home,
+                "tenfoot={tenfoot} {scope:?}"
+            );
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        }
+        let home = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+        assert_eq!(state.domains.ui.state.scope, Scope::Home);
+        assert!(home.events.is_empty());
+        assert_eq!(home.task.units(), 0);
+    }
 }

@@ -133,11 +133,9 @@ pub(crate) fn prepare_library(
 #[cfg(test)]
 mod detail_tests {
     use super::detail::{
-        TenFootWatchInfo, bounded_panel_window_start,
-        bounded_two_row_window_start, primary_label_for_watch_info,
-        start_over_available_for_watch_info, visible_panel_columns_for_width,
+        bounded_panel_window_start, bounded_two_row_window_start,
+        visible_panel_columns_for_width,
     };
-    use ferrex_presentation::play_intent::{ProgressFact, ProgressRow};
     use crate::{
         domains::ui::views::detail::{
             DetailInterfaceMode, DetailLayoutPlan,
@@ -189,47 +187,5 @@ mod detail_tests {
             ultrawide.content_width
                 < ultrawide.viewport_width - ultrawide.page_padding_x * 2.0
         );
-    }
-
-    #[test]
-    fn detail_primary_label_resumes_only_for_in_progress_media() {
-        assert_eq!(
-            primary_label_for_watch_info(TenFootWatchInfo {
-                has_watch_state: true,
-                in_progress: true,
-                progress: ProgressFact::Recorded {
-                    row: ProgressRow::from_seconds(600.0, 1500.0, false, false),
-                },
-            }),
-            "Resume"
-        );
-        assert_eq!(
-            primary_label_for_watch_info(TenFootWatchInfo {
-                has_watch_state: true,
-                in_progress: false,
-                progress: ProgressFact::Recorded {
-                    row: ProgressRow::from_seconds(0.0, 0.0, true, false),
-                },
-            }),
-            "Play"
-        );
-        assert_eq!(
-            primary_label_for_watch_info(TenFootWatchInfo::default()),
-            "Play"
-        );
-    }
-
-    #[test]
-    fn detail_start_over_requires_existing_watch_state() {
-        assert!(start_over_available_for_watch_info(TenFootWatchInfo {
-            has_watch_state: true,
-            in_progress: false,
-            progress: ProgressFact::Recorded {
-                row: ProgressRow::from_seconds(0.0, 0.0, true, false),
-            },
-        }));
-        assert!(!start_over_available_for_watch_info(
-            TenFootWatchInfo::default()
-        ));
     }
 }

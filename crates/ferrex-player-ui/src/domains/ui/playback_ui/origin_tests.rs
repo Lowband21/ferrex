@@ -238,6 +238,95 @@ async fn finished_playback_returns_exact_episode_history_and_nonzero_scroll() {
     assert_exact_detail_scroll(result.task).await;
 }
 
+/// Records every absolute scroll a task applies to one scrollable id.
+async fn scrolls_applied_to(
+    task: Task<DomainMessage>,
+    id: &iced::widget::Id,
+) -> Vec<AbsoluteOffset<Option<f32>>> {
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let mut target = ScrollReceiver::default();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Widget(mut operation) = action {
+            operation.scrollable(
+                Some(id),
+                Rectangle::default(),
+                Rectangle::default(),
+                Vector::ZERO,
+                &mut target,
+            );
+        }
+    }
+    target.0
+}
+
+/// S10 on desktop: from a scrolled library grid, open the series, season and
+/// episode, play, stop, then Back to the grid. Stop returns to the same
+/// episode detail with its scroll; each Back returns one frame; the last
+/// restores the grid tab at the scroll position it was left at.
+#[tokio::test]
+async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
+    use crate::domains::ui::scroll_manager::ScrollState;
+    const GRID_Y: f32 = 2_412.0;
+    let mut state = fixture().await;
+    let tab = TabId::Library(LIBRARY);
+    state
+        .domains
+        .ui
+        .state
+        .scroll_manager
+        .save_tab_scroll(&tab, ScrollState::from_position(GRID_Y));
+    let grid_id = state
+        .tab_manager
+        .get_tab_mut(tab)
+        .and_then(|tab| tab.grid_state_mut())
+        .map(|grid| {
+            grid.scroll_position = GRID_Y;
+            grid.scrollable_id.clone()
+        })
+        .expect("the library tab has a grid");
+
+    origin::capture(&mut state);
+    let attempt = state.domains.player.state.begin_playback_attempt().unwrap();
+    state.domains.ui.state.view = ViewState::Player;
+    state.domains.player.state.reset();
+    let stopped = update_playback_ui(
+        &mut state,
+        PlaybackMessage::NavigateAfterPlayback {
+            attempt,
+            home: false,
+        },
+    );
+    assert_origin_restored(&state);
+    assert_exact_detail_scroll(stopped.task).await;
+
+    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
+    ));
+    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::SeriesDetail { series_id, .. } if series_id == SERIES
+    ));
+    let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    let ui = &state.domains.ui.state;
+    assert!(matches!(ui.view, ViewState::Library));
+    assert!(ui.navigation_history.is_empty());
+    assert_eq!(ui.scope, Scope::Library(LIBRARY));
+    assert_eq!(state.tab_manager.active_tab_id(), tab);
+    assert_eq!(
+        scrolls_applied_to(back.task, &grid_id).await,
+        [AbsoluteOffset {
+            x: Some(0.0),
+            y: Some(GRID_Y)
+        }],
+        "Back restores the grid at its viewport"
+    );
+}
+
 #[tokio::test]
 async fn continuation_capture_keeps_the_first_detail_origin() {
     let mut state = fixture().await;

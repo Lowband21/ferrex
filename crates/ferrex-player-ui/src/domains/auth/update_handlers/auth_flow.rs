@@ -745,12 +745,15 @@ pub fn handle_watch_status_loaded(
                 watch_state.completed.len()
             );
             state.domains.media.state.user_watch_state = Some(watch_state);
+            state.domains.ui.state.watch_status_unavailable = false;
             // Update curated carousels now that we have watch state
             home_tab::invalidate_home_rows(state);
             home_tab::emit_initial_all_tab_snapshots_combined(state);
         }
         Err(e) => {
             log::error!("Failed to load watch status: {}", e);
+            state.domains.ui.state.watch_status_unavailable =
+                state.domains.media.state.user_watch_state.is_none();
         }
     }
     Task::none()

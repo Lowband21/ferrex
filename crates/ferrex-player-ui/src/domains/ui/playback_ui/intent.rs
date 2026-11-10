@@ -200,7 +200,7 @@ pub(crate) fn authority(state: &mut State) -> Authority {
 /// Launch gate inputs from the desktop's connection health (D8): a signed-in
 /// session whose latest access check reached the server. The playback
 /// transport is always configured on the desktop.
-fn readiness(state: &State) -> Readiness {
+pub(crate) fn readiness(state: &State) -> Readiness {
     Readiness {
         network_actions: state.is_authenticated
             && !state.content_access_unreachable,

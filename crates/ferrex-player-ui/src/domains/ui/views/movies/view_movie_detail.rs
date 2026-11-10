@@ -1,17 +1,14 @@
 use crate::{
     domains::ui::{
         background_ui::BackgroundMessage,
-        channels::{ChannelsMessage, authoring::personal},
-        collection_save::CollectionSaveMessage,
         messages::UiMessage,
-        playback_ui::PlaybackMessage,
         theme,
         views::{
             detail::{
-                DetailAction, DetailActionMenuItem, DetailArtwork,
-                DetailBackdropControl, DetailCastMember, DetailCastSection,
-                DetailContentKind, DetailFact, DetailFactPanel,
-                DetailLayoutPlan, DetailMetadataImportance, DetailMetadataPill,
+                DetailAction, DetailArtwork, DetailBackdropControl,
+                DetailCastMember, DetailCastSection, DetailContentKind,
+                DetailFact, DetailFactPanel, DetailLayoutPlan,
+                DetailMetadataImportance, DetailMetadataPill,
                 DetailOverviewSection, DetailPageModel, DetailSection,
                 DetailTechnicalItem, DetailTechnicalSection, DetailTone,
                 prioritize_metadata_items, registered_detail_rail_adapters,
@@ -200,7 +197,10 @@ fn build_movie_detail_model(
         movie_metadata_pills(state, media_id, movie, movie_details);
     model.actions = movie_actions(state, media_id);
     if let Some(item) =
-        verified_watch_item(state, media_id).filter(|item| item.watched)
+        crate::domains::ui::views::detail::page::verified_watch_item(
+            state, media_id,
+        )
+        .filter(|item| item.watched)
     {
         let label = if item.completion_count > 1 {
             format!("Watched {} times", item.completion_count)
@@ -320,31 +320,50 @@ fn movie_metadata_pills(
     metadata
 }
 
+/// D10, D11: the shared action set, with Play in MPV and the watch actions
+/// under More.
 fn movie_actions(
     state: &State,
     media_id: ferrex_model::media_id::MediaID,
 ) -> Vec<DetailAction> {
-    vec![
-        DetailAction::primary(
-            "play",
-            "Play",
-            PlaybackMessage::PlayMediaWithId(media_id).into(),
-        ),
-        DetailAction::secondary(
-            "save-to-collection",
-            "Save to collection",
-            CollectionSaveMessage::Open(media_id).into(),
-        ),
-        DetailAction::menu("more", "More", {
-            let mut items = vec![DetailActionMenuItem::new(
-                "Play in MPV",
-                PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
-            )];
-            items.extend(watch_menu_items(state, media_id));
-            items
-        })
-        .with_icon(Icon::Ellipsis),
-    ]
+    use crate::domains::ui::views::detail::page::{
+        self, ActionIds, Placement, Targets,
+    };
+    use ferrex_presentation::detail_page::{
+        self, DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
+    };
+    let watch = page::personal_watch(state, media_id);
+    let facts = DetailFacts {
+        kind: DetailKind::Movie,
+        playback: PlaybackFacts::Item {
+            progress: page::progress(state, media_id),
+            playable: true,
+        },
+        watch: watch.as_ref().map(|watch| watch.facts),
+        save: Some(SaveFacts {
+            network_gated: false,
+        }),
+        readiness: page::readiness(state),
+        policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        mpv: true,
+        recovery: Vec::new(),
+        sections: Vec::new(),
+    };
+    let targets = Targets {
+        item: Some(media_id),
+        save: Some(media_id),
+        watch: Some(media_id),
+        ..Targets::default()
+    };
+    page::standard_actions(
+        &detail_page::project(&facts),
+        &targets,
+        watch.as_ref(),
+        &ActionIds { primary: "play" },
+        Placement::MenuWithMpv,
+        "more",
+    )
+    .0
 }
 
 fn movie_fact_panel(
@@ -656,77 +675,70 @@ fn media_error_view<'a>(
     .into()
 }
 
-fn verified_watch_item(
-    state: &State,
-    media: ferrex_model::MediaID,
-) -> Option<&personal::model::GlobalItem> {
-    let p = &state.domains.ui.state.channels.personal;
-    let authority = p.authority.as_ref()?;
-    if !state.is_authenticated
-        || !state.domains.auth.state.is_authenticated
-        || p.watch_error.is_some()
-        || p.manual_needs_refresh(media)
-        || p.pending_manual(media).is_some()
-        || authority.epoch != state.domains.ui.state.channels.epoch
-        || authority.server != state.server_url
-        || authority.api_identity
-            != std::sync::Arc::as_ptr(&state.api_service) as *const () as usize
-        || crate::common::messages::ContentTaskAuthority::capture(state)
-            .is_none_or(|current| !current.is_current(state))
-        || p.watch_context != Some(media)
-        || state
-            .content_access
-            .as_ref()
-            .is_none_or(|grant| grant.account_id != authority.account_id)
-    {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::playback_ui::PlaybackMessage;
+    use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+    use ferrex_model::MediaID;
+    use uuid::Uuid;
+
+    fn playback(action: &DetailAction) -> Option<&PlaybackMessage> {
+        match action.on_press.as_ref() {
+            Some(UiMessage::Playback(message)) => Some(message),
+            _ => None,
+        }
     }
-    p.global.get(&media)
-}
-fn watch_menu_items(
-    state: &State,
-    media: ferrex_model::MediaID,
-) -> Vec<DetailActionMenuItem> {
-    use personal::{Message, model::WritePhase};
-    let p = &state.domains.ui.state.channels.personal;
-    if p.watch_context != Some(media) || p.authority.is_none() {
-        return vec![];
+
+    /// D10 on the desktop movie detail: a resumable movie offers Resume at
+    /// its position and Start over (before, only a silently resuming Play),
+    /// Save stays a top-level action and Play in MPV sits under More.
+    #[tokio::test]
+    async fn desktop_movie_offers_resume_and_start_over() {
+        let movie = MovieID(Uuid::from_u128(0x77));
+        let media = MediaID::Movie(movie);
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.is_authenticated = true;
+        let mut watch = UserWatchState::new();
+        watch.in_progress.insert(
+            movie.to_uuid(),
+            InProgressItem {
+                media_id: movie.to_uuid(),
+                position: 754.0,
+                duration: 3_600.0,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let actions = movie_actions(&state, media);
+        let ids: Vec<_> = actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["play", "play-from-start", "save-to-collection", "more"]
+        );
+        assert_eq!(actions[0].label, "Resume · 12:34");
+        assert!(matches!(
+            playback(&actions[0]),
+            Some(PlaybackMessage::PlayMediaWithIdAt(id, position))
+                if *id == media && *position == 754.0
+        ));
+        assert_eq!(actions[1].label, "Start over");
+        assert!(matches!(
+            playback(&actions[1]),
+            Some(PlaybackMessage::PlayMediaWithIdFromStart(id)) if *id == media
+        ));
+        let more = &actions[3];
+        assert_eq!(more.menu_items.len(), 1);
+        assert_eq!(more.menu_items[0].label, "Play in MPV");
+
+        // D8: with the server unreachable every start explains itself.
+        state.content_access_unreachable = true;
+        let actions = movie_actions(&state, media);
+        assert!(actions[0].on_press.is_none());
+        assert_eq!(
+            actions[0].subtitle.as_deref(),
+            Some("Reconnect before starting playback.")
+        );
+        assert!(actions[2].on_press.is_some(), "Save is not network-gated");
     }
-    let item = |label, message| {
-        DetailActionMenuItem::new(
-            label,
-            ChannelsMessage::Personal(message).into(),
-        )
-    };
-    if let Some(pending) = p.pending_manual(media) {
-        return if pending.phase == WritePhase::Pending {
-            vec![]
-        } else {
-            vec![item(
-                "Retry watch action",
-                Message::RetryWrite(pending.command_id),
-            )]
-        };
-    }
-    let Some(global) = verified_watch_item(state, media) else {
-        return vec![item("Reload watch record", Message::RefreshWatch(media))];
-    };
-    if p.watch_error.is_some() || p.manual_needs_refresh(media) {
-        return vec![item("Reload watch record", Message::RefreshWatch(media))];
-    }
-    let Some(limits) = p.limits.as_ref().filter(|l| l.manual_watch) else {
-        return vec![];
-    };
-    let mut items = vec![item(
-        if global.watched {
-            "Mark unwatched"
-        } else {
-            "Mark watched"
-        },
-        Message::Mark(media, !global.watched),
-    )];
-    if limits.undo && p.manual_receipt(media).is_some() {
-        items.push(item("Undo last watch action", Message::Undo(media)))
-    }
-    items
 }
