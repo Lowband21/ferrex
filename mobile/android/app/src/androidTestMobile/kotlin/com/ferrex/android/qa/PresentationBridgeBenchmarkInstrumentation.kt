@@ -5,14 +5,17 @@ import android.app.Instrumentation
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import com.ferrex.presentation.core.Activation
 import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.Availability
 import com.ferrex.presentation.core.BackContext
 import com.ferrex.presentation.core.BackSource
 import com.ferrex.presentation.core.CollectionSaveEffect
 import com.ferrex.presentation.core.CollectionSaveEvent
 import com.ferrex.presentation.core.DetailFacts
 import com.ferrex.presentation.core.DetailKind
+import com.ferrex.presentation.core.DetailPageEvent
 import com.ferrex.presentation.core.EffectResult
 import com.ferrex.presentation.core.EpisodeRow
 import com.ferrex.presentation.core.EpisodeScan
@@ -20,6 +23,7 @@ import com.ferrex.presentation.core.EpisodeWatch
 import com.ferrex.presentation.core.FormFactor
 import com.ferrex.presentation.core.ItemKey
 import com.ferrex.presentation.core.ItemKind
+import com.ferrex.presentation.core.NavEffect
 import com.ferrex.presentation.core.NavDestination
 import com.ferrex.presentation.core.NavEvent
 import com.ferrex.presentation.core.Now
@@ -37,6 +41,7 @@ import com.ferrex.presentation.core.SectionFact
 import com.ferrex.presentation.core.SectionKind
 import com.ferrex.presentation.core.SectionState
 import com.ferrex.presentation.core.ShellEnvelope
+import com.ferrex.presentation.core.ShellFrameRoute
 import com.ferrex.presentation.core.ShellIdentity
 import com.ferrex.presentation.core.ShellLayout
 import com.ferrex.presentation.core.ShellTab
@@ -47,11 +52,14 @@ import com.ferrex.presentation.core.ViewportAnchor
 import com.ferrex.presentation.core.WatchFacts
 import com.ferrex.presentation.core.WatchKnowledge
 import com.ferrex.presentation.ffi.CollectionSaveHandle
+import com.ferrex.presentation.ffi.DetailPageHandle
+import com.ferrex.presentation.ffi.NavStep
 import com.ferrex.presentation.ffi.NavigationHandle
 import com.ferrex.presentation.ffi.PlayIntentHandle
 import com.ferrex.presentation.ffi.backAction
 import com.ferrex.presentation.ffi.detailPageView
 import com.ferrex.presentation.ffi.navigationSlot
+import com.ferrex.presentation.ffi.navigationStoredFrames
 import com.ferrex.presentation.ffi.nextEpisodeWindow
 import com.ferrex.presentation.ffi.serverResumePolicy
 import com.ferrex.presentation.ffi.shellEnvelopeBounded
@@ -66,8 +74,11 @@ import org.json.JSONObject
  * through uniffi (lower, `step` or the free function, lift) on the device's real JNA path, for
  * every crossing the Phase 1 hosts make: play-intent events, the detail-page view, a 256-row
  * next-episode window, the Back policy, one collection-save step, one navigation step, and the
- * phone shell envelope's bound and encode at 64 KiB. Each timed call runs on the main thread,
- * where hosts run controllers (user plan, section 2).
+ * phone shell envelope's bound and encode at 64 KiB. Phase 1b adds the detail page's Show and
+ * Activate steps, a navigation step on a full stored stack (phone and TV form factors) and the
+ * stored-frame decode the Android navigation host runs on every Persist. The `action_` rows time
+ * what one user action crosses on the phone, as one interval. Each timed call runs on the main
+ * thread, where hosts run controllers (user plan, section 2).
  *
  * Build: ./gradlew -Pferrex.testBuildType=benchmark :app:assembleMobileBenchmark
  *   :app:assembleMobileBenchmarkAndroidTest (the benchmark build type is not debuggable).
@@ -112,6 +123,19 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 "collection_save_dismiss" to LongArray(samples), "navigation_open" to LongArray(samples),
                 "navigation_back" to LongArray(samples), "envelope_bound_64k" to LongArray(samples),
                 "envelope_encode_64k" to LongArray(samples),
+                // Typical sizes beside the bounds: a full stored stack's 16 routes and 12 viewports
+                // (about 8 KiB), and one season's 32 episode rows.
+                "envelope_bound_typical" to LongArray(samples), "envelope_encode_typical" to LongArray(samples),
+                "next_episode_window_32" to LongArray(samples),
+                "detail_page_show" to LongArray(samples), "detail_page_activate" to LongArray(samples),
+                "navigation_open_deep" to LongArray(samples), "navigation_back_deep" to LongArray(samples),
+                "navigation_stored_frames_16" to LongArray(samples),
+                "tv_navigation_open_deep" to LongArray(samples), "tv_navigation_back_deep" to LongArray(samples),
+                // One user action as the phone host crosses it: a detail page change projects the
+                // page and shows it to the page's and the watch record's controllers; an Open or a
+                // Back steps navigation and decodes the stored frames of its Persist.
+                "action_detail_page_change" to LongArray(samples), "action_navigation_open" to LongArray(samples),
+                "action_navigation_back" to LongArray(samples),
             )
             fun <T> call(kind: String, index: Int, body: () -> T): T {
                 // The hand-off to the main thread is outside the timed interval.
@@ -124,17 +148,19 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 if (index >= 0) timings.getValue(kind)[index] = elapsed
                 return value
             }
-            val facts = DetailFacts(
+            fun factsAt(progress: ProgressRow) = DetailFacts(
                 kind = DetailKind.MOVIE,
-                playback = PlaybackFacts.Item(ProgressFact.Recorded(row), playable = true),
+                playback = PlaybackFacts.Item(ProgressFact.Recorded(progress), playable = true),
                 watch = WatchFacts(WatchKnowledge.Known(watched = false, serverProgress = true), pending = false,
                     manual = true, clear = true, undo = false, failedWrite = false),
                 save = null, readiness = ready, policy = policy, mpv = false, recovery = emptyList(),
                 sections = SectionKind.entries.map { SectionFact(it, SectionState.Available(24u)) },
             )
+            val facts = factsAt(row)
             val episodes = List(WINDOW_ROWS) { index ->
                 EpisodeRow(UUID(0L, index.toLong() + 1).toString(), EpisodeWatch.COMPLETED)
             }
+            val season = episodes.take(SEASON_ROWS)
             val emptyScan = EpisodeScan(server = null, inProgress = null, unwatched = null, first = null, read = 0u)
             val saves = onMain { CollectionSaveHandle(PAGE_SIZE) }
             val saveMedia = SaveMedia(SaveMediaKind.MOVIE, media)
@@ -143,6 +169,12 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             val anchor = ViewportAnchor(item = "movie:$media", index = 48u, offset = 120u)
             val detailSurface = Surface.Detail(ItemKey(ItemKind.MOVIE, media, null, library))
             val envelope = largeEnvelope()
+            val typical = typicalEnvelope()
+            val pages = onMain { Triple(DetailPageHandle(), DetailPageHandle(), DetailPageHandle()) }
+            // Two facts whose views differ (the resume position), so every Show is a new revision.
+            val shownFacts = listOf(factsAt(row), factsAt(row.copy(positionMs = 582_000u)))
+            val deepPhone = onMain { deepStack(FormFactor.PHONE, authority) }
+            val deepTv = onMain { deepStack(FormFactor.TV, authority) }
             var caller = onMain {
                 saves.step(CollectionSaveEvent.Bind(SaveBinding(authority, admin = false)), Now(0UL, 0))
                 // Restored once, as the phone delivers it: every later step then crosses its Persist bytes.
@@ -164,7 +196,9 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 if (index >= 0) timings.getValue(kind)[index] = elapsed
                 return step.effects
             }
+            Log.i(TAG, "setup done")
             for (index in -WARMUP until samples) {
+                if (index % 100 == 0) Log.i(TAG, "iteration $index")
                 timed("activate_recorded", index, activate(ProgressFact.Recorded(row)))
                 val read = timed("activate_unread", index, activate(ProgressFact.Unread))
                     .filterIsInstance<PlayIntentEffect.ReadProgress>().single()
@@ -205,7 +239,34 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 val bounded = call("envelope_bound_64k", index) { shellEnvelopeBounded(envelope) }
                 val bytes = call("envelope_encode_64k", index) { shellEnvelopeEncode(bounded) }
                 check(bytes != null && bytes.size in MIN_ENVELOPE_BYTES..MAX_ENVELOPE_BYTES) { "envelope is ${bytes?.size} bytes" }
+                val typicalBounded = call("envelope_bound_typical", index) { shellEnvelopeBounded(typical) }
+                val typicalBytes = call("envelope_encode_typical", index) { shellEnvelopeEncode(typicalBounded) }
+                check(typicalBytes != null && typicalBytes.size in 6 * 1024..10 * 1024) { "typical envelope is ${typicalBytes?.size} bytes" }
+                call("next_episode_window_32", index) { nextEpisodeWindow(emptyScan, season) }
+                val shown = shownFacts[(index + WARMUP) % 2]
+                val page = call("detail_page_show", index) { pages.first.step(DetailPageEvent.Show(shown), Now(clock, 0)) }
+                val tap = page.view?.actions?.firstOrNull { it.availability is Availability.Enabled } ?: error("detail page showed no enabled action")
+                val activated = call("detail_page_activate", index) {
+                    pages.first.step(DetailPageEvent.Activate(page.revision, tap.kind), Now(clock, 0))
+                }
+                check(activated.effects.isNotEmpty()) { "a tap on the current view did nothing" }
+                call("action_detail_page_change", index) {
+                    detailPageView(shown)
+                    pages.second.step(DetailPageEvent.Show(shown), Now(clock, 0))
+                    pages.third.step(DetailPageEvent.Show(shown), Now(clock, 0))
+                }
+                val timedStep = { kind: String, step: () -> NavStep -> call(kind, index, step) }
+                val persisted = deepPhone.open { timedStep("navigation_open_deep", it) }
+                call("navigation_stored_frames_16", index) { navigationStoredFrames(persisted) }
+                    .also { check(it.size == MAX_STORED_FRAMES) { "stored stack holds ${it.size} frames" } }
+                deepPhone.back { timedStep("navigation_back_deep", it) }
+                deepTv.open { timedStep("tv_navigation_open_deep", it) }
+                deepTv.back { timedStep("tv_navigation_back_deep", it) }
+                // Already on the main thread inside one timed interval: the step runs directly.
+                call("action_navigation_open", index) { navigationStoredFrames(deepPhone.open { it() }) }
+                call("action_navigation_back", index) { navigationStoredFrames(deepPhone.back { it() }) }
             }
+            Log.i(TAG, "loop done")
             val journal = JSONObject().put("run_id", runId).put("samples", samples)
                 .put("android_api", android.os.Build.VERSION.SDK_INT).put("device", android.os.Build.MODEL)
                 .put("abi", android.os.Build.SUPPORTED_ABIS.firstOrNull()).put("budget_p95_ns", BUDGET_P95_NS)
@@ -224,14 +285,61 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             File(targetContext.filesDir, "presentation-bridge-benchmark").apply { mkdirs() }
                 .resolve("$runId.json").writeText(journal.toString(2))
             result.putString("outcome", if (within) "within-budget" else "over-budget")
+            Log.i(TAG, "journal written")
             code = Activity.RESULT_OK
         } catch (error: Exception) {
             // Export only the failure class; benchmark inputs carry no private values.
             result.putString("outcome", "incomplete-" + error.javaClass.simpleName)
+            Log.w(TAG, "incomplete", error)
         } finally {
             result.putString("run_id", runId)
+            Log.i(TAG, "finishing $code")
             finish(code, result)
         }
+    }
+
+    /**
+     * A navigation controller holding the most frames a host stores (the root plus the newest 15)
+     * and one more live, so each Open or Back above it changes and re-persists the stored stack.
+     * Anchor and focus keys are near the 1 KiB key bound, so Persist carries the largest stack.
+     */
+    private class DeepStack(private val handle: NavigationHandle, private var caller: com.ferrex.presentation.core.CallerToken) {
+        private var clock = 1_000_000UL
+        private val anchor = ViewportAnchor(item = "movie:".padEnd(1_000, 'a'), index = 48u, offset = 120u)
+        private val focus = "cards|".padEnd(1_000, 'f')
+        private val surface = Surface.Detail(ItemKey(ItemKind.MOVIE, "00000000-0000-4000-8000-0000000000ff", null, LIBRARY))
+
+        /** Opens a detail on top, the step run by [run]; the Persist bytes it crossed. */
+        fun open(run: (() -> NavStep) -> NavStep): ByteArray = persisted(
+            run { handle.step(NavEvent.Open(caller, surface, null, anchor, focus), Now(++clock, 0)) },
+            depth = DEEP_DEPTH + 1u,
+        )
+
+        /** Back from that detail, the step run by [run]; the Persist bytes it crossed. */
+        fun back(run: (() -> NavStep) -> NavStep): ByteArray = persisted(
+            run { handle.step(NavEvent.Back(BackSource.SYSTEM, BackContext(false, false), anchor, focus), Now(++clock, 0)) },
+            depth = DEEP_DEPTH,
+        )
+
+        private fun persisted(nav: NavStep, depth: UInt): ByteArray {
+            val view = nav.view ?: error("navigation step changed no view")
+            check(view.depth == depth) { "navigation depth ${view.depth}, expected $depth" }
+            caller = view.caller
+            return nav.effects.filterIsInstance<NavEffect.Persist>().singleOrNull()?.bytes ?: error("navigation step persisted nothing")
+        }
+    }
+
+    private fun deepStack(form: FormFactor, authority: Authority): DeepStack {
+        val handle = NavigationHandle(form)
+        var caller = handle.step(NavEvent.Bind(authority), Now(0UL, 0)).view!!.caller
+        check(handle.step(NavEvent.Restored(navigationSlot(), ByteArray(0)), Now(0UL, 0)).effects.isNotEmpty())
+        for (frame in 1u until DEEP_DEPTH) {
+            val item = ItemKey(ItemKind.MOVIE, UUID(0L, frame.toLong() + 0x100).toString(), null, LIBRARY)
+            val anchor = ViewportAnchor(item = "movie:".padEnd(1_000, 'a'), index = 48u, offset = 120u)
+            caller = handle.step(NavEvent.Open(caller, Surface.Detail(item), null, anchor, "cards|".padEnd(1_000, 'f')), Now(frame.toULong(), 0))
+                .view!!.caller
+        }
+        return DeepStack(handle, caller)
     }
 
     private fun <T> onMain(value: () -> T): T {
@@ -259,13 +367,26 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
         layoutVisits = emptyList(), searchQuery = "", searchResultTab = "Movies",
     )
 
+    /** A phone shell envelope of typical size: 16 stored frame routes and 12 viewports. */
+    private fun typicalEnvelope(): ShellEnvelope = largeEnvelope().copy(
+        frameRoutes = List(16) { index -> ShellFrameRoute(index.toULong() + 1u, "{\"route\":\"detail\",\"index\":$index}".padEnd(400, ' ')) },
+        viewports = List(12) { index ->
+            ShellViewport(key = "library:Movies:00000000-0000-4000-8000-0000000000aa:$index", itemId = "movie:$index", index = 40u, offset = 12u)
+        },
+    )
+
     private companion object {
+        const val TAG = "FerrexBridgeBench"
         const val DEFAULT_SAMPLES = 2_000
         const val WARMUP = 200
         const val BUDGET_P95_NS = 1_500_000L
         const val WINDOW_ROWS = 256
+        const val SEASON_ROWS = 32
         const val PAGE_SIZE = 256u
         const val MIN_ENVELOPE_BYTES = 56 * 1024
         const val MAX_ENVELOPE_BYTES = 64 * 1024
+        const val MAX_STORED_FRAMES = 16
+        const val DEEP_DEPTH = 16u
+        const val LIBRARY = "00000000-0000-4000-8000-0000000000aa"
     }
 }
