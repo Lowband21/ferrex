@@ -567,6 +567,9 @@ pub mod copy {
         "detail.note.unwatched",
         "Unwatched. Play starts from the beginning.",
     );
+    /// Item note while a watch write is pending (D11).
+    pub const NOTE_UPDATING: (&str, &str) =
+        ("detail.note.updating", "Updating…");
     /// Back.
     pub const BACK: (&str, &str) = ("detail.recovery.back", "Back");
     /// Home.
@@ -659,13 +662,32 @@ fn minutes_label(ms: play_intent::Ms) -> String {
 /// The page item's progress summarized under the shared rule (D5, D9, D16):
 /// resumable exactly when Resume is offered, watched exactly when Play again
 /// is, and otherwise a start from the beginning.
+///
+/// While a watch write is pending (`pending`, or the row's own pending
+/// mutation) the note reads "Updating…" (D11), and `watch` keeps the recorded
+/// row's classification, so the host's tone does not change before the write
+/// settles.
 pub fn item_note(
     fact: &ProgressFact,
     policy: &ResumePolicy,
+    pending: bool,
 ) -> Option<ItemNote> {
     let ProgressFact::Recorded { row } = fact else {
         return None;
     };
+    if pending || row.pending_mutation {
+        let recorded = ProgressFact::Recorded {
+            row: play_intent::ProgressRow {
+                pending_mutation: false,
+                ..*row
+            },
+        };
+        let note = item_note(&recorded, policy, false)?;
+        return Some(ItemNote {
+            watch: note.watch,
+            copy: text(copy::NOTE_UPDATING),
+        });
+    }
     Some(match play_intent::start_choice(fact, policy) {
         StartChoice::Resume { position_ms } => ItemNote {
             watch: play_intent::EpisodeWatch::InProgress,
@@ -1276,9 +1298,11 @@ pub fn project(facts: &DetailFacts) -> DetailPageView {
     }
     actions.extend(watch);
     let item_note = match &facts.playback {
-        PlaybackFacts::Item { progress, .. } => {
-            item_note(progress, &facts.policy)
-        }
+        PlaybackFacts::Item { progress, .. } => item_note(
+            progress,
+            &facts.policy,
+            facts.watch.is_some_and(|watch| watch.pending),
+        ),
         _ => None,
     };
     DetailPageView {

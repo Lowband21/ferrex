@@ -377,7 +377,7 @@ fn d10_items(f: &mut Fixtures) {
 fn d5_item_notes(f: &mut Fixtures) {
     let mut t = Trace::new(
         "d5_item_note_follows_the_shared_resume_rule",
-        "D5, D9, D16: the item's progress note is resumable exactly when Resume is offered; under the 30 s floor it says Play starts from the beginning, at the end of a known duration it counts as watched, and with an unknown duration the floor alone decides.",
+        "D5, D9, D16, D11: the item's progress note is resumable exactly when Resume is offered; under the 30 s floor it says Play starts from the beginning, at the end of a known duration it counts as watched, with an unknown duration the floor alone decides, and while a watch write is pending it reads Updating….",
     );
     let note = |t: &Trace| {
         let note = t
@@ -424,6 +424,27 @@ fn d5_item_notes(f: &mut Fixtures) {
             "Resume from 8:42 or start over.".into()
         )
     );
+    // D11: a pending watch write never reads as unwatched; the note says
+    // Updating… and keeps the recorded row's classification.
+    let pending = |position_ms, duration_ms| ProgressFact::Recorded {
+        row: ProgressRow {
+            position_ms,
+            duration_ms,
+            completed: false,
+            pending_mutation: true,
+        },
+    };
+    t.show(movie(pending(10_000, Some(6_000_000))));
+    assert_eq!(note(&t), (EpisodeWatch::Unwatched, "Updating…".into()));
+    t.show(movie(pending(754_000, HOUR)));
+    assert_eq!(note(&t), (EpisodeWatch::InProgress, "Updating…".into()));
+    let mut facts = movie(row(10_000, Some(6_000_000)));
+    facts.watch = Some(WatchFacts {
+        pending: true,
+        ..watch(known(false, true))
+    });
+    t.show(facts);
+    assert_eq!(note(&t), (EpisodeWatch::Unwatched, "Updating…".into()));
     t.show(movie(ProgressFact::Absent));
     assert!(t.view.item_note.is_none());
     t.finish(f);
