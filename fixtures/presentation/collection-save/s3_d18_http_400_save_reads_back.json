@@ -1,5 +1,5 @@
 {
-  "description": "S3: a status the server defines as non-committing (403) is rejected without a read and is never retried.",
+  "description": "S3 and D18: a save the server answers with a 4xx is read back like any other failure and is never retried; an absent read settles it and only then offers a fresh, explicit Save.",
   "events": [
     {
       "event": {
@@ -55,7 +55,8 @@
                   "title": "Keep",
                   "user_scope": true
                 }
-              ]
+              ],
+              "more": false
             }
           }
         }
@@ -115,7 +116,7 @@
             "failed": {
               "failure": {
                 "http": {
-                  "status": 403
+                  "status": 400
                 }
               }
             }
@@ -125,6 +126,24 @@
       "now": {
         "mono_us": 2500000,
         "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 6,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": false,
+              "revision": 1
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
       }
     }
   ],
@@ -147,6 +166,7 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
+            "item_key": "movie:636f6c6c-7361-7000-8000-000000000001",
             "op": 2
           }
         }
@@ -748,9 +768,19 @@
     {
       "effects": [
         {
-          "persist": {
-            "bytes": [],
-            "slot": "collection_save.pending"
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 6
           }
         }
       ],
@@ -758,6 +788,137 @@
       "view": {
         "layer": {
           "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Wait for this save to finish.",
+                    "key": "collection_save.disabled.wait"
+                  }
+                }
+              },
+              "kind": "view_collection",
+              "label": {
+                "en": "View Keep",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Save response was not confirmed. Checking current membership.",
+              "key": "collection_save.note.save_unconfirmed"
+            },
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": {
+            "reading": {
+              "kind": "save"
+            }
+          },
+          "status": {
+            "detail": "Checking collection membership…",
+            "key": "collection_save.status.reading",
+            "short": "Reading membership…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Checking collection membership…",
+              "key": "collection_save.status.reading",
+              "short": "Reading membership…"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 7,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "save_again",
+              "label": {
+                "en": "Save Work 1 → Keep",
+                "key": "collection_save.action.save_to"
+              },
+              "primary": true,
+              "short": {
+                "en": "Retry save",
+                "key": "collection_save.action.save_again"
+              }
+            },
             {
               "availability": "enabled",
               "kind": "view_collection",
@@ -817,14 +978,14 @@
           "operation": true,
           "page": null,
           "state": {
-            "rejected": {
-              "kind": "save"
+            "settled": {
+              "outcome": "absent_after_read"
             }
           },
           "status": {
-            "detail": "The server rejected this save. Nothing was added.",
-            "key": "collection_save.status.save_rejected",
-            "short": "Save rejected"
+            "detail": "Not in this collection. You can explicitly save it again.",
+            "key": "collection_save.status.absent_after_read_save_again",
+            "short": "Not in collection"
           },
           "title": "Work 1"
         },
@@ -844,14 +1005,14 @@
             },
             "op": 3,
             "state": {
-              "rejected": {
-                "kind": "save"
+              "settled": {
+                "outcome": "absent_after_read"
               }
             },
             "status": {
-              "detail": "The server rejected this save. Nothing was added.",
-              "key": "collection_save.status.save_rejected",
-              "short": "Save rejected"
+              "detail": "Not in this collection. You can explicitly save it again.",
+              "key": "collection_save.status.absent_after_read_save_again",
+              "short": "Not in collection"
             },
             "title": "Work 1",
             "undoable": false

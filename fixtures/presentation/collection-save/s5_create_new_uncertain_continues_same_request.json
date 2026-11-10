@@ -55,7 +55,8 @@
                   "title": "Keep",
                   "user_scope": true
                 }
-              ]
+              ],
+              "more": false
             }
           }
         }
@@ -248,6 +249,7 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
+            "item_key": "series:636f6c6c-7361-7000-8000-000000000003",
             "op": 2
           }
         }

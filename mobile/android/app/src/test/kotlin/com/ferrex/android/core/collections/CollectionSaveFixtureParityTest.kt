@@ -75,6 +75,10 @@ class CollectionSaveFixtureParityTest {
         for (row in listOf("s1_", "s2_", "s3_", "s4_", "s5_", "s8_", "s9_")) {
             assertTrue("matrix row $row", names.any { it.startsWith(row) })
         }
+        // D18: every 4xx save is read back; F6: destinations arrive in windows.
+        for (status in listOf(400, 401, 403, 404, 422)) assertTrue("D18 $status", "s3_d18_http_${status}_save_reads_back" in names)
+        assertTrue("D18 undo", "s4_d18_undo_rejected_reads_back" in names)
+        assertTrue("I3 windows", "i3_destinations_arrive_in_windows" in names)
         for (port in listOf(
             "two_independent_saves_undo_only_second_delta", "cancel_before_submit_and_dismissed_reply_keeps_new_chooser",
             "committed_unknown_survives_reopen_and_presence_invents_no_undo", "failed_read_keeps_unknown_and_absence_needs_explicit_save",
@@ -138,7 +142,7 @@ class CollectionSaveFixtureParityTest {
 
     private fun result(json: JsonElement): SaveResult = json.variant().let { (tag, body) ->
         when (tag) {
-            "destinations" -> SaveResult.Destinations(body.getValue("destinations").jsonArray.map { destination(it.jsonObject) })
+            "destinations" -> SaveResult.Destinations(body.getValue("destinations").jsonArray.map { destination(it.jsonObject) }, body.bool("more"))
             "membership" -> SaveResult.Membership(body.text("collection"), body.ulong("revision"), body.bool("present"))
             "added" -> body.obj("receipt").let { receipt ->
                 SaveResult.Added(AddReceipt(receipt.text("collection"), receipt.getValue("items").jsonArray.map {

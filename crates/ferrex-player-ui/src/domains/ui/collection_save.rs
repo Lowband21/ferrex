@@ -436,6 +436,11 @@ pub enum CollectionSaveMessage {
         op: ferrex_presentation::OpId,
         result: SaveResult,
     },
+    /// A listing finished: its destination windows, stepped in order (I3).
+    Windows {
+        op: ferrex_presentation::OpId,
+        results: Vec<SaveResult>,
+    },
     RevisitLoaded {
         request: RevisitRequest,
         result: Result<
@@ -738,6 +743,14 @@ fn dispatch(
         M::Effect { op, result } => {
             step(state, CollectionSaveEvent::Effect { op, result })
         }
+        M::Windows { op, results } => {
+            results.into_iter().fold(none(), |done, result| {
+                join(
+                    done,
+                    step(state, CollectionSaveEvent::Effect { op, result }),
+                )
+            })
+        }
         M::RevisitLoaded { request, result } => {
             revisit_loaded(state, request, result)
         }
@@ -844,8 +857,12 @@ const INVALID: SaveResult = SaveResult::Failed {
     failure: SaveFailure::Invalid,
 };
 
-/// The controller's view of a listed collection.
-pub(crate) fn destination(summary: &CollectionSummary) -> Destination {
+/// The controller's view of a listed collection. An explicit-items scope
+/// carries only `item_key`, the title's own key, when it admits it (I3).
+pub(crate) fn destination(
+    summary: &CollectionSummary,
+    item_key: Option<&str>,
+) -> Destination {
     let kinds = |media_types: &[CollectionMediaKind]| {
         (
             media_types.is_empty()
@@ -889,9 +906,12 @@ pub(crate) fn destination(summary: &CollectionSummary) -> Destination {
             }
             CollectionMediaScope::ExplicitItems { item_keys } => {
                 MediaScope::Items {
-                    item_keys: item_keys
-                        .iter()
-                        .map(|key| key.as_str().to_owned())
+                    item_keys: item_key
+                        .filter(|title| {
+                            item_keys.iter().any(|key| key.as_str() == *title)
+                        })
+                        .map(str::to_owned)
+                        .into_iter()
                         .collect(),
                 }
             }
@@ -900,7 +920,31 @@ pub(crate) fn destination(summary: &CollectionSummary) -> Destination {
     }
 }
 
-async fn list_destinations(api: Arc<dyn ApiService>) -> SaveResult {
+/// Every manual collection, as windows of at most `MAX_WINDOW` (I3), or the
+/// one failure that ended the listing.
+async fn list_destinations(
+    api: Arc<dyn ApiService>,
+    item_key: String,
+) -> Vec<SaveResult> {
+    let windows = |destinations: Vec<Destination>| {
+        let count =
+            destinations.len().div_ceil(ferrex_presentation::MAX_WINDOW);
+        let mut windows: Vec<SaveResult> = destinations
+            .chunks(ferrex_presentation::MAX_WINDOW)
+            .enumerate()
+            .map(|(index, window)| SaveResult::Destinations {
+                destinations: window.to_vec(),
+                more: index + 1 < count,
+            })
+            .collect();
+        if windows.is_empty() {
+            windows.push(SaveResult::Destinations {
+                destinations: Vec::new(),
+                more: false,
+            });
+        }
+        windows
+    };
     let mut destinations = vec![];
     let mut cursor = None;
     let mut cursors = HashSet::new();
@@ -918,18 +962,22 @@ async fn list_destinations(api: Arc<dyn ApiService>) -> SaveResult {
             .await
         {
             Ok(page) => page,
-            Err(error) => return failed(error),
+            Err(error) => return vec![failed(error)],
         };
-        destinations.extend(page.collections.iter().map(destination));
+        destinations.extend(
+            page.collections
+                .iter()
+                .map(|summary| destination(summary, Some(&item_key))),
+        );
         cursor = page.page.next_cursor;
         let Some(next) = &cursor else {
-            return SaveResult::Destinations { destinations };
+            return windows(destinations);
         };
         if !cursors.insert(next.clone()) {
-            return INVALID;
+            return vec![INVALID];
         }
     }
-    INVALID
+    vec![INVALID]
 }
 
 /// A complete edit-mode read: every page at one revision and total, unique
@@ -1111,7 +1159,7 @@ async fn create(
         {
             SaveResult::Created {
                 request: RequestKey(response.request_id),
-                destination: destination(&response.collection.summary),
+                destination: destination(&response.collection.summary, None),
             }
         }
         Ok(_) => INVALID,
@@ -1139,8 +1187,16 @@ fn execute(
     let mut events = Vec::new();
     for effect in effects {
         tasks.push(match effect {
-            CollectionSaveEffect::ListDestinations { op, .. } => {
-                perform(op, list_destinations(api.clone()))
+            CollectionSaveEffect::ListDestinations { op, item_key, .. } => {
+                Task::perform(
+                    list_destinations(api.clone(), item_key),
+                    move |results| {
+                        task_message(CollectionSaveMessage::Windows {
+                            op,
+                            results,
+                        })
+                    },
+                )
             }
             CollectionSaveEffect::ReadMembership {
                 op,
@@ -3147,7 +3203,12 @@ mod tests {
         let save = save_media(media).unwrap();
         let library = Some(LibraryKey(Uuid::new_v4()));
         let admits = |summary: &CollectionSummary, library| {
-            eligible(&destination(summary), &binding, &save, library)
+            eligible(
+                &destination(summary, Some(&save.item_key())),
+                &binding,
+                &save,
+                library,
+            )
         };
         assert!(admits(&summary, library));
         let mut changed = summary.clone();

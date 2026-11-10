@@ -22,6 +22,7 @@ import com.ferrex.presentation.core.SaveMediaKind
 import com.ferrex.presentation.core.SaveResult
 import com.ferrex.presentation.ffi.CollectionSaveHandle
 import com.ferrex.presentation.ffi.collectionSaveSlot
+import com.ferrex.presentation.ffi.windowMax
 import java.io.File
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
@@ -338,9 +339,17 @@ class CollectionSaveController(
         }
         val authority = bound ?: return
         when (effect) {
-            is CollectionSaveEffect.ListDestinations -> run(effect.op) {
+            is CollectionSaveEffect.ListDestinations -> scope.launch {
                 // Collection keys are UUIDs; a malformed listing entry can never be a destination.
-                transport.destinations(authority).map { list -> SaveResult.Destinations(list.filter { isKey(it.identity.id) }.map { it.toDestination() }) }
+                val results = runCatching {
+                    when (val listed = transport.destinations(authority)) {
+                        is ApiResult.Success -> destinationWindows(listed.data.filter { isKey(it.identity.id) }
+                            .map { it.toDestination(effect.itemKey) })
+                        else -> listOf(listed.map { INVALID })
+                    }
+                }.getOrElse { listOf(SaveResult.Failed(SaveFailure.Network)) }
+                // I3: each window is one crossing of at most windowMax() destinations.
+                results.forEach { deliver(effect.op, it) }
             }
             is CollectionSaveEffect.ReadMembership -> run(effect.op) {
                 val target = effect.media.collectionMediaId()
@@ -369,7 +378,7 @@ class CollectionSaveController(
                 transport.create(authority, CollectionCreateRequest(effect.request,
                     CollectionCreateBody(effect.name, CollectionOwner("user", authority.userId)))).map { reply ->
                     if (!isKey(reply.requestId) || !isKey(reply.collection.summary.identity.id)) INVALID
-                    else SaveResult.Created(reply.requestId, reply.collection.summary.toDestination())
+                    else SaveResult.Created(reply.requestId, reply.collection.summary.toDestination(null))
                 }
             }
             is CollectionSaveEffect.OpenCollection -> opened = CollectionOpenRequest(effect.collection, effect.title, null)
@@ -405,6 +414,13 @@ private inline fun <T> ApiResult<T>.map(success: (T) -> SaveResult): SaveResult 
 
 private val INVALID = SaveResult.Failed(SaveFailure.Invalid)
 
+/** Destinations in windows of at most windowMax(), in server order (I3); always at least one. */
+private fun destinationWindows(destinations: List<Destination>): List<SaveResult> {
+    val windows = destinations.chunked(windowMax().toInt())
+    if (windows.isEmpty()) return listOf(SaveResult.Destinations(emptyList(), false))
+    return windows.mapIndexed { index, window -> SaveResult.Destinations(window, index < windows.lastIndex) }
+}
+
 /** Collection and request keys cross the bridge as UUIDs. */
 private fun isKey(value: String): Boolean = runCatching { UUID.fromString(value).toString() == value.lowercase() }.getOrDefault(false)
 
@@ -425,8 +441,11 @@ internal fun CollectionMediaId.saveMedia(): SaveMedia? = when (kind) {
 internal fun SaveMedia.collectionMediaId(): CollectionMediaId =
     CollectionMediaId(if (kind == SaveMediaKind.MOVIE) "movie" else "series", id)
 
-/** The facts the shared eligibility rule needs; the rule itself runs in Rust. */
-internal fun CollectionSummary.toDestination(): Destination = Destination(
+/**
+ * The facts the shared eligibility rule needs; the rule itself runs in Rust. An explicit-items
+ * scope carries only [itemKey], the title's own key, when it admits it (I3).
+ */
+internal fun CollectionSummary.toDestination(itemKey: String?): Destination = Destination(
     key = identity.id,
     title = title,
     kindManual = kind == "manual",
@@ -443,7 +462,7 @@ internal fun CollectionSummary.toDestination(): Destination = Destination(
             mediaScope.libraryId?.let { MediaScope.Library(it, any || "movie" in mediaScope.mediaTypes, any || "series" in mediaScope.mediaTypes) }
                 ?: MediaScope.Kinds(false, false)
         }
-        "explicit_items" -> MediaScope.Items(mediaScope.itemKeys)
+        "explicit_items" -> MediaScope.Items(listOfNotNull(itemKey?.takeIf { it in mediaScope.itemKeys }))
         else -> MediaScope.Kinds(false, false)
     },
     revision = version.revision.coerceAtLeast(0).toULong(),

@@ -167,13 +167,15 @@ class CollectionSaveSessionTest {
         assertEquals(4, server.reads)
     }
 
-    @Test fun s3RejectedSaveIsTerminalWithoutARead() = runTest {
-        val server = server().apply { addReply = { ApiResult.HttpError(403, "Forbidden") } }
+    @Test fun s3D18ForbiddenSaveIsReadBackNeverRetried() = runTest {
+        // D18: a 4xx is read back like any other failed save; the absent read allows a fresh Save.
+        val server = server().apply { failAdd = ApiResult.HttpError(403, "Forbidden") }
         val controller = controller(server)
         save(controller, 1)
-        assertEquals(LayerState.Rejected(WriteKind.SAVE), controller.layer().state)
-        assertEquals("only the read before the write", 1, server.reads)
-        assertFalse(controller.offers(SaveActionKind.SAVE_AGAIN))
+        assertEquals(LayerState.Settled(SaveOutcome.AbsentAfterRead), controller.layer().state)
+        assertEquals("the read before the write and the read back", 2, server.reads)
+        assertEquals("never retried", 1, server.adds.size)
+        assertTrue(controller.offers(SaveActionKind.SAVE_AGAIN))
     }
 
     @Test fun s4UndoWithALostAcknowledgementResolvesByReadBack() = runTest {

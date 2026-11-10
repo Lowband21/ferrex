@@ -6,8 +6,8 @@
 //! carries a revision that read observed. A write whose outcome is not known
 //! (a lost acknowledgement, a 409, an invalid receipt) is reconciled by
 //! reading membership back and is never retried; a fresh Save is offered only
-//! after a complete read found the title absent. A status the server defines
-//! as non-committing (400, 401, 403, 404, 422) is `Rejected` without a read.
+//! after a complete read found the title absent. Every failed write is read
+//! back, whatever its status (D18): no failure ends without a read.
 //!
 //! Creating a collection from Save uses the server's create-once request: an
 //! uncertain creation keeps its host-minted request key, and Continue resends
@@ -18,7 +18,8 @@
 //! [`CollectionSaveEvent::Restored`]. Restored writes are read back.
 
 use crate::core::{
-    Authority, Availability, Controller, CopyText, Now, OpId, StatusText, Step,
+    Authority, Availability, Controller, CopyText, MAX_WINDOW, Now, OpId,
+    StatusText, Step,
 };
 use crate::play_intent::MediaKey;
 use serde::{Deserialize, Serialize};
@@ -143,9 +144,10 @@ pub enum MediaScope {
         /// Series are admitted.
         series: bool,
     },
-    /// Only these member keys.
+    /// Only these member keys. Executors lower only the title's own key
+    /// (I3): `[key]` when the collection admits it, otherwise none.
     Items {
-        /// Admitted member keys.
+        /// Admitted member keys: the title's, or none.
         item_keys: Vec<String>,
     },
 }
@@ -263,11 +265,6 @@ pub enum LayerState {
     /// The write's outcome is still not known.
     Unconfirmed {
         /// The uncertain write.
-        kind: WriteKind,
-    },
-    /// The server rejected the write; it did not commit.
-    Rejected {
-        /// The rejected write.
         kind: WriteKind,
     },
     /// Nothing was written.
@@ -558,10 +555,15 @@ pub struct RemoveReceipt {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SaveResult {
-    /// Every manual collection the server listed, all pages.
+    /// One window of the manual collections the server listed, in server
+    /// order: at most [`MAX_WINDOW`] destinations, each lowered to the
+    /// title's item key (I3). Windows accumulate under the listing's
+    /// operation until one arrives with `more` false.
     Destinations {
-        /// The collections, in server order.
+        /// This window's collections.
         destinations: Vec<Destination>,
+        /// More windows follow under the same operation.
+        more: bool,
     },
     /// A complete, consistent membership read in edit mode.
     Membership {
@@ -684,12 +686,17 @@ pub enum CollectionSaveEvent {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CollectionSaveEffect {
-    /// List every manual collection, all pages; report `Destinations`.
+    /// List every manual collection, all pages; report them as
+    /// `Destinations` windows of at most [`MAX_WINDOW`], each explicit-items
+    /// scope lowered to `item_key` alone (I3).
     ListDestinations {
         /// Operation to report back.
         op: OpId,
         /// Authority to read under.
         authority: Authority,
+        /// The title's member key, the only one an explicit-items scope
+        /// carries back.
+        item_key: String,
     },
     /// Read membership completely in edit mode; report `Membership`.
     ReadMembership {
@@ -767,7 +774,6 @@ pub const MAX_PAGE: u32 = 256;
 pub const MAX_OBSERVED: usize = 256;
 /// The longest collection name, in bytes after trimming.
 pub const MAX_NAME_BYTES: usize = 512;
-const REJECTED_STATUSES: [u16; 5] = [400, 401, 403, 404, 422];
 
 /// Copy owned by this area (D5): stable keys and English text.
 pub mod copy {
@@ -953,6 +959,8 @@ struct Chooser {
     state: ChooserState,
     pending: Option<OpId>,
     destinations: Vec<Destination>,
+    /// Every key the listing under way has delivered, for the duplicate check.
+    listed: Vec<CollectionKey>,
     selected: Option<CollectionKey>,
     page: u32,
     name: String,
@@ -1171,6 +1179,7 @@ impl CollectionSave {
                 fx.push(CollectionSaveEffect::ListDestinations {
                     op: effect,
                     authority,
+                    item_key: media.item_key(),
                 });
                 (ChooserState::Loading, Some(effect), title)
             }
@@ -1184,6 +1193,7 @@ impl CollectionSave {
             state,
             pending,
             destinations: Vec::new(),
+            listed: Vec::new(),
             selected: None,
             page: 0,
             name: String::new(),
@@ -1448,13 +1458,18 @@ impl CollectionSave {
                     return;
                 };
                 let effect = self.mint();
-                if let Some(chooser) = self.chooser_at(layer) {
-                    chooser.state = ChooserState::Loading;
-                    chooser.pending = Some(effect);
-                }
+                let Some(chooser) = self.chooser_at(layer) else {
+                    return;
+                };
+                chooser.state = ChooserState::Loading;
+                chooser.pending = Some(effect);
+                chooser.destinations.clear();
+                chooser.listed.clear();
+                let item_key = chooser.media.item_key();
                 fx.push(CollectionSaveEffect::ListDestinations {
                     op: effect,
                     authority,
+                    item_key,
                 });
             }
             _ => {
@@ -1505,6 +1520,7 @@ impl CollectionSave {
         fx.push(CollectionSaveEffect::ListDestinations {
             op: effect,
             authority,
+            item_key: media.item_key(),
         });
         self.chooser = Some(Chooser {
             layer,
@@ -1514,6 +1530,7 @@ impl CollectionSave {
             state: ChooserState::Loading,
             pending: Some(effect),
             destinations: Vec::new(),
+            listed: Vec::new(),
             selected: None,
             page: 0,
             name: String::new(),
@@ -1591,16 +1608,8 @@ impl CollectionSave {
                 } else {
                     WriteKind::Undo
                 };
+                // D18: a 4xx is read back like any other failure.
                 match failure {
-                    SaveFailure::Http { status }
-                        if REJECTED_STATUSES.contains(&status) =>
-                    {
-                        self.settle(
-                            op.id,
-                            LayerState::Rejected { kind },
-                            |_| {},
-                        )
-                    }
                     SaveFailure::Http { status: 409 } => {
                         self.reads_back(op.id, kind, Note::Conflict, fx)
                     }
@@ -1637,6 +1646,8 @@ impl CollectionSave {
         }
     }
 
+    /// One listing window. A window over [`MAX_WINDOW`], or an explicit-items
+    /// scope carrying any key but the title's, breaks I3 and fails the list.
     fn listed(&mut self, result: SaveResult) {
         let Some(binding) = self.binding.clone() else {
             return;
@@ -1644,29 +1655,54 @@ impl CollectionSave {
         let Some(chooser) = self.chooser.as_mut() else {
             return;
         };
-        chooser.pending = None;
-        let SaveResult::Destinations { destinations } = result else {
+        let item_key = chooser.media.item_key();
+        let window = match result {
+            SaveResult::Destinations { destinations, more }
+                if destinations.len() <= MAX_WINDOW
+                    && destinations.iter().all(|d| match &d.media_scope {
+                        MediaScope::Items { item_keys } => {
+                            item_keys.iter().all(|key| *key == item_key)
+                                && item_keys.len() <= 1
+                        }
+                        _ => true,
+                    }) =>
+            {
+                Some((destinations, more))
+            }
+            _ => None,
+        };
+        let Some((destinations, more)) = window else {
+            chooser.pending = None;
+            chooser.destinations.clear();
+            chooser.listed.clear();
             chooser.state = ChooserState::LoadFailed { duplicate: false };
             return;
         };
-        let duplicate = destinations.iter().enumerate().any(|(i, d)| {
-            destinations[..i].iter().any(|earlier| earlier.key == d.key)
-        });
-        if duplicate {
-            chooser.state = ChooserState::LoadFailed { duplicate: true };
+        for destination in destinations {
+            if chooser.listed.contains(&destination.key) {
+                chooser.pending = None;
+                chooser.destinations.clear();
+                chooser.listed.clear();
+                chooser.state = ChooserState::LoadFailed { duplicate: true };
+                return;
+            }
+            chooser.listed.push(destination.key);
+            if eligible(&destination, &binding, &chooser.media, chooser.library)
+            {
+                chooser.destinations.push(destination);
+            }
+        }
+        if more {
             return;
         }
-        let mut admitted: Vec<Destination> = destinations
-            .into_iter()
-            .filter(|d| eligible(d, &binding, &chooser.media, chooser.library))
-            .collect();
-        admitted.sort_by(|a, b| {
+        chooser.pending = None;
+        chooser.listed.clear();
+        chooser.destinations.sort_by(|a, b| {
             a.title
                 .to_lowercase()
                 .cmp(&b.title.to_lowercase())
                 .then_with(|| a.key.cmp(&b.key))
         });
-        chooser.destinations = admitted;
         chooser.selected = None;
         chooser.page = 0;
         chooser.state = ChooserState::Choosing;
@@ -2130,20 +2166,6 @@ fn op_status(op: &SaveOp) -> StatusText {
                 WriteKind::Undo => "Undo unconfirmed",
             },
             "Membership is not confirmed. Check again before retrying a change.",
-        ),
-        LayerState::Rejected {
-            kind: WriteKind::Save,
-        } => status(
-            "collection_save.status.save_rejected",
-            "Save rejected",
-            "The server rejected this save. Nothing was added.",
-        ),
-        LayerState::Rejected {
-            kind: WriteKind::Undo,
-        } => status(
-            "collection_save.status.undo_rejected",
-            "Undo rejected",
-            "The server rejected this undo. Nothing was removed.",
         ),
         LayerState::NotSent {
             reason: NotSentReason::ReadFailed,

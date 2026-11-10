@@ -42,7 +42,8 @@
           "op": 2,
           "result": {
             "destinations": {
-              "destinations": []
+              "destinations": [],
+              "more": false
             }
           }
         }
@@ -192,6 +193,7 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
+            "item_key": "movie:636f6c6c-7361-7000-8000-000000000001",
             "op": 2
           }
         }

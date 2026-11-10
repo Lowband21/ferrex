@@ -11,7 +11,8 @@
 use ferrex_presentation::collection_save::*;
 use ferrex_presentation::play_intent::MediaKey;
 use ferrex_presentation::{
-    AccountKey, Authority, Availability, Controller, Now, OpId, ServerKey, Step,
+    AccountKey, Authority, Availability, Controller, MAX_WINDOW, Now, OpId,
+    ServerKey, Step,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -116,7 +117,15 @@ fn effect(op: OpId, result: SaveResult) -> CollectionSaveEvent {
 }
 
 fn listed(op: OpId, destinations: Vec<Destination>) -> CollectionSaveEvent {
-    effect(op, SaveResult::Destinations { destinations })
+    window(op, destinations, false)
+}
+
+fn window(
+    op: OpId,
+    destinations: Vec<Destination>,
+    more: bool,
+) -> CollectionSaveEvent {
+    effect(op, SaveResult::Destinations { destinations, more })
 }
 
 fn membership(
@@ -1267,23 +1276,57 @@ fn matrix_rows(f: &mut Fixtures) {
     assert_eq!(t.count(Fx::Add), 1);
     t.finish(f);
 
+    // D18: every failed save is read back, the statuses Android once ended
+    // without a read included.
+    for status in [400, 401, 403, 404, 422] {
+        let mut t = Trace::new(
+            &format!("s3_d18_http_{status}_save_reads_back"),
+            "S3 and D18: a save the server answers with a 4xx is read back like any other failure and is never retried; an absent read settles it and only then offers a fresh, explicit Save.",
+        );
+        t.send(bind());
+        t.save(movie(1), "Work 1", keep());
+        t.send(membership(t.op(Fx::Read), key(1), 1, false));
+        t.send(failed(t.op(Fx::Add), SaveFailure::Http { status }));
+        assert_eq!(
+            t.state(),
+            L::Reading {
+                kind: WriteKind::Save
+            }
+        );
+        assert!(t.last_effects().contains(&Fx::Read));
+        assert!(!t.offers(A::SaveAgain));
+        t.send(membership(t.op(Fx::Read), key(1), 1, false));
+        assert_eq!(t.state(), settled(SaveOutcome::AbsentAfterRead));
+        assert!(t.offers(A::SaveAgain));
+        assert_eq!((t.count(Fx::Add), t.count(Fx::Read)), (1, 2));
+        t.finish(f);
+    }
+
     let mut t = Trace::new(
-        "s3_rejected_save_is_terminal",
-        "S3: a status the server defines as non-committing (403) is rejected without a read and is never retried.",
+        "s4_d18_undo_rejected_reads_back",
+        "S4 and D18: an Undo the server answers with a 4xx is read back, never resent; a present read leaves the title in the collection.",
     );
     t.send(bind());
     t.save(movie(1), "Work 1", keep());
     t.send(membership(t.op(Fx::Read), key(1), 1, false));
-    t.send(failed(t.op(Fx::Add), SaveFailure::Http { status: 403 }));
+    t.send(added(t.op(Fx::Add), key(1), movie(1), AddStatus::Added, 2));
+    let op = t.layer_id();
+    t.send(activate(op, A::Undo));
+    t.send(failed(t.op(Fx::Remove), SaveFailure::Http { status: 403 }));
     assert_eq!(
         t.state(),
-        L::Rejected {
-            kind: WriteKind::Save
+        L::Reading {
+            kind: WriteKind::Undo
         }
     );
-    assert!(t.last_effects().iter().all(|fx| *fx == Fx::Persist));
-    assert!(!t.offers(A::SaveAgain) && !t.offers(A::CheckMembership));
-    assert_eq!((t.count(Fx::Add), t.count(Fx::Read)), (1, 1));
+    t.send(membership(t.op(Fx::Read), key(1), 2, true));
+    assert_eq!(
+        t.state(),
+        settled(SaveOutcome::PresentAfterRead {
+            kind: WriteKind::Undo
+        })
+    );
+    assert_eq!(t.count(Fx::Remove), 1);
     t.finish(f);
 
     let mut t = Trace::new(
@@ -1605,6 +1648,88 @@ fn validation(f: &mut Fixtures) {
     });
     assert_eq!(t.state(), L::TitleUnavailable);
     assert_eq!(t.layer().actions.len(), 1);
+    t.finish(f);
+
+    windows(f);
+}
+
+/// F6 (I3): destinations cross in windows of at most MAX_WINDOW, each
+/// explicit-items scope lowered to the title's own key.
+fn windows(f: &mut Fixtures) {
+    let many: Vec<Destination> = (1..=300)
+        .map(|n| dest(n, &format!("Collection {n:03}"), 1))
+        .collect();
+    let mut t = Trace::new(
+        "i3_destinations_arrive_in_windows",
+        "I3: the listing names the title's item key, and destinations arrive in windows of at most 256 that accumulate under the listing's operation; the chooser shows them only after the last window.",
+    );
+    t.send(bind());
+    t.send(open(movie(1), "Work 1"));
+    let list = t.op(Fx::List);
+    match &t.steps.last().unwrap().effects[..] {
+        [CollectionSaveEffect::ListDestinations { item_key, .. }] => {
+            assert_eq!(*item_key, movie(1).item_key())
+        }
+        other => panic!("one listing, not {other:?}"),
+    }
+    t.send(window(list, many[..MAX_WINDOW].to_vec(), true));
+    assert_eq!(t.state(), L::Loading);
+    assert!(
+        t.steps.last().unwrap().view.is_none(),
+        "nothing to render yet"
+    );
+    t.send(window(list, many[MAX_WINDOW..].to_vec(), false));
+    assert_eq!(t.state(), L::Choosing);
+    assert_eq!(t.layer().page.unwrap().count, 2);
+    t.send(window(list, vec![dest(400, "Late", 1)], false));
+    assert!(
+        t.steps.last().unwrap().view.is_none(),
+        "a late window is dropped"
+    );
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "i3_window_bounds_and_lowered_item_keys",
+        "I3: a window over 256, a duplicate across windows, or an explicit-items scope that carries any key but the title's fails the listing; an explicit-items scope admits the title exactly when it carries the title's key.",
+    );
+    t.send(bind());
+    t.send(open(movie(1), "Work 1"));
+    let chooser = t.layer_id();
+    let over: Vec<Destination> = (1..=MAX_WINDOW as u128 + 1)
+        .map(|n| dest(n, "Over", 1))
+        .collect();
+    t.send(window(t.op(Fx::List), over, false));
+    assert_eq!(t.state(), L::LoadFailed);
+    t.send(activate(chooser, A::RetryLoad));
+    let list = t.op(Fx::List);
+    t.send(window(list, vec![keep()], true));
+    t.send(window(list, vec![keep()], false));
+    assert_eq!(t.state(), L::LoadFailed);
+    t.send(activate(chooser, A::RetryLoad));
+    let mut unlowered = dest(2, "Unlowered", 1);
+    unlowered.media_scope = MediaScope::Items {
+        item_keys: vec![movie(1).item_key(), movie(2).item_key()],
+    };
+    t.send(listed(t.op(Fx::List), vec![unlowered]));
+    assert_eq!(t.state(), L::LoadFailed);
+    t.send(activate(chooser, A::RetryLoad));
+    let mut admits = dest(3, "Admits", 1);
+    admits.media_scope = MediaScope::Items {
+        item_keys: vec![movie(1).item_key()],
+    };
+    let mut omits = dest(4, "Omits", 1);
+    omits.media_scope = MediaScope::Items {
+        item_keys: Vec::new(),
+    };
+    t.send(listed(t.op(Fx::List), vec![admits, omits]));
+    assert_eq!(t.state(), L::Choosing);
+    let titles: Vec<&str> = t
+        .layer()
+        .destinations
+        .iter()
+        .map(|d| d.title.as_str())
+        .collect();
+    assert_eq!(titles, vec!["Admits"]);
     t.finish(f);
 }
 
