@@ -2,7 +2,7 @@
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{
-        collection_save::{CollectionSaveMessage, CollectionSaveOutcome},
+        collection_save::{CollectionSaveMessage, SavePresence},
         messages::UiMessage,
         shell_ui::{Scope, UiShellMessage},
         tabs::TabState,
@@ -379,37 +379,29 @@ pub(crate) fn after_navigation(
     if session(state).is_none() || !sync_account(state) {
         return Task::none();
     }
-    let save = &state.domains.ui.state.collection_save;
-    let projection =
-        save.media_id
-            .zip(save.selected)
-            .and_then(|(media, destination)| {
-                let status = if save.can_check_membership() {
-                    Some("Save unconfirmed")
-                } else {
-                    match save.outcome {
-                        Some(
-                            CollectionSaveOutcome::Added
-                            | CollectionSaveOutcome::AlreadyPresent
-                            | CollectionSaveOutcome::PresentAfterUncertain,
-                        ) => Some("In collection"),
-                        Some(
-                            CollectionSaveOutcome::Removed
-                            | CollectionSaveOutcome::AbsentAfterUncertain,
-                        ) => Some("Not in collection"),
-                        _ => None,
-                    }
-                };
-                status.map(|status| Membership {
-                    media,
-                    destination,
-                    destination_title: save
-                        .selected_title()
-                        .unwrap_or("Collection")
-                        .into(),
-                    status: status.into(),
-                })
-            });
+    let projection = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .projection()
+        .and_then(|p| {
+            Some((p.media, p.destination?, p.destination_title, p.presence))
+        })
+        .and_then(|(media, destination, title, presence)| {
+            let status = match presence {
+                Some(SavePresence::Unconfirmed) => Some("Save unconfirmed"),
+                Some(SavePresence::Present) => Some("In collection"),
+                Some(SavePresence::Absent) => Some("Not in collection"),
+                None => None,
+            };
+            status.map(|status| Membership {
+                media,
+                destination,
+                destination_title: title.unwrap_or_else(|| "Collection".into()),
+                status: status.into(),
+            })
+        });
     if let Some(m) = projection {
         let s = session_mut(state).unwrap();
         if let Some(old) = s

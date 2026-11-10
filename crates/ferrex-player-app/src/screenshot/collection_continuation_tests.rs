@@ -3,9 +3,7 @@ use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::{
     app::presets::collection_continuation as fixture,
-    domains::ui::collection_save::{
-        CollectionSaveFocus, CollectionSaveOutcome,
-    },
+    domains::ui::collection_save::{CollectionSaveFocus, SaveOutcome},
     infra::{
         design_preview::collection_continuation::*, services::api::ApiService,
     },
@@ -102,7 +100,7 @@ fn save(
     );
     assert!(s.domains.ui.state.collection_save.visible);
     assert_eq!(
-        s.domains.ui.state.collection_save.media_id,
+        s.domains.ui.state.collection_save.media_id(),
         Some(fixture::media_id(reference))
     );
     let save = &s.domains.ui.state.collection_save;
@@ -127,12 +125,12 @@ fn save(
     ]);
     let s = stage(s, &steps, &out.join(format!("{prefix}-added.png")), size);
     assert_eq!(
-        s.domains.ui.state.collection_save.selected,
+        s.domains.ui.state.collection_save.selected(),
         Some(destination)
     );
     assert_eq!(
-        s.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        s.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert!(session(&s).is_member(fixture::media_id(reference)));
     stage(
@@ -275,7 +273,9 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
         .results
         .iter()
         .position(|r| {
-            r.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id)
+            r.media_ref
+                .as_ref()
+                .and_then(crate::domains::ui::collection_save::search_media_id)
                 == Some(castle)
         })
         .expect(

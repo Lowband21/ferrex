@@ -29,8 +29,8 @@ use ferrex_presentation::{
         AddReceipt, AddStatus, AddedItem, CollectionKey, CollectionSave,
         CollectionSaveEffect, CollectionSaveEvent, CollectionSaveView,
         Destination, LibraryKey, MediaScope, PERSIST_SLOT, RemoveReceipt,
-        RequestKey, SaveActionKind, SaveBinding, SaveFailure, SaveFocus,
-        SaveLayer, SaveMedia, SaveMediaKind, SaveResult,
+        RequestKey, SaveBinding, SaveFailure, SaveFocus, SaveLayer, SaveMedia,
+        SaveMediaKind, SaveResult,
     },
     play_intent::MediaKey,
 };
@@ -58,6 +58,11 @@ use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
     state::State,
+};
+
+/// The controller's types other desktop surfaces send, match or read.
+pub use ferrex_presentation::collection_save::{
+    LayerState, SaveActionKind, SaveOutcome, WriteKind,
 };
 
 /// Destinations per chooser page on the desktop.
@@ -192,7 +197,7 @@ impl SaveStore {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CollectionSaveState {
     /// A Save layer is shown. Mirrors the controller view.
     pub visible: bool,
@@ -271,6 +276,108 @@ impl CollectionSaveState {
             .collect()
     }
 
+    /// The visible operation's title, else the newest operation's.
+    pub fn media_id(&self) -> Option<MediaID> {
+        self.layer()
+            .map(|layer| layer.media)
+            .or_else(|| self.view.recent.first().map(|recent| recent.media))
+            .map(media_id)
+    }
+
+    /// The visible operation's or chooser's title, else the newest operation's.
+    pub fn title(&self) -> Option<&str> {
+        self.layer()
+            .map(|layer| layer.title.as_str())
+            .or_else(|| self.view.recent.first().map(|r| r.title.as_str()))
+    }
+
+    /// The selected or written destination of the visible layer, else of the
+    /// newest operation.
+    pub fn selected(&self) -> Option<CollectionId> {
+        match self.layer() {
+            Some(layer) => layer.destination_key,
+            None => self.view.recent.first().and_then(|r| r.destination_key),
+        }
+        .map(|key| CollectionId(key.0))
+    }
+
+    /// How the visible operation, else the newest one, ended.
+    pub fn outcome(&self) -> Option<SaveOutcome> {
+        let state = match self.layer() {
+            Some(layer) => layer.state,
+            None => self.view.recent.first()?.state,
+        };
+        match state {
+            LayerState::Settled { outcome } => Some(outcome),
+            _ => None,
+        }
+    }
+
+    /// Undo is available for the visible operation, else the newest one.
+    pub fn can_undo(&self) -> bool {
+        match self.layer() {
+            Some(_) => self.offers(SaveActionKind::Undo),
+            None => self.view.recent.first().is_some_and(|r| r.undoable),
+        }
+    }
+
+    /// Where the visible layer is.
+    pub fn state(&self) -> Option<LayerState> {
+        self.layer().map(|layer| layer.state)
+    }
+
+    /// The new collection's name while naming.
+    pub fn new_collection_name(&self) -> Option<&str> {
+        self.layer()?.name.as_ref().map(|name| name.value.as_str())
+    }
+
+    /// The selected or written destination's title.
+    pub fn destination_title(&self) -> Option<&str> {
+        self.layer()?.destination.as_deref()
+    }
+
+    /// The visible layer offers `action` enabled.
+    pub fn offers(&self, action: SaveActionKind) -> bool {
+        self.layer().is_some_and(|layer| {
+            layer.actions.iter().any(|a| {
+                a.kind == action
+                    && a.availability
+                        == ferrex_presentation::Availability::Enabled
+            })
+        })
+    }
+
+    /// The visible layer's title, destination and what it established
+    /// about membership, for hosts that mirror it (design previews).
+    pub fn projection(&self) -> Option<SaveProjection> {
+        let layer = self.layer()?;
+        let presence = match layer.state {
+            LayerState::Unconfirmed { .. } => Some(SavePresence::Unconfirmed),
+            LayerState::Settled {
+                outcome:
+                    SaveOutcome::Added
+                    | SaveOutcome::AlreadyPresent
+                    | SaveOutcome::PresentAfterRead { .. },
+            } => Some(SavePresence::Present),
+            LayerState::Settled {
+                outcome: SaveOutcome::Removed | SaveOutcome::AbsentAfterRead,
+            } => Some(SavePresence::Absent),
+            _ => None,
+        };
+        Some(SaveProjection {
+            media: media_id(layer.media),
+            destination: layer.destination_key.map(|key| CollectionId(key.0)),
+            destination_title: layer.destination.clone(),
+            choosing: layer.state == LayerState::Choosing,
+            rows: layer
+                .destinations
+                .iter()
+                .map(|row| CollectionId(row.key.0))
+                .collect(),
+            presence,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn with_store(store: SaveStore) -> Self {
         Self {
@@ -278,6 +385,27 @@ impl CollectionSaveState {
             ..Self::default()
         }
     }
+}
+
+/// What a Save layer established about the title's membership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavePresence {
+    Present,
+    Absent,
+    Unconfirmed,
+}
+
+/// The visible Save layer, as other desktop surfaces mirror it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveProjection {
+    pub media: MediaID,
+    pub destination: Option<CollectionId>,
+    pub destination_title: Option<String>,
+    /// A chooser is listing destinations.
+    pub choosing: bool,
+    /// Destinations on the chooser's current page.
+    pub rows: Vec<CollectionId>,
+    pub presence: Option<SavePresence>,
 }
 
 #[derive(Debug, Clone)]
@@ -1729,9 +1857,6 @@ mod tests {
     use ferrex_core::player_prelude::{Media, MovieBatchId};
     use ferrex_player_api::testing::TestApiService;
     use ferrex_player_auth::types::AuthenticationMode;
-    use ferrex_presentation::collection_save::{
-        LayerState, SaveOutcome, WriteKind,
-    };
     use futures::StreamExt;
 
     type Tasks = Vec<Task<DomainMessage>>;

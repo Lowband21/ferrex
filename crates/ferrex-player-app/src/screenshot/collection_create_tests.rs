@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     domains::ui::{
         collection_save::{
-            CollectionSaveFocus, CollectionSaveOutcome, CollectionSavePhase,
+            CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome,
+            WriteKind,
         },
         tabs::TabId,
         types::ViewState,
@@ -85,16 +86,23 @@ fn native_inline_collection_create_and_same_request_recovery() {
             .ui
             .state
             .collection_save
-            .destinations
-            .is_empty()
+            .layer()
+            .is_some_and(|layer| layer.destinations.is_empty())
     );
     assert_eq!(
         state.domains.ui.state.collection_save.focus,
-        Some(CollectionSaveFocus::NewCollection)
+        Some(CollectionSaveFocus::Action(SaveActionKind::NewCollection))
     );
     assert_eq!(api.collection_create_attempts(), 0);
-    let media = state.domains.ui.state.collection_save.media_id.unwrap();
-    let title = state.domains.ui.state.collection_save.title.clone();
+    let media = state.domains.ui.state.collection_save.media_id().unwrap();
+    let title = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .title()
+        .unwrap_or_default()
+        .to_owned();
     state = stage(
         state,
         &[I("type enter")],
@@ -102,11 +110,18 @@ fn native_inline_collection_create_and_same_request_recovery() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.phase,
-        CollectionSavePhase::NewCollection
+        state.domains.ui.state.collection_save.state(),
+        Some(LayerState::Naming)
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.new_collection_name,
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .new_collection_name()
+            .map(str::to_owned)
+            .unwrap_or_default(),
         title
     );
     state = stage(
@@ -115,13 +130,13 @@ fn native_inline_collection_create_and_same_request_recovery() {
         &evidence.join("03-created-and-saved.png"),
         size,
     );
-    let collection = state.domains.ui.state.collection_save.selected.unwrap();
+    let collection = state.domains.ui.state.collection_save.selected().unwrap();
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.created_collection,
+        state.domains.ui.state.collection_save.selected(),
         Some(collection)
     );
     assert_eq!(api.collection_create_attempts(), 1);
@@ -135,8 +150,8 @@ fn native_inline_collection_create_and_same_request_recovery() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Removed)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Removed)
     );
     let detail = executor::block_on(api.get_collection_detail_for_edit(
         collection,
@@ -203,7 +218,13 @@ fn native_inline_collection_create_and_same_request_recovery() {
     );
     let name = format!(
         "{} evening",
-        recovery.domains.ui.state.collection_save.title
+        recovery
+            .domains
+            .ui
+            .state
+            .collection_save
+            .title()
+            .unwrap_or_default()
     );
     assert_eq!(
         recovery
@@ -211,12 +232,14 @@ fn native_inline_collection_create_and_same_request_recovery() {
             .ui
             .state
             .collection_save
-            .new_collection_name,
+            .new_collection_name()
+            .map(str::to_owned)
+            .unwrap_or_default(),
         name
     );
     assert_eq!(
         recovery.domains.ui.state.collection_save.focus,
-        Some(CollectionSaveFocus::NewCollectionName)
+        Some(CollectionSaveFocus::NameField)
     );
     assert_eq!(
         recovery_api.collection_create_attempts(),
@@ -231,8 +254,8 @@ fn native_inline_collection_create_and_same_request_recovery() {
         size,
     );
     assert_eq!(
-        recovery.domains.ui.state.collection_save.phase,
-        CollectionSavePhase::CreationUncertain
+        recovery.domains.ui.state.collection_save.state(),
+        Some(LayerState::CreationUncertain)
     );
     assert_eq!(recovery_api.collection_create_attempts(), 1);
     assert_eq!(recovery_api.collection_add_attempts(), 0);
@@ -247,11 +270,16 @@ fn native_inline_collection_create_and_same_request_recovery() {
         size,
     );
     assert_eq!(
-        recovery.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        recovery.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert_eq!(
-        recovery.domains.ui.state.collection_save.selected_title(),
+        recovery
+            .domains
+            .ui
+            .state
+            .collection_save
+            .destination_title(),
         Some(name.as_str())
     );
     assert_eq!(recovery_api.collection_create_attempts(), 2);

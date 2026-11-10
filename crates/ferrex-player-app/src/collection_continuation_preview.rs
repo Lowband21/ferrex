@@ -2,7 +2,7 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage},
     domains::ui::{
-        collection_save::{CollectionSaveMessage, CollectionSaveOutcome},
+        collection_save::{CollectionSaveMessage, SavePresence},
         messages::UiMessage,
         shell_ui::UiShellMessage,
         tabs::TabState,
@@ -686,7 +686,9 @@ pub(crate) fn before_navigation(
     match message {
         DomainMessage::Ui(UiMessage::CollectionSave(
             CollectionSaveMessage::Choose(_)
-            | CollectionSaveMessage::ChangeDestination
+            | CollectionSaveMessage::Activate(
+                crate::domains::ui::collection_save::SaveActionKind::ChangeDestination,
+            )
             | CollectionSaveMessage::Dismiss,
         )) => {
             session_mut(state)?.review_save = None;
@@ -776,11 +778,21 @@ pub(crate) fn before_navigation(
             return Some(update_scoped(state, Action::ViewCollection, true));
         }
         DomainMessage::Ui(UiMessage::CollectionSave(
-            CollectionSaveMessage::ViewCollection,
+            CollectionSaveMessage::Activate(
+                crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+            ),
         )) if state.domains.ui.state.collection_save.visible
-            && state.domains.ui.state.collection_save.can_view_collection() =>
+            && state.domains.ui.state.collection_save.offers(
+                crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+            ) =>
         {
-            let id = state.domains.ui.state.collection_save.selected;
+            let id = state
+                .domains
+                .ui
+                .state
+                .collection_save
+                .projection()
+                .and_then(|p| p.destination);
             let s = session_mut(state)?;
             if s.route == Route::Exploration {
                 s.collection_return_focus = Some(s.focus);
@@ -826,29 +838,22 @@ pub(crate) fn after_navigation(
     if session(state).is_none() || !sync_account(state) {
         return Task::none();
     }
-    let save = &state.domains.ui.state.collection_save;
-    let projection =
-        save.media_id
-            .zip(save.selected)
-            .and_then(|(media, destination)| {
-                let presence = if save.can_check_membership() {
-                    Some(Presence::Unconfirmed)
-                } else {
-                    match save.outcome {
-                        Some(
-                            CollectionSaveOutcome::Added
-                            | CollectionSaveOutcome::AlreadyPresent
-                            | CollectionSaveOutcome::PresentAfterUncertain,
-                        ) => Some(Presence::Present),
-                        Some(
-                            CollectionSaveOutcome::Removed
-                            | CollectionSaveOutcome::AbsentAfterUncertain,
-                        ) => Some(Presence::Absent),
-                        _ => None,
-                    }
-                };
-                presence.map(|presence| (media, destination, presence))
-            });
+    let projection = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .projection()
+        .and_then(|p| Some((p.media, p.destination?, p.presence)))
+        .and_then(|(media, destination, presence)| {
+            let presence = match presence {
+                Some(SavePresence::Unconfirmed) => Some(Presence::Unconfirmed),
+                Some(SavePresence::Present) => Some(Presence::Present),
+                Some(SavePresence::Absent) => Some(Presence::Absent),
+                None => None,
+            };
+            presence.map(|presence| (media, destination, presence))
+        });
     if let Some((m, d, p)) = projection {
         let s = session_mut(state).unwrap();
         let controls = s.controls();
@@ -877,7 +882,28 @@ pub(crate) fn after_navigation(
     }
     if let Some((media, destination)) = session(state).unwrap().review_save {
         let save = &state.domains.ui.state.collection_save;
-        if !save.visible {session_mut(state).unwrap().review_save=None;}else if save.media_id==Some(media) && save.phase==crate::domains::ui::collection_save::CollectionSavePhase::Choosing && save.selected!=Some(destination) {if let Some(index)=save.destinations.iter().position(|s|s.identity.id==destination){state.domains.ui.state.collection_save.destination_page=index/crate::domains::ui::collection_save::PAGE_SIZE;session_mut(state).unwrap().review_save=None;return Task::done(DomainMessage::Ui(CollectionSaveMessage::Choose(destination).into()));}}
+        let visible = save.visible;
+        let next = save.offers(
+            crate::domains::ui::collection_save::SaveActionKind::NextPage,
+        );
+        let projection = save.projection().filter(|p| {
+            p.media == media && p.choosing && p.destination != Some(destination)
+        });
+        if !visible {
+            session_mut(state).unwrap().review_save = None;
+        } else if let Some(p) = projection {
+            // The chooser pages on the controller; walk forward to the reviewed destination.
+            let message = if p.rows.contains(&destination) {
+                session_mut(state).unwrap().review_save = None;
+                CollectionSaveMessage::Choose(destination)
+            } else if next {
+                CollectionSaveMessage::Activate(crate::domains::ui::collection_save::SaveActionKind::NextPage)
+            } else {
+                session_mut(state).unwrap().review_save = None;
+                return Task::none();
+            };
+            return Task::done(DomainMessage::Ui(message.into()));
+        }
     }
     let collection_back = ticket.as_ref().is_some_and(|t| t.back && !t.modal);
     if let Some(t) = ticket {
@@ -1168,7 +1194,12 @@ mod tests {
         });
         let _ = update(&mut s, action);
         assert_eq!(
-            s.domains.ui.state.collection_save.media_id,
+            s.domains
+                .ui
+                .state
+                .collection_save
+                .projection()
+                .map(|p| p.media),
             Some(occurrence.media)
         );
         assert!(s.domains.ui.state.collection_save.visible);
@@ -1278,7 +1309,9 @@ mod tests {
         rt.block_on(complete(&mut s, task));
         for message in [
             CollectionSaveMessage::Choose(destination),
-            CollectionSaveMessage::Submit,
+            CollectionSaveMessage::Activate(
+                crate::domains::ui::collection_save::SaveActionKind::Submit,
+            ),
         ] {
             let task = crate::update::update(
                 &mut s,
@@ -1287,13 +1320,28 @@ mod tests {
             rt.block_on(complete(&mut s, task));
         }
         assert_eq!(
-            s.domains.ui.state.collection_save.outcome,
-            Some(CollectionSaveOutcome::Added)
+            s.domains
+                .ui
+                .state
+                .collection_save
+                .projection()
+                .and_then(|p| p.presence),
+            Some(SavePresence::Present)
+        );
+        assert!(
+            s.domains.ui.state.collection_save.offers(
+                crate::domains::ui::collection_save::SaveActionKind::Undo,
+            )
         );
         let focus = session(&s).unwrap().focus;
         let task = crate::update::update(
             &mut s,
-            DomainMessage::Ui(CollectionSaveMessage::ViewCollection.into()),
+            DomainMessage::Ui(
+                CollectionSaveMessage::Activate(
+                    crate::domains::ui::collection_save::SaveActionKind::ViewCollection,
+                )
+                .into(),
+            ),
         );
         assert_eq!(session(&s).unwrap().route, Route::Collection);
         let tab = crate::domains::ui::collections::collections_tab(&s).unwrap();
@@ -1306,12 +1354,9 @@ mod tests {
             crate::domains::ui::tabs::state::CollectionItemsLoadState::Loading
         ));
         assert_eq!(
-            s.domains.ui.state.collection_save.selected,
-            Some(destination)
-        );
-        assert_eq!(
-            s.domains.ui.state.collection_save.media_id,
-            Some(occurrence.media)
+            s.domains.ui.state.collection_save.view.recent.len(),
+            1,
+            "the saved operation stays in the recent list"
         );
         assert!(!s.domains.ui.state.collection_save.visible);
         rt.block_on(complete(&mut s, task));

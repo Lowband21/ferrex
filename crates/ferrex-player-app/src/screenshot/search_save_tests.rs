@@ -7,7 +7,7 @@ use crate::{
             SearchMessage, SearchPresentation, SearchResponse, SearchService,
         },
         ui::{
-            collection_save::{CollectionSaveFocus, CollectionSaveOutcome},
+            collection_save::{CollectionSaveFocus, SaveOutcome},
             tabs::TabId,
             types::ViewState,
         },
@@ -378,20 +378,29 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert!(state.domains.ui.state.collection_save.visible);
     assert_eq!(
-        state.domains.ui.state.collection_save.media_id,
+        state.domains.ui.state.collection_save.media_id(),
         Some(target)
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.title,
-        "Aurora Transit"
+        state.domains.ui.state.collection_save.title(),
+        Some("Aurora Transit")
     );
     assert_eq!(
         state.domains.search.state.presentation,
         SearchPresentation::Hidden
     );
-    let collection = state.domains.ui.state.collection_save.destinations[0]
-        .identity
-        .id;
+    let collection = ferrex_core::api::types::collections::CollectionId(
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .layer()
+            .unwrap()
+            .destinations[0]
+            .key
+            .0,
+    );
     assert_eq!(
         state.domains.ui.state.collection_save.focus,
         Some(CollectionSaveFocus::Destination(collection))
@@ -437,7 +446,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert!(state.domains.ui.state.collection_save.visible);
     assert_eq!(
-        state.domains.ui.state.collection_save.media_id,
+        state.domains.ui.state.collection_save.media_id(),
         Some(target)
     );
     // Modal keyboard remains the existing production path; it cannot navigate
@@ -449,8 +458,8 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
@@ -735,12 +744,12 @@ fn verify_warm_surface_reload(
         &accepted
     ));
     assert_eq!(
-        state.domains.ui.state.collection_save.media_id,
+        state.domains.ui.state.collection_save.media_id(),
         Some(target)
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.title,
-        "Aurora Transit"
+        state.domains.ui.state.collection_save.title(),
+        Some("Aurora Transit")
     );
     assert!(Arc::ptr_eq(
         &state.api_service,
@@ -872,6 +881,6 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             SearchPresentation::Hidden
         );
         assert!(!state.domains.ui.state.collection_save.visible);
-        assert!(state.domains.ui.state.collection_save.media_id.is_none());
+        assert!(state.domains.ui.state.collection_save.media_id().is_none());
     }
 }

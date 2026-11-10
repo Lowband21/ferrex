@@ -294,7 +294,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
     );
     assert!(state.domains.ui.state.collection_save.visible);
     assert_eq!(
-        state.domains.ui.state.collection_save.media_id,
+        state.domains.ui.state.collection_save.media_id(),
         Some(MediaID::Series(series_id))
     );
     assert_eq!(api.collection_add_attempts(), 0);

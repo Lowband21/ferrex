@@ -3,7 +3,7 @@ use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::{
     domains::ui::{
-        collection_save::{CollectionSaveOutcome, CollectionSavePhase},
+        collection_save::{LayerState, SaveOutcome},
         tabs::TabId,
         types::ViewState,
     },
@@ -61,14 +61,20 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     );
     assert!(state.domains.ui.state.collection_save.visible);
     assert_eq!(
-        state.domains.ui.state.collection_save.phase,
-        CollectionSavePhase::Choosing
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .layer()
+            .map(|l| l.state),
+        Some(LayerState::Choosing)
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.title,
-        "Aurora Transit"
+        state.domains.ui.state.collection_save.title(),
+        Some("Aurora Transit")
     );
-    let media = state.domains.ui.state.collection_save.media_id.unwrap();
+    let media = state.domains.ui.state.collection_save.media_id().unwrap();
     assert_eq!(*media.as_uuid(), poster.media_id);
     assert!(state.domains.ui.state.poster_menu_open.is_none());
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
@@ -103,12 +109,12 @@ fn native_poster_save_preserves_browse_and_collection_return() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
-    let collection = state.domains.ui.state.collection_save.selected.unwrap();
+    let collection = state.domains.ui.state.collection_save.selected().unwrap();
     let page = executor::block_on(api.list_collection_items(
         collection,
         ListCollectionItemsRequest::default(),

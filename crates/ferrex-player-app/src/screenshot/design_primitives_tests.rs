@@ -580,7 +580,7 @@ fn save_journey(
     short: bool,
 ) -> State {
     use crate::domains::ui::collection_save::{
-        CollectionSaveFocus, CollectionSaveOutcome, CollectionSavePhase,
+        CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome, WriteKind,
     };
     let target = match state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::MovieDetail {
@@ -659,8 +659,8 @@ fn save_journey(
         emulator.update(&program, DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::Open(target).into()));
         pump(&mut emulator, &program, &mut receiver, false);
         assert_eq!(
-            program.observed.borrow().phase,
-            CollectionSavePhase::Choosing
+            program.observed.borrow().state(),
+            Some(LayerState::Choosing)
         );
         shot!("07-production-short-long-destinations.png");
         input!("type enter");
@@ -669,7 +669,7 @@ fn save_journey(
         }
         assert_eq!(
             program.observed.borrow().focus,
-            Some(CollectionSaveFocus::Submit)
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit))
         );
         assert_eq!(api.collection_add_attempts(), 0);
         shot!("08-production-short-focus.png");
@@ -680,8 +680,8 @@ fn save_journey(
         shot!("00-detail-entry.png");
         input!("click \"Save to collection\"");
         assert_eq!(
-            program.observed.borrow().phase,
-            CollectionSavePhase::Choosing
+            program.observed.borrow().state(),
+            Some(LayerState::Choosing)
         );
         assert_eq!(api.collection_add_attempts(), 0);
         shot!("01-production-chooser.png");
@@ -691,19 +691,19 @@ fn save_journey(
         shot!("01c-production-submit-focus.png");
         input!("type enter");
         assert_eq!(
-            program.observed.borrow().outcome,
-            Some(CollectionSaveOutcome::Added)
+            program.observed.borrow().outcome(),
+            Some(SaveOutcome::Added)
         );
         assert_eq!(api.collection_add_attempts(), 1);
         shot!("02-production-saved.png");
         let undo = format!(
             "click \"Undo saving {}\"",
-            program.observed.borrow().title
+            program.observed.borrow().title().unwrap_or_default()
         );
         input!(&undo);
         assert_eq!(
-            program.observed.borrow().outcome,
-            Some(CollectionSaveOutcome::Removed)
+            program.observed.borrow().outcome(),
+            Some(SaveOutcome::Removed)
         );
         shot!("03-production-undo.png");
         input!("click \"Close\"");
@@ -717,14 +717,16 @@ fn save_journey(
             let save = program.observed.borrow();
             format!(
                 "click \"Save {} → {}\"",
-                save.title,
-                save.selected_title().unwrap()
+                save.title().unwrap_or_default(),
+                save.destination_title().unwrap()
             )
         };
         input!(&submit);
         assert_eq!(
-            program.observed.borrow().outcome,
-            Some(CollectionSaveOutcome::PresentAfterUncertain)
+            program.observed.borrow().outcome(),
+            Some(SaveOutcome::PresentAfterRead {
+                kind: WriteKind::Save
+            })
         );
         assert_eq!(
             api.collection_add_attempts(),

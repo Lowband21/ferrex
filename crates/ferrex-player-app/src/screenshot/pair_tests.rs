@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     app::presets::pair::{collection_id, media_id},
     domains::ui::{
-        collection_save::CollectionSaveOutcome,
+        collection_save::{SaveActionKind, SaveOutcome, WriteKind},
         tabs::{TabId, TabState},
         types::ViewState,
     },
@@ -208,7 +208,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
             .ui
             .state
             .collection_save
-            .can_check_membership()
+            .offers(SaveActionKind::CheckMembership)
     );
     assert_eq!(api.collection_add_attempts(), 1);
     state = stage(
@@ -235,8 +235,10 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::PresentAfterUncertain)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::PresentAfterRead {
+            kind: WriteKind::Save
+        })
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
@@ -441,7 +443,7 @@ fn native_pair_keyboard_correction_and_modal_return() {
     );
     assert!(state.domains.ui.state.collection_save.visible);
     assert_eq!(
-        state.domains.ui.state.collection_save.media_id,
+        state.domains.ui.state.collection_save.media_id(),
         Some(media_id("movie-02"))
     );
     state = stage(

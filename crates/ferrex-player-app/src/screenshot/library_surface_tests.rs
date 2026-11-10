@@ -382,9 +382,7 @@ fn native_library_surface_curated_art_reference() {
 #[test]
 #[ignore = "native renderer and isolated XDG required"]
 fn native_library_surface_post_save_collection_return() {
-    use crate::domains::ui::{
-        collection_save::CollectionSaveOutcome, tabs::TabId,
-    };
+    use crate::domains::ui::{collection_save::SaveOutcome, tabs::TabId};
     use crate::infra::testing::stubs::TestApiService;
     use std::sync::Arc;
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -420,13 +418,13 @@ fn native_library_surface_post_save_collection_return() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert_eq!(api.collection_add_attempts(), 1);
-    let collection = state.domains.ui.state.collection_save.selected.unwrap();
+    let collection = state.domains.ui.state.collection_save.selected().unwrap();
     let MediaID::Movie(movie) =
-        state.domains.ui.state.collection_save.media_id.unwrap()
+        state.domains.ui.state.collection_save.media_id().unwrap()
     else {
         panic!("movie fixture")
     };

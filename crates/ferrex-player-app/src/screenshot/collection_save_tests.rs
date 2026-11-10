@@ -3,7 +3,8 @@ use super::*;
 use crate::{
     domains::ui::{
         collection_save::{
-            CollectionSaveFocus, CollectionSaveOutcome, CollectionSavePhase,
+            CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome,
+            WriteKind,
         },
         types::ViewState,
     },
@@ -242,14 +243,30 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.phase,
-        CollectionSavePhase::Choosing
+        state.domains.ui.state.collection_save.state(),
+        Some(LayerState::Choosing)
     );
-    let collection = state.domains.ui.state.collection_save.destinations[0]
-        .identity
-        .id;
-    let media = state.domains.ui.state.collection_save.media_id.unwrap();
-    let title = state.domains.ui.state.collection_save.title.clone();
+    let collection = ferrex_core::api::types::collections::CollectionId(
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .layer()
+            .unwrap()
+            .destinations[0]
+            .key
+            .0,
+    );
+    let media = state.domains.ui.state.collection_save.media_id().unwrap();
+    let title = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .title()
+        .unwrap_or_default()
+        .to_owned();
     assert_eq!(
         state.domains.ui.state.collection_save.focus,
         Some(CollectionSaveFocus::Destination(collection))
@@ -268,8 +285,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
@@ -286,8 +303,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Removed)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Removed)
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
     let page = executor::block_on(api.list_collection_items(
@@ -304,8 +321,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     state = stage(
         state,
@@ -363,11 +380,20 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert_eq!(
-        state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::PresentAfterUncertain)
+        state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::PresentAfterRead {
+            kind: WriteKind::Save
+        })
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
-    assert!(!state.domains.ui.state.collection_save.can_save());
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .offers(SaveActionKind::SaveAgain)
+    );
     assert_eq!(uncertain_api.collection_add_attempts(), 1);
     state = stage(
         state,
@@ -434,7 +460,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.focus,
-        Some(CollectionSaveFocus::Submit)
+        Some(CollectionSaveFocus::Action(SaveActionKind::Submit))
     );
     assert_eq!(uncertain_api.collection_add_attempts(), 1);
     state = stage(
@@ -465,12 +491,12 @@ fn native_collection_save_journey_and_uncertain_readback() {
         size,
     );
     assert!(matches!(
-        series_state.domains.ui.state.collection_save.media_id,
+        series_state.domains.ui.state.collection_save.media_id(),
         Some(ferrex_model::MediaID::Series(_))
     ));
     assert_eq!(
-        series_state.domains.ui.state.collection_save.outcome,
-        Some(CollectionSaveOutcome::Added)
+        series_state.domains.ui.state.collection_save.outcome(),
+        Some(SaveOutcome::Added)
     );
     assert_eq!(
         series_state
@@ -478,8 +504,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
             .ui
             .state
             .collection_save
-            .destinations
-            .len(),
+            .layer()
+            .map_or(0, |layer| layer.destinations.len()),
         1,
         "movie-only destination must be excluded for a series"
     );

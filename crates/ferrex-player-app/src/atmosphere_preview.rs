@@ -2,7 +2,7 @@
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{
-        collection_save::{CollectionSaveMessage, CollectionSaveOutcome},
+        collection_save::{CollectionSaveMessage, SavePresence},
         shell_ui::UiShellMessage,
         types::ViewState,
     },
@@ -111,25 +111,21 @@ pub(crate) fn after_navigation(
     state: &mut State,
     returned: bool,
 ) -> Task<DomainMessage> {
-    let save = &state.domains.ui.state.collection_save;
-    let change = if save.selected
-        == Some(crate::app::presets::atmosphere::collection_id())
-    {
-        save.media_id.and_then(|id| match save.outcome {
-            Some(
-                CollectionSaveOutcome::Added
-                | CollectionSaveOutcome::AlreadyPresent
-                | CollectionSaveOutcome::PresentAfterUncertain,
-            ) => Some((id, true)),
-            Some(
-                CollectionSaveOutcome::Removed
-                | CollectionSaveOutcome::AbsentAfterUncertain,
-            ) => Some((id, false)),
-            _ => None,
+    let change = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .projection()
+        .filter(|p| {
+            p.destination
+                == Some(crate::app::presets::atmosphere::collection_id())
         })
-    } else {
-        None
-    };
+        .and_then(|p| match p.presence {
+            Some(SavePresence::Present) => Some((p.media, true)),
+            Some(SavePresence::Absent) => Some((p.media, false)),
+            _ => None,
+        });
     let Some(s) = state
         .design_preview
         .as_mut()
