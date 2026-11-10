@@ -1,0 +1,532 @@
+{
+  "description": "D24 and S8: after a restart the pending save checks itself with no layer on screen; its outcome is the notice, which a notice-shown event for another operation leaves and its own clears.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "restored": {
+          "bytes": [
+            70,
+            88,
+            67,
+            83,
+            1,
+            36,
+            0,
+            0,
+            0,
+            54,
+            102,
+            56,
+            98,
+            50,
+            97,
+            53,
+            49,
+            45,
+            48,
+            48,
+            48,
+            48,
+            45,
+            52,
+            48,
+            48,
+            48,
+            45,
+            56,
+            48,
+            48,
+            48,
+            45,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            97,
+            97,
+            19,
+            0,
+            0,
+            0,
+            104,
+            116,
+            116,
+            112,
+            115,
+            58,
+            47,
+            47,
+            102,
+            101,
+            114,
+            114,
+            101,
+            120,
+            46,
+            116,
+            101,
+            115,
+            116,
+            1,
+            0,
+            0,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            6,
+            0,
+            0,
+            0,
+            87,
+            111,
+            114,
+            107,
+            32,
+            49,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            32,
+            0,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16,
+            1,
+            4,
+            0,
+            0,
+            0,
+            75,
+            101,
+            101,
+            112,
+            0
+          ],
+          "slot": "collection_save.pending"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": true,
+              "revision": 2
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "notice_shown": {
+          "op": 101
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "notice_shown": {
+          "op": 1
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 2
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              0,
+              0,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              49,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              1,
+              4,
+              0,
+              0,
+              0,
+              75,
+              101,
+              101,
+              112,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": null,
+        "notice": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 1,
+            "phase": "in_progress",
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "layer": null,
+        "notice": {
+          "failed": false,
+          "op": 1,
+          "text": {
+            "en": "Saved Work 1 to Keep",
+            "key": "collection_save.notice.saved"
+          }
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 1,
+            "phase": "done",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "present_after_read": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Saved to Keep",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "layer": null,
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 1,
+            "phase": "done",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "present_after_read": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Saved to Keep",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

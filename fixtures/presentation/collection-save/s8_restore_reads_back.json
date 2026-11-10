@@ -1,5 +1,5 @@
 {
-  "description": "S8: after process death the restored save is read back under the same account and server, and resolves.",
+  "description": "S8: after process death the restored save takes its safe step at once: it reads membership under the same account and server, finds the title present and writes nothing.",
   "events": [
     {
       "event": {
@@ -539,6 +539,7 @@
       "revision": 1,
       "view": {
         "layer": null,
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -549,15 +550,16 @@
               "kind": "movie"
             },
             "op": 1,
+            "phase": "in_progress",
             "state": {
               "reading": {
                 "kind": "save"
               }
             },
             "status": {
-              "detail": "Checking collection membership…",
-              "key": "collection_save.status.reading",
-              "short": "Reading membership…"
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -573,26 +575,6 @@
         "layer": {
           "actions": [
             {
-              "availability": {
-                "disabled": {
-                  "reason": {
-                    "en": "Wait for this save to finish.",
-                    "key": "collection_save.disabled.wait"
-                  }
-                }
-              },
-              "kind": "view_collection",
-              "label": {
-                "en": "View Keep",
-                "key": "collection_save.action.view"
-              },
-              "primary": false,
-              "short": {
-                "en": "View collection",
-                "key": "collection_save.action.view"
-              }
-            },
-            {
               "availability": "enabled",
               "kind": "dismiss",
               "label": {
@@ -601,8 +583,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -621,26 +603,23 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": {
             "reading": {
               "kind": "save"
             }
           },
           "status": {
-            "detail": "Checking collection membership…",
-            "key": "collection_save.status.reading",
-            "short": "Reading membership…"
+            "detail": "Saving to Keep…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Keep…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -651,15 +630,16 @@
               "kind": "movie"
             },
             "op": 1,
+            "phase": "in_progress",
             "state": {
               "reading": {
                 "kind": "save"
               }
             },
             "status": {
-              "detail": "Checking collection membership…",
-              "key": "collection_save.status.reading",
-              "short": "Reading membership…"
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -739,6 +719,7 @@
           "notes": [],
           "operation": true,
           "page": null,
+          "phase": "done",
           "state": {
             "settled": {
               "outcome": {
@@ -749,12 +730,13 @@
             }
           },
           "status": {
-            "detail": "This title is in the collection.",
-            "key": "collection_save.status.present_after_read",
-            "short": "In collection"
+            "detail": "Saved to Keep",
+            "key": "collection_save.status.saved",
+            "short": "Saved to Keep"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001001",
@@ -770,6 +752,7 @@
               "kind": "movie"
             },
             "op": 1,
+            "phase": "done",
             "state": {
               "settled": {
                 "outcome": {
@@ -780,9 +763,9 @@
               }
             },
             "status": {
-              "detail": "This title is in the collection.",
-              "key": "collection_save.status.present_after_read",
-              "short": "In collection"
+              "detail": "Saved to Keep",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Keep"
             },
             "title": "Work 1",
             "undoable": false

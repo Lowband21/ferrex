@@ -102,7 +102,7 @@ data class CollectionSaveState(
     val observedRevisions: Map<String, Long> get() = save.observed.associate { it.collection to it.revision.toLong() }
 }
 
-val EMPTY_SAVE_VIEW = CollectionSaveView(layer = null, recent = emptyList(), observed = emptyList())
+val EMPTY_SAVE_VIEW = CollectionSaveView(layer = null, recent = emptyList(), observed = emptyList(), notice = null)
 
 /**
  * Phone/TV host for the shared collection-save controller (D1). Rust owns every phase, gate,

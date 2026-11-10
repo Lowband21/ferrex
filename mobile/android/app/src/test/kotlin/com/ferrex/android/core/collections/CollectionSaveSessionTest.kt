@@ -8,6 +8,7 @@ import com.ferrex.presentation.core.LayerState
 import com.ferrex.presentation.core.SaveActionKind
 import com.ferrex.presentation.core.SaveLayer
 import com.ferrex.presentation.core.SaveOutcome
+import com.ferrex.presentation.core.SavePhase
 import com.ferrex.presentation.core.WriteKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -147,24 +148,23 @@ class CollectionSaveSessionTest {
         assertEquals(2, server.reads)
     }
 
-    @Test fun s3FailedSaveIsReconciledNeverRetriedAndFreshSaveNeedsAbsence() = runTest {
+    @Test fun s3FailedSaveIsReconciledNeverRetriedAndTryAgainReadsBeforeAdding() = runTest {
         // The add fails before committing, and the read-back after it fails too.
         val server = server().apply { failAdd = ApiResult.HttpError(503, "Unavailable"); failRead = 2 }
         val controller = controller(server)
         save(controller, 1)
         val op = controller.layer().id
         assertEquals(LayerState.Unconfirmed(WriteKind.SAVE), controller.layer().state)
+        assertEquals(SavePhase.FAILED, controller.layer().phase)
         assertFalse(controller.offers(SaveActionKind.SAVE_AGAIN))
         controller.activate(op, SaveActionKind.SAVE_AGAIN); runCurrent()
         assertEquals("never retried", 1, server.adds.size)
-        controller.activate(op, SaveActionKind.CHECK_MEMBERSHIP); runCurrent()
-        assertEquals(LayerState.Settled(SaveOutcome.AbsentAfterRead), controller.layer().state)
-        assertEquals(1, server.adds.size)
-        controller.activate(op, SaveActionKind.SAVE_AGAIN); runCurrent()
-        assertNotEquals("a fresh Save is a new operation", op, controller.layer().id)
+        // D24: Try again reads first; the read finds the title absent, so it adds once.
+        controller.activate(op, SaveActionKind.TRY_AGAIN); runCurrent()
+        assertEquals("the same operation retries", op, controller.layer().id)
         assertEquals(LayerState.Settled(SaveOutcome.Added), controller.layer().state)
         assertEquals(2, server.adds.size)
-        assertEquals(4, server.reads)
+        assertEquals(3, server.reads)
     }
 
     @Test fun s3D18ForbiddenSaveIsReadBackNeverRetried() = runTest {
@@ -175,7 +175,7 @@ class CollectionSaveSessionTest {
         assertEquals(LayerState.Settled(SaveOutcome.AbsentAfterRead), controller.layer().state)
         assertEquals("the read before the write and the read back", 2, server.reads)
         assertEquals("never retried", 1, server.adds.size)
-        assertTrue(controller.offers(SaveActionKind.SAVE_AGAIN))
+        assertTrue(controller.offers(SaveActionKind.TRY_AGAIN))
     }
 
     @Test fun s4UndoWithALostAcknowledgementResolvesByReadBack() = runTest {
@@ -205,8 +205,11 @@ class CollectionSaveSessionTest {
         assertEquals(LayerState.CreationUncertain, op.state)
         controller.dismiss(op.id)
         controller.open(target(3)); runCurrent()
-        assertEquals("the uncertain creation shows again", op.id, controller.layer().id)
-        controller.activate(op.id, SaveActionKind.CONTINUE_CREATION); runCurrent()
+        assertNotEquals("a failed creation gets a fresh chooser (D24)", op.id, controller.layer().id)
+        controller.dismiss()
+        assertEquals("it stays in the recent list", op.id, controller.state.value.save.recent.first().op)
+        controller.reopen(op.id)
+        controller.activate(op.id, SaveActionKind.TRY_AGAIN); runCurrent()
         assertEquals(LayerState.Settled(SaveOutcome.Added), controller.layer().state)
         assertEquals(2, server.creates.size)
         assertEquals(1, server.creates.map { it.requestId }.distinct().size)

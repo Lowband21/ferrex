@@ -51,7 +51,7 @@ class TvCollectionSavePresentationTest {
         assertEquals(LayerState.Unconfirmed(WriteKind.SAVE), original.state)
         val p = tvCollectionSavePresentation(controller.state.value, controller, { true }, {}, {})!!
         val reads = transport.reads
-        p.dismiss(); p.actions.single { it.id == "check_membership" }.select(); runCurrent()
+        p.dismiss(); p.actions.single { it.id == "try_again" }.select(); runCurrent()
         assertEquals(reads, transport.reads)
         assertNull(controller.state.value.layer)
         assertEquals(original.id, controller.state.value.save.recent.single().op)

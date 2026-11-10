@@ -269,8 +269,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -289,22 +289,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -373,14 +370,16 @@
             "index": 0,
             "total": 1
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "Choose a destination",
+            "detail": "Choose a collection",
             "key": "collection_save.status.choose",
-            "short": "Save to collection"
+            "short": "Choose a collection"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -391,6 +390,7 @@
       "revision": 3,
       "view": {
         "layer": null,
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -424,8 +424,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -444,22 +444,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -528,14 +525,16 @@
             "index": 0,
             "total": 1
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "Choose a destination",
+            "detail": "Choose a collection",
             "key": "collection_save.status.choose",
-            "short": "Save to collection"
+            "short": "Choose a collection"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -617,14 +616,16 @@
             "index": 0,
             "total": 1
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "Choose a destination",
+            "detail": "Choose a collection",
             "key": "collection_save.status.choose",
-            "short": "Save to collection"
+            "short": "Choose a collection"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -654,26 +655,6 @@
         "layer": {
           "actions": [
             {
-              "availability": {
-                "disabled": {
-                  "reason": {
-                    "en": "Wait for this save to finish.",
-                    "key": "collection_save.disabled.wait"
-                  }
-                }
-              },
-              "kind": "view_collection",
-              "label": {
-                "en": "View Keep",
-                "key": "collection_save.action.view"
-              },
-              "primary": false,
-              "short": {
-                "en": "View collection",
-                "key": "collection_save.action.view"
-              }
-            },
-            {
               "availability": "enabled",
               "kind": "dismiss",
               "label": {
@@ -682,8 +663,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -702,22 +683,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "reading_before_save",
           "status": {
-            "detail": "Checking this collection before saving…",
-            "key": "collection_save.status.reading_before_save",
-            "short": "Reading collection…"
+            "detail": "Saving to Keep…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Keep…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -728,11 +706,12 @@
               "kind": "movie"
             },
             "op": 5,
+            "phase": "in_progress",
             "state": "reading_before_save",
             "status": {
-              "detail": "Checking this collection before saving…",
-              "key": "collection_save.status.reading_before_save",
-              "short": "Reading collection…"
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -913,26 +892,6 @@
         "layer": {
           "actions": [
             {
-              "availability": {
-                "disabled": {
-                  "reason": {
-                    "en": "Wait for this save to finish.",
-                    "key": "collection_save.disabled.wait"
-                  }
-                }
-              },
-              "kind": "view_collection",
-              "label": {
-                "en": "View Keep",
-                "key": "collection_save.action.view"
-              },
-              "primary": false,
-              "short": {
-                "en": "View collection",
-                "key": "collection_save.action.view"
-              }
-            },
-            {
               "availability": "enabled",
               "kind": "dismiss",
               "label": {
@@ -941,8 +900,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -961,22 +920,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "saving",
           "status": {
-            "detail": "Saving this title…",
+            "detail": "Saving to Keep…",
             "key": "collection_save.status.saving",
-            "short": "Saving…"
+            "short": "Saving to Keep…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001001",
@@ -992,11 +948,12 @@
               "kind": "movie"
             },
             "op": 5,
+            "phase": "in_progress",
             "state": "saving",
             "status": {
-              "detail": "Saving this title…",
+              "detail": "Saving to Keep…",
               "key": "collection_save.status.saving",
-              "short": "Saving…"
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -1010,6 +967,7 @@
       "revision": 9,
       "view": {
         "layer": null,
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001001",
@@ -1025,11 +983,12 @@
               "kind": "movie"
             },
             "op": 5,
+            "phase": "in_progress",
             "state": "saving",
             "status": {
-              "detail": "Saving this title…",
+              "detail": "Saving to Keep…",
               "key": "collection_save.status.saving",
-              "short": "Saving…"
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -1066,8 +1025,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -1086,22 +1045,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 2"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001001",
@@ -1117,11 +1073,12 @@
               "kind": "movie"
             },
             "op": 5,
+            "phase": "in_progress",
             "state": "saving",
             "status": {
-              "detail": "Saving this title…",
+              "detail": "Saving to Keep…",
               "key": "collection_save.status.saving",
-              "short": "Saving…"
+              "short": "Saving to Keep…"
             },
             "title": "Work 1",
             "undoable": false
@@ -1158,8 +1115,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -1178,21 +1135,25 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 2"
+        },
+        "notice": {
+          "failed": false,
+          "op": 5,
+          "text": {
+            "en": "Saved Work 1 to Keep",
+            "key": "collection_save.notice.saved"
+          }
         },
         "observed": [
           {
@@ -1209,15 +1170,16 @@
               "kind": "movie"
             },
             "op": 5,
+            "phase": "done",
             "state": {
               "settled": {
                 "outcome": "added"
               }
             },
             "status": {
-              "detail": "Saved to this collection.",
-              "key": "collection_save.status.added",
-              "short": "Added"
+              "detail": "Saved to Keep",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Keep"
             },
             "title": "Work 1",
             "undoable": true

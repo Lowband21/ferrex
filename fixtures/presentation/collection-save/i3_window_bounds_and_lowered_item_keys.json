@@ -3141,7 +3141,7 @@
     {
       "event": {
         "activate": {
-          "action": "retry_load",
+          "action": "try_again",
           "layer": 1
         }
       },
@@ -3213,7 +3213,7 @@
     {
       "event": {
         "activate": {
-          "action": "retry_load",
+          "action": "try_again",
           "layer": 1
         }
       },
@@ -3262,7 +3262,7 @@
     {
       "event": {
         "activate": {
-          "action": "retry_load",
+          "action": "try_again",
           "layer": 1
         }
       },
@@ -3361,8 +3361,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -3381,22 +3381,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3410,15 +3407,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "retry_load",
+              "kind": "try_again",
               "label": {
-                "en": "Retry loading collections",
-                "key": "collection_save.action.retry_load"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
-              "primary": false,
+              "primary": true,
               "short": {
-                "en": "Retry",
-                "key": "collection_save.action.retry"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -3441,7 +3438,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "retry_load"
+              "kind": "try_again"
             }
           },
           "id": 1,
@@ -3452,20 +3449,22 @@
           "name": null,
           "notes": [
             {
-              "en": "Collections could not be loaded. Reload destinations.",
-              "key": "collection_save.note.list_failed"
+              "en": "The server's reply couldn't be read.",
+              "key": "collection_save.reason.unreadable"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "load_failed",
           "status": {
-            "detail": "This request could not be completed.",
+            "detail": "Couldn't load collections",
             "key": "collection_save.status.load_failed",
             "short": "Couldn't load collections"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3499,8 +3498,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -3519,22 +3518,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3554,15 +3550,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "retry_load",
+              "kind": "try_again",
               "label": {
-                "en": "Retry loading collections",
-                "key": "collection_save.action.retry_load"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
-              "primary": false,
+              "primary": true,
               "short": {
-                "en": "Retry",
-                "key": "collection_save.action.retry"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -3585,7 +3581,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "retry_load"
+              "kind": "try_again"
             }
           },
           "id": 1,
@@ -3596,20 +3592,22 @@
           "name": null,
           "notes": [
             {
-              "en": "Collection list changed while loading. Reload destinations.",
-              "key": "collection_save.note.list_changed"
+              "en": "The list changed while loading.",
+              "key": "collection_save.reason.list_changed"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "load_failed",
           "status": {
-            "detail": "This request could not be completed.",
+            "detail": "Couldn't load collections",
             "key": "collection_save.status.load_failed",
             "short": "Couldn't load collections"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3643,8 +3641,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -3663,22 +3661,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3692,15 +3687,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "retry_load",
+              "kind": "try_again",
               "label": {
-                "en": "Retry loading collections",
-                "key": "collection_save.action.retry_load"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
-              "primary": false,
+              "primary": true,
               "short": {
-                "en": "Retry",
-                "key": "collection_save.action.retry"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -3723,7 +3718,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "retry_load"
+              "kind": "try_again"
             }
           },
           "id": 1,
@@ -3734,20 +3729,22 @@
           "name": null,
           "notes": [
             {
-              "en": "Collections could not be loaded. Reload destinations.",
-              "key": "collection_save.note.list_failed"
+              "en": "The server's reply couldn't be read.",
+              "key": "collection_save.reason.unreadable"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "load_failed",
           "status": {
-            "detail": "This request could not be completed.",
+            "detail": "Couldn't load collections",
             "key": "collection_save.status.load_failed",
             "short": "Couldn't load collections"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3781,8 +3778,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -3801,22 +3798,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -3885,14 +3879,16 @@
             "index": 0,
             "total": 1
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "Choose a destination",
+            "detail": "Choose a collection",
             "key": "collection_save.status.choose",
-            "short": "Save to collection"
+            "short": "Choose a collection"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },

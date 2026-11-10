@@ -3124,27 +3124,18 @@ mod tests {
             }
         );
         assert!(!offers(&state, SaveActionKind::SaveAgain));
+        assert!(offers(&state, SaveActionKind::TryAgain));
         send(
             &mut state,
             CollectionSaveMessage::Activate(SaveActionKind::SaveAgain),
         )
         .await;
         assert_eq!(api.collection_add_attempts(), 1, "never retried");
+        // D24: Try again reads first and adds only because the read finds
+        // the title absent.
         send(
             &mut state,
-            CollectionSaveMessage::Activate(SaveActionKind::CheckMembership),
-        )
-        .await;
-        assert_eq!(
-            layer(&state).state,
-            LayerState::Settled {
-                outcome: SaveOutcome::AbsentAfterRead
-            }
-        );
-        assert_eq!(api.collection_add_attempts(), 1);
-        send(
-            &mut state,
-            CollectionSaveMessage::Activate(SaveActionKind::SaveAgain),
+            CollectionSaveMessage::Activate(SaveActionKind::TryAgain),
         )
         .await;
         assert_eq!(
@@ -3213,9 +3204,7 @@ mod tests {
         assert_eq!(layer(&state).state, LayerState::CreationUncertain);
         assert_eq!(
             state.domains.ui.state.collection_save.focus,
-            Some(CollectionSaveFocus::Action(
-                SaveActionKind::ContinueCreation
-            ))
+            Some(CollectionSaveFocus::Action(SaveActionKind::TryAgain))
         );
         send(&mut state, CollectionSaveMessage::ActivateFocused).await;
         assert_eq!(

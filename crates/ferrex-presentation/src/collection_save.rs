@@ -5,17 +5,26 @@
 //! preceded by a membership read in the same operation, so an `Add` only ever
 //! carries a revision that read observed. A write whose outcome is not known
 //! (a lost acknowledgement, a 409, an invalid receipt) is reconciled by
-//! reading membership back and is never retried; a fresh Save is offered only
-//! after a complete read found the title absent. Every failed write is read
-//! back, whatever its status (D18): no failure ends without a read.
+//! reading membership back and is never resent blindly. Every failed write is
+//! read back, whatever its status (D18): no failure ends without a read.
 //!
 //! Creating a collection from Save uses the server's create-once request: an
-//! uncertain creation keeps its host-minted request key, and Continue resends
-//! that same key, so it can never create a second collection.
+//! uncertain creation keeps its host-minted request key, and every later
+//! attempt resends that same key, so it can never create a second collection.
+//!
+//! What an operation shows is one of three outcomes (D24, [`SavePhase`]):
+//! in progress, done, or failed with one reason line and one Try again.
+//! Try again ([`SaveActionKind::TryAgain`]) takes the safe step for the
+//! operation's state: it reads before any write, or continues the same
+//! create request. [`CollectionSaveEvent::Resumed`] takes that step once for
+//! every operation whose outcome is still unknown; a failure a read already
+//! confirmed waits for Try again. An outcome reached while its layer is not
+//! visible becomes the view's one [`SaveNotice`].
 //!
 //! Operations whose write may still be in flight persist as bytes the host
 //! stores (I5): [`CollectionSaveEffect::Persist`] and
-//! [`CollectionSaveEvent::Restored`]. Restored writes are read back.
+//! [`CollectionSaveEvent::Restored`]. Each restored operation takes its safe
+//! step at once.
 
 use crate::core::{
     Authority, Availability, Controller, CopyText, MAX_WINDOW, Now, OpId,
@@ -293,6 +302,21 @@ impl LayerState {
     }
 }
 
+/// What an operation shows (D24): exactly one of three outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SavePhase {
+    /// Saving or removing, or checking an earlier attempt; closing the layer
+    /// does not cancel it.
+    InProgress,
+    /// Saved to the collection, or removed from it.
+    Done,
+    /// Could not save or remove; the layer gives one reason and, when a safe
+    /// step exists, Try again.
+    Failed,
+}
+
 /// An action a layer offers. Destination rows and the name field are separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -310,13 +334,12 @@ pub enum SaveActionKind {
     CreateAndSave,
     /// Return from naming to the destinations.
     CancelNewCollection,
-    /// Resend the uncertain creation with its original request key.
-    ContinueCreation,
-    /// Reload the destinations.
-    RetryLoad,
-    /// Read membership back.
-    CheckMembership,
-    /// A new, explicit Save after a read found the title absent.
+    /// The one recovery action (D24). Rust decides what it does from the
+    /// layer's state: it reads membership before any write, continues the
+    /// same create request, or lists the collections again. It never resends
+    /// a refused write without a read first.
+    TryAgain,
+    /// A new save after Undo removed the title.
     SaveAgain,
     /// Remove the title this operation added.
     Undo,
@@ -356,8 +379,8 @@ pub struct DestinationRow {
     pub label: String,
     /// It is the selected destination.
     pub selected: bool,
-    /// An earlier write of this title to it is unconfirmed; choosing it reads
-    /// membership instead of saving.
+    /// An earlier save of this title to it is still unresolved; choosing it
+    /// shows that operation and takes its safe step instead of writing again.
     pub needs_check: bool,
 }
 
@@ -420,6 +443,8 @@ pub struct SaveLayer {
     pub destination_key: Option<CollectionKey>,
     /// Where the layer is.
     pub state: LayerState,
+    /// The operation's outcome (D24); absent for choosers.
+    pub phase: Option<SavePhase>,
     /// Work is in flight; closing the layer does not cancel it.
     pub busy: bool,
     /// The current page of destinations (choosers only).
@@ -428,9 +453,10 @@ pub struct SaveLayer {
     pub page: Option<PageInfo>,
     /// The name field, while naming.
     pub name: Option<NameField>,
-    /// The layer's status.
+    /// The layer's status: one short line, the same in both lengths (D24).
     pub status: Option<StatusText>,
-    /// Further explanation, in order.
+    /// At most one short line under the status: a failure's reason, or a
+    /// chooser's hint (D24).
     pub notes: Vec<CopyText>,
     /// Actions in presentation and traversal order.
     pub actions: Vec<SaveAction>,
@@ -456,8 +482,25 @@ pub struct RecentSave {
     pub undoable: bool,
     /// Where it is.
     pub state: LayerState,
-    /// Its status.
+    /// Its outcome (D24).
+    pub phase: SavePhase,
+    /// Its status: the same line its layer shows.
     pub status: StatusText,
+}
+
+/// An outcome reached while its layer was not visible (D24): after a
+/// restart, or after the layer was closed. Hosts show it once and send
+/// [`CollectionSaveEvent::NoticeShown`]; tapping it sends
+/// [`CollectionSaveEvent::Reopen`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SaveNotice {
+    /// The operation.
+    pub op: OpId,
+    /// One line naming the title, the collection and the outcome.
+    pub text: CopyText,
+    /// The outcome is a failure rather than done.
+    pub failed: bool,
 }
 
 /// The highest revision observed for one collection.
@@ -480,6 +523,9 @@ pub struct CollectionSaveView {
     pub recent: Vec<RecentSave>,
     /// Highest observed revision per collection, by collection key (bounded).
     pub observed: Vec<ObservedRevision>,
+    /// The newest outcome reached out of sight, until shown, reopened or
+    /// superseded (at most one).
+    pub notice: Option<SaveNotice>,
 }
 
 /// How a request failed, as the executor saw it.
@@ -610,8 +656,8 @@ pub enum CollectionSaveEvent {
         /// The binding, or none when signed out.
         binding: Option<SaveBinding>,
     },
-    /// Save was asked for a title. Shows its in-flight or uncertain operation,
-    /// or a chooser.
+    /// Save was asked for a title. Shows its operation still in progress or
+    /// still undoable, otherwise a fresh chooser (D19, D24).
     Open {
         /// The title.
         media: SaveMedia,
@@ -671,6 +717,16 @@ pub enum CollectionSaveEvent {
         slot: String,
         /// The stored bytes.
         bytes: Vec<u8>,
+    },
+    /// The connection became usable again, or the app returned to the
+    /// foreground. Hosts send it without checking anything themselves; each
+    /// operation whose outcome is still unknown, and a failed listing, takes
+    /// its safe step once (D24).
+    Resumed,
+    /// The host showed the notice for `op`; it clears.
+    NoticeShown {
+        /// The operation the notice named.
+        op: OpId,
     },
     /// An effect finished. Dropped unless `op` is still awaited (I2).
     Effect {
@@ -800,7 +856,7 @@ pub fn name_error(name: &str) -> Option<CopyText> {
     } else if trimmed.len() > MAX_NAME_BYTES {
         Some(text(
             "collection_save.name.too_long",
-            "This name is too long. Shorten it before creating the collection.",
+            "This name is too long.",
         ))
     } else {
         None
@@ -859,15 +915,34 @@ struct Creation {
     unwritable: bool,
 }
 
+/// Why the latest attempt failed: the reason line only (D24), never a
+/// decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Note {
-    Conflict,
-    UnconfirmedSave,
-    UnconfirmedUndo,
-    ReadFailed,
-    Stale,
-    CreationFailed,
-    CreationMismatch,
+enum Cause {
+    /// No answer arrived.
+    Offline,
+    /// A 4xx other than 409.
+    Refused,
+    /// A 5xx.
+    ServerError,
+    /// A 409, or a read older than one already observed.
+    Changed,
+    /// An answer that could not be used.
+    Unreadable,
+    /// A creation answer for another request or owner.
+    Mismatch,
+    /// A listing that repeated a collection.
+    ListChanged,
+}
+
+fn cause_of(failure: SaveFailure) -> Cause {
+    match failure {
+        SaveFailure::Network => Cause::Offline,
+        SaveFailure::Http { status: 409 } => Cause::Changed,
+        SaveFailure::Http { status } if status >= 500 => Cause::ServerError,
+        SaveFailure::Http { .. } => Cause::Refused,
+        SaveFailure::Invalid => Cause::Unreadable,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -882,10 +957,46 @@ struct SaveOp {
     pending: Option<OpId>,
     expected: u64,
     grant: Option<u64>,
-    note: Option<Note>,
+    cause: Option<Cause>,
+    /// The read under way is a safe step: it writes when the read shows the
+    /// write is still needed (absent for Save, present for Undo). Cleared
+    /// when that write is sent and on every settle, so a read-back after a
+    /// failed write never writes.
+    retrying: bool,
 }
 
 impl SaveOp {
+    fn new(
+        id: OpId,
+        media: SaveMedia,
+        title: String,
+        library: Option<LibraryKey>,
+        state: LayerState,
+    ) -> Self {
+        Self {
+            id,
+            media,
+            title,
+            library,
+            target: None,
+            creation: None,
+            state,
+            pending: None,
+            expected: 0,
+            grant: None,
+            cause: None,
+            retrying: false,
+        }
+    }
+
+    /// A fresh save may follow: false once a created collection changed or
+    /// cannot take the title, which needs a new destination decision.
+    fn fresh_save_allowed(&self) -> bool {
+        self.creation
+            .as_ref()
+            .is_none_or(|c| !c.changed && !c.unwritable)
+    }
+
     fn unresolved(&self) -> bool {
         matches!(
             self.state,
@@ -945,7 +1056,7 @@ impl SaveOp {
 enum ChooserState {
     Loading,
     Choosing,
-    LoadFailed { duplicate: bool },
+    LoadFailed { cause: Cause },
     TitleUnavailable,
     Naming,
 }
@@ -975,6 +1086,7 @@ pub struct CollectionSave {
     ops: Vec<SaveOp>,
     observed: Vec<ObservedRevision>,
     visible: Option<OpId>,
+    notice: Option<SaveNotice>,
     restored: bool,
     persisted: Vec<u8>,
     next_op: u64,
@@ -999,6 +1111,7 @@ impl CollectionSave {
             ops: Vec::new(),
             observed: Vec::new(),
             visible: None,
+            notice: None,
             restored: false,
             persisted: Vec::new(),
             next_op: 0,
@@ -1123,14 +1236,106 @@ impl CollectionSave {
         &mut self,
         op: OpId,
         kind: WriteKind,
-        note: Note,
+        cause: Cause,
         fx: &mut Vec<CollectionSaveEffect>,
     ) {
         if let Some(op) = self.op_mut(op) {
-            op.note = Some(note);
+            op.cause = Some(cause);
             op.grant = None;
+            op.retrying = false;
         }
         self.read(op, LayerState::Reading { kind }, fx);
+    }
+
+    /// The safe step for `id`'s state (D24): what Try again, `Resumed` and a
+    /// restore do. It reads before any write and resends a creation only
+    /// with its own request key; a step already in flight starts nothing.
+    fn safe_step(&mut self, id: OpId, fx: &mut Vec<CollectionSaveEffect>) {
+        let Some(op) = self.ops.iter().find(|op| op.id == id) else {
+            return;
+        };
+        if op.pending.is_some() {
+            return;
+        }
+        let fresh = op.fresh_save_allowed();
+        let kind = match op.state {
+            LayerState::Unconfirmed { kind } => kind,
+            LayerState::Settled {
+                outcome:
+                    SaveOutcome::PresentAfterRead {
+                        kind: WriteKind::Undo,
+                    },
+            } => WriteKind::Undo,
+            LayerState::CreationUncertain => return self.send_create(id, fx),
+            LayerState::NotSent { .. }
+            | LayerState::Settled {
+                outcome: SaveOutcome::AbsentAfterRead,
+            } if fresh => {
+                return self.read(id, LayerState::ReadingBeforeSave, fx);
+            }
+            _ => return,
+        };
+        self.read(id, LayerState::Reading { kind }, fx);
+        // A created collection that changed is only read: saving to it needs
+        // a new destination decision.
+        let write = kind == WriteKind::Undo || fresh;
+        if let Some(op) = self.op_mut(id)
+            && op.pending.is_some()
+        {
+            op.retrying = write;
+        }
+    }
+
+    /// Every operation whose outcome is unknown, and a failed listing, takes
+    /// its safe step once. A failure a read already confirmed waits for Try
+    /// again.
+    fn resumed(&mut self, fx: &mut Vec<CollectionSaveEffect>) {
+        if self.binding.is_none() {
+            return;
+        }
+        if let Some(chooser) = &self.chooser
+            && matches!(chooser.state, ChooserState::LoadFailed { .. })
+        {
+            self.list_again(chooser.layer, fx);
+        }
+        let unknown: Vec<OpId> = self
+            .ops
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op.state,
+                    LayerState::Unconfirmed { .. }
+                        | LayerState::CreationUncertain
+                        | LayerState::NotSent {
+                            reason: NotSentReason::ReadFailed
+                        }
+                )
+            })
+            .map(|op| op.id)
+            .collect();
+        for id in unknown {
+            self.safe_step(id, fx);
+        }
+    }
+
+    fn list_again(&mut self, layer: OpId, fx: &mut Vec<CollectionSaveEffect>) {
+        let Some(authority) = self.authority() else {
+            return;
+        };
+        let effect = self.mint();
+        let Some(chooser) = self.chooser_at(layer) else {
+            return;
+        };
+        chooser.state = ChooserState::Loading;
+        chooser.pending = Some(effect);
+        chooser.destinations.clear();
+        chooser.listed.clear();
+        let item_key = chooser.media.item_key();
+        fx.push(CollectionSaveEffect::ListDestinations {
+            op: effect,
+            authority,
+            item_key,
+        });
     }
 
     fn open(
@@ -1143,25 +1348,15 @@ impl CollectionSave {
         let Some(authority) = self.authority() else {
             return;
         };
-        // Its in-flight or uncertain operation first, then one still undoable.
+        // Its operation still in progress first, then one still undoable. A
+        // done or failed one gets a fresh chooser, which reads current
+        // membership (D19, D24); the failed one stays reachable through its
+        // notice and the recent list.
         let reopen = self
             .ops
             .iter()
             .rev()
-            .find(|op| {
-                op.media == media
-                    && (op.state.busy()
-                        || matches!(
-                            op.state,
-                            LayerState::Unconfirmed { .. }
-                                | LayerState::CreationUncertain
-                                | LayerState::Settled {
-                                    outcome: SaveOutcome::PresentAfterRead {
-                                        kind: WriteKind::Undo
-                                    }
-                                }
-                        ))
-            })
+            .find(|op| op.media == media && op.state.busy())
             .or_else(|| {
                 self.ops.iter().rev().find(|op| {
                     op.media == media && undo_live(op, &self.observed)
@@ -1243,13 +1438,26 @@ impl CollectionSave {
         }
         let media = chooser.media;
         if let Some(op) = self.unresolved_op(media, destination) {
-            // The pair's earlier write is unconfirmed: check it, never write again.
+            // The pair's earlier write is unresolved: show it and never write
+            // blindly. An unconfirmed save takes its safe step (read, then add
+            // only if absent); an unconfirmed Undo is only read, since choosing
+            // a destination never asks to remove.
             self.visible = Some(op);
             self.chooser = None;
-            if let Some(found) = self.ops.iter().find(|o| o.id == op)
-                && let LayerState::Unconfirmed { kind } = found.state
-            {
-                self.read(op, LayerState::Reading { kind }, fx);
+            match self.ops.iter().find(|o| o.id == op).map(|o| o.state) {
+                Some(LayerState::Unconfirmed {
+                    kind: WriteKind::Save,
+                }) => self.safe_step(op, fx),
+                Some(LayerState::Unconfirmed {
+                    kind: WriteKind::Undo,
+                }) => self.read(
+                    op,
+                    LayerState::Reading {
+                        kind: WriteKind::Undo,
+                    },
+                    fx,
+                ),
+                _ => {}
             }
             return;
         }
@@ -1281,20 +1489,17 @@ impl CollectionSave {
         }
         let id = self.mint();
         self.push_op(SaveOp {
-            id,
-            media: chooser.media,
-            title: chooser.title.clone(),
-            library: chooser.library,
             target: Some(Target {
                 key: destination.key,
                 title: destination.title.clone(),
             }),
-            creation: None,
-            state: LayerState::ReadingBeforeSave,
-            pending: None,
-            expected: 0,
-            grant: None,
-            note: None,
+            ..SaveOp::new(
+                id,
+                chooser.media,
+                chooser.title.clone(),
+                chooser.library,
+                LayerState::ReadingBeforeSave,
+            )
         });
         self.read(id, LayerState::ReadingBeforeSave, fx);
     }
@@ -1316,22 +1521,19 @@ impl CollectionSave {
         }
         let id = self.mint();
         self.push_op(SaveOp {
-            id,
-            media: chooser.media,
-            title: chooser.title.clone(),
-            library: chooser.library,
-            target: None,
             creation: Some(Creation {
                 request,
                 name: chooser.name.trim().to_owned(),
                 changed: false,
                 unwritable: false,
             }),
-            state: LayerState::Creating,
-            pending: None,
-            expected: 0,
-            grant: None,
-            note: None,
+            ..SaveOp::new(
+                id,
+                chooser.media,
+                chooser.title.clone(),
+                chooser.library,
+                LayerState::Creating,
+            )
         });
         self.send_create(id, fx);
     }
@@ -1349,7 +1551,6 @@ impl CollectionSave {
         };
         op.state = LayerState::Creating;
         op.pending = Some(effect);
-        op.note = None;
         fx.push(CollectionSaveEffect::Create {
             op: effect,
             authority,
@@ -1384,24 +1585,18 @@ impl CollectionSave {
             return;
         };
         match action {
-            SaveActionKind::CheckMembership => {
-                let kind = match op.state {
-                    LayerState::Unconfirmed { kind } => kind,
-                    _ => WriteKind::Undo,
-                };
-                self.read(op.id, LayerState::Reading { kind }, fx);
-            }
+            SaveActionKind::TryAgain => self.safe_step(op.id, fx),
             SaveActionKind::SaveAgain => {
                 let id = self.mint();
                 self.push_op(SaveOp {
-                    id,
-                    creation: None,
-                    state: LayerState::ReadingBeforeSave,
-                    pending: None,
-                    expected: 0,
-                    grant: None,
-                    note: None,
-                    ..op
+                    target: op.target,
+                    ..SaveOp::new(
+                        id,
+                        op.media,
+                        op.title,
+                        op.library,
+                        LayerState::ReadingBeforeSave,
+                    )
                 });
                 self.read(id, LayerState::ReadingBeforeSave, fx);
             }
@@ -1417,7 +1612,6 @@ impl CollectionSave {
                     op.pending = Some(effect);
                     op.grant = None;
                     op.expected = grant;
-                    op.note = None;
                 }
                 fx.push(CollectionSaveEffect::Remove {
                     op: effect,
@@ -1427,7 +1621,6 @@ impl CollectionSave {
                     expected_revision: grant,
                 });
             }
-            SaveActionKind::ContinueCreation => self.send_create(op.id, fx),
             SaveActionKind::ChangeDestination => {
                 self.open_chooser(op.media, op.title, op.library, fx)
             }
@@ -1453,25 +1646,7 @@ impl CollectionSave {
         let page_size = self.page_size;
         match action {
             SaveActionKind::Submit => self.submit(layer, fx),
-            SaveActionKind::RetryLoad => {
-                let Some(authority) = self.authority() else {
-                    return;
-                };
-                let effect = self.mint();
-                let Some(chooser) = self.chooser_at(layer) else {
-                    return;
-                };
-                chooser.state = ChooserState::Loading;
-                chooser.pending = Some(effect);
-                chooser.destinations.clear();
-                chooser.listed.clear();
-                let item_key = chooser.media.item_key();
-                fx.push(CollectionSaveEffect::ListDestinations {
-                    op: effect,
-                    authority,
-                    item_key,
-                });
-            }
+            SaveActionKind::TryAgain => self.list_again(layer, fx),
             _ => {
                 let Some(chooser) = self.chooser_at(layer) else {
                     return;
@@ -1572,11 +1747,10 @@ impl CollectionSave {
                     destination,
                 },
             ) => self.created(op, request, destination, fx),
-            (LayerState::Creating, SaveResult::Failed { .. }) => {
-                self.settle(op.id, LayerState::CreationUncertain, |op| {
-                    op.note = Some(Note::CreationFailed)
-                })
-            }
+            (LayerState::Creating, SaveResult::Failed { failure }) => self
+                .settle(op.id, LayerState::CreationUncertain, |op| {
+                    op.cause = Some(cause_of(failure))
+                }),
             (
                 LayerState::ReadingBeforeSave,
                 SaveResult::Membership {
@@ -1585,14 +1759,15 @@ impl CollectionSave {
                     present,
                 },
             ) => self.read_before_save(op, collection, revision, present, fx),
-            (LayerState::ReadingBeforeSave, SaveResult::Failed { .. }) => self
-                .settle(
+            (LayerState::ReadingBeforeSave, SaveResult::Failed { failure }) => {
+                self.settle(
                     op.id,
                     LayerState::NotSent {
                         reason: NotSentReason::ReadFailed,
                     },
-                    |_| {},
-                ),
+                    |op| op.cause = Some(cause_of(failure)),
+                )
+            }
             (LayerState::Saving, SaveResult::Added { receipt }) => {
                 self.added(op, receipt, fx)
             }
@@ -1609,12 +1784,7 @@ impl CollectionSave {
                     WriteKind::Undo
                 };
                 // D18: a 4xx is read back like any other failure.
-                match failure {
-                    SaveFailure::Http { status: 409 } => {
-                        self.reads_back(op.id, kind, Note::Conflict, fx)
-                    }
-                    _ => self.reads_back(op.id, kind, unconfirmed(kind), fx),
-                }
+                self.reads_back(op.id, kind, cause_of(failure), fx)
             }
             (
                 LayerState::Reading { kind },
@@ -1623,11 +1793,12 @@ impl CollectionSave {
                     revision,
                     present,
                 },
-            ) => self.read_back(op, kind, collection, revision, present),
-            (LayerState::Reading { kind }, SaveResult::Failed { .. }) => self
-                .settle(op.id, LayerState::Unconfirmed { kind }, |op| {
-                    op.note = Some(Note::ReadFailed)
-                }),
+            ) => self.read_back(op, kind, collection, revision, present, fx),
+            (LayerState::Reading { kind }, SaveResult::Failed { failure }) => {
+                self.settle(op.id, LayerState::Unconfirmed { kind }, |op| {
+                    op.cause = Some(cause_of(failure))
+                })
+            }
             // A result of the wrong shape answers nothing; keep waiting.
             _ => {}
         }
@@ -1642,6 +1813,7 @@ impl CollectionSave {
         if let Some(op) = self.op_mut(id) {
             op.state = state;
             op.pending = None;
+            op.retrying = false;
             then(op);
         }
     }
@@ -1667,23 +1839,29 @@ impl CollectionSave {
                         _ => true,
                     }) =>
             {
-                Some((destinations, more))
+                Ok((destinations, more))
             }
-            _ => None,
+            SaveResult::Failed { failure } => Err(cause_of(failure)),
+            _ => Err(Cause::Unreadable),
         };
-        let Some((destinations, more)) = window else {
-            chooser.pending = None;
-            chooser.destinations.clear();
-            chooser.listed.clear();
-            chooser.state = ChooserState::LoadFailed { duplicate: false };
-            return;
+        let (destinations, more) = match window {
+            Ok(window) => window,
+            Err(cause) => {
+                chooser.pending = None;
+                chooser.destinations.clear();
+                chooser.listed.clear();
+                chooser.state = ChooserState::LoadFailed { cause };
+                return;
+            }
         };
         for destination in destinations {
             if chooser.listed.contains(&destination.key) {
                 chooser.pending = None;
                 chooser.destinations.clear();
                 chooser.listed.clear();
-                chooser.state = ChooserState::LoadFailed { duplicate: true };
+                chooser.state = ChooserState::LoadFailed {
+                    cause: Cause::ListChanged,
+                };
                 return;
             }
             chooser.listed.push(destination.key);
@@ -1724,7 +1902,7 @@ impl CollectionSave {
                     == Some(binding.authority.account.0.as_str());
         if !answers {
             return self.settle(op.id, LayerState::CreationUncertain, |op| {
-                op.note = Some(Note::CreationMismatch)
+                op.cause = Some(Cause::Mismatch)
             });
         }
         let changed = !(destination.private && destination.user_scope);
@@ -1740,7 +1918,7 @@ impl CollectionSave {
                 creation.changed = changed;
                 creation.unwritable = !changed && !writable;
             }
-            op.note = None;
+            op.cause = (!writable).then_some(Cause::Changed);
         }
         if writable {
             self.read(op.id, LayerState::ReadingBeforeSave, fx);
@@ -1774,7 +1952,7 @@ impl CollectionSave {
                 LayerState::NotSent {
                     reason: NotSentReason::ReadFailed,
                 },
-                |_| {},
+                |op| op.cause = Some(Cause::Unreadable),
             );
         }
         if self.stale(collection, revision) {
@@ -1783,7 +1961,7 @@ impl CollectionSave {
                 LayerState::NotSent {
                     reason: NotSentReason::Stale,
                 },
-                |_| {},
+                |op| op.cause = Some(Cause::Changed),
             );
         }
         self.observe(collection, revision);
@@ -1793,24 +1971,52 @@ impl CollectionSave {
                 LayerState::Settled {
                     outcome: SaveOutcome::AlreadyPresent,
                 },
-                |_| {},
+                |op| op.cause = None,
             );
         }
+        self.write(op.id, WriteKind::Save, collection, revision, fx);
+    }
+
+    /// Send `id`'s write at `revision`, the revision a read just observed.
+    fn write(
+        &mut self,
+        id: OpId,
+        kind: WriteKind,
+        collection: CollectionKey,
+        revision: u64,
+        fx: &mut Vec<CollectionSaveEffect>,
+    ) {
         let Some(authority) = self.authority() else {
             return;
         };
         let effect = self.mint();
-        if let Some(op) = self.op_mut(op.id) {
-            op.state = LayerState::Saving;
-            op.pending = Some(effect);
-            op.expected = revision;
-        }
-        fx.push(CollectionSaveEffect::Add {
-            op: effect,
-            authority,
-            collection,
-            media: op.media,
-            expected_revision: revision,
+        let Some(op) = self.op_mut(id) else {
+            return;
+        };
+        op.state = match kind {
+            WriteKind::Save => LayerState::Saving,
+            WriteKind::Undo => LayerState::Undoing,
+        };
+        op.pending = Some(effect);
+        op.expected = revision;
+        op.grant = None;
+        op.retrying = false;
+        let media = op.media;
+        fx.push(match kind {
+            WriteKind::Save => CollectionSaveEffect::Add {
+                op: effect,
+                authority,
+                collection,
+                media,
+                expected_revision: revision,
+            },
+            WriteKind::Undo => CollectionSaveEffect::Remove {
+                op: effect,
+                authority,
+                collection,
+                media,
+                expected_revision: revision,
+            },
         });
     }
 
@@ -1849,7 +2055,7 @@ impl CollectionSave {
             return self.reads_back(
                 op.id,
                 WriteKind::Save,
-                Note::UnconfirmedSave,
+                Cause::Unreadable,
                 fx,
             );
         };
@@ -1857,7 +2063,7 @@ impl CollectionSave {
         let live = self.observed_revision(receipt.collection)
             == Some(receipt.revision);
         self.settle(op.id, LayerState::Settled { outcome }, |op| {
-            op.note = None;
+            op.cause = None;
             op.grant = (outcome == SaveOutcome::Added && live)
                 .then_some(receipt.revision);
         });
@@ -1886,7 +2092,7 @@ impl CollectionSave {
             return self.reads_back(
                 op.id,
                 WriteKind::Undo,
-                Note::UnconfirmedUndo,
+                Cause::Unreadable,
                 fx,
             );
         }
@@ -1896,7 +2102,7 @@ impl CollectionSave {
             LayerState::Settled {
                 outcome: SaveOutcome::Removed,
             },
-            |op| op.note = None,
+            |op| op.cause = None,
         );
     }
 
@@ -1907,30 +2113,44 @@ impl CollectionSave {
         collection: CollectionKey,
         revision: u64,
         present: bool,
+        fx: &mut Vec<CollectionSaveEffect>,
     ) {
         let matches = op.target.as_ref().is_some_and(|t| t.key == collection);
         if !matches {
             return self.settle(
                 op.id,
                 LayerState::Unconfirmed { kind },
-                |op| op.note = Some(Note::ReadFailed),
+                |op| op.cause = Some(Cause::Unreadable),
             );
         }
         if self.stale(collection, revision) {
             return self.settle(
                 op.id,
                 LayerState::Unconfirmed { kind },
-                |op| op.note = Some(Note::Stale),
+                |op| op.cause = Some(Cause::Changed),
             );
         }
         self.observe(collection, revision);
+        // A safe step writes only when the read shows the write is still
+        // needed, at the revision it observed (D24).
+        let needed = match kind {
+            WriteKind::Save => !present,
+            WriteKind::Undo => present,
+        };
+        if op.retrying && needed {
+            return self.write(op.id, kind, collection, revision, fx);
+        }
         let outcome = match (kind, present) {
             (_, true) => SaveOutcome::PresentAfterRead { kind },
             (WriteKind::Save, false) => SaveOutcome::AbsentAfterRead,
             (WriteKind::Undo, false) => SaveOutcome::Removed,
         };
+        // A read that confirms a failure keeps the failed write's cause.
+        let failed = needed;
         self.settle(op.id, LayerState::Settled { outcome }, |op| {
-            op.note = None;
+            if !failed {
+                op.cause = None;
+            }
             op.grant = None;
         });
     }
@@ -1958,22 +2178,21 @@ impl CollectionSave {
         {
             return;
         }
+        // Each restored operation's outcome is unknown; it takes its safe
+        // step at once (D24). A step that fails shows the failed outcome and
+        // waits for the next Resumed.
         for record in stored.records {
             let id = self.mint();
             let state = match record.kind {
                 RecordKind::Creation => LayerState::CreationUncertain,
-                RecordKind::Save => LayerState::Reading {
+                RecordKind::Save => LayerState::Unconfirmed {
                     kind: WriteKind::Save,
                 },
-                RecordKind::Undo => LayerState::Reading {
+                RecordKind::Undo => LayerState::Unconfirmed {
                     kind: WriteKind::Undo,
                 },
             };
             let op = SaveOp {
-                id,
-                media: record.media,
-                title: record.title,
-                library: record.library,
                 target: record.target,
                 creation: record.creation.map(|(request, name)| Creation {
                     request,
@@ -1981,19 +2200,19 @@ impl CollectionSave {
                     changed: false,
                     unwritable: false,
                 }),
-                state,
-                pending: None,
-                expected: 0,
-                grant: None,
-                note: None,
+                ..SaveOp::new(
+                    id,
+                    record.media,
+                    record.title,
+                    record.library,
+                    state,
+                )
             };
             if self.ops.len() >= MAX_OPS {
                 break;
             }
             self.ops.push(op);
-            if let LayerState::Reading { .. } = state {
-                self.read(id, state, fx);
-            }
+            self.safe_step(id, fx);
         }
     }
 
@@ -2006,13 +2225,6 @@ impl CollectionSave {
             }
             _ => Vec::new(),
         }
-    }
-}
-
-fn unconfirmed(kind: WriteKind) -> Note {
-    match kind {
-        WriteKind::Save => Note::UnconfirmedSave,
-        WriteKind::Undo => Note::UnconfirmedUndo,
     }
 }
 
@@ -2059,38 +2271,31 @@ fn same(
     action(kind, text(key, en), text(key, en), primary)
 }
 
-fn dismiss_action(busy: bool) -> SaveAction {
-    action(
+fn dismiss_action() -> SaveAction {
+    same(
         SaveActionKind::Dismiss,
-        text("collection_save.action.close", "Close"),
-        if busy {
-            text(
-                "collection_save.action.continue_browsing",
-                "Continue browsing",
-            )
-        } else {
-            text("collection_save.action.close", "Close")
-        },
+        "collection_save.action.close",
+        "Close",
         false,
     )
 }
 
-fn view_action(destination: &str, busy: bool) -> SaveAction {
-    let mut view = action(
+fn try_again_action() -> SaveAction {
+    same(
+        SaveActionKind::TryAgain,
+        "collection_save.action.try_again",
+        "Try again",
+        true,
+    )
+}
+
+fn view_action(destination: &str) -> SaveAction {
+    action(
         SaveActionKind::ViewCollection,
         text("collection_save.action.view", format!("View {destination}")),
         text("collection_save.action.view", "View collection"),
         false,
-    );
-    if busy {
-        view.availability = Availability::Disabled {
-            reason: text(
-                "collection_save.disabled.wait",
-                "Wait for this save to finish.",
-            ),
-        };
-    }
-    view
+    )
 }
 
 fn change_action() -> SaveAction {
@@ -2102,165 +2307,168 @@ fn change_action() -> SaveAction {
     )
 }
 
-fn save_action(
-    kind: SaveActionKind,
-    title: &str,
-    destination: &str,
-) -> SaveAction {
-    let short = if kind == SaveActionKind::SaveAgain {
-        text("collection_save.action.save_again", "Retry save")
-    } else {
-        text("collection_save.action.save", "Save")
-    };
-    action(
-        kind,
-        text(
-            "collection_save.action.save_to",
-            format!("Save {title} → {destination}"),
-        ),
-        short,
-        true,
-    )
+/// One status line, the same in both lengths (D24).
+fn line(key: &str, en: impl Into<String>) -> StatusText {
+    let en = en.into();
+    status(key, &en, &en)
 }
 
-fn op_status(op: &SaveOp) -> StatusText {
-    let changed = op.creation.as_ref().is_some_and(|c| c.changed);
-    match op.state {
-        LayerState::Creating => status(
-            "collection_save.status.creating",
-            "Creating collection…",
-            "Creating the collection before saving this title…",
-        ),
-        LayerState::CreationUncertain => status(
-            "collection_save.status.creation_uncertain",
-            "Creation unconfirmed",
-            "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-        ),
-        LayerState::ReadingBeforeSave => status(
-            "collection_save.status.reading_before_save",
-            "Reading collection…",
-            "Checking this collection before saving…",
-        ),
-        LayerState::Saving => status(
-            "collection_save.status.saving",
-            "Saving…",
-            "Saving this title…",
-        ),
-        LayerState::Undoing => status(
-            "collection_save.status.undoing",
-            "Undoing…",
-            "Removing the item added by this save…",
-        ),
-        LayerState::Reading { .. } => status(
-            "collection_save.status.reading",
-            "Reading membership…",
-            "Checking collection membership…",
-        ),
-        LayerState::Unconfirmed { kind } => status(
-            match kind {
-                WriteKind::Save => "collection_save.status.save_unconfirmed",
-                WriteKind::Undo => "collection_save.status.undo_unconfirmed",
-            },
-            match kind {
-                WriteKind::Save => "Save unconfirmed",
-                WriteKind::Undo => "Undo unconfirmed",
-            },
-            "Membership is not confirmed. Check again before retrying a change.",
-        ),
-        LayerState::NotSent {
-            reason: NotSentReason::ReadFailed,
-        } => status(
-            "collection_save.status.not_sent_read_failed",
-            "Couldn't read collection; no Save sent",
-            "This collection could not be read, so nothing was saved.",
-        ),
-        LayerState::NotSent {
-            reason: NotSentReason::Stale,
-        } => status(
-            "collection_save.status.not_sent_stale",
-            "Collection changed; open Save again",
-            "This collection changed while it was read. Nothing was saved.",
-        ),
-        LayerState::Settled { outcome } => match outcome {
-            SaveOutcome::Added => status(
-                "collection_save.status.added",
-                "Added",
-                "Saved to this collection.",
-            ),
-            SaveOutcome::AlreadyPresent => status(
-                "collection_save.status.already_present",
-                "Already in collection",
-                "Already in this collection. Nothing was added.",
-            ),
-            SaveOutcome::Unavailable => status(
-                "collection_save.status.unavailable",
-                "Unavailable; not added",
-                "This title could not be added because it is unavailable.",
-            ),
-            SaveOutcome::PresentAfterRead {
-                kind: WriteKind::Save,
-            } => status(
-                "collection_save.status.present_after_read",
-                "In collection",
-                "This title is in the collection.",
-            ),
-            SaveOutcome::PresentAfterRead {
-                kind: WriteKind::Undo,
-            } => status(
-                "collection_save.status.present_after_undo_read",
-                "Still in collection · Undo unconfirmed",
-                "This title is still in the collection.",
-            ),
-            SaveOutcome::AbsentAfterRead if changed => status(
-                "collection_save.status.absent_after_read",
-                "Not in collection",
-                "This title is not in the collection.",
-            ),
-            SaveOutcome::AbsentAfterRead => status(
-                "collection_save.status.absent_after_read_save_again",
-                "Not in collection",
-                "Not in this collection. You can explicitly save it again.",
-            ),
-            SaveOutcome::Removed => status(
-                "collection_save.status.removed",
-                "Not in collection",
-                "This title is no longer in this collection.",
-            ),
-        },
-        // Chooser states never belong to an operation.
-        _ => status("collection_save.status.choosing", "", ""),
+/// Which of the three outcomes `state` shows (D24).
+fn phase(state: LayerState) -> SavePhase {
+    match state {
+        state if state.busy() => SavePhase::InProgress,
+        LayerState::Settled {
+            outcome:
+                SaveOutcome::Added
+                | SaveOutcome::AlreadyPresent
+                | SaveOutcome::PresentAfterRead {
+                    kind: WriteKind::Save,
+                }
+                | SaveOutcome::Removed,
+        } => SavePhase::Done,
+        _ => SavePhase::Failed,
     }
 }
 
-fn note_text(note: Note) -> CopyText {
-    match note {
-        Note::Conflict => text(
-            "collection_save.note.conflict",
-            "The collection changed before this change was confirmed. Checking current membership.",
+/// Whether `state` is about saving the title or removing it.
+fn direction(state: LayerState) -> WriteKind {
+    match state {
+        LayerState::Undoing
+        | LayerState::Reading {
+            kind: WriteKind::Undo,
+        }
+        | LayerState::Unconfirmed {
+            kind: WriteKind::Undo,
+        }
+        | LayerState::Settled {
+            outcome:
+                SaveOutcome::PresentAfterRead {
+                    kind: WriteKind::Undo,
+                }
+                | SaveOutcome::Removed,
+        } => WriteKind::Undo,
+        _ => WriteKind::Save,
+    }
+}
+
+impl SaveOp {
+    /// The collection's name: the destination, or the one being created.
+    fn destination_name(&self) -> String {
+        self.target
+            .as_ref()
+            .map(|target| target.title.clone())
+            .or_else(|| self.creation.as_ref().map(|c| c.name.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Try again has a safe step here.
+    fn retryable(&self) -> bool {
+        match self.state {
+            LayerState::Settled {
+                outcome: SaveOutcome::Unavailable,
+            } => false,
+            LayerState::Settled {
+                outcome: SaveOutcome::AbsentAfterRead,
+            }
+            | LayerState::NotSent { .. } => self.fresh_save_allowed(),
+            state => phase(state) == SavePhase::Failed,
+        }
+    }
+}
+
+fn op_status(op: &SaveOp) -> StatusText {
+    let to = op.destination_name();
+    match (phase(op.state), direction(op.state)) {
+        (SavePhase::InProgress, WriteKind::Save) => {
+            line("collection_save.status.saving", format!("Saving to {to}…"))
+        }
+        (SavePhase::InProgress, WriteKind::Undo) => line(
+            "collection_save.status.removing",
+            format!("Removing from {to}…"),
         ),
-        Note::UnconfirmedSave => text(
-            "collection_save.note.save_unconfirmed",
-            "Save response was not confirmed. Checking current membership.",
+        (SavePhase::Done, WriteKind::Save) => {
+            line("collection_save.status.saved", format!("Saved to {to}"))
+        }
+        (SavePhase::Done, WriteKind::Undo) => line(
+            "collection_save.status.removed",
+            format!("Removed from {to}"),
         ),
-        Note::UnconfirmedUndo => text(
-            "collection_save.note.undo_unconfirmed",
-            "Undo response was not confirmed. Checking current membership.",
+        (SavePhase::Failed, WriteKind::Save) => line(
+            "collection_save.status.save_failed",
+            format!("Couldn't save to {to}"),
         ),
-        Note::ReadFailed => text(
-            "collection_save.note.read_failed",
-            "The membership check failed, so the outcome is still unconfirmed.",
+        (SavePhase::Failed, WriteKind::Undo) => line(
+            "collection_save.status.remove_failed",
+            format!("Couldn't remove from {to}"),
         ),
-        Note::Stale => text(
-            "collection_save.note.stale",
-            "The collection changed during the check. Check again.",
+    }
+}
+
+fn reason(cause: Cause) -> CopyText {
+    match cause {
+        Cause::Offline => {
+            text("collection_save.reason.offline", "No connection.")
+        }
+        Cause::Refused => {
+            text("collection_save.reason.refused", "The server refused it.")
+        }
+        Cause::ServerError => {
+            text("collection_save.reason.server", "The server had a problem.")
+        }
+        Cause::Changed => {
+            text("collection_save.reason.changed", "The collection changed.")
+        }
+        Cause::Unreadable => text(
+            "collection_save.reason.unreadable",
+            "The server's reply couldn't be read.",
         ),
-        Note::CreationFailed => text(
-            "collection_save.note.creation_failed",
-            "The creation response did not arrive or could not be read.",
+        Cause::Mismatch => text(
+            "collection_save.reason.mismatch",
+            "The server's reply didn't match.",
         ),
-        Note::CreationMismatch => text(
-            "collection_save.note.creation_mismatch",
-            "The creation response did not identify this account's requested collection.",
+        Cause::ListChanged => text(
+            "collection_save.reason.list_changed",
+            "The list changed while loading.",
+        ),
+    }
+}
+
+/// A failed operation's one reason line.
+fn op_reason(op: &SaveOp) -> Option<CopyText> {
+    match op.state {
+        LayerState::Settled {
+            outcome: SaveOutcome::Unavailable,
+        } => Some(text(
+            "collection_save.reason.unavailable",
+            "This title can't be added to collections.",
+        )),
+        LayerState::Settled {
+            outcome: SaveOutcome::AbsentAfterRead,
+        } if !op.fresh_save_allowed() => Some(reason(Cause::Changed)),
+        state if phase(state) == SavePhase::Failed => op.cause.map(reason),
+        _ => None,
+    }
+}
+
+/// The notice line: it names the title, since no layer is on screen.
+fn notice_text(op: &SaveOp) -> CopyText {
+    let (title, to) = (&op.title, op.destination_name());
+    match (phase(op.state), direction(op.state)) {
+        (SavePhase::Failed, WriteKind::Save) => text(
+            "collection_save.notice.save_failed",
+            format!("Couldn't save {title} to {to}"),
+        ),
+        (SavePhase::Failed, WriteKind::Undo) => text(
+            "collection_save.notice.remove_failed",
+            format!("Couldn't remove {title} from {to}"),
+        ),
+        (_, WriteKind::Save) => text(
+            "collection_save.notice.saved",
+            format!("Saved {title} to {to}"),
+        ),
+        (_, WriteKind::Undo) => text(
+            "collection_save.notice.removed",
+            format!("Removed {title} from {to}"),
         ),
     }
 }
@@ -2294,6 +2502,7 @@ impl CollectionSave {
             destination: None,
             destination_key: None,
             state: LayerState::Choosing,
+            phase: None,
             busy: false,
             destinations: Vec::new(),
             page: None,
@@ -2307,53 +2516,28 @@ impl CollectionSave {
             ChooserState::Loading => {
                 layer.state = LayerState::Loading;
                 layer.busy = true;
-                layer.status = Some(status(
+                layer.status = Some(line(
                     "collection_save.status.loading",
                     "Loading collections…",
-                    "Loading writable collections…",
-                ));
-                layer.notes.push(text(
-                    "collection_save.note.close_loading",
-                    "You can close this panel and return to the title.",
                 ));
             }
             ChooserState::TitleUnavailable => {
                 layer.state = LayerState::TitleUnavailable;
                 layer.title = String::from("Selected title");
-                layer.status = Some(status(
+                layer.status = Some(line(
                     "collection_save.status.title_unavailable",
-                    "Title details are not ready",
-                    "Title details are not ready. Return to browsing and retry loading this title.",
+                    "Title details aren't ready",
                 ));
             }
-            ChooserState::LoadFailed { duplicate } => {
+            ChooserState::LoadFailed { cause } => {
                 layer.state = LayerState::LoadFailed;
-                layer.status = Some(status(
+                layer.status = Some(line(
                     "collection_save.status.load_failed",
                     "Couldn't load collections",
-                    "This request could not be completed.",
                 ));
-                layer.notes.push(if duplicate {
-                    text(
-                        "collection_save.note.list_changed",
-                        "Collection list changed while loading. Reload destinations.",
-                    )
-                } else {
-                    text(
-                        "collection_save.note.list_failed",
-                        "Collections could not be loaded. Reload destinations.",
-                    )
-                });
-                layer.actions.push(action(
-                    K::RetryLoad,
-                    text(
-                        "collection_save.action.retry_load",
-                        "Retry loading collections",
-                    ),
-                    text("collection_save.action.retry", "Retry"),
-                    false,
-                ));
-                layer.focus = Some(SaveFocus::Action { kind: K::RetryLoad });
+                layer.notes.push(reason(cause));
+                layer.actions.push(try_again_action());
+                layer.focus = Some(SaveFocus::Action { kind: K::TryAgain });
             }
             ChooserState::Choosing => {
                 layer.destination = selected_title.clone();
@@ -2370,37 +2554,28 @@ impl CollectionSave {
                     .take(page_size as usize)
                     .map(|d| {
                         let selected = chooser.selected == Some(d.key);
-                        let needs_check =
-                            self.unresolved_op(chooser.media, d.key).is_some();
-                        let mut label = if selected {
-                            format!("Selected · {}", d.title)
-                        } else {
-                            d.title.clone()
-                        };
-                        if needs_check {
-                            label.push_str(" · Needs membership check");
-                        }
                         DestinationRow {
                             key: d.key,
                             title: d.title.clone(),
-                            label,
+                            label: if selected {
+                                format!("Selected · {}", d.title)
+                            } else {
+                                d.title.clone()
+                            },
                             selected,
-                            needs_check,
+                            needs_check: self
+                                .unresolved_op(chooser.media, d.key)
+                                .is_some(),
                         }
                     })
                     .collect();
                 layer.status = Some(if total == 0 {
-                    status(
+                    line(
                         "collection_save.status.no_destinations",
-                        "No editable collections",
-                        "No collections to save to yet. Create one below.",
+                        "No collections yet",
                     )
                 } else {
-                    status(
-                        "collection_save.status.choose",
-                        "Save to collection",
-                        "Choose a destination",
-                    )
+                    line("collection_save.status.choose", "Choose a collection")
                 });
                 if chooser.page > 0 {
                     layer.actions.push(same(
@@ -2419,10 +2594,14 @@ impl CollectionSave {
                     ));
                 }
                 if let Some(destination) = &selected_title {
-                    layer.actions.push(save_action(
+                    layer.actions.push(action(
                         K::Submit,
-                        &chooser.title,
-                        destination,
+                        text(
+                            "collection_save.action.save_to",
+                            format!("Save {} → {destination}", chooser.title),
+                        ),
+                        text("collection_save.action.save", "Save"),
+                        true,
                     ));
                 }
                 layer.actions.push(same(
@@ -2446,7 +2625,7 @@ impl CollectionSave {
                 let error = name_error(&chooser.name);
                 layer.notes.push(text(
                     "collection_save.note.new_collection",
-                    "Private · Movies and series. You can rename it later.",
+                    "Private · Movies and series",
                 ));
                 if error.is_none() {
                     layer.actions.push(action(
@@ -2481,18 +2660,20 @@ impl CollectionSave {
                 });
             }
         }
-        layer.actions.push(dismiss_action(layer.busy));
+        layer.actions.push(dismiss_action());
         if layer.focus.is_none() {
-            layer.focus = Some(SaveFocus::Action {
-                kind: SaveActionKind::Dismiss,
-            });
+            layer.focus = Some(SaveFocus::Action { kind: K::Dismiss });
         }
         layer
     }
 
+    /// One of three outcomes (D24): in progress offers only Close; done
+    /// offers Undo while it is live, View collection and another collection,
+    /// or after a removal Save again and View collection; failed offers one
+    /// reason and Try again when a safe step exists.
     fn render_op(&self, op: &SaveOp) -> SaveLayer {
         use SaveActionKind as K;
-        let busy = op.state.busy();
+        let phase = phase(op.state);
         let destination = op.target.as_ref().map(|t| t.title.clone());
         let mut layer = SaveLayer {
             id: op.id,
@@ -2502,128 +2683,56 @@ impl CollectionSave {
             destination: destination.clone(),
             destination_key: op.target.as_ref().map(|t| t.key),
             state: op.state,
-            busy,
+            phase: Some(phase),
+            busy: phase == SavePhase::InProgress,
             destinations: Vec::new(),
             page: None,
             name: None,
             status: Some(op_status(op)),
-            notes: Vec::new(),
+            notes: op_reason(op).into_iter().collect(),
             actions: Vec::new(),
             focus: Some(SaveFocus::Action { kind: K::Dismiss }),
         };
-        let creation = op.creation.as_ref();
-        if let Some(creation) = creation {
-            if matches!(
-                op.state,
-                LayerState::Creating | LayerState::CreationUncertain
-            ) {
-                layer.notes.push(text(
-                    "collection_save.note.new_collection_name",
-                    format!("New collection: {}", creation.name),
-                ));
-            } else if creation.changed {
-                layer.notes.push(text(
-                    "collection_save.note.creation_changed",
-                    "This collection's privacy or scope changed after creation. The title was not saved automatically. View it or choose a collection again.",
-                ));
-            } else if creation.unwritable {
-                layer.notes.push(text(
-                    "collection_save.note.created_unwritable",
-                    "Collection creation was confirmed, but it is no longer writable for this title. Nothing was saved by this action.",
-                ));
-            } else {
-                layer.notes.push(text(
-                    "collection_save.note.created",
-                    "Collection created. Saving the title is a separate step.",
-                ));
-            }
-        }
-        if let Some(note) = op.note {
-            layer.notes.push(note_text(note));
-        }
-        let fresh_save_allowed =
-            creation.is_none_or(|c| !c.changed && !c.unwritable);
-        let dest = destination.clone().unwrap_or_default();
-        match op.state {
-            LayerState::CreationUncertain => {
-                layer.actions.push(action(
-                    K::ContinueCreation,
-                    text(
-                        "collection_save.action.continue_creation",
-                        "Continue creating this collection",
-                    ),
-                    text(
-                        "collection_save.action.continue_creation_short",
-                        "Continue creating",
-                    ),
-                    true,
-                ));
-                layer.notes.push(text(
-                    "collection_save.note.continue_creation",
-                    "This continues the original creation request. It will not create another collection.",
-                ));
-                layer.focus = Some(SaveFocus::Action {
-                    kind: K::ContinueCreation,
-                });
-            }
-            LayerState::Unconfirmed { .. }
-            | LayerState::Settled {
-                outcome:
-                    SaveOutcome::PresentAfterRead {
-                        kind: WriteKind::Undo,
-                    },
-            } => {
-                layer.actions.push(action(
-                    K::CheckMembership,
-                    text(
-                        "collection_save.action.check_membership",
-                        "Check membership",
-                    ),
-                    text("collection_save.action.check_again", "Check again"),
-                    false,
-                ));
-            }
-            LayerState::Settled {
-                outcome: SaveOutcome::AbsentAfterRead | SaveOutcome::Removed,
-            } if fresh_save_allowed => {
-                layer
-                    .actions
-                    .push(save_action(K::SaveAgain, &op.title, &dest));
-            }
-            LayerState::Settled {
-                outcome: SaveOutcome::Added,
-            } if undo_live(op, &self.observed) => {
-                layer.actions.push(action(
-                    K::Undo,
-                    text(
-                        "collection_save.action.undo",
-                        format!("Undo saving {}", op.title),
-                    ),
-                    text("collection_save.action.undo_short", "Undo"),
-                    false,
-                ));
-                if creation.is_some() {
-                    layer.notes.push(text(
-                        "collection_save.note.undo_keeps_collection",
-                        "Undo removes this title. The new collection remains.",
+        match (phase, direction(op.state)) {
+            (SavePhase::InProgress, _) => {}
+            (SavePhase::Done, WriteKind::Save) => {
+                if undo_live(op, &self.observed) {
+                    layer.actions.push(action(
+                        K::Undo,
+                        text(
+                            "collection_save.action.undo",
+                            format!("Undo saving {}", op.title),
+                        ),
+                        text("collection_save.action.undo_short", "Undo"),
+                        false,
                     ));
                 }
+                if let Some(destination) = &destination {
+                    layer.actions.push(view_action(destination));
+                }
+                layer.actions.push(change_action());
             }
-            _ => {}
+            (SavePhase::Done, WriteKind::Undo) => {
+                if op.fresh_save_allowed() {
+                    layer.actions.push(same(
+                        K::SaveAgain,
+                        "collection_save.action.save_again",
+                        "Save again",
+                        true,
+                    ));
+                }
+                if let Some(destination) = &destination {
+                    layer.actions.push(view_action(destination));
+                }
+            }
+            (SavePhase::Failed, _) => {
+                if op.retryable() {
+                    layer.actions.push(try_again_action());
+                    layer.focus = Some(SaveFocus::Action { kind: K::TryAgain });
+                }
+            }
         }
-        if busy {
-            layer.notes.push(text(
-                "collection_save.note.close_busy",
-                "You can close this panel. An in-progress change may still finish.",
-            ));
-        }
-        if op.target.is_some() {
-            layer.actions.push(view_action(&dest, busy));
-        }
-        if !busy && op.state != LayerState::CreationUncertain {
-            layer.actions.push(change_action());
-        }
-        layer.actions.push(dismiss_action(busy));
+        layer.actions.push(dismiss_action());
         layer
     }
 
@@ -2641,6 +2750,7 @@ impl CollectionSave {
                 destination_key: op.target.as_ref().map(|t| t.key),
                 undoable: undo_live(op, &self.observed),
                 state: op.state,
+                phase: phase(op.state),
                 status: op_status(op),
             })
             .collect();
@@ -2650,6 +2760,50 @@ impl CollectionSave {
             layer,
             recent,
             observed,
+            notice: self.notice.clone(),
+        }
+    }
+
+    /// The notice (D24): an operation that reached done or failed while its
+    /// layer was not visible sets it, newest wins. It clears once its
+    /// operation is reopened, back in progress, gone, or followed by a newer
+    /// operation for the same title and collection.
+    fn update_notice(&mut self, before: &[(OpId, SavePhase)]) {
+        for op in &self.ops {
+            let now = phase(op.state);
+            let was = before
+                .iter()
+                .find(|(id, _)| *id == op.id)
+                .map(|(_, phase)| *phase);
+            if now != SavePhase::InProgress
+                && was != Some(now)
+                && self.visible != Some(op.id)
+            {
+                self.notice = Some(SaveNotice {
+                    op: op.id,
+                    text: notice_text(op),
+                    failed: now == SavePhase::Failed,
+                });
+            }
+        }
+        let Some(id) = self.notice.as_ref().map(|notice| notice.op) else {
+            return;
+        };
+        let ops = &self.ops;
+        let current = ops.iter().position(|op| op.id == id).is_some_and(|at| {
+            let op = &ops[at];
+            let key = op.target.as_ref().map(|t| t.key);
+            let superseded = key.is_some()
+                && ops[at + 1..].iter().any(|newer| {
+                    newer.media == op.media
+                        && newer.target.as_ref().map(|t| t.key) == key
+                });
+            phase(op.state) != SavePhase::InProgress
+                && self.visible != Some(id)
+                && !superseded
+        });
+        if !current {
+            self.notice = None;
         }
     }
 }
@@ -2665,6 +2819,8 @@ impl Controller for CollectionSave {
         _now: Now,
     ) -> Step<CollectionSaveView, CollectionSaveEffect> {
         let mut fx = Vec::new();
+        let before: Vec<(OpId, SavePhase)> =
+            self.ops.iter().map(|op| (op.id, phase(op.state))).collect();
         match event {
             CollectionSaveEvent::Bind { binding } => self.bind(binding),
             CollectionSaveEvent::Open {
@@ -2707,10 +2863,17 @@ impl Controller for CollectionSave {
             CollectionSaveEvent::Restored { slot, bytes } => {
                 self.restore(&slot, &bytes, &mut fx)
             }
+            CollectionSaveEvent::Resumed => self.resumed(&mut fx),
+            CollectionSaveEvent::NoticeShown { op } => {
+                if self.notice.as_ref().is_some_and(|notice| notice.op == op) {
+                    self.notice = None;
+                }
+            }
             CollectionSaveEvent::Effect { op, result } => {
                 self.effect(op, result, &mut fx)
             }
         }
+        self.update_notice(&before);
         let persisted = self.persisted_bytes();
         if persisted != self.persisted {
             self.persisted = persisted.clone();

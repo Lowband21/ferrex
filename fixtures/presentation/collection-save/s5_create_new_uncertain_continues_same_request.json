@@ -1,5 +1,5 @@
 {
-  "description": "S5: creating a collection with an uncertain answer keeps its request key; Continue resends that key, and the confirmed collection is read, then saved to.",
+  "description": "S5: creating a collection with an uncertain answer keeps its request key. Save on the title then opens a fresh chooser; the operation is reopened from the recent list, Try again resends that same key, and the confirmed collection is read, then saved to.",
   "events": [
     {
       "event": {
@@ -149,8 +149,8 @@
     {
       "event": {
         "activate": {
-          "action": "continue_creation",
-          "layer": 3
+          "action": "dismiss",
+          "layer": 5
         }
       },
       "now": {
@@ -160,8 +160,31 @@
     },
     {
       "event": {
+        "reopen": {
+          "op": 3
+        }
+      },
+      "now": {
+        "mono_us": 3500000,
+        "unix_ms": 1762700002500
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "try_again",
+          "layer": 3
+        }
+      },
+      "now": {
+        "mono_us": 3750000,
+        "unix_ms": 1762700002750
+      }
+    },
+    {
+      "event": {
         "effect": {
-          "op": 5,
+          "op": 7,
           "result": {
             "created": {
               "destination": {
@@ -182,14 +205,14 @@
         }
       },
       "now": {
-        "mono_us": 3500000,
-        "unix_ms": 1762700002500
+        "mono_us": 4000000,
+        "unix_ms": 1762700003000
       }
     },
     {
       "event": {
         "effect": {
-          "op": 6,
+          "op": 8,
           "result": {
             "membership": {
               "collection": "636f6c6c-7361-7000-8000-000000001005",
@@ -200,14 +223,14 @@
         }
       },
       "now": {
-        "mono_us": 3750000,
-        "unix_ms": 1762700002750
+        "mono_us": 4250000,
+        "unix_ms": 1762700003250
       }
     },
     {
       "event": {
         "effect": {
-          "op": 7,
+          "op": 9,
           "result": {
             "added": {
               "receipt": {
@@ -225,8 +248,8 @@
         }
       },
       "now": {
-        "mono_us": 4000000,
-        "unix_ms": 1762700003000
+        "mono_us": 4500000,
+        "unix_ms": 1762700003500
       }
     }
   ],
@@ -267,8 +290,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -287,22 +310,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -371,14 +391,16 @@
             "index": 0,
             "total": 1
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "Choose a destination",
+            "detail": "Choose a collection",
             "key": "collection_save.status.choose",
-            "short": "Save to collection"
+            "short": "Choose a collection"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -450,16 +472,18 @@
           },
           "notes": [
             {
-              "en": "Private · Movies and series. You can rename it later.",
+              "en": "Private · Movies and series",
               "key": "collection_save.note.new_collection"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "naming",
           "status": null,
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -531,16 +555,18 @@
           },
           "notes": [
             {
-              "en": "Private · Movies and series. You can rename it later.",
+              "en": "Private · Movies and series",
               "key": "collection_save.note.new_collection"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "naming",
           "status": null,
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -725,8 +751,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -745,26 +771,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "New collection: Weekend",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "creating",
           "status": {
-            "detail": "Creating the collection before saving this title…",
-            "key": "collection_save.status.creating",
-            "short": "Creating collection…"
+            "detail": "Saving to Weekend…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Weekend…"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -775,11 +794,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "creating",
             "status": {
-              "detail": "Creating the collection before saving this title…",
-              "key": "collection_save.status.creating",
-              "short": "Creating collection…"
+              "detail": "Saving to Weekend…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Weekend…"
             },
             "title": "Work 3",
             "undoable": false
@@ -796,15 +816,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "continue_creation",
+              "kind": "try_again",
               "label": {
-                "en": "Continue creating this collection",
-                "key": "collection_save.action.continue_creation"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
               "primary": true,
               "short": {
-                "en": "Continue creating",
-                "key": "collection_save.action.continue_creation_short"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -827,7 +847,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "continue_creation"
+              "kind": "try_again"
             }
           },
           "id": 3,
@@ -838,28 +858,22 @@
           "name": null,
           "notes": [
             {
-              "en": "New collection: Weekend",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "The creation response did not arrive or could not be read.",
-              "key": "collection_save.note.creation_failed"
-            },
-            {
-              "en": "This continues the original creation request. It will not create another collection.",
-              "key": "collection_save.note.continue_creation"
+              "en": "No connection.",
+              "key": "collection_save.reason.offline"
             }
           ],
           "operation": true,
           "page": null,
+          "phase": "failed",
           "state": "creation_uncertain",
           "status": {
-            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-            "key": "collection_save.status.creation_uncertain",
-            "short": "Creation unconfirmed"
+            "detail": "Couldn't save to Weekend",
+            "key": "collection_save.status.save_failed",
+            "short": "Couldn't save to Weekend"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -870,11 +884,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "failed",
             "state": "creation_uncertain",
             "status": {
-              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-              "key": "collection_save.status.creation_uncertain",
-              "short": "Creation unconfirmed"
+              "detail": "Couldn't save to Weekend",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Weekend"
             },
             "title": "Work 3",
             "undoable": false
@@ -888,6 +903,7 @@
       "revision": 7,
       "view": {
         "layer": null,
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -898,11 +914,97 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "failed",
             "state": "creation_uncertain",
             "status": {
-              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-              "key": "collection_save.status.creation_uncertain",
-              "short": "Creation unconfirmed"
+              "detail": "Couldn't save to Weekend",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Weekend"
+            },
+            "title": "Work 3",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "item_key": "series:636f6c6c-7361-7000-8000-000000000003",
+            "op": 6
+          }
+        }
+      ],
+      "revision": 8,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 5,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": null,
+          "phase": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 3"
+        },
+        "notice": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": "creation_uncertain",
+            "status": {
+              "detail": "Couldn't save to Weekend",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Weekend"
             },
             "title": "Work 3",
             "undoable": false
@@ -913,21 +1015,51 @@
     },
     {
       "effects": [],
-      "revision": 8,
+      "revision": 9,
+      "view": {
+        "layer": null,
+        "notice": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": "creation_uncertain",
+            "status": {
+              "detail": "Couldn't save to Weekend",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Weekend"
+            },
+            "title": "Work 3",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 10,
       "view": {
         "layer": {
           "actions": [
             {
               "availability": "enabled",
-              "kind": "continue_creation",
+              "kind": "try_again",
               "label": {
-                "en": "Continue creating this collection",
-                "key": "collection_save.action.continue_creation"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
               "primary": true,
               "short": {
-                "en": "Continue creating",
-                "key": "collection_save.action.continue_creation_short"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -950,7 +1082,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "continue_creation"
+              "kind": "try_again"
             }
           },
           "id": 3,
@@ -961,28 +1093,22 @@
           "name": null,
           "notes": [
             {
-              "en": "New collection: Weekend",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "The creation response did not arrive or could not be read.",
-              "key": "collection_save.note.creation_failed"
-            },
-            {
-              "en": "This continues the original creation request. It will not create another collection.",
-              "key": "collection_save.note.continue_creation"
+              "en": "No connection.",
+              "key": "collection_save.reason.offline"
             }
           ],
           "operation": true,
           "page": null,
+          "phase": "failed",
           "state": "creation_uncertain",
           "status": {
-            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-            "key": "collection_save.status.creation_uncertain",
-            "short": "Creation unconfirmed"
+            "detail": "Couldn't save to Weekend",
+            "key": "collection_save.status.save_failed",
+            "short": "Couldn't save to Weekend"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -993,11 +1119,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "failed",
             "state": "creation_uncertain",
             "status": {
-              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-              "key": "collection_save.status.creation_uncertain",
-              "short": "Creation unconfirmed"
+              "detail": "Couldn't save to Weekend",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Weekend"
             },
             "title": "Work 3",
             "undoable": false
@@ -1017,12 +1144,12 @@
               "server": "https://ferrex.test"
             },
             "name": "Weekend",
-            "op": 5,
+            "op": 7,
             "request": "636f6c6c-7361-7000-8000-000000003007"
           }
         }
       ],
-      "revision": 9,
+      "revision": 11,
       "view": {
         "layer": {
           "actions": [
@@ -1035,8 +1162,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -1055,26 +1182,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "New collection: Weekend",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "creating",
           "status": {
-            "detail": "Creating the collection before saving this title…",
-            "key": "collection_save.status.creating",
-            "short": "Creating collection…"
+            "detail": "Saving to Weekend…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Weekend…"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -1085,11 +1205,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "creating",
             "status": {
-              "detail": "Creating the collection before saving this title…",
-              "key": "collection_save.status.creating",
-              "short": "Creating collection…"
+              "detail": "Saving to Weekend…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Weekend…"
             },
             "title": "Work 3",
             "undoable": false
@@ -1113,7 +1234,7 @@
               "id": "636f6c6c-7361-7000-8000-000000000003",
               "kind": "series"
             },
-            "op": 6
+            "op": 8
           }
         },
         {
@@ -1123,30 +1244,10 @@
           }
         }
       ],
-      "revision": 10,
+      "revision": 12,
       "view": {
         "layer": {
           "actions": [
-            {
-              "availability": {
-                "disabled": {
-                  "reason": {
-                    "en": "Wait for this save to finish.",
-                    "key": "collection_save.disabled.wait"
-                  }
-                }
-              },
-              "kind": "view_collection",
-              "label": {
-                "en": "View Weekend",
-                "key": "collection_save.action.view"
-              },
-              "primary": false,
-              "short": {
-                "en": "View collection",
-                "key": "collection_save.action.view"
-              }
-            },
             {
               "availability": "enabled",
               "kind": "dismiss",
@@ -1156,8 +1257,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -1176,26 +1277,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "Collection created. Saving the title is a separate step.",
-              "key": "collection_save.note.created"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "reading_before_save",
           "status": {
-            "detail": "Checking this collection before saving…",
-            "key": "collection_save.status.reading_before_save",
-            "short": "Reading collection…"
+            "detail": "Saving to Weekend…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Weekend…"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001005",
@@ -1211,11 +1305,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "reading_before_save",
             "status": {
-              "detail": "Checking this collection before saving…",
-              "key": "collection_save.status.reading_before_save",
-              "short": "Reading collection…"
+              "detail": "Saving to Weekend…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Weekend…"
             },
             "title": "Work 3",
             "undoable": false
@@ -1240,7 +1335,7 @@
               "id": "636f6c6c-7361-7000-8000-000000000003",
               "kind": "series"
             },
-            "op": 7
+            "op": 9
           }
         },
         {
@@ -1394,30 +1489,10 @@
           }
         }
       ],
-      "revision": 11,
+      "revision": 13,
       "view": {
         "layer": {
           "actions": [
-            {
-              "availability": {
-                "disabled": {
-                  "reason": {
-                    "en": "Wait for this save to finish.",
-                    "key": "collection_save.disabled.wait"
-                  }
-                }
-              },
-              "kind": "view_collection",
-              "label": {
-                "en": "View Weekend",
-                "key": "collection_save.action.view"
-              },
-              "primary": false,
-              "short": {
-                "en": "View collection",
-                "key": "collection_save.action.view"
-              }
-            },
             {
               "availability": "enabled",
               "kind": "dismiss",
@@ -1427,8 +1502,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -1447,26 +1522,19 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "Collection created. Saving the title is a separate step.",
-              "key": "collection_save.note.created"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "saving",
           "status": {
-            "detail": "Saving this title…",
+            "detail": "Saving to Weekend…",
             "key": "collection_save.status.saving",
-            "short": "Saving…"
+            "short": "Saving to Weekend…"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001005",
@@ -1482,11 +1550,12 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "saving",
             "status": {
-              "detail": "Saving this title…",
+              "detail": "Saving to Weekend…",
               "key": "collection_save.status.saving",
-              "short": "Saving…"
+              "short": "Saving to Weekend…"
             },
             "title": "Work 3",
             "undoable": false
@@ -1504,7 +1573,7 @@
           }
         }
       ],
-      "revision": 12,
+      "revision": 14,
       "view": {
         "layer": {
           "actions": [
@@ -1576,30 +1645,23 @@
             "kind": "series"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "Collection created. Saving the title is a separate step.",
-              "key": "collection_save.note.created"
-            },
-            {
-              "en": "Undo removes this title. The new collection remains.",
-              "key": "collection_save.note.undo_keeps_collection"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "done",
           "state": {
             "settled": {
               "outcome": "added"
             }
           },
           "status": {
-            "detail": "Saved to this collection.",
-            "key": "collection_save.status.added",
-            "short": "Added"
+            "detail": "Saved to Weekend",
+            "key": "collection_save.status.saved",
+            "short": "Saved to Weekend"
           },
           "title": "Work 3"
         },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001005",
@@ -1615,15 +1677,16 @@
               "kind": "series"
             },
             "op": 3,
+            "phase": "done",
             "state": {
               "settled": {
                 "outcome": "added"
               }
             },
             "status": {
-              "detail": "Saved to this collection.",
-              "key": "collection_save.status.added",
-              "short": "Added"
+              "detail": "Saved to Weekend",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Weekend"
             },
             "title": "Work 3",
             "undoable": true

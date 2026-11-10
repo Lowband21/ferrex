@@ -208,7 +208,7 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
             .ui
             .state
             .collection_save
-            .offers(SaveActionKind::CheckMembership)
+            .offers(SaveActionKind::TryAgain)
     );
     assert_eq!(api.collection_add_attempts(), 1);
     state = stage(

@@ -79,9 +79,15 @@ class CollectionSaveFixtureParityTest {
         for (status in listOf(400, 401, 403, 404, 422)) assertTrue("D18 $status", "s3_d18_http_${status}_save_reads_back" in names)
         assertTrue("D18 undo", "s4_d18_undo_rejected_reads_back" in names)
         assertTrue("I3 windows", "i3_destinations_arrive_in_windows" in names)
+        // D24: the automatic checks, the notice, and Try again from each failed state.
+        for (trace in listOf(
+            "d24_lost_ack_resolved_on_resumed", "d24_uncertain_creation_continued_on_resumed",
+            "d24_offline_check_fails_then_resolves_on_next_resumed", "d24_restored_save_settles_into_notice",
+            "d24_refused_undo_couldnt_remove_and_save_opens_chooser", "d24_resumed_steps_each_unknown_once",
+        )) assertTrue("D24 $trace", trace in names)
         for (port in listOf(
             "two_independent_saves_undo_only_second_delta", "cancel_before_submit_and_dismissed_reply_keeps_new_chooser",
-            "committed_unknown_survives_reopen_and_presence_invents_no_undo", "failed_read_keeps_unknown_and_absence_needs_explicit_save",
+            "committed_unknown_survives_reopen_and_presence_invents_no_undo", "failed_read_keeps_unknown_and_try_again_adds_only_after_absent_read",
             "unknown_undo_reads_absence_without_readding", "same_user_relogin_fences_pending_write_and_late_list",
             "corpus_change_fences_late_save", "policy_change_fences_late_save", "reverified_grant_new_epoch_drops_destination_reply",
             "undo_conflict_reads_back_and_never_becomes_save_retry", "session_change_drops_late_add",
@@ -173,6 +179,8 @@ class CollectionSaveFixtureParityTest {
             "observed_revision" -> CollectionSaveEvent.ObservedRevision(body.text("collection"), body.ulong("revision"))
             "restored" -> CollectionSaveEvent.Restored(body.text("slot"),
                 body.getValue("bytes").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray())
+            "resumed" -> CollectionSaveEvent.Resumed
+            "notice_shown" -> CollectionSaveEvent.NoticeShown(body.ulong("op"))
             "effect" -> CollectionSaveEvent.Effect(body.ulong("op"), result(body.getValue("result")))
             else -> error(tag)
         }

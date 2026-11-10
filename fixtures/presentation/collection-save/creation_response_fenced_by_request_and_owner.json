@@ -1,5 +1,5 @@
 {
-  "description": "A creation answer for another request key or owned by another account leaves creation uncertain; Continue resends the same key, and a superseded answer is dropped.",
+  "description": "A creation answer for another request key or owned by another account leaves creation uncertain; Try again resends the same key, and a superseded answer is dropped.",
   "events": [
     {
       "event": {
@@ -108,7 +108,7 @@
     {
       "event": {
         "activate": {
-          "action": "continue_creation",
+          "action": "try_again",
           "layer": 3
         }
       },
@@ -211,8 +211,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -231,22 +231,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "You can close this panel and return to the title.",
-              "key": "collection_save.note.close_loading"
-            }
-          ],
+          "notes": [],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "loading",
           "status": {
-            "detail": "Loading writable collections…",
+            "detail": "Loading collections…",
             "key": "collection_save.status.loading",
             "short": "Loading collections…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -307,14 +304,16 @@
             "index": 0,
             "total": 0
           },
+          "phase": null,
           "state": "choosing",
           "status": {
-            "detail": "No collections to save to yet. Create one below.",
+            "detail": "No collections yet",
             "key": "collection_save.status.no_destinations",
-            "short": "No editable collections"
+            "short": "No collections yet"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -386,16 +385,18 @@
           },
           "notes": [
             {
-              "en": "Private · Movies and series. You can rename it later.",
+              "en": "Private · Movies and series",
               "key": "collection_save.note.new_collection"
             }
           ],
           "operation": false,
           "page": null,
+          "phase": null,
           "state": "naming",
           "status": null,
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": []
       },
@@ -579,8 +580,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -599,26 +600,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "New collection: Work 1",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "creating",
           "status": {
-            "detail": "Creating the collection before saving this title…",
-            "key": "collection_save.status.creating",
-            "short": "Creating collection…"
+            "detail": "Saving to Work 1…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Work 1…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -629,11 +623,12 @@
               "kind": "movie"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "creating",
             "status": {
-              "detail": "Creating the collection before saving this title…",
-              "key": "collection_save.status.creating",
-              "short": "Creating collection…"
+              "detail": "Saving to Work 1…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Work 1…"
             },
             "title": "Work 1",
             "undoable": false
@@ -650,15 +645,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "continue_creation",
+              "kind": "try_again",
               "label": {
-                "en": "Continue creating this collection",
-                "key": "collection_save.action.continue_creation"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
               "primary": true,
               "short": {
-                "en": "Continue creating",
-                "key": "collection_save.action.continue_creation_short"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -681,7 +676,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "continue_creation"
+              "kind": "try_again"
             }
           },
           "id": 3,
@@ -692,28 +687,22 @@
           "name": null,
           "notes": [
             {
-              "en": "New collection: Work 1",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "The creation response did not identify this account's requested collection.",
-              "key": "collection_save.note.creation_mismatch"
-            },
-            {
-              "en": "This continues the original creation request. It will not create another collection.",
-              "key": "collection_save.note.continue_creation"
+              "en": "The server's reply didn't match.",
+              "key": "collection_save.reason.mismatch"
             }
           ],
           "operation": true,
           "page": null,
+          "phase": "failed",
           "state": "creation_uncertain",
           "status": {
-            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-            "key": "collection_save.status.creation_uncertain",
-            "short": "Creation unconfirmed"
+            "detail": "Couldn't save to Work 1",
+            "key": "collection_save.status.save_failed",
+            "short": "Couldn't save to Work 1"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -724,11 +713,12 @@
               "kind": "movie"
             },
             "op": 3,
+            "phase": "failed",
             "state": "creation_uncertain",
             "status": {
-              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-              "key": "collection_save.status.creation_uncertain",
-              "short": "Creation unconfirmed"
+              "detail": "Couldn't save to Work 1",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Work 1"
             },
             "title": "Work 1",
             "undoable": false
@@ -766,8 +756,8 @@
               },
               "primary": false,
               "short": {
-                "en": "Continue browsing",
-                "key": "collection_save.action.continue_browsing"
+                "en": "Close",
+                "key": "collection_save.action.close"
               }
             }
           ],
@@ -786,26 +776,19 @@
             "kind": "movie"
           },
           "name": null,
-          "notes": [
-            {
-              "en": "New collection: Work 1",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "You can close this panel. An in-progress change may still finish.",
-              "key": "collection_save.note.close_busy"
-            }
-          ],
+          "notes": [],
           "operation": true,
           "page": null,
+          "phase": "in_progress",
           "state": "creating",
           "status": {
-            "detail": "Creating the collection before saving this title…",
-            "key": "collection_save.status.creating",
-            "short": "Creating collection…"
+            "detail": "Saving to Work 1…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Work 1…"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -816,11 +799,12 @@
               "kind": "movie"
             },
             "op": 3,
+            "phase": "in_progress",
             "state": "creating",
             "status": {
-              "detail": "Creating the collection before saving this title…",
-              "key": "collection_save.status.creating",
-              "short": "Creating collection…"
+              "detail": "Saving to Work 1…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Work 1…"
             },
             "title": "Work 1",
             "undoable": false
@@ -837,15 +821,15 @@
           "actions": [
             {
               "availability": "enabled",
-              "kind": "continue_creation",
+              "kind": "try_again",
               "label": {
-                "en": "Continue creating this collection",
-                "key": "collection_save.action.continue_creation"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               },
               "primary": true,
               "short": {
-                "en": "Continue creating",
-                "key": "collection_save.action.continue_creation_short"
+                "en": "Try again",
+                "key": "collection_save.action.try_again"
               }
             },
             {
@@ -868,7 +852,7 @@
           "destinations": [],
           "focus": {
             "action": {
-              "kind": "continue_creation"
+              "kind": "try_again"
             }
           },
           "id": 3,
@@ -879,28 +863,22 @@
           "name": null,
           "notes": [
             {
-              "en": "New collection: Work 1",
-              "key": "collection_save.note.new_collection_name"
-            },
-            {
-              "en": "The creation response did not identify this account's requested collection.",
-              "key": "collection_save.note.creation_mismatch"
-            },
-            {
-              "en": "This continues the original creation request. It will not create another collection.",
-              "key": "collection_save.note.continue_creation"
+              "en": "The server's reply didn't match.",
+              "key": "collection_save.reason.mismatch"
             }
           ],
           "operation": true,
           "page": null,
+          "phase": "failed",
           "state": "creation_uncertain",
           "status": {
-            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-            "key": "collection_save.status.creation_uncertain",
-            "short": "Creation unconfirmed"
+            "detail": "Couldn't save to Work 1",
+            "key": "collection_save.status.save_failed",
+            "short": "Couldn't save to Work 1"
           },
           "title": "Work 1"
         },
+        "notice": null,
         "observed": [],
         "recent": [
           {
@@ -911,11 +889,12 @@
               "kind": "movie"
             },
             "op": 3,
+            "phase": "failed",
             "state": "creation_uncertain",
             "status": {
-              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-              "key": "collection_save.status.creation_uncertain",
-              "short": "Creation unconfirmed"
+              "detail": "Couldn't save to Work 1",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Work 1"
             },
             "title": "Work 1",
             "undoable": false
