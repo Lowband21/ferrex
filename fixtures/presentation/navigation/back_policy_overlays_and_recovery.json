@@ -21,12 +21,20 @@
       "event": {
         "open": {
           "anchor": null,
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "destination": null,
           "focus": null,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000001"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000001",
+                "series": null
               }
             }
           }
@@ -40,10 +48,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": true,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -55,10 +65,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": true
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -83,6 +95,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -92,9 +105,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "exit_app",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -115,6 +130,14 @@
       ],
       "revision": 2,
       "view": {
+        "below": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -124,16 +147,20 @@
         "destination": "home",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 5,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000001"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000001",
+                "series": null
               }
             }
           },

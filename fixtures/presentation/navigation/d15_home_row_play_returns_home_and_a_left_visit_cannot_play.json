@@ -1,0 +1,285 @@
+{
+  "description": "D15 for a Home row (the desktop channel caller): Play keeps the Home frame as caller and stopping returns there with its anchor. A Play admitted for a Home visit the user has since left opens nothing.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "play_started": {
+          "anchor": {
+            "index": 2,
+            "item": "channel:2",
+            "offset": 640
+          },
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "playback_ended": {
+          "op": 5
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "select_destination": {
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "home": {
+          "anchor": null,
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "play_started": {
+          "anchor": null,
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    }
+  ],
+  "form": "desktop_ten_foot",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "close_playback",
+        "playback": 5,
+        "restore": "idle",
+        "system_back": "close_playback",
+        "top": {
+          "anchor": {
+            "index": 2,
+            "item": "channel:2",
+            "offset": 640
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 2,
+              "item": "channel:2",
+              "offset": 640
+            },
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": {
+            "index": 2,
+            "item": "channel:2",
+            "offset": 640
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 6
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 6,
+          "visit": 7
+        },
+        "depth": 1,
+        "destination": "libraries",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "return_home",
+        "top": {
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null,
+          "id": 6,
+          "surface": "root",
+          "visit": 7
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 8
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 8,
+          "visit": 9
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 8,
+          "surface": "root",
+          "visit": 9
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 5,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

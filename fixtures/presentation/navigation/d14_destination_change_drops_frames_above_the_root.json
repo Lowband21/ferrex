@@ -25,12 +25,20 @@
             "item": "movie:1",
             "offset": 0
           },
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "destination": null,
           "focus": null,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000001"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000001",
+                "series": null
               }
             }
           }
@@ -44,7 +52,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "libraries"
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null
         }
       },
       "now": {
@@ -60,12 +70,20 @@
             "item": "movie:2",
             "offset": 0
           },
+          "caller": {
+            "epoch": 1,
+            "frame": 7,
+            "visit": 8
+          },
+          "destination": null,
           "focus": null,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000002"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000002",
+                "series": null
               }
             }
           }
@@ -79,10 +97,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -94,10 +114,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -122,6 +144,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -131,9 +154,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -154,6 +179,18 @@
       ],
       "revision": 2,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 0,
+            "item": "movie:1",
+            "offset": 0
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -163,16 +200,20 @@
         "destination": "home",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 5,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000001"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000001",
+                "series": null
               }
             }
           },
@@ -193,6 +234,7 @@
       ],
       "revision": 3,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -202,9 +244,11 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 7,
           "surface": "root",
@@ -225,6 +269,18 @@
       ],
       "revision": 4,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 3,
+            "item": "movie:2",
+            "offset": 0
+          },
+          "destination": "libraries",
+          "focus": null,
+          "id": 7,
+          "surface": "root",
+          "visit": 8
+        },
         "caller": {
           "epoch": 1,
           "frame": 9,
@@ -234,16 +290,20 @@
         "destination": "libraries",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 9,
           "surface": {
             "detail": {
               "item": {
                 "kind": "movie",
-                "media": "6e617669-0000-4000-8000-000000000002"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000002",
+                "series": null
               }
             }
           },
@@ -268,6 +328,7 @@
       ],
       "revision": 5,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -277,6 +338,7 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": {
@@ -284,6 +346,7 @@
             "item": "movie:2",
             "offset": 0
           },
+          "destination": "libraries",
           "focus": null,
           "id": 7,
           "surface": "root",
@@ -296,7 +359,11 @@
       "effects": [
         {
           "restore": {
-            "anchor": null,
+            "anchor": {
+              "index": 0,
+              "item": "movie:1",
+              "offset": 0
+            },
             "focus": null,
             "frame": 11
           }
@@ -304,6 +371,7 @@
       ],
       "revision": 6,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 11,
@@ -313,9 +381,15 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
-          "anchor": null,
+          "anchor": {
+            "index": 0,
+            "item": "movie:1",
+            "offset": 0
+          },
+          "destination": "home",
           "focus": null,
           "id": 11,
           "surface": "root",

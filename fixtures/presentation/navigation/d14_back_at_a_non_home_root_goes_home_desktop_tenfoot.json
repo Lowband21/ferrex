@@ -20,7 +20,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "collections"
+          "anchor": null,
+          "destination": "collections",
+          "focus": null
         }
       },
       "now": {
@@ -31,10 +33,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "explicit"
         }
       },
@@ -46,10 +50,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -61,7 +67,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "libraries"
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null
         }
       },
       "now": {
@@ -72,10 +80,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "explicit"
         }
       },
@@ -87,10 +97,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -102,7 +114,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "channels"
+          "anchor": null,
+          "destination": "channels",
+          "focus": null
         }
       },
       "now": {
@@ -113,10 +127,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "explicit"
         }
       },
@@ -128,10 +144,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -143,10 +161,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -171,6 +191,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -180,9 +201,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -203,6 +226,7 @@
       ],
       "revision": 2,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -212,9 +236,11 @@
         "destination": "collections",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "collections",
           "focus": null,
           "id": 5,
           "surface": "root",
@@ -241,6 +267,7 @@
       ],
       "revision": 3,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -250,9 +277,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 7,
           "surface": "root",
@@ -273,6 +302,7 @@
       ],
       "revision": 4,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 9,
@@ -282,9 +312,11 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 9,
           "surface": "root",
@@ -311,6 +343,7 @@
       ],
       "revision": 5,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 11,
@@ -320,9 +353,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 11,
           "surface": "root",
@@ -343,6 +378,7 @@
       ],
       "revision": 6,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 13,
@@ -352,9 +388,11 @@
         "destination": "channels",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "channels",
           "focus": null,
           "id": 13,
           "surface": "root",
@@ -381,6 +419,7 @@
       ],
       "revision": 7,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 15,
@@ -390,9 +429,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "stay_on_surface",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 15,
           "surface": "root",

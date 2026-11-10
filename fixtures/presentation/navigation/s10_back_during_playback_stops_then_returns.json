@@ -1,5 +1,5 @@
 {
-  "description": "S10: Back while playing stops that playback layer and shows the detail it was started from, with its viewport; a second Back reaches the grid.",
+  "description": "S10: Back while playing (or while the launch is pending) stops that playback layer and shows the detail it was started from, with its viewport; a second Back reaches the grid.",
   "events": [
     {
       "event": {
@@ -20,7 +20,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "libraries"
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null
         }
       },
       "now": {
@@ -36,12 +38,20 @@
             "item": "episode:3",
             "offset": 0
           },
+          "caller": {
+            "epoch": 1,
+            "frame": 5,
+            "visit": 6
+          },
+          "destination": null,
           "focus": null,
           "surface": {
             "detail": {
               "item": {
                 "kind": "episode",
-                "media": "6e617669-0000-4000-8000-000000000003"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000003",
+                "series": null
               }
             }
           }
@@ -76,10 +86,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -102,10 +114,12 @@
     {
       "event": {
         "back": {
+          "anchor": null,
           "context": {
             "diagnostics": false,
             "recovery": false
           },
+          "focus": null,
           "source": "system"
         }
       },
@@ -130,6 +144,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -139,9 +154,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "exit_app",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -162,6 +179,7 @@
       ],
       "revision": 2,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -171,9 +189,11 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 5,
           "surface": "root",
@@ -194,6 +214,18 @@
       ],
       "revision": 3,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 5,
+            "item": "episode:3",
+            "offset": 0
+          },
+          "destination": "libraries",
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        },
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -203,16 +235,20 @@
         "destination": "libraries",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 7,
           "surface": {
             "detail": {
               "item": {
                 "kind": "episode",
-                "media": "6e617669-0000-4000-8000-000000000003"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000003",
+                "series": null
               }
             }
           },
@@ -225,6 +261,18 @@
       "effects": [],
       "revision": 4,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 5,
+            "item": "episode:3",
+            "offset": 0
+          },
+          "destination": "libraries",
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        },
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -234,6 +282,7 @@
         "destination": "libraries",
         "explicit_back": "close_playback",
         "playback": 9,
+        "restore": "idle",
         "system_back": "close_playback",
         "top": {
           "anchor": {
@@ -241,13 +290,16 @@
             "item": "action:play",
             "offset": 0
           },
+          "destination": "libraries",
           "focus": null,
           "id": 7,
           "surface": {
             "detail": {
               "item": {
                 "kind": "episode",
-                "media": "6e617669-0000-4000-8000-000000000003"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000003",
+                "series": null
               }
             }
           },
@@ -277,6 +329,18 @@
       ],
       "revision": 5,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 5,
+            "item": "episode:3",
+            "offset": 0
+          },
+          "destination": "libraries",
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        },
         "caller": {
           "epoch": 1,
           "frame": 7,
@@ -286,6 +350,7 @@
         "destination": "libraries",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": {
@@ -293,13 +358,16 @@
             "item": "action:play",
             "offset": 0
           },
+          "destination": "libraries",
           "focus": null,
           "id": 7,
           "surface": {
             "detail": {
               "item": {
                 "kind": "episode",
-                "media": "6e617669-0000-4000-8000-000000000003"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000003",
+                "series": null
               }
             }
           },
@@ -330,6 +398,7 @@
       ],
       "revision": 6,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -339,6 +408,7 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": {
@@ -346,6 +416,7 @@
             "item": "episode:3",
             "offset": 0
           },
+          "destination": "libraries",
           "focus": null,
           "id": 5,
           "surface": "root",

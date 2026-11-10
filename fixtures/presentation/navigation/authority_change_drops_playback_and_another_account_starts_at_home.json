@@ -25,12 +25,20 @@
             "item": "series:6",
             "offset": 0
           },
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "destination": null,
           "focus": null,
           "surface": {
             "detail": {
               "item": {
                 "kind": "series",
-                "media": "6e617669-0000-4000-8000-000000000006"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000006",
+                "series": null
               }
             }
           }
@@ -117,6 +125,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -126,9 +135,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "exit_app",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -149,6 +160,18 @@
       ],
       "revision": 2,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 1,
+            "item": "series:6",
+            "offset": 0
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -158,16 +181,20 @@
         "destination": "home",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 5,
           "surface": {
             "detail": {
               "item": {
                 "kind": "series",
-                "media": "6e617669-0000-4000-8000-000000000006"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000006",
+                "series": null
               }
             }
           },
@@ -180,6 +207,18 @@
       "effects": [],
       "revision": 3,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 1,
+            "item": "series:6",
+            "offset": 0
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -189,16 +228,20 @@
         "destination": "home",
         "explicit_back": "close_playback",
         "playback": 7,
+        "restore": "idle",
         "system_back": "close_playback",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 5,
           "surface": {
             "detail": {
               "item": {
                 "kind": "series",
-                "media": "6e617669-0000-4000-8000-000000000006"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000006",
+                "series": null
               }
             }
           },
@@ -211,6 +254,18 @@
       "effects": [],
       "revision": 4,
       "view": {
+        "below": {
+          "anchor": {
+            "index": 1,
+            "item": "series:6",
+            "offset": 0
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
         "caller": {
           "epoch": 2,
           "frame": 5,
@@ -220,16 +275,20 @@
         "destination": "home",
         "explicit_back": "pop_frame",
         "playback": null,
+        "restore": "idle",
         "system_back": "pop_frame",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 5,
           "surface": {
             "detail": {
               "item": {
                 "kind": "series",
-                "media": "6e617669-0000-4000-8000-000000000006"
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000006",
+                "series": null
               }
             }
           },
@@ -256,6 +315,7 @@
       ],
       "revision": 5,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 3,
           "frame": 8,
@@ -265,9 +325,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "exit_app",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 8,
           "surface": "root",

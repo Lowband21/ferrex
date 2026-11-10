@@ -1,0 +1,364 @@
+{
+  "description": "A collection opened from Home shows under Collections; a detail opened from it returns to the collection, and Back from the collection returns to Home's frame and anchor (desktop collection_return, phone collection frames).",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": {
+            "index": 3,
+            "item": "collection:1",
+            "offset": 40
+          },
+          "caller": {
+            "epoch": 1,
+            "frame": 3,
+            "visit": 4
+          },
+          "destination": "collections",
+          "focus": null,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002001"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": {
+            "index": 7,
+            "item": "movie:5",
+            "offset": 0
+          },
+          "caller": {
+            "epoch": 1,
+            "frame": 5,
+            "visit": 6
+          },
+          "destination": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000005",
+                "series": null
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "anchor": null,
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "focus": null,
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "anchor": null,
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "focus": null,
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    }
+  ],
+  "form": "desktop",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "below": {
+          "anchor": {
+            "index": 3,
+            "item": "collection:1",
+            "offset": 40
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "collections",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "destination": "collections",
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002001"
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 7
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "below": {
+          "anchor": {
+            "index": 7,
+            "item": "movie:5",
+            "offset": 0
+          },
+          "destination": "collections",
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002001"
+            }
+          },
+          "visit": 6
+        },
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 3,
+        "destination": "collections",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "destination": "collections",
+          "focus": null,
+          "id": 7,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "library": null,
+                "media": "6e617669-0000-4000-8000-000000000005",
+                "series": null
+              }
+            }
+          },
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 7,
+              "item": "movie:5",
+              "offset": 0
+            },
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "below": {
+          "anchor": {
+            "index": 3,
+            "item": "collection:1",
+            "offset": 40
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "collections",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": {
+            "index": 7,
+            "item": "movie:5",
+            "offset": 0
+          },
+          "destination": "collections",
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002001"
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 3,
+              "item": "collection:1",
+              "offset": 40
+            },
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": {
+            "index": 3,
+            "item": "collection:1",
+            "offset": 40
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

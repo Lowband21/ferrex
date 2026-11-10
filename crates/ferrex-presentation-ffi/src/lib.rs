@@ -312,6 +312,12 @@ impl NavigationHandle {
     }
 }
 
+/// The slot navigation stores its restore envelope in (I5).
+#[uniffi::export]
+pub fn navigation_slot() -> String {
+    navigation::PERSIST_SLOT.to_owned()
+}
+
 /// The Back policy (D14): see `navigation::back_action`.
 #[uniffi::export]
 pub fn back_action(

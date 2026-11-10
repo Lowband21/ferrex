@@ -20,7 +20,9 @@
     {
       "event": {
         "select_destination": {
-          "destination": "libraries"
+          "anchor": null,
+          "destination": "libraries",
+          "focus": null
         }
       },
       "now": {
@@ -76,6 +78,7 @@
       ],
       "revision": 1,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 3,
@@ -85,9 +88,11 @@
         "destination": "home",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "exit_app",
         "top": {
           "anchor": null,
+          "destination": "home",
           "focus": null,
           "id": 3,
           "surface": "root",
@@ -108,6 +113,7 @@
       ],
       "revision": 2,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -117,9 +123,11 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": null,
+          "destination": "libraries",
           "focus": null,
           "id": 5,
           "surface": "root",
@@ -132,6 +140,7 @@
       "effects": [],
       "revision": 3,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -141,6 +150,7 @@
         "destination": "libraries",
         "explicit_back": "close_playback",
         "playback": 7,
+        "restore": "idle",
         "system_back": "close_playback",
         "top": {
           "anchor": {
@@ -148,6 +158,7 @@
             "item": "movie:9",
             "offset": 4
           },
+          "destination": "libraries",
           "focus": null,
           "id": 5,
           "surface": "root",
@@ -172,6 +183,7 @@
       ],
       "revision": 4,
       "view": {
+        "below": null,
         "caller": {
           "epoch": 1,
           "frame": 5,
@@ -181,6 +193,7 @@
         "destination": "libraries",
         "explicit_back": "stay_on_surface",
         "playback": null,
+        "restore": "idle",
         "system_back": "return_home",
         "top": {
           "anchor": {
@@ -188,6 +201,7 @@
             "item": "movie:9",
             "offset": 4
           },
+          "destination": "libraries",
           "focus": null,
           "id": 5,
           "surface": "root",
