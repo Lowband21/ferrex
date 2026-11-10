@@ -30,15 +30,36 @@ import com.ferrex.presentation.ffi.navigationSlot
 import java.util.UUID
 
 /**
- * The phone host of the shared navigation controller (D17, S10). Rust owns the frames, their
- * visits and caller tokens, the frame a playback layer returns to, the Back policy (D14, D15) and
- * the stored stack (I5). This host keeps the visual half (I6): the host route and title each frame
- * shows, keyed by its FrameId, and the anchors a returning frame maps onto native list state.
+ * The Android host of the shared navigation controller on the phone and TV (D17, S10). Rust owns
+ * the frames, their visits and caller tokens, the frame a playback layer returns to, the Back
+ * policy (D14, D15) and the stored stack (I5). This host keeps the visual half (I6): the host route
+ * and title each frame shows, keyed by its FrameId, and the anchor and focus key a returning frame
+ * maps onto native list and focus state.
  *
- * [step] is the only place the phone steps the controller. A step's effects are carried out after
+ * [step] is the only place a host steps the controller. A step's effects are carried out after
  * its view is published; an event sent while effects run is stepped after them, in order.
  */
-internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
+/**
+ * The controller's authority (D17) from a host binding: the account, the server with its identity,
+ * a session epoch minted for each login or session, and a corpus revision for each grant or policy
+ * change. One mint per host owner, until the connection lifecycle (D6) mints it.
+ */
+internal class NavigationAuthorityMint {
+    private var session: Pair<String, String>? = null
+    private var grant: Pair<String, Long>? = null
+    private var epoch = 0uL
+    private var corpus = 0uL
+
+    fun authorityOf(binding: RouteRestoreBinding): Authority {
+        val nextSession = binding.sessionKey to binding.identity.loginGeneration
+        if (nextSession != session) { session = nextSession; epoch++ }
+        val nextGrant = binding.grantKey to binding.epoch
+        if (nextGrant != grant) { grant = nextGrant; corpus++ }
+        return Authority(binding.identity.accountId, binding.identity.serverUrl + "#" + binding.identity.serverId, epoch, corpus)
+    }
+}
+
+internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private val now: () -> Now = ::elapsedNow) {
     /** The owner's half of the effects: storage and restore reads. */
     interface Host {
         /** Read which [items] and [collections] still exist, then answer with [resolved]. */
@@ -58,10 +79,14 @@ internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
     /** The top frame's viewport, read only at the discrete moments an event carries it. */
     var anchorOf: () -> ViewportAnchor? = { null }
 
-    private val handle = NavigationHandle(FormFactor.PHONE)
+    /** The top frame's focused item (TV), read at the same discrete moments. */
+    var focusOf: () -> String? = { null }
+
+    private val handle = NavigationHandle(form)
     private val routes = LinkedHashMap<ULong, MediaRouteArgs>()
     private val titles = LinkedHashMap<ULong, String>()
     private val anchors = LinkedHashMap<ULong, ViewportAnchor>()
+    private val focuses = LinkedHashMap<ULong, String>()
     private val seen = LinkedHashSet<ULong>()
     private val roots = HashMap<NavDestination, ULong>()
     private val queue = ArrayDeque<Pair<NavEvent, Opened?>>()
@@ -101,10 +126,14 @@ internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
     fun collectionFrame(): ULong? = view.top.id.takeIf { view.top.surface is Surface.CollectionMembers }
 
     /** The latest visit of [destination]'s root, for host state kept per visit (layout choices). */
-    fun rootVisit(destination: PhoneShellDestination): ULong? = roots[destination.nav]
+    fun rootVisit(destination: PhoneShellDestination): ULong? = rootVisit(destination.nav)
+    fun rootVisit(destination: NavDestination): ULong? = roots[destination]
 
     /** The anchor a returning frame left with, once; none for a fresh visit. */
     fun takeAnchor(frame: ULong): ViewportAnchor? = anchors.remove(frame)
+
+    /** The focus key a returning frame left with, once; none for a fresh visit. */
+    fun takeFocus(frame: ULong): String? = focuses.remove(frame)
 
     /** Host routes for frames this process opened, for the shell envelope's bounded copy. */
     fun frameRoutes(): Map<ULong, MediaRouteArgs> = routes.toMap()
@@ -118,14 +147,15 @@ internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
     fun restoreStored(bytes: ByteArray) = step(NavEvent.Restored(navigationSlot(), bytes))
     fun retryRestore() = step(NavEvent.RetryRestore)
     fun resolved(op: ULong, result: NavResult) = step(NavEvent.Effect(op, result))
-    fun observe() = step(NavEvent.Observe(view.caller, anchorOf(), null))
+    fun observe() = step(NavEvent.Observe(view.caller, anchorOf(), focusOf()))
     fun expire(frame: ULong) = step(NavEvent.Expire(frame))
     fun playbackEnded(op: ULong) = step(NavEvent.PlaybackEnded(op))
-    fun home() = step(NavEvent.Home(anchorOf(), null))
-    fun back(source: BackSource) = step(NavEvent.Back(source, BackContext(diagnostics = false, recovery = false), anchorOf(), null))
+    fun home() = step(NavEvent.Home(anchorOf(), focusOf()))
+    fun back(source: BackSource) = step(NavEvent.Back(source, BackContext(diagnostics = false, recovery = false), anchorOf(), focusOf()))
 
-    fun selectDestination(value: PhoneShellDestination) =
-        step(NavEvent.SelectDestination(value.nav, anchorOf(), null))
+    fun selectDestination(value: PhoneShellDestination) = selectDestination(value.nav)
+    fun selectDestination(destination: NavDestination) =
+        step(NavEvent.SelectDestination(destination, anchorOf(), focusOf()))
 
     /** Opens [route]'s detail over the frame [caller] names; a stale caller opens nothing (I2). */
     fun openDetail(caller: CallerToken, route: MediaRouteArgs): Boolean {
@@ -141,17 +171,17 @@ internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
 
     /** Playback admitted from the frame [caller] names (D15); the open layer, or none if late. */
     fun playStarted(caller: CallerToken): ULong? {
-        step(NavEvent.PlayStarted(caller, anchorOf(), null))
+        step(NavEvent.PlayStarted(caller, anchorOf(), focusOf()))
         return view.playback
     }
 
     private fun open(caller: CallerToken, surface: Surface, destination: NavDestination?, opened: Opened): Boolean {
         val before = view.top.id
-        step(NavEvent.Open(caller, surface, destination, anchorOf(), null), opened)
+        step(NavEvent.Open(caller, surface, destination, anchorOf(), focusOf()), opened)
         return view.top.id != before && view.top.surface == surface
     }
 
-    /** The phone's one navigation step site. */
+    /** The host's one navigation step site. */
     private fun step(event: NavEvent, opened: Opened? = null) {
         if (stepping) {
             queue.addLast(event to opened)
@@ -179,15 +209,19 @@ internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
                 }
                 for (effect in step.effects) when (effect) {
                     is NavEffect.Restore -> {
-                        val anchor = effect.anchor
-                        if (anchor != null && (effect.frame in known || admitting)) remember(anchors, effect.frame, anchor)
-                        else anchors.remove(effect.frame)
+                        // A fresh root visit keeps the host's own browse memory; any other frame
+                        // carrying an anchor is returning, also one restored below the top.
+                        val returning = effect.frame in known || admitting || view.top.surface != Surface.Root
+                        val anchor = effect.anchor?.takeIf { returning }
+                        if (anchor != null) remember(anchors, effect.frame, anchor) else anchors.remove(effect.frame)
+                        val focus = effect.focus?.takeIf { returning }
+                        if (focus != null) remember(focuses, effect.frame, focus) else focuses.remove(effect.frame)
                         restored(view.top)
                     }
                     is NavEffect.StopPlayback -> stopPlayback(effect.op)
                     is NavEffect.ResolveRestore -> host.resolveRestore(effect.op, effect.authority, effect.items, effect.collections)
                     is NavEffect.Persist -> host.persist(effect.bytes)
-                    // The phone has no diagnostics layer; at Home the system Back exits (BackHandler is off).
+                    // Diagnostics close before Back reaches the controller; at Home the system Back exits (BackHandler is off).
                     NavEffect.CloseDiagnostics, NavEffect.ExitApp -> Unit
                 }
                 next = queue.removeFirstOrNull()

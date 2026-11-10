@@ -56,14 +56,11 @@ class PhoneShellViewModel internal constructor(
 ) : ViewModel() {
     internal var state by mutableStateOf<PhoneShellRestoreEnvelope?>(null)
         private set
-    internal val navigation = PhoneNavigation()
+    internal val navigation = AndroidNavigation()
     private var pending = PhoneShellRestoreEnvelope.decode(savedState[PhoneShellRestoreEnvelope.KEY])
     private var binding: RouteRestoreBinding? = null
     private var authority: Authority? = null
-    private var sessionEpoch: Pair<String, String>? = null
-    private var corpus: Pair<String, Long>? = null
-    private var epoch = 0uL
-    private var corpusRevision = 0uL
+    private val mint = NavigationAuthorityMint()
     private var readJob: Job? = null
     private var closed = false
     private var layoutState by mutableStateOf(LayoutPreferenceState())
@@ -81,7 +78,7 @@ class PhoneShellViewModel internal constructor(
     init {
         layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
         if (pending == null) savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
-        navigation.host = object : PhoneNavigation.Host {
+        navigation.host = object : AndroidNavigation.Host {
             override fun persist(bytes: ByteArray) {
                 if (bytes.isEmpty()) savedState.remove<String>(NAVIGATION_KEY)
                 else savedState[NAVIGATION_KEY] = Base64.getEncoder().encodeToString(bytes)
@@ -113,18 +110,6 @@ class PhoneShellViewModel internal constructor(
         if (accepts(expected)) action()
     }
 
-    /**
-     * The controller's authority (D17): the account, the server with its identity, a session epoch
-     * minted here for each login or session, and a corpus revision for each grant or policy change.
-     */
-    private fun authorityOf(next: RouteRestoreBinding): Authority {
-        val session = next.sessionKey to next.identity.loginGeneration
-        if (session != sessionEpoch) { sessionEpoch = session; epoch++ }
-        val grant = next.grantKey to next.epoch
-        if (grant != corpus) { corpus = grant; corpusRevision++ }
-        return Authority(next.identity.accountId, next.identity.serverUrl + "#" + next.identity.serverId, epoch, corpusRevision)
-    }
-
     private fun bind(session: SessionState, access: ContentAccessState) {
         val next = RouteRestoreBinding.current(session, access, now())
         if (next != null && next == binding) return
@@ -150,7 +135,7 @@ class PhoneShellViewModel internal constructor(
             state = null
             return
         }
-        val bound = authorityOf(next)
+        val bound = mint.authorityOf(next)
         val identity = authority?.let { it.account == bound.account && it.server == bound.server } == true
         authority = bound
         navigation.bind(bound)
@@ -323,33 +308,11 @@ class PhoneShellViewModel internal constructor(
          */
         fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneRestoreRequest) -> PhoneRestoreRead? = resolve@{ binding, request ->
             val candidate = request.shell
-            val scope = ServerCacheScope.from(binding.identity.serverUrl, binding.identity.accountId)
-            if (scope.authorizationKey != binding.grantKey || scope.authorizationEpoch != binding.epoch) return@resolve null
-            val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId, syncSelected = false)
-            val failed = loaded.freshness is LibraryFreshness.ErrorRetryable ||
-                loaded.freshness is LibraryFreshness.CorruptRebuilding || loaded.freshness is LibraryFreshness.Syncing
-            if (failed) return@resolve null
-            val allowed = loaded.libraries.filter { it.id in binding.permittedLibraries }
+            val allowed = restoreLibraries(repository, binding, candidate.selectedLibraryId) ?: return@resolve null
             val movie = candidate.movieLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Movies } }
             val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
-            val routes = request.items
-            val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null) +
-                routes.mapNotNull { it.second.libraryId?.takeIf { id -> id in binding.permittedLibraries } }
-            if (required.any { allowed.none { library -> library.id == it } }) return@resolve null
-            for (library in allowed.filter { it.id in required }) {
-                val synced = when (library.kind) {
-                    LibraryKind.Movies -> repository.syncMovieLibrary(scope, library, allowed)
-                    LibraryKind.Series -> continue // Restore the permitted route; its visible detail hydrates only that series bundle.
-                    LibraryKind.Unknown -> return@resolve null
-                }
-                // An empty/partial offline cache cannot prove deletion. Only complete fresh media can.
-                if (synced.scope != scope || synced.selectedLibraryId != library.id ||
-                    synced.freshness !is LibraryFreshness.Fresh && synced.freshness !is LibraryFreshness.Empty) return@resolve null
-            }
-            val missing = routes.filter { (_, route) ->
-                route.libraryId !in binding.permittedLibraries || allowed.none { it.id == route.libraryId } ||
-                    route.mediaType == BrowseMediaType.Movie && DetailCache.resolve(repository.state.value, route) is DetailLoadResult.Missing
-            }.map { it.first }
+            val missing = missingRestoreItems(repository, binding, allowed, request.items,
+                setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null)) ?: return@resolve null
             PhoneRestoreRead(candidate.copy(
                 movieLibraryId = movie,
                 seriesLibraryId = series,

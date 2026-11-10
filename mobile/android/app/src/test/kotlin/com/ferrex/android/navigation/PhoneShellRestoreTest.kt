@@ -8,7 +8,7 @@ import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.playback.PlaybackRouteContract
-import com.ferrex.android.navigation.PhoneNavigation.Companion.itemKey
+import com.ferrex.android.navigation.AndroidNavigation.Companion.itemKey
 import com.ferrex.presentation.core.BackSource
 import com.ferrex.presentation.core.NavDestination
 import com.ferrex.presentation.core.RestoreState

@@ -18,7 +18,7 @@ import com.ferrex.presentation.core.CallerToken
 internal class PhoneRouteState(
     private val read: () -> PhoneShellRestoreEnvelope,
     private val change: ((PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) -> Unit,
-    internal val navigation: PhoneNavigation,
+    internal val navigation: AndroidNavigation,
     private val readPlayback: () -> PlaybackRouteContract?,
     private val changePlayback: (PlaybackRouteContract?) -> Unit,
     private val playbackAllowed: () -> Boolean = { true },
@@ -115,7 +115,7 @@ internal fun rememberPhoneRouteState(
     // Existing direct QA consumers have no Activity owner. They use this same facade in memory only.
     val preview = remember(routePersistenceScope) { mutableStateOf(empty) }
     val previewNavigation = remember(routePersistenceScope) {
-        PhoneNavigation().also { it.bind(Authority(session.user.id, ServerCacheScope.canonicalizeServerUrl(session.serverUrl), 1uL, 1uL)) }
+        AndroidNavigation().also { it.bind(Authority(session.user.id, ServerCacheScope.canonicalizeServerUrl(session.serverUrl), 1uL, 1uL)) }
     }
     val launchId = playbackOwner?.launchId
     val actionBinding = owner?.actionBinding()
