@@ -1,0 +1,123 @@
+{
+  "description": "No server next-up: the host's pick plays under its own progress.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved",
+            "target": {
+              "series_next": {
+                "fallback": {
+                  "media": "00000000-0000-4000-8000-000000000066",
+                  "progress": "absent"
+                },
+                "series": "00000000-0000-4000-8000-000000000384"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 1,
+          "result": {
+            "next_up": {
+              "playable": null
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "read_next_up": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 1,
+            "series": "00000000-0000-4000-8000-000000000384"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "resolving": {
+          "copy": {
+            "en": "Finding the next episode…",
+            "key": "play_intent.resolving_next"
+          }
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "launch": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "decision": {
+              "intent": "resume",
+              "media": "00000000-0000-4000-8000-000000000066",
+              "source": "beginning",
+              "start_ms": 0
+            },
+            "op": 2
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "launching": {
+          "decision": {
+            "intent": "resume",
+            "media": "00000000-0000-4000-8000-000000000066",
+            "source": "beginning",
+            "start_ms": 0
+          }
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

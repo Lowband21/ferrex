@@ -1,0 +1,31 @@
+{
+  "description": "522 s with no known duration resumes with no share (D2).",
+  "episode_watch": "in_progress",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": null,
+        "pending_mutation": false,
+        "position_ms": 522000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": {
+    "en": "Resume at 8m",
+    "key": "play_intent.progress.resume_at"
+  },
+  "start_choice": {
+    "resume": {
+      "position_ms": 522000
+    }
+  },
+  "version": 1
+}

@@ -1,5 +1,5 @@
 {
-  "description": "A saved position equal to the known duration resumes at the duration.",
+  "description": "Progress 945 s of 1000 s leaves under 60 s and restarts (D9).",
   "events": [
     {
       "event": {
@@ -11,23 +11,33 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
-            "media": "00000000-0000-4000-8000-000000000001",
-            "progress": {
-              "recorded": {
-                "row": {
-                  "completed": false,
-                  "duration_ms": 1440000,
-                  "pending_mutation": false,
-                  "position_ms": 1440000
-                }
-              }
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
             },
             "readiness": {
               "network_actions": true,
               "network_message": null,
               "substrate": true
             },
-            "start": "saved"
+            "start": "saved",
+            "target": {
+              "media": {
+                "media": "00000000-0000-4000-8000-000000000001",
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 1000000,
+                      "pending_mutation": false,
+                      "position_ms": 945000
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -52,8 +62,8 @@
             "decision": {
               "intent": "resume",
               "media": "00000000-0000-4000-8000-000000000001",
-              "source": "saved",
-              "start_ms": 1440000
+              "source": "beginning",
+              "start_ms": 0
             },
             "op": 1
           }
@@ -65,8 +75,8 @@
           "decision": {
             "intent": "resume",
             "media": "00000000-0000-4000-8000-000000000001",
-            "source": "saved",
-            "start_ms": 1440000
+            "source": "beginning",
+            "start_ms": 0
           }
         }
       },

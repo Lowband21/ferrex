@@ -1,0 +1,24 @@
+{
+  "description": "A pending watch write suppresses resume and the label.",
+  "episode_watch": "unwatched",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": 1500000,
+        "pending_mutation": true,
+        "position_ms": 600000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": null,
+  "start_choice": "beginning",
+  "version": 1
+}

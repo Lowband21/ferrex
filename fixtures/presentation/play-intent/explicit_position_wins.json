@@ -1,5 +1,5 @@
 {
-  "description": "An explicit 12.25 s start wins over saved progress.",
+  "description": "An explicit 12.25 s start wins over saved progress; the resume thresholds do not apply to it.",
   "events": [
     {
       "event": {
@@ -11,16 +11,11 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
-            "media": "00000000-0000-4000-8000-000000000001",
-            "progress": {
-              "recorded": {
-                "row": {
-                  "completed": false,
-                  "duration_ms": 1500000,
-                  "pending_mutation": false,
-                  "position_ms": 600000
-                }
-              }
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
             },
             "readiness": {
               "network_actions": true,
@@ -30,6 +25,21 @@
             "start": {
               "at": {
                 "seconds": 12.25
+              }
+            },
+            "target": {
+              "media": {
+                "media": "00000000-0000-4000-8000-000000000001",
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 1500000,
+                      "pending_mutation": false,
+                      "position_ms": 600000
+                    }
+                  }
+                }
               }
             }
           }

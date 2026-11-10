@@ -38,6 +38,8 @@ const READY: Readiness = Readiness {
     substrate: true,
 };
 
+const POLICY: ResumePolicy = ResumePolicy::SERVER_DEFAULT;
+
 fn row(position_ms: Ms, duration_ms: Option<Ms>) -> ProgressFact {
     ProgressFact::Recorded {
         row: ProgressRow {
@@ -45,6 +47,22 @@ fn row(position_ms: Ms, duration_ms: Option<Ms>) -> ProgressFact {
             duration_ms,
             completed: false,
             pending_mutation: false,
+        },
+    }
+}
+
+fn flagged(
+    position_ms: Ms,
+    duration_ms: Option<Ms>,
+    completed: bool,
+    pending_mutation: bool,
+) -> ProgressFact {
+    ProgressFact::Recorded {
+        row: ProgressRow {
+            position_ms,
+            duration_ms,
+            completed,
+            pending_mutation,
         },
     }
 }
@@ -59,21 +77,62 @@ fn activate_with(
     readiness: Readiness,
     progress: ProgressFact,
 ) -> PlayIntentEvent {
+    activate_target(
+        PlayTarget::Media {
+            media: item,
+            progress,
+        },
+        start,
+        readiness,
+    )
+}
+
+fn activate_target(
+    target: PlayTarget,
+    start: StartRequest,
+    readiness: Readiness,
+) -> PlayIntentEvent {
     PlayIntentEvent::Activate {
         request: Activation {
             authority: authority("account-a"),
-            media: item,
+            target,
             start,
             readiness,
-            progress,
+            policy: POLICY,
         },
     }
 }
 
+fn series_next(fallback: Option<EpisodeChoice>) -> PlayIntentEvent {
+    activate_target(
+        PlayTarget::SeriesNext {
+            series: media(900),
+            fallback,
+        },
+        StartRequest::Saved,
+        READY,
+    )
+}
+
+fn choice(item: MediaKey, progress: ProgressFact) -> Option<EpisodeChoice> {
+    Some(EpisodeChoice {
+        media: item,
+        progress,
+    })
+}
+
 fn progress(op: u64, fact: ProgressFact) -> PlayIntentEvent {
+    effect(op, EffectResult::Progress { fact })
+}
+
+fn next_up(op: u64, playable: Option<MediaKey>) -> PlayIntentEvent {
+    effect(op, EffectResult::NextUp { playable })
+}
+
+fn effect(op: u64, result: EffectResult) -> PlayIntentEvent {
     PlayIntentEvent::Effect {
         op: OpId(op),
-        result: EffectResult::Progress { fact },
+        result,
     }
 }
 
@@ -124,6 +183,28 @@ impl Fixtures {
         expected
     }
 
+    /// One saved-progress fact under the policy: the start choice, the
+    /// episode classification and the progress label every host shows.
+    fn progress(
+        &mut self,
+        name: &str,
+        description: &str,
+        fact: ProgressFact,
+    ) -> (StartChoice, EpisodeWatch, Option<String>) {
+        let start = start_choice(&fact, &POLICY);
+        let watch = episode_watch(&fact, &POLICY);
+        let label = progress_label(&fact, &POLICY);
+        self.insert(
+            name,
+            json!({
+                "version": 1, "kind": "progress", "description": description,
+                "fact": fact, "policy": POLICY, "start_choice": start,
+                "episode_watch": watch, "progress_label": label,
+            }),
+        );
+        (start, watch, label.map(|copy| copy.en))
+    }
+
     fn insert(&mut self, name: &str, value: Value) {
         assert!(
             self.0.insert(format!("{name}.json"), value).is_none(),
@@ -151,11 +232,22 @@ fn start(steps: &[PlayStep]) -> Option<Ms> {
     }
 }
 
+fn idle_after(steps: &[PlayStep], index: usize) -> bool {
+    steps[index]
+        == Step {
+            revision: steps[index - 1].revision,
+            view: None,
+            effects: vec![],
+            wake_at_us: None,
+        }
+}
+
 fn build() -> BTreeMap<String, Value> {
     let mut f = Fixtures(BTreeMap::new());
     let saved = StartRequest::Saved;
 
-    // D2: an unknown duration resumes at the recorded position on every host.
+    // D2: an unknown duration resumes at the recorded position on every host,
+    // and with D9 only the minimum position applies to it.
     let s = f.trace(
         "unknown_duration_resumes",
         "Progress 522 s with no known duration resumes at 8:42 (D2).",
@@ -163,51 +255,77 @@ fn build() -> BTreeMap<String, Value> {
     );
     assert_eq!(start(&s), Some(522_000));
     let s = f.trace(
-        "overshoot_clamps",
-        "A saved position past the known duration clamps to the duration.",
+        "unknown_duration_below_floor_restarts",
+        "Progress 10 s with no known duration is under the 30 s floor and restarts (D2, D9).",
+        vec![activate(saved, row(10_000, None))],
+    );
+    assert_eq!(start(&s), Some(0));
+    // D9: the server's thresholds, 30 s, 2 % and 60 s remaining, inclusive.
+    let s = f.trace(
+        "resume_thresholds_met_resumes",
+        "Exactly 30 s of 1500 s (2 %, 1470 s left) meets every threshold and resumes (D9).",
+        vec![activate(saved, row(30_000, Some(1_500_000)))],
+    );
+    assert_eq!(start(&s), Some(30_000));
+    let s = f.trace(
+        "short_position_restarts",
+        "Progress 10 s of 1500 s is under the 30 s floor and restarts (D9).",
+        vec![activate(saved, row(10_000, Some(1_500_000)))],
+    );
+    assert_eq!(start(&s), Some(0));
+    let s = f.trace(
+        "below_share_restarts",
+        "Progress 40 s of 2400 s is under 2 % and restarts (D9).",
+        vec![activate(saved, row(40_000, Some(2_400_000)))],
+    );
+    assert_eq!(start(&s), Some(0));
+    let s = f.trace(
+        "near_end_restarts",
+        "Progress 945 s of 1000 s leaves under 60 s and restarts (D9).",
+        vec![activate(saved, row(945_000, Some(1_000_000)))],
+    );
+    assert_eq!(start(&s), Some(0));
+    let s = f.trace(
+        "completion_share_restarts",
+        "Progress 5760 s of 6000 s is past the 95 % completion share and restarts (D9).",
+        vec![activate(saved, row(5_760_000, Some(6_000_000)))],
+    );
+    assert_eq!(start(&s), Some(0));
+    // D16: at or past a known duration the item counts as watched.
+    let s = f.trace(
+        "overshoot_restarts",
+        "A saved position past the known duration counts as watched and restarts (D16).",
         vec![activate(saved, row(3_000_000, Some(2_400_000)))],
     );
-    assert_eq!(start(&s), Some(2_400_000));
-    // The clamp's equality boundary; restarting here is the undecided
-    // alternative rule.
+    assert_eq!(start(&s), Some(0));
     let s = f.trace(
-        "at_duration_resumes_at_duration",
-        "A saved position equal to the known duration resumes at the duration.",
+        "at_duration_restarts",
+        "A saved position equal to the known duration counts as watched and restarts (D16).",
         vec![activate(saved, row(1_440_000, Some(1_440_000)))],
     );
-    assert_eq!(start(&s), Some(1_440_000));
+    assert_eq!(start(&s), Some(0));
     let s = f.trace(
         "in_progress_resumes",
         "Progress 600 of 1500 s resumes at 10:00.",
         vec![activate(saved, row(600_000, Some(1_500_000)))],
     );
     assert_eq!(start(&s), Some(600_000));
-    let completed = ProgressFact::Recorded {
-        row: ProgressRow {
-            position_ms: 600_000,
-            duration_ms: Some(1_500_000),
-            completed: true,
-            pending_mutation: false,
-        },
-    };
     let s = f.trace(
         "completed_restarts",
         "A completed item plays from the beginning.",
-        vec![activate(saved, completed)],
+        vec![activate(
+            saved,
+            flagged(600_000, Some(1_500_000), true, false),
+        )],
     );
     assert_eq!(start(&s), Some(0));
-    let pending = ProgressFact::Recorded {
-        row: ProgressRow {
-            position_ms: 600_000,
-            duration_ms: Some(1_500_000),
-            completed: false,
-            pending_mutation: true,
-        },
-    };
     let s = f.trace(
         "pending_mutation_restarts",
         "A pending watched/unwatched write suppresses resume.",
-        vec![activate(saved, pending)],
+        vec![activate(
+            saved,
+            flagged(600_000, Some(1_500_000), false, true),
+        )],
     );
     assert_eq!(start(&s), Some(0));
     let s = f.trace(
@@ -233,7 +351,7 @@ fn build() -> BTreeMap<String, Value> {
     assert_eq!(launched(&s)[0].intent, ServerIntent::ReplayFromBeginning);
     let s = f.trace(
         "explicit_position_wins",
-        "An explicit 12.25 s start wins over saved progress.",
+        "An explicit 12.25 s start wins over saved progress; the resume thresholds do not apply to it.",
         vec![activate(
             StartRequest::At { seconds: 12.25 },
             row(600_000, Some(1_500_000)),
@@ -250,6 +368,7 @@ fn build() -> BTreeMap<String, Value> {
     );
     assert!(launched(&s).is_empty());
 
+    // D8: every host gates the launch, with Rust copy, before any request.
     let offline = |message: Option<&str>| Readiness {
         network_actions: false,
         network_message: message.map(Into::into),
@@ -290,6 +409,19 @@ fn build() -> BTreeMap<String, Value> {
             ProgressFact::Absent,
         )],
     );
+    let s = f.trace(
+        "offline_series_blocked_without_lookup",
+        "Offline: a series Play is blocked before its next-up lookup (D8).",
+        vec![activate_target(
+            PlayTarget::SeriesNext {
+                series: media(900),
+                fallback: choice(media(101), ProgressFact::Absent),
+            },
+            saved,
+            offline(None),
+        )],
+    );
+    assert!(s[0].effects.is_empty());
 
     let s = f.trace(
         "unread_progress_reads_then_launches",
@@ -305,12 +437,12 @@ fn build() -> BTreeMap<String, Value> {
         "A failed progress read starts from the beginning.",
         vec![
             activate(saved, ProgressFact::Unread),
-            PlayIntentEvent::Effect {
-                op: OpId(1),
-                result: EffectResult::ProgressFailed {
+            effect(
+                1,
+                EffectResult::ProgressFailed {
                     failure: ReadFailure::Unavailable,
                 },
-            },
+            ),
         ],
     );
     assert_eq!(start(&s), Some(0));
@@ -319,36 +451,27 @@ fn build() -> BTreeMap<String, Value> {
         "An unauthorized read invalidates the session and never launches.",
         vec![
             activate(saved, ProgressFact::Unread),
-            PlayIntentEvent::Effect {
-                op: OpId(1),
-                result: EffectResult::ProgressFailed {
+            effect(
+                1,
+                EffectResult::ProgressFailed {
                     failure: ReadFailure::Unauthorized,
                 },
-            },
+            ),
         ],
     );
     assert!(launched(&s).is_empty());
 
-    // I2: late results never revive an abandoned or superseded activation.
+    // I2 and S6: late results never revive an abandoned or superseded activation.
     let s = f.trace(
         "late_progress_after_back_dropped",
-        "Progress arriving after Back is dropped.",
+        "Progress arriving after Back is dropped (S6).",
         vec![
             activate(saved, ProgressFact::Unread),
             PlayIntentEvent::Back,
             progress(1, row(600_000, None)),
         ],
     );
-    assert!(
-        launched(&s).is_empty()
-            && s[2]
-                == Step {
-                    revision: s[1].revision,
-                    view: None,
-                    effects: vec![],
-                    wake_at_us: None
-                }
-    );
+    assert!(launched(&s).is_empty() && idle_after(&s, 2));
     let s = f.trace(
         "account_switch_drops_progress",
         "Progress issued for account A is dropped after a switch to B.",
@@ -371,6 +494,89 @@ fn build() -> BTreeMap<String, Value> {
             .collect::<Vec<_>>(),
         vec![(media(2), 90_000)]
     );
+    let s = f.trace(
+        "mismatched_result_keeps_pending",
+        "A next-up result for a pending progress read is ignored; the read still completes.",
+        vec![
+            activate(saved, ProgressFact::Unread),
+            next_up(1, Some(media(5))),
+            progress(1, row(600_000, Some(1_500_000))),
+        ],
+    );
+    assert!(idle_after(&s, 1));
+    assert_eq!(start(&s), Some(600_000));
+
+    // Series next-up: the server's pick, else the host's own rows (D7).
+    let s = f.trace(
+        "series_next_up_reads_its_progress",
+        "The server's next-up S1E5 is not the host's pick, so its progress is read; 600 of 1500 s resumes.",
+        vec![
+            series_next(choice(media(101), ProgressFact::Absent)),
+            next_up(1, Some(media(105))),
+            progress(2, row(600_000, Some(1_500_000))),
+        ],
+    );
+    assert_eq!(
+        launched(&s)
+            .iter()
+            .map(|d| (d.media, d.start_ms))
+            .collect::<Vec<_>>(),
+        vec![(media(105), 600_000)]
+    );
+    let s = f.trace(
+        "series_next_up_matches_fallback",
+        "The server's next-up is the host's pick, so the host's progress decides without a read.",
+        vec![
+            series_next(choice(media(103), row(600_000, Some(1_500_000)))),
+            next_up(1, Some(media(103))),
+        ],
+    );
+    assert_eq!(start(&s), Some(600_000));
+    let s = f.trace(
+        "series_next_up_absent_uses_fallback",
+        "No server next-up: the host's pick plays under its own progress.",
+        vec![
+            series_next(choice(media(102), ProgressFact::Absent)),
+            next_up(1, None),
+        ],
+    );
+    assert_eq!(launched(&s)[0].media, media(102));
+    let s = f.trace(
+        "series_next_up_failure_uses_fallback",
+        "A failed next-up read falls back to the host's pick.",
+        vec![
+            series_next(choice(media(102), row(90_000, Some(1_200_000)))),
+            effect(1, EffectResult::NextUpFailed),
+        ],
+    );
+    assert_eq!(start(&s), Some(90_000));
+    let s = f.trace(
+        "series_without_playable_episode",
+        "Neither the server nor the host has an episode: nothing plays, with copy.",
+        vec![series_next(None), next_up(1, None)],
+    );
+    assert!(launched(&s).is_empty());
+    let s = f.trace(
+        "series_late_next_up_after_back_dropped",
+        "A next-up arriving after Back is dropped and nothing plays (S6).",
+        vec![
+            series_next(choice(media(101), ProgressFact::Absent)),
+            PlayIntentEvent::Back,
+            next_up(1, Some(media(105))),
+        ],
+    );
+    assert!(launched(&s).is_empty() && idle_after(&s, 2));
+    let s = f.trace(
+        "series_next_up_superseded_by_play",
+        "Playing a movie while the series lookup is pending drops the late next-up.",
+        vec![
+            series_next(choice(media(101), ProgressFact::Absent)),
+            activate(saved, row(600_000, Some(1_500_000))),
+            next_up(1, Some(media(105))),
+        ],
+    );
+    assert_eq!(launched(&s).len(), 1);
+    assert!(idle_after(&s, 2));
 
     let rows = |watch: &[EpisodeWatch]| {
         watch
@@ -395,7 +601,7 @@ fn build() -> BTreeMap<String, Value> {
     assert_eq!(
         f.next(
             "next_episode_first_in_progress",
-            "Locally, the first in-progress episode wins.",
+            "Locally, the first resumable episode wins.",
             rows(&[Completed, Unwatched, InProgress]),
             None
         ),
@@ -404,7 +610,7 @@ fn build() -> BTreeMap<String, Value> {
     assert_eq!(
         f.next(
             "next_episode_first_unwatched",
-            "With nothing in progress, the first unwatched episode plays.",
+            "With nothing resumable, the first unwatched episode plays (D7).",
             rows(&[Completed, Completed, Unwatched, Unwatched]),
             None
         ),
@@ -427,6 +633,106 @@ fn build() -> BTreeMap<String, Value> {
             None
         ),
         None
+    );
+
+    // One fact, three readings: start, classification and label agree.
+    assert_eq!(
+        f.progress(
+            "progress_absent",
+            "No saved progress: play from the beginning, unwatched, no label.",
+            ProgressFact::Absent
+        ),
+        (StartChoice::Beginning, Unwatched, None)
+    );
+    assert_eq!(
+        f.progress(
+            "progress_unread",
+            "Unread progress counts as unwatched until it is read.",
+            ProgressFact::Unread
+        ),
+        (StartChoice::Beginning, Unwatched, None)
+    );
+    assert_eq!(
+        f.progress(
+            "progress_resumable",
+            "600 of 1500 s resumes, is in progress and shows where.",
+            row(600_000, Some(1_500_000))
+        ),
+        (
+            StartChoice::Resume {
+                position_ms: 600_000
+            },
+            InProgress,
+            Some("Resume at 10m • 40% watched".into())
+        )
+    );
+    assert_eq!(
+        f.progress(
+            "progress_resumable_hours",
+            "3930 of 7200 s shows hours and minutes.",
+            row(3_930_000, Some(7_200_000))
+        ),
+        (
+            StartChoice::Resume {
+                position_ms: 3_930_000
+            },
+            InProgress,
+            Some("Resume at 1h 05m • 54% watched".into())
+        )
+    );
+    assert_eq!(
+        f.progress(
+            "progress_unknown_duration",
+            "522 s with no known duration resumes with no share (D2).",
+            row(522_000, None)
+        ),
+        (
+            StartChoice::Resume {
+                position_ms: 522_000
+            },
+            InProgress,
+            Some("Resume at 8m".into())
+        )
+    );
+    assert_eq!(
+        f.progress(
+            "progress_short_is_unwatched",
+            "10 s of 1500 s is not resumable: an unwatched episode with no label (D7, D9).",
+            row(10_000, Some(1_500_000))
+        ),
+        (StartChoice::Beginning, Unwatched, None)
+    );
+    assert_eq!(
+        f.progress(
+            "progress_completed",
+            "A completed item restarts and shows Watched.",
+            flagged(0, None, true, false)
+        ),
+        (StartChoice::Beginning, Completed, Some("Watched".into()))
+    );
+    assert_eq!(
+        f.progress(
+            "progress_completion_share",
+            "5760 of 6000 s is past 95 %: watched (D9).",
+            row(5_760_000, Some(6_000_000))
+        ),
+        (StartChoice::Beginning, Completed, Some("Watched".into()))
+    );
+    assert_eq!(
+        f.progress(
+            "progress_at_duration",
+            "1440 of 1440 s counts as watched (D16).",
+            row(1_440_000, Some(1_440_000))
+        ),
+        (StartChoice::Beginning, Completed, Some("Watched".into()))
+    );
+    assert_eq!(
+        f.progress(
+            "progress_pending_mutation",
+            "A pending watch write suppresses resume and the label.",
+            flagged(600_000, Some(1_500_000), false, true)
+        ),
+        (StartChoice::Beginning, Unwatched, None)
     );
     f.0
 }

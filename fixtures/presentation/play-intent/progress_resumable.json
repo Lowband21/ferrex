@@ -1,0 +1,31 @@
+{
+  "description": "600 of 1500 s resumes, is in progress and shows where.",
+  "episode_watch": "in_progress",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": 1500000,
+        "pending_mutation": false,
+        "position_ms": 600000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": {
+    "en": "Resume at 10m • 40% watched",
+    "key": "play_intent.progress.resume_at_share"
+  },
+  "start_choice": {
+    "resume": {
+      "position_ms": 600000
+    }
+  },
+  "version": 1
+}

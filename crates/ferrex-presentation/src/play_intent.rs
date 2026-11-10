@@ -1,9 +1,10 @@
 //! Play intent: where playback starts, which episode plays next, and whether a
-//! launch may proceed (user plan, Phase 0 step 5).
+//! launch may proceed (user plan, Phase 0 step 5 and Phase 1).
 //!
 //! One rule, [`start_choice`], decides both the Resume/Play choice and the
-//! start position on every host (D2). Positions cross the boundary in whole
-//! milliseconds; hosts convert once with [`ms_from_seconds`] (round half up).
+//! start position on every host, under the server's [`ResumePolicy`] (D2, D9,
+//! D16). Positions cross the boundary in whole milliseconds; hosts convert once
+//! with [`ms_from_seconds`] (round half up).
 
 use crate::core::{Authority, Controller, CopyText, Now, OpId, Step};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use uuid::Uuid;
 /// Milliseconds: the one position unit at the boundary.
 pub type Ms = u64;
 
-/// A playable movie or episode.
+/// A movie, episode or series.
 #[derive(
     Debug,
     Clone,
@@ -94,6 +95,62 @@ pub enum ProgressFact {
     },
 }
 
+/// The server's resume thresholds (D9), as data.
+///
+/// No server response carries the policy yet, so hosts pass
+/// [`ResumePolicy::SERVER_DEFAULT`], the server's default values. Ratios are
+/// basis points (1/100 of a percent), so every comparison is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ResumePolicy {
+    /// At or past this share of a known duration the item counts as watched.
+    pub completion_bp: u32,
+    /// Resume needs at least this position.
+    pub min_position_ms: Ms,
+    /// With a known duration, resume needs at least this share of it.
+    pub min_progress_bp: u32,
+    /// With a known duration, resume needs at least this much left.
+    pub min_remaining_ms: Ms,
+}
+
+impl ResumePolicy {
+    /// The server's defaults: complete at 95 %; resume from 30 s, 2 % and with
+    /// 60 s remaining.
+    pub const SERVER_DEFAULT: Self = Self {
+        completion_bp: 9_500,
+        min_position_ms: 30_000,
+        min_progress_bp: 200,
+        min_remaining_ms: 60_000,
+    };
+}
+
+impl Default for ResumePolicy {
+    fn default() -> Self {
+        Self::SERVER_DEFAULT
+    }
+}
+
+const WHOLE_BP: u128 = 10_000;
+
+/// `part / whole >= bp / 10_000`, exactly.
+fn share_at_least(part: Ms, whole: Ms, bp: u32) -> bool {
+    u128::from(part) * WHOLE_BP >= u128::from(whole) * u128::from(bp)
+}
+
+/// The row counts as watched: recorded so, or at or past the policy's
+/// completion share or the end of a known duration (D16).
+pub fn counts_as_watched(row: &ProgressRow, policy: &ResumePolicy) -> bool {
+    row.completed
+        || row.duration_ms.is_some_and(|duration| {
+            row.position_ms >= duration
+                || share_at_least(
+                    row.position_ms,
+                    duration,
+                    policy.completion_bp,
+                )
+        })
+}
+
 /// Resume or start from the beginning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,27 +165,32 @@ pub enum StartChoice {
     Beginning,
 }
 
-/// The shared resume rule (D2).
+/// The shared resume rule (D2, D9, D16).
 ///
-/// Resume iff a position above zero is recorded, the item is not completed and
-/// no watch write is pending. A known duration clamps the position; an unknown
-/// duration resumes at the recorded position.
-pub fn start_choice(fact: &ProgressFact) -> StartChoice {
-    match fact {
-        ProgressFact::Recorded { row }
-            if row.position_ms > 0
-                && !row.completed
-                && !row.pending_mutation =>
-        {
-            StartChoice::Resume {
-                position_ms: row
-                    .duration_ms
-                    .map_or(row.position_ms, |duration| {
-                        row.position_ms.min(duration)
-                    }),
-            }
+/// Resume at the recorded position iff it is above zero and at least the
+/// policy's minimum, the item does not count as watched and no watch write is
+/// pending. With a known duration the position must also reach the minimum
+/// share and leave the minimum remaining; a position at or past the duration
+/// counts as watched and restarts (D16). With an unknown duration only the
+/// minimum position applies (D2).
+pub fn start_choice(fact: &ProgressFact, policy: &ResumePolicy) -> StartChoice {
+    let ProgressFact::Recorded { row } = fact else {
+        return StartChoice::Beginning;
+    };
+    let resumable = row.position_ms > 0
+        && row.position_ms >= policy.min_position_ms
+        && !row.pending_mutation
+        && !counts_as_watched(row, policy)
+        && row.duration_ms.is_none_or(|duration| {
+            share_at_least(row.position_ms, duration, policy.min_progress_bp)
+                && duration - row.position_ms >= policy.min_remaining_ms
+        });
+    if resumable {
+        StartChoice::Resume {
+            position_ms: row.position_ms,
         }
-        _ => StartChoice::Beginning,
+    } else {
+        StartChoice::Beginning
     }
 }
 
@@ -137,6 +199,9 @@ pub mod copy {
     /// Shown while the saved position is read.
     pub const RESOLVING: (&str, &str) =
         ("play_intent.resolving", "Checking resume position…");
+    /// Shown while the next episode of a series is looked up.
+    pub const RESOLVING_NEXT: (&str, &str) =
+        ("play_intent.resolving_next", "Finding the next episode…");
     /// Network actions are off and the host gave no connection message.
     pub const OFFLINE: (&str, &str) = (
         "play_intent.blocked.offline",
@@ -152,10 +217,76 @@ pub mod copy {
         "play_intent.unavailable.invalid_position",
         "Saved position is invalid. Play from beginning instead.",
     );
+    /// Nothing in the series can play.
+    pub const NO_PLAYABLE_EPISODE: (&str, &str) = (
+        "play_intent.unavailable.no_playable_episode",
+        "This item is not available to play. Return to its details and choose another episode.",
+    );
+    /// Progress label key for a resumable item with a known duration.
+    pub const RESUME_AT_SHARE: &str = "play_intent.progress.resume_at_share";
+    /// Progress label key for a resumable item with an unknown duration.
+    pub const RESUME_AT: &str = "play_intent.progress.resume_at";
+    /// Progress label for an item that counts as watched.
+    pub const WATCHED: (&str, &str) =
+        ("play_intent.progress.watched", "Watched");
 }
 
 fn text((key, en): (&str, &str)) -> CopyText {
     CopyText::new(key, en)
+}
+
+/// The copy shown while a saved position is read (D5).
+pub fn resolving_copy() -> CopyText {
+    text(copy::RESOLVING)
+}
+
+/// The copy shown when nothing can play (D5).
+pub fn not_playable_copy() -> CopyText {
+    text(copy::NO_PLAYABLE_EPISODE)
+}
+
+/// A position as whole hours and minutes, `1h 05m` or `8m`, rounded to the
+/// nearest second first.
+pub fn position_label(ms: Ms) -> String {
+    let seconds = (ms + 500) / 1000;
+    let (hours, minutes) = (seconds / 3600, (seconds % 3600) / 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m")
+    } else {
+        format!("{minutes}m")
+    }
+}
+
+/// The state-dependent progress label for one item (D5): where Play resumes,
+/// with the watched share when the duration is known; `Watched` when the item
+/// counts as watched; nothing otherwise.
+pub fn progress_label(
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Option<CopyText> {
+    let ProgressFact::Recorded { row } = fact else {
+        return None;
+    };
+    match start_choice(fact, policy) {
+        StartChoice::Resume { position_ms } => Some(match row.duration_ms {
+            Some(duration) => CopyText::new(
+                copy::RESUME_AT_SHARE,
+                format!(
+                    "Resume at {} • {}% watched",
+                    position_label(position_ms),
+                    (u128::from(position_ms) * 100 / u128::from(duration))
+                        .min(100)
+                ),
+            ),
+            None => CopyText::new(
+                copy::RESUME_AT,
+                format!("Resume at {}", position_label(position_ms)),
+            ),
+        }),
+        StartChoice::Beginning => {
+            counts_as_watched(row, policy).then(|| text(copy::WATCHED))
+        }
+    }
 }
 
 /// An explicit start position in host seconds: the position in milliseconds, or
@@ -204,7 +335,7 @@ pub enum LaunchGate {
     },
 }
 
-/// Whether a launch may proceed.
+/// Whether a launch may proceed (D8: every host asks before any request).
 pub fn launch_gate(readiness: &Readiness) -> LaunchGate {
     if !readiness.network_actions {
         let mut copy = text(copy::OFFLINE);
@@ -234,12 +365,30 @@ pub fn launch_gate(readiness: &Readiness) -> LaunchGate {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EpisodeWatch {
-    /// No watch record.
+    /// Not started, or started but not resumable under the policy.
     Unwatched,
-    /// Has a progress record.
+    /// Resumable under the policy.
     InProgress,
-    /// Recorded as watched.
+    /// Counts as watched.
     Completed,
+}
+
+/// An episode's watch state from its progress, under the shared rule: the
+/// same classification the server's series next-up uses (D7, D9). A row not
+/// read yet counts as unwatched.
+pub fn episode_watch(
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> EpisodeWatch {
+    match (fact, start_choice(fact, policy)) {
+        (_, StartChoice::Resume { .. }) => EpisodeWatch::InProgress,
+        (ProgressFact::Recorded { row }, _)
+            if counts_as_watched(row, policy) =>
+        {
+            EpisodeWatch::Completed
+        }
+        _ => EpisodeWatch::Unwatched,
+    }
 }
 
 /// One episode in canonical (season, episode) order.
@@ -248,15 +397,15 @@ pub enum EpisodeWatch {
 pub struct EpisodeRow {
     /// The episode.
     pub media: MediaKey,
-    /// Its watch state.
+    /// Its watch state, from [`episode_watch`] or the server's own status.
     pub watch: EpisodeWatch,
 }
 
 /// The episode a series or season Play starts.
 ///
 /// The server's playable next-up wins. Otherwise, over `rows` in canonical
-/// order: the first in-progress episode, else the first unwatched one, else
-/// the first.
+/// order: the first resumable episode, else the first unwatched one (D7),
+/// else the first.
 pub fn next_episode(
     rows: &[EpisodeRow],
     server_playable: Option<MediaKey>,
@@ -291,6 +440,38 @@ pub enum StartRequest {
     },
 }
 
+/// One candidate episode and what the host knows of its progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EpisodeChoice {
+    /// The episode.
+    pub media: MediaKey,
+    /// Its saved progress, if the host has it.
+    pub progress: ProgressFact,
+}
+
+/// What an activation plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PlayTarget {
+    /// One movie or episode.
+    Media {
+        /// What to play.
+        media: MediaKey,
+        /// Its saved progress, if the host already has it.
+        progress: ProgressFact,
+    },
+    /// The series' next episode: the server's next-up is read first.
+    SeriesNext {
+        /// The series.
+        series: MediaKey,
+        /// The host's own pick from [`next_episode`] over its local rows, used
+        /// when the server has no playable next-up.
+        fallback: Option<EpisodeChoice>,
+    },
+}
+
 /// One Play activation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -298,16 +479,16 @@ pub struct Activation {
     /// Authority the activation was made under; it becomes current.
     pub authority: Authority,
     /// What to play.
-    pub media: MediaKey,
+    pub target: PlayTarget,
     /// How to start.
     pub start: StartRequest,
     /// Launch gate inputs.
     pub readiness: Readiness,
-    /// Saved progress, if the host already has it.
-    pub progress: ProgressFact,
+    /// Resume thresholds (D9).
+    pub policy: ResumePolicy,
 }
 
-/// Why a progress read failed.
+/// Why a read failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -333,6 +514,13 @@ pub enum EffectResult {
         /// How.
         failure: ReadFailure,
     },
+    /// The series next-up read completed.
+    NextUp {
+        /// The server's playable next episode, if it named one.
+        playable: Option<MediaKey>,
+    },
+    /// The series next-up read failed; the host's own pick plays.
+    NextUpFailed,
 }
 
 /// Events the play-intent controller accepts.
@@ -399,6 +587,59 @@ pub struct LaunchDecision {
     pub source: StartSource,
 }
 
+/// Where playback of `media` starts for `start`, given its progress: the one
+/// start decision every host applies, with or without the controller.
+pub fn decide_start(
+    media: MediaKey,
+    start: StartRequest,
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Result<LaunchDecision, CopyText> {
+    decide(start, fact, policy).map(|(start_ms, intent, source)| {
+        LaunchDecision {
+            media,
+            start_ms,
+            intent,
+            source,
+        }
+    })
+}
+
+/// The start position alone, for a host that already holds its launch: see
+/// [`decide_start`].
+pub fn start_position(
+    start: StartRequest,
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Result<Ms, CopyText> {
+    decide(start, fact, policy).map(|(start_ms, _, _)| start_ms)
+}
+
+fn decide(
+    start: StartRequest,
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Result<(Ms, ServerIntent, StartSource), CopyText> {
+    Ok(match start {
+        StartRequest::FromBeginning => {
+            (0, ServerIntent::ReplayFromBeginning, StartSource::Beginning)
+        }
+        StartRequest::At { seconds } => (
+            explicit_start(seconds)?,
+            ServerIntent::Resume,
+            StartSource::Explicit,
+        ),
+        StartRequest::Saved => match start_choice(fact, policy) {
+            StartChoice::Resume { position_ms } => {
+                (position_ms, ServerIntent::Resume, StartSource::Saved)
+            }
+            StartChoice::Beginning => {
+                (0, ServerIntent::Resume, StartSource::Beginning)
+            }
+        },
+    })
+}
+
 /// Work for the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -412,6 +653,15 @@ pub enum PlayIntentEffect {
         authority: Authority,
         /// Item to read.
         media: MediaKey,
+    },
+    /// Read the series' next-up and report `EffectResult::NextUp*`.
+    ReadNextUp {
+        /// Operation to report back.
+        op: OpId,
+        /// Authority to read under.
+        authority: Authority,
+        /// Series to read.
+        series: MediaKey,
     },
     /// Start playback.
     Launch {
@@ -436,6 +686,8 @@ pub enum PlayIntentEffect {
 pub enum UnavailableReason {
     /// The explicit start position is invalid.
     InvalidPosition,
+    /// Neither the server nor the host found an episode to play.
+    NoPlayableEpisode,
 }
 
 /// What the host shows for the intent.
@@ -446,7 +698,7 @@ pub enum PlayIntentView {
     /// Nothing pending.
     #[default]
     Idle,
-    /// Reading the saved position.
+    /// Reading the saved position or the next episode.
     Resolving {
         /// What to show.
         copy: CopyText,
@@ -472,12 +724,19 @@ pub enum PlayIntentView {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Awaiting {
+    Progress { media: MediaKey },
+    NextUp { fallback: Option<EpisodeChoice> },
+}
+
 #[derive(Debug, Clone)]
 struct Pending {
     op: OpId,
     authority: Authority,
-    media: MediaKey,
     start: StartRequest,
+    policy: ResumePolicy,
+    awaiting: Awaiting,
 }
 
 /// The play-intent controller.
@@ -501,37 +760,6 @@ impl PlayIntent {
         OpId(self.next_op)
     }
 
-    fn decide(
-        media: MediaKey,
-        start: StartRequest,
-        fact: &ProgressFact,
-    ) -> Result<LaunchDecision, CopyText> {
-        let (start_ms, intent, source) = match start {
-            StartRequest::FromBeginning => {
-                (0, ServerIntent::ReplayFromBeginning, StartSource::Beginning)
-            }
-            StartRequest::At { seconds } => (
-                explicit_start(seconds)?,
-                ServerIntent::Resume,
-                StartSource::Explicit,
-            ),
-            StartRequest::Saved => match start_choice(fact) {
-                StartChoice::Resume { position_ms } => {
-                    (position_ms, ServerIntent::Resume, StartSource::Saved)
-                }
-                StartChoice::Beginning => {
-                    (0, ServerIntent::Resume, StartSource::Beginning)
-                }
-            },
-        };
-        Ok(LaunchDecision {
-            media,
-            start_ms,
-            intent,
-            source,
-        })
-    }
-
     fn launch(
         &mut self,
         effects: &mut Vec<PlayIntentEffect>,
@@ -539,8 +767,9 @@ impl PlayIntent {
         media: MediaKey,
         start: StartRequest,
         fact: &ProgressFact,
+        policy: &ResumePolicy,
     ) -> PlayIntentView {
-        match Self::decide(media, start, fact) {
+        match decide_start(media, start, fact, policy) {
             Ok(decision) => {
                 let op = self.mint();
                 effects.push(PlayIntentEffect::Launch {
@@ -557,6 +786,47 @@ impl PlayIntent {
         }
     }
 
+    /// Launch `media`, reading its progress first when the start needs it.
+    fn resolve(
+        &mut self,
+        effects: &mut Vec<PlayIntentEffect>,
+        authority: Authority,
+        choice: EpisodeChoice,
+        start: StartRequest,
+        policy: ResumePolicy,
+    ) -> PlayIntentView {
+        if start == StartRequest::Saved
+            && choice.progress == ProgressFact::Unread
+        {
+            let op = self.mint();
+            effects.push(PlayIntentEffect::ReadProgress {
+                op,
+                authority: authority.clone(),
+                media: choice.media,
+            });
+            self.pending = Some(Pending {
+                op,
+                authority,
+                start,
+                policy,
+                awaiting: Awaiting::Progress {
+                    media: choice.media,
+                },
+            });
+            return PlayIntentView::Resolving {
+                copy: text(copy::RESOLVING),
+            };
+        }
+        self.launch(
+            effects,
+            authority,
+            choice.media,
+            start,
+            &choice.progress,
+            &policy,
+        )
+    }
+
     fn activate(
         &mut self,
         request: Activation,
@@ -569,32 +839,107 @@ impl PlayIntent {
         {
             return PlayIntentView::Blocked { reason, copy };
         }
-        if request.start == StartRequest::Saved
-            && request.progress == ProgressFact::Unread
-        {
-            let op = self.mint();
-            effects.push(PlayIntentEffect::ReadProgress {
-                op,
-                authority: request.authority.clone(),
-                media: request.media,
-            });
-            self.pending = Some(Pending {
-                op,
-                authority: request.authority,
-                media: request.media,
-                start: request.start,
-            });
-            return PlayIntentView::Resolving {
-                copy: text(copy::RESOLVING),
-            };
+        match request.target {
+            PlayTarget::Media { media, progress } => self.resolve(
+                effects,
+                request.authority,
+                EpisodeChoice { media, progress },
+                request.start,
+                request.policy,
+            ),
+            PlayTarget::SeriesNext { series, fallback } => {
+                let op = self.mint();
+                effects.push(PlayIntentEffect::ReadNextUp {
+                    op,
+                    authority: request.authority.clone(),
+                    series,
+                });
+                self.pending = Some(Pending {
+                    op,
+                    authority: request.authority,
+                    start: request.start,
+                    policy: request.policy,
+                    awaiting: Awaiting::NextUp { fallback },
+                });
+                PlayIntentView::Resolving {
+                    copy: text(copy::RESOLVING_NEXT),
+                }
+            }
         }
-        self.launch(
-            effects,
-            request.authority,
-            request.media,
-            request.start,
-            &request.progress,
-        )
+    }
+
+    /// Apply a result for the pending operation; `None` when the result does
+    /// not answer what is awaited, which leaves the operation pending.
+    fn complete(
+        &mut self,
+        pending: &Pending,
+        result: EffectResult,
+        effects: &mut Vec<PlayIntentEffect>,
+    ) -> Option<PlayIntentView> {
+        let authority = pending.authority.clone();
+        let (start, policy) = (pending.start, pending.policy);
+        Some(match (pending.awaiting, result) {
+            (Awaiting::Progress { media }, EffectResult::Progress { fact }) => {
+                self.launch(effects, authority, media, start, &fact, &policy)
+            }
+            (
+                Awaiting::Progress { .. },
+                EffectResult::ProgressFailed {
+                    failure: ReadFailure::Unauthorized,
+                },
+            ) => {
+                effects.push(PlayIntentEffect::InvalidateSession { authority });
+                PlayIntentView::Idle
+            }
+            (
+                Awaiting::Progress { media },
+                EffectResult::ProgressFailed {
+                    failure: ReadFailure::Unavailable,
+                },
+            ) => self.launch(
+                effects,
+                authority,
+                media,
+                start,
+                &ProgressFact::Absent,
+                &policy,
+            ),
+            (
+                Awaiting::NextUp { fallback },
+                EffectResult::NextUp { playable },
+            ) => self
+                .next_up(effects, authority, fallback, playable, start, policy),
+            (Awaiting::NextUp { fallback }, EffectResult::NextUpFailed) => {
+                self.next_up(effects, authority, fallback, None, start, policy)
+            }
+            _ => return None,
+        })
+    }
+
+    fn next_up(
+        &mut self,
+        effects: &mut Vec<PlayIntentEffect>,
+        authority: Authority,
+        fallback: Option<EpisodeChoice>,
+        playable: Option<MediaKey>,
+        start: StartRequest,
+        policy: ResumePolicy,
+    ) -> PlayIntentView {
+        let choice = match (playable, fallback) {
+            (Some(media), Some(local)) if local.media == media => local,
+            (Some(media), _) => EpisodeChoice {
+                media,
+                progress: ProgressFact::Unread,
+            },
+            (None, Some(local)) => local,
+            (None, None) => {
+                return PlayIntentView::Unavailable {
+                    reason: UnavailableReason::NoPlayableEpisode,
+                    copy: not_playable_copy(),
+                };
+            }
+        };
+        self.resolve(effects, authority, choice, start, policy)
     }
 }
 
@@ -614,40 +959,19 @@ impl Controller for PlayIntent {
                 Some(self.activate(request, &mut effects))
             }
             PlayIntentEvent::Effect { op, result } => {
-                let current = self.authority.clone();
                 // I2: only the pending operation, under the authority it was issued for.
-                match self.pending.take_if(|pending| {
+                let current = self.pending.clone().filter(|pending| {
                     pending.op == op
-                        && current.as_ref() == Some(&pending.authority)
-                }) {
-                    None => None,
-                    Some(pending) => Some(match result {
-                        EffectResult::Progress { fact } => self.launch(
-                            &mut effects,
-                            pending.authority,
-                            pending.media,
-                            pending.start,
-                            &fact,
-                        ),
-                        EffectResult::ProgressFailed {
-                            failure: ReadFailure::Unauthorized,
-                        } => {
-                            effects.push(PlayIntentEffect::InvalidateSession {
-                                authority: pending.authority,
-                            });
-                            PlayIntentView::Idle
-                        }
-                        EffectResult::ProgressFailed {
-                            failure: ReadFailure::Unavailable,
-                        } => self.launch(
-                            &mut effects,
-                            pending.authority,
-                            pending.media,
-                            pending.start,
-                            &ProgressFact::Absent,
-                        ),
-                    }),
-                }
+                        && self.authority.as_ref() == Some(&pending.authority)
+                });
+                current.and_then(|pending| {
+                    let saved = self.pending.take();
+                    let view = self.complete(&pending, result, &mut effects);
+                    if view.is_none() {
+                        self.pending = saved;
+                    }
+                    view
+                })
             }
             PlayIntentEvent::AuthorityChanged { authority } => {
                 if self.authority.as_ref() == Some(&authority) {

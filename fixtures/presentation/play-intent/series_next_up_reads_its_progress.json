@@ -1,0 +1,174 @@
+{
+  "description": "The server's next-up S1E5 is not the host's pick, so its progress is read; 600 of 1500 s resumes.",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved",
+            "target": {
+              "series_next": {
+                "fallback": {
+                  "media": "00000000-0000-4000-8000-000000000065",
+                  "progress": "absent"
+                },
+                "series": "00000000-0000-4000-8000-000000000384"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 1,
+          "result": {
+            "next_up": {
+              "playable": "00000000-0000-4000-8000-000000000069"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "progress": {
+              "fact": {
+                "recorded": {
+                  "row": {
+                    "completed": false,
+                    "duration_ms": 1500000,
+                    "pending_mutation": false,
+                    "position_ms": 600000
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "read_next_up": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 1,
+            "series": "00000000-0000-4000-8000-000000000384"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "resolving": {
+          "copy": {
+            "en": "Finding the next episode…",
+            "key": "play_intent.resolving_next"
+          }
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_progress": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "media": "00000000-0000-4000-8000-000000000069",
+            "op": 2
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "resolving": {
+          "copy": {
+            "en": "Checking resume position…",
+            "key": "play_intent.resolving"
+          }
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "launch": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "decision": {
+              "intent": "resume",
+              "media": "00000000-0000-4000-8000-000000000069",
+              "source": "saved",
+              "start_ms": 600000
+            },
+            "op": 3
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "launching": {
+          "decision": {
+            "intent": "resume",
+            "media": "00000000-0000-4000-8000-000000000069",
+            "source": "saved",
+            "start_ms": 600000
+          }
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

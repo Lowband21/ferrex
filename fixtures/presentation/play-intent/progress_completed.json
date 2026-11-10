@@ -1,0 +1,27 @@
+{
+  "description": "A completed item restarts and shows Watched.",
+  "episode_watch": "completed",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": true,
+        "duration_ms": null,
+        "pending_mutation": false,
+        "position_ms": 0
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": {
+    "en": "Watched",
+    "key": "play_intent.progress.watched"
+  },
+  "start_choice": "beginning",
+  "version": 1
+}

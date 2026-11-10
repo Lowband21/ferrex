@@ -1,5 +1,5 @@
 {
-  "description": "Locally, the first in-progress episode wins.",
+  "description": "Locally, the first resumable episode wins.",
   "expected": "00000000-0000-4000-8000-000000000066",
   "kind": "next_episode",
   "rows": [

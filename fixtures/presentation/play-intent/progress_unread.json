@@ -1,0 +1,15 @@
+{
+  "description": "Unread progress counts as unwatched until it is read.",
+  "episode_watch": "unwatched",
+  "fact": "unread",
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": null,
+  "start_choice": "beginning",
+  "version": 1
+}

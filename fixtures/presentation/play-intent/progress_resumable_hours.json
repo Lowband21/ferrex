@@ -1,0 +1,31 @@
+{
+  "description": "3930 of 7200 s shows hours and minutes.",
+  "episode_watch": "in_progress",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": 7200000,
+        "pending_mutation": false,
+        "position_ms": 3930000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": {
+    "en": "Resume at 1h 05m • 54% watched",
+    "key": "play_intent.progress.resume_at_share"
+  },
+  "start_choice": {
+    "resume": {
+      "position_ms": 3930000
+    }
+  },
+  "version": 1
+}

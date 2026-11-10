@@ -1,5 +1,5 @@
 {
-  "description": "With nothing in progress, the first unwatched episode plays.",
+  "description": "With nothing resumable, the first unwatched episode plays (D7).",
   "expected": "00000000-0000-4000-8000-000000000066",
   "kind": "next_episode",
   "rows": [

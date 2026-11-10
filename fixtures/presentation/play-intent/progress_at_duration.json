@@ -1,0 +1,27 @@
+{
+  "description": "1440 of 1440 s counts as watched (D16).",
+  "episode_watch": "completed",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": 1440000,
+        "pending_mutation": false,
+        "position_ms": 1440000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": {
+    "en": "Watched",
+    "key": "play_intent.progress.watched"
+  },
+  "start_choice": "beginning",
+  "version": 1
+}

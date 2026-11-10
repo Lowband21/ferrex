@@ -9,11 +9,11 @@
 pub use ferrex_presentation;
 
 use ferrex_presentation::play_intent::{
-    self, EpisodeRow, LaunchGate, MediaKey, PlayIntent, PlayIntentEffect,
-    PlayIntentEvent, PlayIntentView, ProgressFact, ProgressRow, Readiness,
-    StartChoice,
+    self, EpisodeRow, EpisodeWatch, LaunchGate, MediaKey, PlayIntent,
+    PlayIntentEffect, PlayIntentEvent, PlayIntentView, ProgressFact,
+    ProgressRow, Readiness, ResumePolicy, StartChoice, StartRequest,
 };
-use ferrex_presentation::{Controller, Now};
+use ferrex_presentation::{Controller, CopyText, Now};
 use std::sync::Mutex;
 
 /// One play-intent step, as the host receives it.
@@ -58,10 +58,49 @@ impl PlayIntentHandle {
     }
 }
 
-/// The shared resume rule (D2): see `play_intent::start_choice`.
+/// The shared resume rule (D2, D9, D16): see `play_intent::start_choice`.
 #[uniffi::export]
-pub fn start_choice(fact: ProgressFact) -> StartChoice {
-    play_intent::start_choice(&fact)
+pub fn start_choice(fact: ProgressFact, policy: ResumePolicy) -> StartChoice {
+    play_intent::start_choice(&fact, &policy)
+}
+
+/// The server's default resume thresholds (D9), until a server response
+/// carries them.
+#[uniffi::export]
+pub fn server_resume_policy() -> ResumePolicy {
+    ResumePolicy::SERVER_DEFAULT
+}
+
+/// An episode's watch state under the shared rule (D7, D9).
+#[uniffi::export]
+pub fn episode_watch(fact: ProgressFact, policy: ResumePolicy) -> EpisodeWatch {
+    play_intent::episode_watch(&fact, &policy)
+}
+
+/// Where playback starts for `start`, in milliseconds, or `None` when an
+/// explicit position is refused: see `play_intent::start_position`.
+#[uniffi::export]
+pub fn start_position_ms(
+    start: StartRequest,
+    fact: ProgressFact,
+    policy: ResumePolicy,
+) -> Option<u64> {
+    play_intent::start_position(start, &fact, &policy).ok()
+}
+
+/// The copy shown while a saved position is read (D5).
+#[uniffi::export]
+pub fn resolving_copy() -> CopyText {
+    play_intent::resolving_copy()
+}
+
+/// The state-dependent progress label for one item (D5).
+#[uniffi::export]
+pub fn progress_label(
+    fact: ProgressFact,
+    policy: ResumePolicy,
+) -> Option<CopyText> {
+    play_intent::progress_label(&fact, &policy)
 }
 
 /// Host progress in seconds as a `ProgressRow` (round half up to milliseconds).

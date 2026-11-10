@@ -1,5 +1,5 @@
 {
-  "description": "Progress arriving after Back is dropped.",
+  "description": "Progress arriving after Back is dropped (S6).",
   "events": [
     {
       "event": {
@@ -11,14 +11,24 @@
               "epoch": 1,
               "server": "https://ferrex.test"
             },
-            "media": "00000000-0000-4000-8000-000000000001",
-            "progress": "unread",
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
             "readiness": {
               "network_actions": true,
               "network_message": null,
               "substrate": true
             },
-            "start": "saved"
+            "start": "saved",
+            "target": {
+              "media": {
+                "media": "00000000-0000-4000-8000-000000000001",
+                "progress": "unread"
+              }
+            }
           }
         }
       },

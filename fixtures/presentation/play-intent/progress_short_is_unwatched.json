@@ -1,0 +1,24 @@
+{
+  "description": "10 s of 1500 s is not resumable: an unwatched episode with no label (D7, D9).",
+  "episode_watch": "unwatched",
+  "fact": {
+    "recorded": {
+      "row": {
+        "completed": false,
+        "duration_ms": 1500000,
+        "pending_mutation": false,
+        "position_ms": 10000
+      }
+    }
+  },
+  "kind": "progress",
+  "policy": {
+    "completion_bp": 9500,
+    "min_position_ms": 30000,
+    "min_progress_bp": 200,
+    "min_remaining_ms": 60000
+  },
+  "progress_label": null,
+  "start_choice": "beginning",
+  "version": 1
+}

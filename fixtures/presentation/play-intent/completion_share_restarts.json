@@ -1,0 +1,87 @@
+{
+  "description": "Progress 5760 s of 6000 s is past the 95 % completion share and restarts (D9).",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved",
+            "target": {
+              "media": {
+                "media": "00000000-0000-4000-8000-000000000001",
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 6000000,
+                      "pending_mutation": false,
+                      "position_ms": 5760000
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "launch": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "decision": {
+              "intent": "resume",
+              "media": "00000000-0000-4000-8000-000000000001",
+              "source": "beginning",
+              "start_ms": 0
+            },
+            "op": 1
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "launching": {
+          "decision": {
+            "intent": "resume",
+            "media": "00000000-0000-4000-8000-000000000001",
+            "source": "beginning",
+            "start_ms": 0
+          }
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,62 @@
+{
+  "description": "Offline: a series Play is blocked before its next-up lookup (D8).",
+  "events": [
+    {
+      "event": {
+        "activate": {
+          "request": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": false,
+              "network_message": null,
+              "substrate": true
+            },
+            "start": "saved",
+            "target": {
+              "series_next": {
+                "fallback": {
+                  "media": "00000000-0000-4000-8000-000000000065",
+                  "progress": "absent"
+                },
+                "series": "00000000-0000-4000-8000-000000000384"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "blocked": {
+          "copy": {
+            "en": "Reconnect before starting playback.",
+            "key": "play_intent.blocked.offline"
+          },
+          "reason": "offline"
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}
