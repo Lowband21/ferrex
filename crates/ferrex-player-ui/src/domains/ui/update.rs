@@ -20,17 +20,37 @@ use iced::Task;
 use std::time::Instant;
 
 pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
-    if state.domains.ui.state.artwork.editor.is_none() && matches!(&message,
-        UiMessage::Collections(super::collections::CollectionsMessage::Refresh | super::collections::CollectionsMessage::Retry)
-        | UiMessage::Channels(super::channels::ChannelsMessage::Refresh)
-        | UiMessage::Channels(super::channels::ChannelsMessage::Personal(super::channels::authoring::personal::Message::Refresh))) {
+    if state.domains.ui.state.artwork.editor.is_none()
+        && matches!(
+            &message,
+            UiMessage::Collections(
+                super::collections::CollectionsMessage::Refresh
+                    | super::collections::CollectionsMessage::Retry
+            ) | UiMessage::Channels(super::channels::ChannelsMessage::Refresh)
+                | UiMessage::Channels(
+                    super::channels::ChannelsMessage::Personal(
+                        super::channels::authoring::personal::Message::Refresh
+                    )
+                )
+        )
+    {
         let _ = super::artwork::update(state, super::artwork::Message::Reload);
     }
+    // Collection save learns the session before any update or delivered result (I2).
+    let synced = super::collection_save::sync_account(state);
     let mut result = update_ui_inner(state, message);
-    result.task = Task::batch([result.task, super::artwork::synchronize(state)]);
+    result.task = Task::batch([
+        synced.task,
+        result.task,
+        super::artwork::synchronize(state),
+    ]);
+    result.events.extend(synced.events);
     result
 }
-fn update_ui_inner(state: &mut State, message: UiMessage) -> DomainUpdateResult {
+fn update_ui_inner(
+    state: &mut State,
+    message: UiMessage,
+) -> DomainUpdateResult {
     if state.domains.ui.state.artwork.editor.is_some()
         && matches!(&message, UiMessage::Shell(_))
     {
@@ -39,7 +59,6 @@ fn update_ui_inner(state: &mut State, message: UiMessage) -> DomainUpdateResult 
     super::views::tenfoot::components::navigation::capture_action(
         state, &message,
     );
-    super::collection_save::sync_account(state);
     if let UiMessage::CollectionSave(
         super::collection_save::CollectionSaveMessage::OpenFromPoster(
             media,

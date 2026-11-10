@@ -1,13 +1,11 @@
 //! A compact production collection destination and save-receipt overlay.
 //!
-//! Collection operations and their uncertain outcomes belong to the domain
-//! model. This view only presents the current receipt and explicit actions.
+//! Every phase, action and line of state-dependent copy comes from the shared
+//! collection-save controller (D1, D5). This view lays the controller's layer
+//! out, keeps keyboard and ten-foot focus (I6) and sends completed intents.
 use crate::{
     domains::ui::{
-        collection_save::{
-            CollectionSaveFocus, CollectionSaveMessage, CollectionSaveOutcome,
-            CollectionSavePhase, CollectionSaveState,
-        },
+        collection_save::{CollectionSaveFocus, CollectionSaveMessage},
         messages::UiMessage,
         theme,
         views::components::primitives::{
@@ -16,6 +14,11 @@ use crate::{
     },
     infra::design_tokens::SurfaceTokens,
     state::State,
+};
+use ferrex_core::api::types::collections::CollectionId;
+use ferrex_presentation::{
+    Availability,
+    collection_save::{LayerState, SaveActionKind},
 };
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
@@ -30,121 +33,103 @@ use iced::{
     },
 };
 
+const DISMISS: CollectionSaveFocus =
+    CollectionSaveFocus::Action(SaveActionKind::Dismiss);
+
 pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     let save = &state.domains.ui.state.collection_save;
     if !save.visible {
         return None;
     }
+    let layer = save.layer()?;
     let sizes = &state.domains.ui.state.size_provider;
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let controls = ControlStyle::new(sizes);
     let fonts = &sizes.font;
     let gap = sizes.spacing.sm;
+    let pad = sizes.scale(10.0);
+    let secondary = surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY);
+    let primary = surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY);
     let header = column![
-        text("Save to collection")
-            .size(fonts.title)
-            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
-        text(save.title.as_str())
+        text("Save to collection").size(fonts.title).color(primary),
+        text(layer.title.as_str())
             .size(fonts.body_lg)
-            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
+            .color(primary),
     ]
     .spacing(gap);
     let mut body = column![].spacing(gap);
+    let naming = layer.state == LayerState::Naming;
 
-    if let Some(destination) = save
-        .selected_title()
-        .filter(|_| save.phase != CollectionSavePhase::NewCollection)
+    if let Some(destination) = layer.destination.as_deref().filter(|_| !naming)
     {
         body = body.push(
             text(format!("Destination: {destination}"))
                 .size(fonts.body)
-                .color(
-                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                ),
+                .color(secondary),
         );
     }
-
-    if save.phase == CollectionSavePhase::Choosing {
-        if save.destinations.is_empty() {
-            body = body.push(
-                text("No collections to save to yet. Create one below.")
-                    .size(fonts.body)
-                    .color(
-                        surfaces
-                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ),
-            );
+    let choosing = layer.state == LayerState::Choosing;
+    if let Some(status) = &layer.status {
+        body = body.push(if choosing {
+            text(status.detail.as_str())
+                .size(fonts.caption)
+                .color(secondary)
         } else {
-            body = body.push(
-                text("Choose a destination").size(fonts.caption).color(
-                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                ),
-            );
-            let mut destinations = column![].spacing(gap);
-            for destination in save.visible_destinations() {
-                let id = destination.identity.id;
-                let selected = save.selected == Some(id);
-                let mut label = if selected {
-                    format!("Selected · {}", destination.title)
-                } else {
-                    destination.title.clone()
-                };
-                if save.destination_needs_check(id) {
-                    label.push_str(" · Needs membership check");
-                }
-                destinations = destinations.push(action(
-                    controls,
-                    label,
-                    CollectionSaveMessage::Choose(id),
-                    CollectionSaveFocus::Destination(id),
-                    save,
-                    false,
-                    fonts.body,
-                    sizes.scale(10.0),
-                ));
-            }
-            body = body.push(destinations);
-            if save.can_previous_page() || save.can_next_page() {
-                let mut pages = row![].spacing(gap);
-                if save.can_previous_page() {
-                    pages = pages.push(action(
-                        controls,
-                        "Previous destinations",
-                        CollectionSaveMessage::PreviousPage,
-                        CollectionSaveFocus::PreviousPage,
-                        save,
-                        false,
-                        fonts.caption,
-                        gap,
-                    ));
-                }
-                if save.can_next_page() {
-                    pages = pages.push(action(
-                        controls,
-                        "More destinations",
-                        CollectionSaveMessage::NextPage,
-                        CollectionSaveFocus::NextPage,
-                        save,
-                        false,
-                        fonts.caption,
-                        gap,
-                    ));
-                }
-                body = body.push(pages);
-            }
+            text(status.detail.as_str()).size(fonts.body).color(primary)
+        });
+    }
+    if choosing && !layer.destinations.is_empty() {
+        let mut destinations = column![].spacing(gap);
+        for row in &layer.destinations {
+            let id = CollectionId(row.key.0);
+            destinations = destinations.push(control(
+                controls,
+                row.label.clone(),
+                Some(CollectionSaveMessage::Choose(id)),
+                CollectionSaveFocus::Destination(id),
+                save,
+                false,
+                row.selected,
+                fonts.body,
+                pad,
+            ));
+        }
+        body = body.push(destinations);
+        let mut pages = row![].spacing(gap);
+        let mut paged = false;
+        for action in layer.actions.iter().filter(|a| {
+            matches!(
+                a.kind,
+                SaveActionKind::PreviousPage | SaveActionKind::NextPage
+            )
+        }) {
+            paged = true;
+            pages = pages.push(control(
+                controls,
+                action.label.en.clone(),
+                Some(CollectionSaveMessage::Activate(action.kind)),
+                CollectionSaveFocus::Action(action.kind),
+                save,
+                false,
+                false,
+                fonts.caption,
+                gap,
+            ));
+        }
+        if paged {
+            body = body.push(pages);
         }
     }
-
-    if save.phase == CollectionSavePhase::NewCollection {
+    if let Some(name) = &layer.name {
         body = body
             .push(text("New collection").size(fonts.body_lg))
             .push(text("Name").size(fonts.caption))
             .push(
                 container(
-                    text_input("Collection name", &save.new_collection_name)
+                    text_input("Collection name", &name.value)
                         .id(name_input_id())
                         .size(fonts.body)
-                        .padding(sizes.scale(10.0))
+                        .padding(pad)
                         .style(theme::resolved_input_style(
                             surfaces,
                             theme::TextInput::style(),
@@ -156,213 +141,81 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                             .into()
                         }),
                 )
-                .id(focus_id(&CollectionSaveFocus::NewCollectionName)),
-            )
-            .push(
-                text("Private · Movies and series. You can rename it later.")
-                    .size(fonts.caption)
-                    .color(
-                        surfaces
-                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ),
+                .id(focus_id(&CollectionSaveFocus::NameField)),
             );
+        if let Some(error) = &name.error {
+            body = body.push(
+                text(error.en.as_str())
+                    .size(fonts.caption)
+                    .color(theme::MediaServerTheme::ERROR),
+            );
+        }
     }
-    if matches!(
-        save.phase,
-        CollectionSavePhase::Creating | CollectionSavePhase::CreationUncertain
-    ) {
+    for note in &layer.notes {
+        body = body
+            .push(text(note.en.as_str()).size(fonts.caption).color(secondary));
+    }
+    if save.stale_origin {
         body = body.push(
-            text(format!(
-                "New collection: {}",
-                save.new_collection_name.trim()
-            ))
-            .size(fonts.body)
-            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
-        );
-    }
-    if save.created_collection == save.selected
-        && save.created_collection.is_some()
-    {
-        body = body.push(
-            text("Collection created. Saving the title is a separate step.")
-                .size(fonts.caption)
-                .color(
-                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                ),
-        );
-    }
-
-    if let Some(copy) = status_copy(save) {
-        body =
-            body.push(text(copy).size(fonts.body).color(
-                surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY),
-            ));
-    }
-    if let Some(error) = &save.error {
-        body = body.push(
-            text(error.as_str())
+            text(super::super::collection_save::stale_origin_copy())
                 .size(fonts.caption)
                 .color(theme::MediaServerTheme::ERROR),
-        );
-    }
-    if save.is_busy() {
-        body = body.push(
-            text(if save.phase == CollectionSavePhase::Loading { "You can close this panel and return to the title." } else { "You can close this panel. An in-progress change may still finish." })
-                .size(fonts.caption)
-                .color(surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY)),
         );
     }
 
     // Each action occupies its own compact row: long media/collection titles
     // can wrap at user-selected font scale without crushing neighboring actions.
     let mut actions = column![].spacing(gap);
-    if save.phase == CollectionSavePhase::NewCollection {
-        if save.can_create_and_save() {
-            actions = actions.push(action(
-                controls,
-                "Create collection and save",
-                CollectionSaveMessage::CreateAndSave,
-                CollectionSaveFocus::CreateAndSave,
-                save,
-                true,
-                fonts.body,
-                sizes.scale(10.0),
-            ));
+    let mut close = None;
+    for action in &layer.actions {
+        let target = CollectionSaveFocus::Action(action.kind);
+        let message = match action.kind {
+            SaveActionKind::PreviousPage | SaveActionKind::NextPage => continue,
+            SaveActionKind::Dismiss => CollectionSaveMessage::Dismiss,
+            SaveActionKind::CreateAndSave => {
+                CollectionSaveMessage::CreateAndSave
+            }
+            kind => CollectionSaveMessage::Activate(kind),
+        };
+        let enabled = action.availability == Availability::Enabled;
+        let button = control(
+            controls,
+            action.label.en.clone(),
+            enabled.then_some(message),
+            target,
+            save,
+            action.primary,
+            false,
+            fonts.body,
+            pad,
+        );
+        if action.kind == SaveActionKind::Dismiss {
+            close = Some(button);
+            continue;
         }
-        actions = actions.push(action(
-            controls,
-            "Back to collections",
-            CollectionSaveMessage::CancelNewCollection,
-            CollectionSaveFocus::CancelNewCollection,
-            save,
-            false,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-    }
-    if save.can_continue_creation() {
-        actions = actions.push(action(
-            controls,
-            "Continue creating this collection",
-            CollectionSaveMessage::ContinueCreation,
-            CollectionSaveFocus::ContinueCreation,
-            save,
-            true,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-        actions = actions.push(text("This continues the original creation request. It will not create another collection.")
-            .size(fonts.caption).color(surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY)));
-    }
-    if save.can_save() {
-        let destination =
-            save.selected_title().unwrap_or("selected collection");
-        actions = actions.push(action(
-            controls,
-            format!("Save {} → {destination}", save.title),
-            CollectionSaveMessage::Submit,
-            CollectionSaveFocus::Submit,
-            save,
-            true,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-    }
-    if save.can_new_collection() {
-        actions = actions.push(action(
-            controls,
-            "New collection",
-            CollectionSaveMessage::NewCollection,
-            CollectionSaveFocus::NewCollection,
-            save,
-            save.destinations.is_empty(),
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-    }
-    if save.can_retry() {
-        actions = actions.push(action(
-            controls,
-            if save.can_check_membership() {
-                "Check membership"
-            } else {
-                "Retry loading collections"
-            },
-            CollectionSaveMessage::Retry,
-            CollectionSaveFocus::Retry,
-            save,
-            false,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-    }
-    if save.can_undo() {
-        actions = actions.push(action(
-            controls,
-            format!("Undo saving {}", save.title),
-            CollectionSaveMessage::Undo,
-            CollectionSaveFocus::Undo,
-            save,
-            false,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-        if save.created_collection == save.selected {
+        actions = actions.push(button);
+        if let Availability::Disabled { reason } = &action.availability {
             actions = actions.push(
-                text("Undo removes this title. The new collection remains.")
+                text(reason.en.as_str())
                     .size(fonts.caption)
-                    .color(
-                        surfaces
-                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ),
-            );
-        }
-    }
-    if save.can_view_collection() {
-        actions = actions.push(action(
-            controls,
-            format!("View {}", save.selected_title().unwrap_or("collection")),
-            CollectionSaveMessage::ViewCollection,
-            CollectionSaveFocus::ViewCollection,
-            save,
-            false,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-    }
-    if save.can_change_destination() {
-        actions = actions.push(action(
-            controls,
-            "Choose another collection",
-            CollectionSaveMessage::ChangeDestination,
-            CollectionSaveFocus::ChangeDestination,
-            save,
-            false,
-            fonts.body,
-            sizes.scale(10.0),
-        ));
-        if save.can_undo() {
-            actions = actions.push(
-                text("Choosing another collection ends Undo for this save.")
-                    .size(fonts.caption)
-                    .color(
-                        surfaces
-                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ),
+                    .color(secondary),
             );
         }
     }
     body = body.push(Space::new().height(gap)).push(actions);
-    let close = action(
-        controls,
-        "Close",
-        CollectionSaveMessage::Dismiss,
-        CollectionSaveFocus::Dismiss,
-        save,
-        false,
-        fonts.body,
-        sizes.scale(10.0),
-    );
+    let close = close.unwrap_or_else(|| {
+        control(
+            controls,
+            "Close".to_owned(),
+            Some(CollectionSaveMessage::Dismiss),
+            DISMISS,
+            save,
+            false,
+            false,
+            fonts.body,
+            pad,
+        )
+    });
     let dialog = container(
         PinnedPanel::new(
             scrollable(body)
@@ -395,23 +248,25 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }))
 }
 
-fn action<'a>(
+#[allow(clippy::too_many_arguments)]
+fn control<'a>(
     controls: ControlStyle,
-    label: impl Into<String>,
-    message: CollectionSaveMessage,
+    label: String,
+    message: Option<CollectionSaveMessage>,
     target: CollectionSaveFocus,
-    state: &CollectionSaveState,
+    state: &crate::domains::ui::collection_save::CollectionSaveState,
     primary: bool,
+    selected: bool,
     font_size: f32,
     padding: f32,
 ) -> Element<'a, UiMessage> {
     let appearance = ControlState {
         focused: state.is_focused(&target),
-        selected: matches!(&target, CollectionSaveFocus::Destination(id) if state.selected == Some(*id)),
+        selected,
     };
     container(
-        button(text(label.into()).size(font_size))
-            .on_press(message.into())
+        button(text(label).size(font_size))
+            .on_press_maybe(message.map(Into::into))
             .width(Length::Fill)
             .padding(padding)
             .style(controls.button(
@@ -425,50 +280,6 @@ fn action<'a>(
     )
     .id(focus_id(&target))
     .into()
-}
-
-fn status_copy(state: &CollectionSaveState) -> Option<&'static str> {
-    use CollectionSaveOutcome as Outcome;
-    use CollectionSavePhase as Phase;
-    match state.phase {
-        Phase::Idle | Phase::Choosing | Phase::NewCollection => None,
-        Phase::Creating => {
-            Some("Creating the collection before saving this title…")
-        }
-        Phase::CreationUncertain => Some(
-            "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
-        ),
-        Phase::Loading => Some("Loading writable collections…"),
-        Phase::Saving => Some("Saving this title…"),
-        Phase::Reconciling => Some("Checking collection membership…"),
-        Phase::Undoing => Some("Removing the item added by this save…"),
-        Phase::Error => Some(if state.can_check_membership() {
-            "Membership is not confirmed. Check again before retrying a change."
-        } else {
-            "This request could not be completed."
-        }),
-        Phase::Outcome => match state.outcome.as_ref() {
-            Some(Outcome::Added) => Some("Saved to this collection."),
-            Some(Outcome::AlreadyPresent) => {
-                Some("Already in this collection. Nothing was added.")
-            }
-            Some(Outcome::Unavailable) => {
-                Some("This title could not be added because it is unavailable.")
-            }
-            Some(Outcome::PresentAfterUncertain) => {
-                Some("This title is in the collection.")
-            }
-            Some(Outcome::AbsentAfterUncertain) => Some(if state.can_save() {
-                "Not in this collection. You can explicitly save it again."
-            } else {
-                "This title is not in the collection."
-            }),
-            Some(Outcome::Removed) => {
-                Some("This title is no longer in this collection.")
-            }
-            None => None,
-        },
-    }
 }
 
 fn key_message(
@@ -670,18 +481,16 @@ impl Widget<UiMessage, Theme, Renderer> for ModalScope<'_> {
             renderer,
             &mut NameFocus {
                 desired: Some(
-                    self.focus == Some(CollectionSaveFocus::NewCollectionName),
+                    self.focus == Some(CollectionSaveFocus::NameField),
                 ),
                 focused: false,
             },
         );
-        if self.focus != Some(CollectionSaveFocus::NewCollectionName) {
+        if self.focus != Some(CollectionSaveFocus::NameField) {
             tree.state.downcast_mut::<ModalLocal>().composing = false;
         }
-        if let Some(target) = self
-            .focus
-            .as_ref()
-            .filter(|target| **target != CollectionSaveFocus::Dismiss)
+        if let Some(target) =
+            self.focus.as_ref().filter(|target| **target != DISMISS)
         {
             let mut measure = MeasureFocus {
                 target: focus_id(target),
@@ -785,8 +594,7 @@ impl Widget<UiMessage, Theme, Renderer> for ModalScope<'_> {
         shell: &mut Shell<'_, UiMessage>,
         viewport: &Rectangle,
     ) {
-        let editing_name =
-            self.focus == Some(CollectionSaveFocus::NewCollectionName);
+        let editing_name = self.focus == Some(CollectionSaveFocus::NameField);
         if let Event::InputMethod(event) = event {
             tree.state.downcast_mut::<ModalLocal>().composing = editing_name
                 && match event {

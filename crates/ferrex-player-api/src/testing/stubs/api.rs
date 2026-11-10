@@ -78,6 +78,7 @@ struct InnerApiState {
     collection_create_attempts: usize,
     lose_next_collection_create_response: bool,
     lose_next_collection_add_response: bool,
+    lose_next_collection_remove_response: bool,
     watch_state: UserWatchState,
     setup_required: bool,
     setup_token_required: bool,
@@ -171,6 +172,7 @@ impl TestApiService {
                 collection_create_attempts: 0,
                 lose_next_collection_create_response: false,
                 lose_next_collection_add_response: false,
+                lose_next_collection_remove_response: false,
                 watch_state: UserWatchState::new(),
                 setup_required: true,
                 setup_token_required: false,
@@ -515,6 +517,14 @@ impl TestApiService {
             .write()
             .expect("lock poisoned")
             .lose_next_collection_add_response = true;
+    }
+
+    /// Commit the next removal but fail its response, as a lost acknowledgement.
+    pub fn lose_next_collection_remove_response(&self) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .lose_next_collection_remove_response = true;
     }
 
     pub fn lose_next_collection_create_response(&self) {
@@ -2356,6 +2366,12 @@ impl ApiService for TestApiService {
             .summary
             .version
             .clone();
+        if std::mem::take(&mut guard.lose_next_collection_remove_response) {
+            return Err(RepositoryError::UpdateFailed(
+                "Fixture transport response lost after collection removal"
+                    .into(),
+            ));
+        }
         Ok(ManualRemoveCollectionItemsResponse {
             collection_id,
             removed_item_keys,

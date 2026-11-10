@@ -1,16 +1,39 @@
-//! Explicit, single-title collection saves. A failed write is reconciled, never retried.
+//! Desktop host for the shared collection-save controller
+//! (`ferrex_presentation::collection_save`, D1).
+//!
+//! The controller owns every phase, gate, late-result fence and status copy.
+//! This module binds it to the desktop session, runs its effects over
+//! `ApiService` as `iced::Task`s, stores its pending bytes, and keeps the
+//! desktop-only parts: focus (I6), the caller restored on close, and the
+//! collection revisit. A failed write is reconciled, never retried.
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use ferrex_core::{
     api::types::collections::*,
     domain::users::rbac::{permissions, roles},
 };
-use ferrex_model::{LibraryId, MediaID};
+use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_auth::AuthenticationFlow;
+use ferrex_player_foundation::repository::RepositoryError;
+use ferrex_presentation::{
+    Controller,
+    collection_save::{
+        AddReceipt, AddStatus, AddedItem, CollectionKey, CollectionSave,
+        CollectionSaveEffect, CollectionSaveEvent, CollectionSaveView,
+        Destination, LibraryKey, MediaScope, PERSIST_SLOT, RemoveReceipt,
+        RequestKey, SaveActionKind, SaveBinding, SaveFailure, SaveFocus,
+        SaveLayer, SaveMedia, SaveMediaKind, SaveResult,
+    },
+    play_intent::MediaKey,
+};
 use iced::{
     Task,
     widget::{Id, operation::scroll_to, scrollable::AbsoluteOffset},
@@ -20,6 +43,7 @@ use uuid::Uuid;
 use super::{
     collections,
     messages::UiMessage,
+    playback_ui::intent,
     scroll_manager::ScrollState,
     shell_ui::Scope,
     tabs::{TabId, TabState},
@@ -36,52 +60,41 @@ use crate::{
     state::State,
 };
 
+/// Destinations per chooser page on the desktop.
 pub const PAGE_SIZE: usize = 4;
 const MAX_READ_PAGES: usize = 1024;
+const MAX_STORED_BYTES: u64 = 64 * 1024;
 const STALE_ORIGIN: &str =
     "Close and reopen Save from this title before viewing the collection.";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CollectionSavePhase {
-    #[default]
-    Idle,
-    Loading,
-    Choosing,
-    NewCollection,
-    Creating,
-    CreationUncertain,
-    Saving,
-    Reconciling,
-    Outcome,
-    Undoing,
-    Error,
+/// The host's navigation note when View can no longer return to its caller.
+pub(crate) fn stale_origin_copy() -> &'static str {
+    STALE_ORIGIN
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CollectionSaveOutcome {
-    Added,
-    AlreadyPresent,
-    Unavailable,
-    PresentAfterUncertain,
-    AbsentAfterUncertain,
-    Removed,
-}
+
+/// Host focus over the controller's logical targets (I6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CollectionSaveFocus {
+    /// A destination row.
     Destination(CollectionId),
-    PreviousPage,
-    NextPage,
-    Submit,
-    Retry,
-    Undo,
-    ViewCollection,
-    Dismiss,
-    ChangeDestination,
-    NewCollection,
-    NewCollectionName,
-    CreateAndSave,
-    CancelNewCollection,
-    ContinueCreation,
+    /// The new collection's name field.
+    NameField,
+    /// One of the layer's actions.
+    Action(SaveActionKind),
 }
+
+impl From<SaveFocus> for CollectionSaveFocus {
+    fn from(focus: SaveFocus) -> Self {
+        match focus {
+            SaveFocus::Destination { key } => {
+                Self::Destination(CollectionId(key.0))
+            }
+            SaveFocus::NameField => Self::NameField,
+            SaveFocus::Action { kind } => Self::Action(kind),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Account {
     user: Uuid,
@@ -90,297 +103,180 @@ struct Account {
     admin: bool,
     content_scope: Option<(Uuid, i64, i64)>,
 }
+
+/// Navigation identity of one collection revisit read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestIdentity {
-    session: Uuid,
+pub struct RevisitRequest {
     request: Uuid,
     account: Account,
-    media: MediaID,
-    destination: Option<CollectionId>,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteKind {
-    Save,
-    Undo,
-}
-#[derive(Debug, Clone)]
-pub struct MembershipReadback {
-    summary: CollectionSummary,
-    present: bool,
-}
-#[derive(Debug, Clone)]
-struct Receipt {
     collection: CollectionId,
-    media: MediaID,
-    version: CollectionVersion,
 }
+
+/// Where pending saves are stored between runs (I5). Rust validates the bytes.
 #[derive(Debug, Clone)]
-struct CreationAttempt {
-    body: CreateManualCollectionOnceRequest,
+pub(crate) struct SaveStore {
+    path: PathBuf,
+    latest: Arc<AtomicU64>,
+    writer: Arc<Mutex<()>>,
 }
-#[derive(Debug, Clone)]
-pub(crate) struct OriginContext {
-    account: Account,
-    history: Vec<ViewState>,
-    view: ViewState,
-    scope: Scope,
-    active_tab: TabId,
-    current_library: Option<LibraryId>,
-    poster: Option<PosterInstanceKey>,
-    background: BackgroundShaderState,
-    carousel_focus: CarouselFocus,
-    home_active_carousel: Option<CarouselKey>,
-    tenfoot_detail: TenFootDetailState,
-    tenfoot_home: TenFootHomeState,
-    scroll: Option<(Id, f32)>,
-    library: super::shell_ui::return_point::LibraryPresentationReturn,
-    // Restoration data never serves as membership/write authority.
-    search: Option<crate::domains::search::SearchState>,
+
+impl SaveStore {
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            latest: Arc::new(AtomicU64::new(0)),
+            writer: Arc::new(Mutex::new(())),
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    fn default_location() -> Option<Self> {
+        let dirs =
+            directories::ProjectDirs::from("", "ferrex", "ferrex-player")?;
+        Some(Self::at(
+            dirs.state_dir()
+                .unwrap_or(dirs.data_local_dir())
+                .join("collection-save")
+                .join("pending.bin"),
+        ))
+    }
+
+    /// The stored bytes, read once per sign-in. The file holds at most a few
+    /// dozen records.
+    fn load(&self) -> Vec<u8> {
+        let small = std::fs::metadata(&self.path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_STORED_BYTES);
+        if !small {
+            return Vec::new();
+        }
+        std::fs::read(&self.path).unwrap_or_default()
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+            return;
+        }
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let temporary = self.path.with_extension("tmp");
+        if std::fs::write(&temporary, bytes).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &temporary,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
+            let _ = std::fs::rename(&temporary, &self.path);
+        }
+    }
+
+    /// Replace the stored bytes off the UI thread; a newer write supersedes
+    /// an older one that has not started.
+    fn persist(&self, bytes: Vec<u8>) -> Task<DomainMessage> {
+        let generation = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        let store = self.clone();
+        Task::future(async move {
+            let _writer = store.writer.lock();
+            if store.latest.load(Ordering::SeqCst) == generation {
+                store.write(&bytes);
+            }
+        })
+        .discard()
+    }
 }
-#[derive(Debug, Clone)]
+
+#[derive(Debug)]
 pub struct CollectionSaveState {
+    /// A Save layer is shown. Mirrors the controller view.
     pub visible: bool,
-    pub media_id: Option<MediaID>,
-    pub title: String,
-    pub destinations: Vec<CollectionSummary>,
-    pub selected: Option<CollectionId>,
-    pub phase: CollectionSavePhase,
-    pub outcome: Option<CollectionSaveOutcome>,
-    pub error: Option<String>,
+    /// The controller's latest view.
+    pub view: CollectionSaveView,
+    /// Host focus (I6).
     pub focus: Option<CollectionSaveFocus>,
-    pub destination_page: usize,
-    pub new_collection_name: String,
-    /// Creation and membership are separate writes. Undo never deletes this collection.
-    pub created_collection: Option<CollectionId>,
-    creation_destination_changed: bool,
-    creation_attempt: Option<CreationAttempt>,
-    session: Uuid,
-    account: Option<Account>,
-    library_id: Option<LibraryId>,
-    pending: Option<RequestIdentity>,
-    receipt: Option<Receipt>,
-    uncertain: Option<WriteKind>,
-    origin: Option<OriginContext>,
-    revisit_requests: HashMap<CollectionId, RequestIdentity>,
-    unresolved: HashMap<(MediaID, CollectionId), WriteKind>,
+    /// The caller moved on, so View cannot return to it.
+    pub stale_origin: bool,
+    controller: CollectionSave,
+    bound: Option<SaveBinding>,
+    restored: bool,
+    origin: Option<(SaveMedia, OriginContext)>,
+    revisit_requests: HashMap<CollectionId, RevisitRequest>,
+    store: Option<SaveStore>,
 }
+
 impl Default for CollectionSaveState {
     fn default() -> Self {
         Self {
             visible: false,
-            media_id: None,
-            title: String::new(),
-            destinations: vec![],
-            selected: None,
-            phase: CollectionSavePhase::Idle,
-            outcome: None,
-            error: None,
+            view: CollectionSaveView::default(),
             focus: None,
-            destination_page: 0,
-            new_collection_name: String::new(),
-            created_collection: None,
-            creation_destination_changed: false,
-            creation_attempt: None,
-            session: Uuid::new_v4(),
-            account: None,
-            library_id: None,
-            pending: None,
-            receipt: None,
-            uncertain: None,
+            stale_origin: false,
+            controller: CollectionSave::new(PAGE_SIZE as u32),
+            bound: None,
+            restored: false,
             origin: None,
             revisit_requests: HashMap::new(),
-            unresolved: HashMap::new(),
+            #[cfg(not(test))]
+            store: SaveStore::default_location(),
+            #[cfg(test)]
+            store: None,
         }
     }
 }
+
 impl CollectionSaveState {
+    /// The visible layer.
+    pub fn layer(&self) -> Option<&SaveLayer> {
+        self.view.layer.as_ref()
+    }
+
+    /// Work is in flight in the visible layer.
     pub fn is_busy(&self) -> bool {
-        matches!(
-            self.phase,
-            CollectionSavePhase::Loading
-                | CollectionSavePhase::Saving
-                | CollectionSavePhase::Reconciling
-                | CollectionSavePhase::Undoing
-                | CollectionSavePhase::Creating
-        )
+        self.layer().is_some_and(|layer| layer.busy)
     }
-    pub fn can_new_collection(&self) -> bool {
-        self.phase == CollectionSavePhase::Choosing
-            && self.pending.is_none()
-            && self.uncertain.is_none()
-            && self.account.is_some()
-            && self.library_id.is_some()
-    }
-    pub fn can_create_and_save(&self) -> bool {
-        self.phase == CollectionSavePhase::NewCollection
-            && self.pending.is_none()
-            && self.creation_attempt.is_none()
-            && new_collection_name_error(&self.new_collection_name).is_none()
-    }
-    pub fn can_continue_creation(&self) -> bool {
-        self.phase == CollectionSavePhase::CreationUncertain
-            && self.pending.is_none()
-            && self.creation_attempt.is_some()
-    }
-    pub fn can_save(&self) -> bool {
-        self.destinations.iter().any(|summary| {
-            Some(summary.identity.id) == self.selected
-                && self.account.as_ref().zip(self.media_id).is_some_and(
-                    |(account, media)| {
-                        eligible(summary, account, media, self.library_id)
-                    },
-                )
-        }) && !self.creation_destination_changed
-            && self.pending.is_none()
-            && self.uncertain.is_none()
-            && (self.phase == CollectionSavePhase::Choosing
-                || (self.phase == CollectionSavePhase::Outcome
-                    && matches!(
-                        self.outcome,
-                        Some(
-                            CollectionSaveOutcome::AbsentAfterUncertain
-                                | CollectionSaveOutcome::Removed
-                        )
-                    )))
-    }
-    pub fn can_undo(&self) -> bool {
-        self.pending.is_none()
-            && self.outcome == Some(CollectionSaveOutcome::Added)
-            && self.receipt.as_ref().is_some_and(|r| {
-                Some(r.collection) == self.selected
-                    && Some(r.media) == self.media_id
-            })
-    }
-    pub fn can_view_collection(&self) -> bool {
-        self.pending.is_none()
-            && self.selected.is_some()
-            && self.outcome.is_some()
-    }
-    pub fn can_change_destination(&self) -> bool {
-        self.pending.is_none()
-            && (self.phase == CollectionSavePhase::Outcome
-                || (self.phase == CollectionSavePhase::Error
-                    && self.uncertain.is_some()))
-    }
-    pub fn destination_needs_check(&self, id: CollectionId) -> bool {
-        self.media_id
-            .is_some_and(|media| self.unresolved.contains_key(&(media, id)))
-    }
-    pub fn can_retry(&self) -> bool {
-        self.phase == CollectionSavePhase::Error
-            && self.pending.is_none()
-            && (self.uncertain.is_some() || self.library_id.is_some())
-    }
-    pub fn can_check_membership(&self) -> bool {
-        self.uncertain.is_some()
-    }
-    pub fn selected_title(&self) -> Option<&str> {
-        self.destinations
-            .iter()
-            .find(|s| Some(s.identity.id) == self.selected)
-            .map(|s| s.title.as_str())
-    }
-    pub fn visible_destinations(&self) -> &[CollectionSummary] {
-        let start =
-            (self.destination_page * PAGE_SIZE).min(self.destinations.len());
-        &self.destinations
-            [start..(start + PAGE_SIZE).min(self.destinations.len())]
-    }
-    pub fn can_previous_page(&self) -> bool {
-        self.phase == CollectionSavePhase::Choosing && self.destination_page > 0
-    }
-    pub fn can_next_page(&self) -> bool {
-        self.phase == CollectionSavePhase::Choosing
-            && (self.destination_page + 1) * PAGE_SIZE < self.destinations.len()
-    }
+
     pub fn is_focused(&self, target: &CollectionSaveFocus) -> bool {
         self.focus.as_ref() == Some(target)
     }
+
+    /// The layer's traversal order: destination rows, the name field, then
+    /// every enabled action.
     pub fn focus_targets(&self) -> Vec<CollectionSaveFocus> {
-        use CollectionSaveFocus as F;
-        if self.is_busy() {
-            return vec![F::Dismiss];
-        }
-        let mut targets = Vec::new();
-        if self.phase == CollectionSavePhase::Choosing
-            && self.uncertain.is_none()
-        {
-            targets.extend(
-                self.visible_destinations()
-                    .iter()
-                    .map(|s| F::Destination(s.identity.id)),
-            );
-            if self.can_previous_page() {
-                targets.push(F::PreviousPage);
-            }
-            if self.can_next_page() {
-                targets.push(F::NextPage);
-            }
-        }
-        if self.can_save() {
-            targets.push(F::Submit);
-        }
-        if self.can_new_collection() {
-            targets.push(F::NewCollection);
-        }
-        if self.phase == CollectionSavePhase::NewCollection {
-            targets.push(F::NewCollectionName);
-            if self.can_create_and_save() {
-                targets.push(F::CreateAndSave);
-            }
-            targets.push(F::CancelNewCollection);
-        }
-        if self.can_continue_creation() {
-            targets.push(F::ContinueCreation);
-        }
-        if self.can_retry() {
-            targets.push(F::Retry);
-        }
-        if self.can_undo() {
-            targets.push(F::Undo);
-        }
-        if self.can_view_collection() {
-            targets.push(F::ViewCollection);
-        }
-        if self.can_change_destination() {
-            targets.push(F::ChangeDestination);
-        }
-        targets.push(F::Dismiss);
-        targets
-    }
-    fn settle_focus(&mut self) {
-        let targets = self.focus_targets();
-        if !self.focus.as_ref().is_some_and(|f| targets.contains(f)) {
-            self.focus = Some(CollectionSaveFocus::Dismiss);
-        }
-    }
-    fn request(
-        &mut self,
-        destination: Option<CollectionId>,
-    ) -> Option<RequestIdentity> {
-        let request = RequestIdentity {
-            session: self.session,
-            request: Uuid::new_v4(),
-            account: self.account.clone()?,
-            media: self.media_id?,
-            destination,
+        let Some(layer) = self.layer() else {
+            return vec![CollectionSaveFocus::Action(SaveActionKind::Dismiss)];
         };
-        self.pending = Some(request.clone());
-        Some(request)
+        layer
+            .destinations
+            .iter()
+            .map(|row| {
+                CollectionSaveFocus::Destination(CollectionId(row.key.0))
+            })
+            .chain(layer.name.iter().map(|_| CollectionSaveFocus::NameField))
+            .chain(
+                layer
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        action.availability
+                            == ferrex_presentation::Availability::Enabled
+                    })
+                    .map(|action| CollectionSaveFocus::Action(action.kind)),
+            )
+            .collect()
     }
-    fn accepts(&self, request: &RequestIdentity) -> bool {
-        self.session == request.session
-            && self.account.as_ref() == Some(&request.account)
-            && self.media_id == Some(request.media)
-            && self.pending.as_ref() == Some(request)
-            && (request.destination.is_none()
-                || request.destination == self.selected)
-    }
-    fn summary_mut(
-        &mut self,
-        id: CollectionId,
-    ) -> Option<&mut CollectionSummary> {
-        self.destinations.iter_mut().find(|s| s.identity.id == id)
+
+    #[cfg(test)]
+    pub(crate) fn with_store(store: SaveStore) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::default()
+        }
     }
 }
 
@@ -392,52 +288,26 @@ pub enum CollectionSaveMessage {
     OpenSelectedSearch,
     Dismiss,
     Choose(CollectionId),
-    Submit,
-    Retry,
-    Undo,
-    ViewCollection,
-    ChangeDestination,
-    NewCollection,
+    /// Take one of the visible layer's actions.
+    Activate(SaveActionKind),
     NewCollectionNameChanged(String),
     FocusNewCollectionName,
     CreateAndSave,
-    CancelNewCollection,
-    ContinueCreation,
     MoveFocus {
         backward: bool,
     },
     ActivateFocused,
-    PreviousPage,
-    NextPage,
-    DestinationsLoaded {
-        request: RequestIdentity,
-        result: Result<Vec<CollectionSummary>, String>,
-    },
-    Created {
-        request: RequestIdentity,
-        result: Result<CreateManualCollectionOnceResponse, String>,
-    },
-    Saved {
-        request: RequestIdentity,
-        expected_revision: u64,
-        result: Result<ManualAddCollectionItemsResponse, String>,
-    },
-    Undone {
-        request: RequestIdentity,
-        expected_revision: u64,
-        result: Result<ManualRemoveCollectionItemsResponse, String>,
+    /// A controller effect finished.
+    Effect {
+        op: ferrex_presentation::OpId,
+        result: SaveResult,
     },
     RevisitLoaded {
-        request: RequestIdentity,
+        request: RevisitRequest,
         result: Result<
             (CollectionDetail, collections::CollectionItemsPayload),
             String,
         >,
-    },
-    Reconciled {
-        request: RequestIdentity,
-        kind: WriteKind,
-        result: Result<MembershipReadback, String>,
     },
 }
 impl From<CollectionSaveMessage> for UiMessage {
@@ -451,9 +321,16 @@ fn task_message(message: CollectionSaveMessage) -> DomainMessage {
 fn none() -> DomainUpdateResult {
     DomainUpdateResult::task(Task::none())
 }
+/// Both results' tasks and events.
+fn join(a: DomainUpdateResult, b: DomainUpdateResult) -> DomainUpdateResult {
+    DomainUpdateResult::with_events(
+        Task::batch([a.task, b.task]),
+        a.events.into_iter().chain(b.events).collect(),
+    )
+}
 
 /// Native arrows and normalized controller input share the same admitted
-/// modal actions. The existing reducer owns focus targets and operation gates.
+/// modal actions. The controller's action list orders the focus targets.
 pub(crate) fn spatial_message(
     action: crate::common::focus::SpatialAction,
 ) -> Option<CollectionSaveMessage> {
@@ -471,6 +348,7 @@ pub(crate) fn spatial_message(
     }
 }
 
+/// Navigation identity of the signed-in account (restore and revisit fences).
 fn account(state: &State) -> Option<Account> {
     if !state.is_authenticated || !state.domains.auth.state.is_authenticated {
         return None;
@@ -505,39 +383,891 @@ fn account(state: &State) -> Option<Account> {
             ]),
     })
 }
-/// Called before every UI update; logout also resets synchronously in the auth coordinator.
-pub fn sync_account(state: &mut State) {
-    let current = account(state);
-    if state
+
+/// The controller binding: the play-intent host's authority (one epoch
+/// source for every desktop controller) and the admin capability.
+fn binding(state: &mut State) -> Option<SaveBinding> {
+    let admin = account(state)?.admin;
+    Some(SaveBinding {
+        authority: intent::authority(state),
+        admin,
+    })
+}
+
+/// Report the session to the controller before any update or delivered
+/// result, so a result issued under an older one is dropped inside `step`
+/// (I2, S9). On a new sign-in, restores the stored pending saves (S8).
+pub fn sync_account(state: &mut State) -> DomainUpdateResult {
+    let current = binding(state);
+    if state.domains.ui.state.collection_save.bound == current {
+        return none();
+    }
+    state.domains.ui.state.collection_save.bound = current.clone();
+    state.domains.ui.state.collection_save.restored = false;
+    let mut result =
+        step(state, CollectionSaveEvent::Bind { binding: current });
+    let save = &mut state.domains.ui.state.collection_save;
+    if save.bound.is_some()
+        && !save.restored
+        && let Some(store) = save.store.clone()
+    {
+        save.restored = true;
+        let bytes = store.load();
+        if !bytes.is_empty() {
+            let restored = step(
+                state,
+                CollectionSaveEvent::Restored {
+                    slot: PERSIST_SLOT.to_owned(),
+                    bytes,
+                },
+            );
+            result = join(result, restored);
+        }
+    }
+    result
+}
+
+/// Step the controller, settle host focus and run its effects.
+fn step(state: &mut State, event: CollectionSaveEvent) -> DomainUpdateResult {
+    let save = &mut state.domains.ui.state.collection_save;
+    let shape = |layer: Option<&SaveLayer>| {
+        layer.map(|layer| {
+            (
+                layer.id,
+                std::mem::discriminant(&layer.state),
+                layer.page.map(|page| page.index),
+            )
+        })
+    };
+    let before = shape(save.layer());
+    let step = save.controller.step(event, intent::now());
+    if let Some(view) = step.view {
+        save.view = view;
+    }
+    save.visible = save.view.layer.is_some();
+    if shape(save.layer()) != before {
+        save.focus = save
+            .layer()
+            .and_then(|layer| layer.focus.clone())
+            .map(Into::into);
+    } else if !save
+        .focus
+        .as_ref()
+        .is_some_and(|focus| save.focus_targets().contains(focus))
+    {
+        save.focus = Some(CollectionSaveFocus::Action(SaveActionKind::Dismiss));
+    }
+    execute(state, step.effects)
+}
+
+fn layer_id(state: &State) -> Option<ferrex_presentation::OpId> {
+    state
         .domains
         .ui
         .state
         .collection_save
-        .account
-        .as_ref()
-        .is_some_and(|old| Some(old) != current.as_ref())
-    {
-        state.domains.ui.state.collection_save = CollectionSaveState::default();
+        .layer()
+        .map(|layer| layer.id)
+}
+
+pub fn update(
+    state: &mut State,
+    message: CollectionSaveMessage,
+) -> DomainUpdateResult {
+    let synced = sync_account(state);
+    let result = dispatch(state, message);
+    join(synced, result)
+}
+
+fn dispatch(
+    state: &mut State,
+    message: CollectionSaveMessage,
+) -> DomainUpdateResult {
+    use CollectionSaveMessage as M;
+    match message {
+        M::Open(media) => open(state, media, None),
+        M::OpenSelectedSearch => {
+            let media =
+                state.domains.search.state.get_selected().and_then(|r| {
+                    r.media_ref.as_ref().and_then(search_media_id)
+                });
+            media
+                .map(|m| open_from_search(state, m))
+                .unwrap_or_else(none)
+        }
+        M::OpenFromSearch(media) => open_from_search(state, media),
+        M::OpenFromPoster(media, poster) => {
+            // Keep canonical identity and the specific visual instance separate.
+            if media_uuid(media) != poster.media_id {
+                return none();
+            }
+            open(state, media, Some(poster))
+        }
+        M::Dismiss => dismiss(state),
+        M::Choose(id) => {
+            let Some(layer) = layer_id(state) else {
+                return none();
+            };
+            let result = step(
+                state,
+                CollectionSaveEvent::Choose {
+                    layer,
+                    destination: CollectionKey(id.0),
+                },
+            );
+            let save = &mut state.domains.ui.state.collection_save;
+            if save.layer().is_some_and(|l| l.id == layer && !l.operation) {
+                save.focus = Some(CollectionSaveFocus::Destination(id));
+            }
+            result
+        }
+        M::Activate(action) => activate(state, action),
+        M::NewCollectionNameChanged(value) => {
+            let Some(layer) = layer_id(state) else {
+                return none();
+            };
+            let result = step(
+                state,
+                CollectionSaveEvent::NameChanged { layer, name: value },
+            );
+            let save = &mut state.domains.ui.state.collection_save;
+            if save.layer().is_some_and(|l| l.name.is_some()) {
+                save.focus = Some(CollectionSaveFocus::NameField);
+            }
+            result
+        }
+        M::FocusNewCollectionName => {
+            let save = &mut state.domains.ui.state.collection_save;
+            if save.visible && save.layer().is_some_and(|l| l.name.is_some()) {
+                save.focus = Some(CollectionSaveFocus::NameField);
+            }
+            none()
+        }
+        M::CreateAndSave => {
+            let Some(layer) = layer_id(state) else {
+                return none();
+            };
+            step(
+                state,
+                CollectionSaveEvent::CreateAndSave {
+                    layer,
+                    // The create-once idempotency key; Continue resends it.
+                    request: RequestKey(Uuid::new_v4()),
+                },
+            )
+        }
+        M::MoveFocus { backward } => {
+            let save = &mut state.domains.ui.state.collection_save;
+            if !save.visible {
+                return none();
+            }
+            let targets = save.focus_targets();
+            let len = targets.len();
+            let index = save
+                .focus
+                .as_ref()
+                .and_then(|f| targets.iter().position(|v| v == f))
+                .map(|i| {
+                    if backward {
+                        (i + len - 1) % len
+                    } else {
+                        (i + 1) % len
+                    }
+                })
+                .unwrap_or(if backward { len - 1 } else { 0 });
+            save.focus = Some(targets[index].clone());
+            none()
+        }
+        M::ActivateFocused => {
+            let save = &state.domains.ui.state.collection_save;
+            if !save.visible {
+                return none();
+            }
+            let Some(focus) = save
+                .focus
+                .clone()
+                .filter(|f| save.focus_targets().contains(f))
+            else {
+                return none();
+            };
+            let message = match focus {
+                CollectionSaveFocus::Destination(id) => M::Choose(id),
+                CollectionSaveFocus::NameField
+                | CollectionSaveFocus::Action(SaveActionKind::CreateAndSave) => {
+                    M::CreateAndSave
+                }
+                CollectionSaveFocus::Action(SaveActionKind::Dismiss) => {
+                    M::Dismiss
+                }
+                CollectionSaveFocus::Action(kind) => M::Activate(kind),
+            };
+            dispatch(state, message)
+        }
+        M::Effect { op, result } => {
+            step(state, CollectionSaveEvent::Effect { op, result })
+        }
+        M::RevisitLoaded { request, result } => {
+            revisit_loaded(state, request, result)
+        }
     }
 }
-fn eligible(
-    summary: &CollectionSummary,
-    account: &Account,
-    media: MediaID,
-    library: Option<LibraryId>,
-) -> bool {
-    collections::is_manual_collection(summary)
-        && (account.admin
-            || (summary.owner.owner_type == CollectionOwnerType::User
-                && summary.owner.user_id == Some(account.user)))
-        && summary.media_scope.allows_media(&media)
-        && match summary.media_scope {
-            CollectionMediaScope::Library { library_id, .. } => {
-                library == Some(library_id)
-            }
-            _ => true,
+
+fn activate(state: &mut State, action: SaveActionKind) -> DomainUpdateResult {
+    let Some(layer) = layer_id(state) else {
+        return none();
+    };
+    match action {
+        SaveActionKind::Dismiss => return dismiss(state),
+        SaveActionKind::CreateAndSave => {
+            return dispatch(state, CollectionSaveMessage::CreateAndSave);
         }
+        // Navigation stays with the host: View needs the original caller.
+        SaveActionKind::ViewCollection => {
+            let save = &state.domains.ui.state.collection_save;
+            let current = save
+                .origin
+                .as_ref()
+                .is_some_and(|(_, origin)| origin.is_current(state));
+            if !current {
+                state.domains.ui.state.collection_save.stale_origin = true;
+                return none();
+            }
+        }
+        _ => {}
+    }
+    let result = step(state, CollectionSaveEvent::Activate { layer, action });
+    if action == SaveActionKind::CancelNewCollection {
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Action(SaveActionKind::NewCollection));
+    }
+    result
 }
+
+fn dismiss(state: &mut State) -> DomainUpdateResult {
+    if !state.domains.ui.state.collection_save.visible {
+        return none();
+    }
+    let result = match layer_id(state) {
+        Some(layer) => step(state, CollectionSaveEvent::Dismiss { layer }),
+        None => none(),
+    };
+    state.domains.ui.state.collection_save.visible = false;
+    let origin = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .origin
+        .clone()
+        .map(|(_, origin)| origin);
+    if let Some(origin) = origin.filter(|o| o.is_current(state)) {
+        let restore = restore_origin(state, &origin);
+        return join(result, DomainUpdateResult::task(restore));
+    }
+    // A late dismissal must never navigate from a different caller.
+    result
+}
+
+fn save_media(media: MediaID) -> Option<SaveMedia> {
+    match media {
+        MediaID::Movie(id) => Some(SaveMedia {
+            kind: SaveMediaKind::Movie,
+            id: MediaKey(id.0),
+        }),
+        MediaID::Series(id) => Some(SaveMedia {
+            kind: SaveMediaKind::Series,
+            id: MediaKey(id.0),
+        }),
+        _ => None,
+    }
+}
+
+fn media_id(media: SaveMedia) -> MediaID {
+    match media.kind {
+        SaveMediaKind::Movie => MediaID::Movie(MovieID(media.id.0)),
+        SaveMediaKind::Series => MediaID::Series(SeriesID(media.id.0)),
+    }
+}
+
+// ------------------------------------------------------------ the executor
+
+fn failure(error: RepositoryError) -> SaveFailure {
+    match error {
+        RepositoryError::HttpStatus { status, .. } => {
+            SaveFailure::Http { status }
+        }
+        RepositoryError::DeserializationError(_) => SaveFailure::Invalid,
+        // Anything else may have reached the server: its outcome is unknown.
+        _ => SaveFailure::Network,
+    }
+}
+
+fn failed(error: RepositoryError) -> SaveResult {
+    SaveResult::Failed {
+        failure: failure(error),
+    }
+}
+
+const INVALID: SaveResult = SaveResult::Failed {
+    failure: SaveFailure::Invalid,
+};
+
+/// The controller's view of a listed collection.
+pub(crate) fn destination(summary: &CollectionSummary) -> Destination {
+    let kinds = |media_types: &[CollectionMediaKind]| {
+        (
+            media_types.is_empty()
+                || media_types.contains(&CollectionMediaKind::Movie),
+            media_types.is_empty()
+                || media_types.contains(&CollectionMediaKind::Series),
+        )
+    };
+    Destination {
+        key: CollectionKey(summary.identity.id.0),
+        title: summary.title.clone(),
+        kind_manual: summary.kind == CollectionKind::Manual,
+        source_manual: summary.source == CollectionSource::Manual,
+        archived: summary.timestamps.archived_at.is_some(),
+        owner_user: (summary.owner.owner_type == CollectionOwnerType::User)
+            .then(|| summary.owner.user_id.map(|id| id.to_string()))
+            .flatten(),
+        private: summary.visibility == CollectionVisibility::Private,
+        user_scope: summary.scope == CollectionScope::User,
+        media_scope: match &summary.media_scope {
+            CollectionMediaScope::All => MediaScope::All,
+            CollectionMediaScope::Types { media_types } => {
+                let (movies, series) = kinds(media_types);
+                // An empty kind list admits nothing.
+                let admits = !media_types.is_empty();
+                MediaScope::Kinds {
+                    movies: movies && admits,
+                    series: series && admits,
+                }
+            }
+            CollectionMediaScope::Library {
+                library_id,
+                media_types,
+            } => {
+                let (movies, series) = kinds(media_types);
+                MediaScope::Library {
+                    library: LibraryKey(*library_id.as_uuid()),
+                    movies,
+                    series,
+                }
+            }
+            CollectionMediaScope::ExplicitItems { item_keys } => {
+                MediaScope::Items {
+                    item_keys: item_keys
+                        .iter()
+                        .map(|key| key.as_str().to_owned())
+                        .collect(),
+                }
+            }
+        },
+        revision: summary.version.revision,
+    }
+}
+
+async fn list_destinations(api: Arc<dyn ApiService>) -> SaveResult {
+    let mut destinations = vec![];
+    let mut cursor = None;
+    let mut cursors = HashSet::new();
+    for _ in 0..MAX_READ_PAGES {
+        let page = match api
+            .list_collections(ListCollectionsRequest {
+                page: CollectionPagination {
+                    cursor: cursor.clone(),
+                    limit: DEFAULT_COLLECTION_PAGE_LIMIT,
+                },
+                include_archived: false,
+                include_item_counts: true,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => return failed(error),
+        };
+        destinations.extend(page.collections.iter().map(destination));
+        cursor = page.page.next_cursor;
+        let Some(next) = &cursor else {
+            return SaveResult::Destinations { destinations };
+        };
+        if !cursors.insert(next.clone()) {
+            return INVALID;
+        }
+    }
+    INVALID
+}
+
+/// A complete edit-mode read: every page at one revision and total, unique
+/// keys, no repeated cursor.
+async fn read_membership(
+    api: Arc<dyn ApiService>,
+    collection: CollectionKey,
+    media: SaveMedia,
+) -> SaveResult {
+    let id = CollectionId(collection.0);
+    let key = CollectionMemberKey::for_media(&media_id(media));
+    let mut keys = HashSet::new();
+    let mut first: Option<(CollectionVersion, u64)> = None;
+    let mut cursor = None;
+    let mut cursors = HashSet::new();
+    for _ in 0..MAX_READ_PAGES {
+        let page = match api
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest {
+                    page: CollectionPagination {
+                        cursor: cursor.clone(),
+                        limit: DEFAULT_COLLECTION_PAGE_LIMIT,
+                    },
+                    availability: None,
+                },
+            )
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => return failed(error),
+        };
+        let shape = (page.version.clone(), page.page.total);
+        if page.collection_id != id
+            || page.version.contract_version != COLLECTION_CONTRACT_VERSION
+            || first.as_ref().is_some_and(|first| *first != shape)
+        {
+            return INVALID;
+        }
+        first = Some(shape);
+        for item in &page.items {
+            if !keys.insert(item.item_key.clone()) {
+                return INVALID;
+            }
+        }
+        cursor = page.page.next_cursor;
+        if let Some(next) = &cursor {
+            if !cursors.insert(next.clone()) {
+                return INVALID;
+            }
+            continue;
+        }
+        let (version, total) = first.unwrap_or_default();
+        if keys.len() as u64 != total {
+            return INVALID;
+        }
+        return SaveResult::Membership {
+            collection,
+            revision: version.revision,
+            present: keys.contains(&key),
+        };
+    }
+    INVALID
+}
+
+async fn add(
+    api: Arc<dyn ApiService>,
+    collection: CollectionKey,
+    media: SaveMedia,
+    expected_revision: u64,
+) -> SaveResult {
+    let body = ManualAddCollectionItemsRequest {
+        // No title override: the server snapshots the canonical title, and a
+        // live collection refuses an override.
+        items: vec![CollectionManualAddItem {
+            media_id: media_id(media),
+            title_override: None,
+            position: None,
+        }],
+        duplicate_policy: Some(CollectionDuplicatePolicy::DeduplicateMedia),
+        expected_revision: Some(expected_revision),
+    };
+    match api
+        .manual_add_collection_items(CollectionId(collection.0), body)
+        .await
+    {
+        Ok(response)
+            if response.version.contract_version
+                == COLLECTION_CONTRACT_VERSION =>
+        {
+            SaveResult::Added {
+                receipt: AddReceipt {
+                    collection: CollectionKey(response.collection_id.0),
+                    items: response
+                        .results
+                        .iter()
+                        .map(|item| AddedItem {
+                            item_key: item.item_key.as_str().to_owned(),
+                            status: match item.status {
+                                CollectionManualAddStatus::Added => {
+                                    AddStatus::Added
+                                }
+                                CollectionManualAddStatus::AlreadyPresent => {
+                                    AddStatus::AlreadyPresent
+                                }
+                                CollectionManualAddStatus::DuplicateSkipped => {
+                                    AddStatus::DuplicateSkipped
+                                }
+                                CollectionManualAddStatus::Unavailable => {
+                                    AddStatus::Unavailable
+                                }
+                            },
+                        })
+                        .collect(),
+                    revision: response.version.revision,
+                },
+            }
+        }
+        Ok(_) => INVALID,
+        Err(error) => failed(error),
+    }
+}
+
+async fn remove(
+    api: Arc<dyn ApiService>,
+    collection: CollectionKey,
+    media: SaveMedia,
+    expected_revision: u64,
+) -> SaveResult {
+    let body = ManualRemoveCollectionItemsRequest {
+        item_keys: vec![CollectionMemberKey::for_media(&media_id(media))],
+        expected_revision: Some(expected_revision),
+    };
+    match api
+        .manual_remove_collection_items(CollectionId(collection.0), body)
+        .await
+    {
+        Ok(response)
+            if response.version.contract_version
+                == COLLECTION_CONTRACT_VERSION =>
+        {
+            SaveResult::Removed {
+                receipt: RemoveReceipt {
+                    collection: CollectionKey(response.collection_id.0),
+                    removed: response
+                        .removed_item_keys
+                        .iter()
+                        .map(|key| key.as_str().to_owned())
+                        .collect(),
+                    missing: response
+                        .missing_item_keys
+                        .iter()
+                        .map(|key| key.as_str().to_owned())
+                        .collect(),
+                    revision: response.version.revision,
+                },
+            }
+        }
+        Ok(_) => INVALID,
+        Err(error) => failed(error),
+    }
+}
+
+async fn create(
+    api: Arc<dyn ApiService>,
+    user: Uuid,
+    request: RequestKey,
+    name: String,
+) -> SaveResult {
+    let body = CreateManualCollectionOnceRequest {
+        request_id: request.0,
+        collection: new_collection_request(name, user),
+    };
+    match api.create_manual_collection_once(body).await {
+        Ok(response)
+            if !response.collection.summary.identity.id.0.is_nil()
+                && response.collection.summary.version.contract_version
+                    == COLLECTION_CONTRACT_VERSION =>
+        {
+            SaveResult::Created {
+                request: RequestKey(response.request_id),
+                destination: destination(&response.collection.summary),
+            }
+        }
+        Ok(_) => INVALID,
+        Err(error) => failed(error),
+    }
+}
+
+fn perform(
+    op: ferrex_presentation::OpId,
+    future: impl Future<Output = SaveResult> + Send + 'static,
+) -> Task<DomainMessage> {
+    Task::perform(future, move |result| {
+        task_message(CollectionSaveMessage::Effect { op, result })
+    })
+}
+
+/// Run controller effects. Results return as [`CollectionSaveMessage::Effect`]
+/// and the controller decides whether they still count.
+fn execute(
+    state: &mut State,
+    effects: Vec<CollectionSaveEffect>,
+) -> DomainUpdateResult {
+    let api = state.api_service.clone();
+    let mut tasks = Vec::new();
+    let mut events = Vec::new();
+    for effect in effects {
+        tasks.push(match effect {
+            CollectionSaveEffect::ListDestinations { op, .. } => {
+                perform(op, list_destinations(api.clone()))
+            }
+            CollectionSaveEffect::ReadMembership {
+                op,
+                collection,
+                media,
+                ..
+            } => perform(op, read_membership(api.clone(), collection, media)),
+            CollectionSaveEffect::Add {
+                op,
+                collection,
+                media,
+                expected_revision,
+                ..
+            } => perform(
+                op,
+                add(api.clone(), collection, media, expected_revision),
+            ),
+            CollectionSaveEffect::Remove {
+                op,
+                collection,
+                media,
+                expected_revision,
+                ..
+            } => perform(
+                op,
+                remove(api.clone(), collection, media, expected_revision),
+            ),
+            CollectionSaveEffect::Create {
+                op,
+                authority,
+                request,
+                name,
+            } => match Uuid::parse_str(&authority.account.0) {
+                Ok(user) => {
+                    perform(op, create(api.clone(), user, request, name))
+                }
+                Err(_) => perform(op, async { INVALID }),
+            },
+            CollectionSaveEffect::OpenCollection { collection, .. } => {
+                let entry = view_collection(state, CollectionId(collection.0));
+                events.extend(entry.events);
+                entry.task
+            }
+            CollectionSaveEffect::Persist { bytes, .. } => {
+                match &state.domains.ui.state.collection_save.store {
+                    Some(store) => store.persist(bytes),
+                    None => Task::none(),
+                }
+            }
+        });
+    }
+    DomainUpdateResult::with_events(Task::batch(tasks), events)
+}
+
+// ------------------------------------------------------------ entry points
+
+fn open(
+    state: &mut State,
+    media: MediaID,
+    poster: Option<PosterInstanceKey>,
+) -> DomainUpdateResult {
+    let Some(save) = save_media(media) else {
+        return none();
+    };
+    if account(state).is_none() {
+        return none();
+    }
+    stop_browse_motion(state);
+    let origin = capture_origin(state, poster.clone());
+    clear_pointer_state(state, poster.as_ref());
+    let (title, library) = match metadata(state, media) {
+        Ok((title, library)) => {
+            (Some(title), Some(LibraryKey(*library.as_uuid())))
+        }
+        Err(_) => (None, None),
+    };
+    let result = step(
+        state,
+        CollectionSaveEvent::Open {
+            media: save,
+            title,
+            library,
+        },
+    );
+    let s = &mut state.domains.ui.state.collection_save;
+    s.stale_origin = false;
+    // A dismissed write may still commit: reopening it keeps its caller.
+    let keep = s.layer().is_some_and(|l| l.operation && l.busy)
+        && s.origin.as_ref().is_some_and(|(m, _)| *m == save);
+    if !keep {
+        s.origin = origin.map(|origin| (save, origin));
+    }
+    result
+}
+
+/// Capture precedes the deliberate selected-reference read. Reopening an
+/// unresolved Save keeps its existing operation and original caller.
+pub(crate) fn open_prepared(
+    state: &mut State,
+    media: MediaID,
+    poster: PosterInstanceKey,
+    origin: Option<OriginContext>,
+) -> DomainUpdateResult {
+    let result = open(state, media, Some(poster));
+    let s = &mut state.domains.ui.state.collection_save;
+    if let (Some(save), Some(layer)) =
+        (save_media(media), s.view.layer.as_ref())
+        && !layer.operation
+    {
+        s.origin = origin.map(|origin| (save, origin));
+    }
+    result
+}
+
+fn view_collection(state: &mut State, id: CollectionId) -> DomainUpdateResult {
+    let Some((_, origin)) = state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .origin
+        .clone()
+        .filter(|(_, o)| o.is_current(state))
+    else {
+        state.domains.ui.state.collection_save.stale_origin = true;
+        return none();
+    };
+    let Some(account) = account(state) else {
+        return none();
+    };
+    state.domains.ui.state.collection_save.visible = false;
+    let entry =
+        super::shell_ui::return_point::open_saved_collection(state, id, origin);
+    // Mark existing caches loading, but replace their unfenced effects for this entry path.
+    drop(collections::start_collection_detail_load(state, id));
+    drop(collections::start_collection_items_load(
+        state, id, None, false,
+    ));
+    let request = RevisitRequest {
+        request: Uuid::new_v4(),
+        account,
+        collection: id,
+    };
+    state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .revisit_requests
+        .insert(id, request.clone());
+    let api = state.api_service.clone();
+    let read = Task::perform(
+        async move {
+            let detail =
+                collections::load_collection_detail(api.clone(), id).await?;
+            let items = api
+                .list_collection_items(
+                    id,
+                    ListCollectionItemsRequest {
+                        page: CollectionPagination::default(),
+                        availability: None,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if detail.summary.identity.id != id
+                || items.collection_id != id
+                || detail.summary.version != items.version
+            {
+                return Err(
+                    "Collection changed while opening. Refresh its contents."
+                        .into(),
+                );
+            }
+            Ok((
+                detail,
+                collections::CollectionItemsPayload {
+                    items: items.items,
+                    page: items.page,
+                    materialization: items.materialization,
+                },
+            ))
+        },
+        move |result| {
+            task_message(CollectionSaveMessage::RevisitLoaded {
+                request: request.clone(),
+                result,
+            })
+        },
+    );
+    DomainUpdateResult::with_events(
+        Task::batch([entry.task, read]),
+        entry.events,
+    )
+}
+
+fn revisit_loaded(
+    state: &mut State,
+    request: RevisitRequest,
+    result: Result<
+        (CollectionDetail, collections::CollectionItemsPayload),
+        String,
+    >,
+) -> DomainUpdateResult {
+    let id = request.collection;
+    let s = &mut state.domains.ui.state.collection_save;
+    if s.revisit_requests.get(&id) != Some(&request) {
+        return none();
+    }
+    if account(state).as_ref() != Some(&request.account) {
+        return none();
+    }
+    state
+        .domains
+        .ui
+        .state
+        .collection_save
+        .revisit_requests
+        .remove(&id);
+    let (detail, items) = match result {
+        Ok((detail, items)) => (Ok(detail), Ok(items)),
+        Err(error) => (Err(error.clone()), Err(error)),
+    };
+    let detail = collections::update_collections_ui(
+        state,
+        collections::CollectionsMessage::DetailLoaded {
+            collection_id: id,
+            result: detail,
+        },
+    );
+    let items = collections::update_collections_ui(
+        state,
+        collections::CollectionsMessage::ItemsLoaded {
+            collection_id: id,
+            append: false,
+            result: items,
+        },
+    );
+    // Both payloads have passed the original account/request fence.
+    // The feature owner preserves draft state and never marks these
+    // paginated observations as a complete authoring snapshot.
+    if let TabState::Collections(tab) =
+        state.tab_manager.get_or_create_tab(TabId::Collections)
+    {
+        collections::observe_collection_workspace(tab, id);
+    }
+    DomainUpdateResult::with_events(
+        Task::batch([detail.task, items.task]),
+        detail.events.into_iter().chain(items.events).collect(),
+    )
+}
+
+/// Compatibility entry for existing callers; shell is the sole return owner.
+pub fn return_from_collection(state: &mut State) -> Option<DomainUpdateResult> {
+    let synced = sync_account(state);
+    let result = super::shell_ui::return_point::return_from_collection(state)?;
+    Some(join(synced, result))
+}
+
 fn metadata(
     state: &State,
     media: MediaID,
@@ -575,738 +1305,25 @@ fn metadata(
         _ => return Err("Choose a movie or series to save.".into()),
     }.map_err(|_| "Title details are not ready. Return to browsing and retry loading this title.".into())
 }
-async fn load_destinations(
-    api: Arc<dyn ApiService>,
-) -> Result<Vec<CollectionSummary>, String> {
-    let mut summaries = vec![];
-    let mut cursor = None;
-    let mut cursors = HashSet::new();
-    let mut ids = HashSet::new();
-    for _ in 0..MAX_READ_PAGES {
-        let page = api
-            .list_collections(ListCollectionsRequest {
-                page: CollectionPagination {
-                    cursor: cursor.clone(),
-                    limit: DEFAULT_COLLECTION_PAGE_LIMIT,
-                },
-                include_archived: false,
-                include_item_counts: true,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        for summary in page.collections {
-            if !ids.insert(summary.identity.id) {
-                return Err("Collection list changed while loading. Reload destinations.".into());
-            }
-            summaries.push(summary);
-        }
-        cursor = page.page.next_cursor;
-        let Some(next) = &cursor else {
-            return Ok(summaries);
-        };
-        if !cursors.insert(next.clone()) {
-            return Err(
-                "Collection pagination repeated a cursor. Reload destinations."
-                    .into(),
-            );
-        }
-    }
-    Err("Collection list exceeded the read limit. Reload destinations.".into())
-}
-fn start_destinations(state: &mut State) -> DomainUpdateResult {
-    let s = &mut state.domains.ui.state.collection_save;
-    s.phase = CollectionSavePhase::Loading;
-    s.error = None;
-    s.focus = Some(CollectionSaveFocus::Dismiss);
-    let Some(request) = s.request(None) else {
-        return none();
-    };
-    DomainUpdateResult::task(Task::perform(
-        load_destinations(state.api_service.clone()),
-        move |result| {
-            task_message(CollectionSaveMessage::DestinationsLoaded {
-                request: request.clone(),
-                result,
-            })
-        },
-    ))
-}
-async fn read_membership(
-    api: Arc<dyn ApiService>,
-    collection: CollectionId,
-    media: MediaID,
-) -> Result<MembershipReadback, String> {
-    let detail_request = || GetCollectionDetailRequest {
-        include_rule: false,
-        include_items_preview: false,
-        include_shelf_placements: false,
-    };
-    let before = api
-        .get_collection_detail_for_edit(collection, detail_request())
-        .await
-        .map_err(|e| e.to_string())?
-        .collection
-        .summary;
-    if before.identity.id != collection
-        || before.version.contract_version != COLLECTION_CONTRACT_VERSION
-    {
-        return Err("Membership check returned a different collection.".into());
-    }
-    let key = CollectionMemberKey::for_media(&media);
-    let mut present = false;
-    let mut cursor = None;
-    let mut cursors = HashSet::new();
-    for _ in 0..MAX_READ_PAGES {
-        let page = api
-            .list_collection_items_for_edit(
-                collection,
-                ListCollectionItemsRequest {
-                    page: CollectionPagination {
-                        cursor: cursor.clone(),
-                        limit: DEFAULT_COLLECTION_PAGE_LIMIT,
-                    },
-                    availability: None,
-                },
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        if page.collection_id != collection || page.version != before.version {
-            return Err(
-                "Collection changed during membership check. Check again."
-                    .into(),
-            );
-        }
-        present |= page.items.iter().any(|item| item.item_key == key);
-        cursor = page.page.next_cursor;
-        if let Some(next) = &cursor {
-            if !cursors.insert(next.clone()) {
-                return Err(
-                    "Membership pagination repeated a cursor. Check again."
-                        .into(),
-                );
-            }
-        } else {
-            let after = api
-                .get_collection_detail_for_edit(collection, detail_request())
-                .await
-                .map_err(|e| e.to_string())?
-                .collection
-                .summary;
-            if after.identity.id != collection
-                || after.version != before.version
-            {
-                return Err(
-                    "Collection changed during membership check. Check again."
-                        .into(),
-                );
-            }
-            return Ok(MembershipReadback {
-                summary: after,
-                present,
-            });
-        }
-    }
-    Err("Membership check exceeded the read limit. Check again.".into())
-}
-fn start_reconcile(state: &mut State, kind: WriteKind) -> DomainUpdateResult {
-    let s = &mut state.domains.ui.state.collection_save;
-    let Some(id) = s.selected else {
-        return none();
-    };
-    s.receipt = None;
-    s.unresolved.insert((s.media_id.unwrap(), id), kind);
-    s.uncertain = Some(kind);
-    s.phase = CollectionSavePhase::Reconciling;
-    s.focus = Some(CollectionSaveFocus::Dismiss);
-    let Some(request) = s.request(Some(id)) else {
-        return none();
-    };
-    DomainUpdateResult::task(Task::perform(
-        read_membership(state.api_service.clone(), id, request.media),
-        move |result| {
-            task_message(CollectionSaveMessage::Reconciled {
-                request: request.clone(),
-                kind,
-                result,
-            })
-        },
-    ))
-}
 
-pub fn update(
-    state: &mut State,
-    message: CollectionSaveMessage,
-) -> DomainUpdateResult {
-    sync_account(state);
-    use CollectionSaveMessage as M;
-    match message {
-        M::Open(media) => open(state, media, None),
-        M::OpenSelectedSearch => {
-            let media =
-                state.domains.search.state.get_selected().and_then(|r| {
-                    r.media_ref.as_ref().and_then(search_media_id)
-                });
-            media
-                .map(|m| open_from_search(state, m))
-                .unwrap_or_else(none)
-        }
-        M::OpenFromSearch(media) => open_from_search(state, media),
-        M::OpenFromPoster(media, poster) => {
-            // Keep canonical identity and the specific visual instance separate.
-            if media_uuid(media) != poster.media_id {
-                return none();
-            }
-            open(state, media, Some(poster))
-        }
-        M::Dismiss => {
-            if !state.domains.ui.state.collection_save.visible {
-                return none();
-            }
-            state.domains.ui.state.collection_save.visible = false;
-            let origin = state.domains.ui.state.collection_save.origin.clone();
-            if let Some(origin) = origin.filter(|o| o.is_current(state)) {
-                return DomainUpdateResult::task(restore_origin(
-                    state, &origin,
-                ));
-            }
-            // A late dismissal must never navigate from a different caller.
-            none()
-        }
-        M::ChangeDestination => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_change_destination() {
-                return none();
-            }
-            s.receipt = None;
-            s.outcome = None;
-            s.uncertain = None;
-            s.selected = None;
-            s.error = None;
-            s.created_collection = None;
-            s.creation_destination_changed = false;
-            s.creation_attempt = None;
-            start_destinations(state)
-        }
-        M::NewCollection => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_new_collection() {
-                return none();
-            }
-            s.phase = CollectionSavePhase::NewCollection;
-            s.new_collection_name =
-                if new_collection_name_error(&s.title).is_none() {
-                    s.title.clone()
-                } else {
-                    "Saved titles".into()
-                };
-            s.error = None;
-            s.focus = Some(CollectionSaveFocus::CreateAndSave);
-            none()
-        }
-        M::NewCollectionNameChanged(value) => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if s.visible && s.phase == CollectionSavePhase::NewCollection {
-                s.new_collection_name = value;
-                s.focus = Some(CollectionSaveFocus::NewCollectionName);
-                s.error = new_collection_name_error(&s.new_collection_name)
-                    .map(str::to_owned);
-            }
-            none()
-        }
-        M::FocusNewCollectionName => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if s.visible && s.phase == CollectionSavePhase::NewCollection {
-                s.focus = Some(CollectionSaveFocus::NewCollectionName);
-            }
-            none()
-        }
-        M::CancelNewCollection => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || s.phase != CollectionSavePhase::NewCollection {
-                return none();
-            }
-            s.phase = CollectionSavePhase::Choosing;
-            s.error = None;
-            s.focus = Some(CollectionSaveFocus::NewCollection);
-            none()
-        }
-        M::CreateAndSave => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_create_and_save() {
-                return none();
-            }
-            s.creation_attempt = Some(CreationAttempt {
-                body: CreateManualCollectionOnceRequest {
-                    request_id: Uuid::new_v4(),
-                    collection: new_collection_request(
-                        s.new_collection_name.trim().to_owned(),
-                        s.account.as_ref().unwrap().user,
-                    ),
-                },
-            });
-            start_creation(state)
-        }
-        M::ContinueCreation => {
-            let s = &state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_continue_creation() {
-                return none();
-            }
-            start_creation(state)
-        }
-        M::Choose(id) => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible
-                || s.phase != CollectionSavePhase::Choosing
-                || s.uncertain.is_some()
-                || !s.visible_destinations().iter().any(|d| d.identity.id == id)
-            {
-                return none();
-            }
-            s.selected = Some(id);
-            s.phase = CollectionSavePhase::Choosing;
-            s.outcome = None;
-            s.error = None;
-            s.receipt = None;
-            s.focus = Some(CollectionSaveFocus::Destination(id));
-            if let Some(kind) =
-                s.unresolved.get(&(s.media_id.unwrap(), id)).copied()
-            {
-                start_reconcile(state, kind)
-            } else {
-                none()
-            }
-        }
-        M::PreviousPage | M::NextPage => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || s.uncertain.is_some() {
-                return none();
-            }
-            if matches!(message, M::PreviousPage) && s.can_previous_page() {
-                s.destination_page -= 1;
-            } else if matches!(message, M::NextPage) && s.can_next_page() {
-                s.destination_page += 1;
-            }
-            s.focus = s
-                .visible_destinations()
-                .first()
-                .map(|d| CollectionSaveFocus::Destination(d.identity.id));
-            s.settle_focus();
-            none()
-        }
-        M::MoveFocus { backward } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible {
-                return none();
-            }
-            let targets = s.focus_targets();
-            let len = targets.len();
-            let index = s
-                .focus
-                .as_ref()
-                .and_then(|f| targets.iter().position(|v| v == f))
-                .map(|i| {
-                    if backward {
-                        (i + len - 1) % len
-                    } else {
-                        (i + 1) % len
-                    }
-                })
-                .unwrap_or(if backward { len - 1 } else { 0 });
-            s.focus = Some(targets[index].clone());
-            none()
-        }
-        M::ActivateFocused => {
-            let s = &state.domains.ui.state.collection_save;
-            if !s.visible {
-                return none();
-            }
-            let Some(focus) =
-                s.focus.clone().filter(|f| s.focus_targets().contains(f))
-            else {
-                return none();
-            };
-            let msg = match focus {
-                CollectionSaveFocus::Destination(id) => M::Choose(id),
-                CollectionSaveFocus::PreviousPage => M::PreviousPage,
-                CollectionSaveFocus::NextPage => M::NextPage,
-                CollectionSaveFocus::Submit => M::Submit,
-                CollectionSaveFocus::Retry => M::Retry,
-                CollectionSaveFocus::Undo => M::Undo,
-                CollectionSaveFocus::ViewCollection => M::ViewCollection,
-                CollectionSaveFocus::Dismiss => M::Dismiss,
-                CollectionSaveFocus::ChangeDestination => M::ChangeDestination,
-                CollectionSaveFocus::NewCollection => M::NewCollection,
-                CollectionSaveFocus::NewCollectionName => M::CreateAndSave,
-                CollectionSaveFocus::CreateAndSave => M::CreateAndSave,
-                CollectionSaveFocus::CancelNewCollection => {
-                    M::CancelNewCollection
-                }
-                CollectionSaveFocus::ContinueCreation => M::ContinueCreation,
-            };
-            update(state, msg)
-        }
-        M::Retry => {
-            let s = &state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_retry() {
-                return none();
-            }
-            if let Some(kind) = s.uncertain {
-                start_reconcile(state, kind)
-            } else if s.library_id.is_some() {
-                start_destinations(state)
-            } else {
-                none()
-            }
-        }
-        M::DestinationsLoaded { request, result } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.accepts(&request) {
-                return none();
-            }
-            s.pending = None;
-            match result {
-                Ok(list) => {
-                    s.destinations = list
-                        .into_iter()
-                        .filter(|summary| {
-                            eligible(
-                                summary,
-                                &request.account,
-                                request.media,
-                                s.library_id,
-                            )
-                        })
-                        .collect();
-                    s.destinations.sort_by(|a, b| {
-                        a.title
-                            .to_lowercase()
-                            .cmp(&b.title.to_lowercase())
-                            .then_with(|| {
-                                a.identity
-                                    .id
-                                    .to_string()
-                                    .cmp(&b.identity.id.to_string())
-                            })
-                    });
-                    s.selected = None;
-                    s.destination_page = 0;
-                    s.phase = CollectionSavePhase::Choosing;
-                    s.focus = s
-                        .visible_destinations()
-                        .first()
-                        .map(|d| {
-                            CollectionSaveFocus::Destination(d.identity.id)
-                        })
-                        .or(Some(CollectionSaveFocus::NewCollection));
-                }
-                Err(error) => {
-                    s.phase = CollectionSavePhase::Error;
-                    s.error = Some(error);
-                }
-            }
-            s.settle_focus();
-            none()
-        }
-        M::Submit => start_save(state, true),
-        M::Created { request, result } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.accepts(&request) || s.phase != CollectionSavePhase::Creating
-            {
-                return none();
-            }
-            s.pending = None;
-            let expected = &s.creation_attempt.as_ref().unwrap().body;
-            let valid = result.and_then(|response| {
-                let summary = response.collection.summary;
-                if response.request_id != expected.request_id
-                    || summary.identity.id.to_uuid().is_nil()
-                    || summary.version.contract_version != COLLECTION_CONTRACT_VERSION
-                    || summary.owner.owner_type != CollectionOwnerType::User
-                    || summary.owner.user_id != Some(request.account.user)
-                {
-                    return Err("The creation response did not identify this account's requested collection.".into());
-                }
-                Ok(summary)
-            });
-            match valid {
-                Ok(summary) => {
-                    s.creation_destination_changed = summary.visibility
-                        != CollectionVisibility::Private
-                        || summary.scope != CollectionScope::User;
-                    let writable = !s.creation_destination_changed
-                        && eligible(
-                            &summary,
-                            &request.account,
-                            request.media,
-                            s.library_id,
-                        );
-                    let id = summary.identity.id;
-                    s.selected = Some(id);
-                    s.created_collection = Some(id);
-                    s.destinations.retain(|d| d.identity.id != id);
-                    s.destinations.push(summary);
-                    s.error = None;
-                    s.outcome = None;
-                    s.phase = CollectionSavePhase::Choosing;
-                    if writable {
-                        // The explicit create-and-save action remains authorized if
-                        // its panel was closed. Account/request identity was checked above.
-                        start_save(state, false)
-                    } else {
-                        s.error = Some("Collection creation was confirmed, but it is no longer writable for this title. Nothing was saved by this action.".into());
-                        // A replay may return an existing, since-modified collection.
-                        // Its membership cannot be inferred from creation alone.
-                        start_reconcile(state, WriteKind::Save)
-                    }
-                }
-                Err(error) => {
-                    s.phase = CollectionSavePhase::CreationUncertain;
-                    s.error =
-                        Some(format!("Creation is not confirmed: {error}"));
-                    s.focus = Some(CollectionSaveFocus::ContinueCreation);
-                    none()
-                }
-            }
-        }
-        M::Saved {
-            request,
-            expected_revision,
-            result,
-        } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.accepts(&request) {
-                return none();
-            }
-            s.pending = None;
-            let valid = result.and_then(|response| {
-                validate_add(&request, expected_revision, response)
-            });
-            match valid {
-                Ok((outcome, version)) => {
-                    s.outcome = Some(outcome);
-                    s.phase = CollectionSavePhase::Outcome;
-                    s.error = None;
-                    if let Some(summary) =
-                        s.summary_mut(request.destination.unwrap())
-                    {
-                        summary.version = version.clone();
-                    }
-                    if outcome == CollectionSaveOutcome::Added {
-                        s.receipt = Some(Receipt {
-                            collection: request.destination.unwrap(),
-                            media: request.media,
-                            version,
-                        });
-                    }
-                    s.focus = Some(CollectionSaveFocus::Dismiss);
-                    none()
-                }
-                Err(error) => {
-                    s.error = Some(format!(
-                        "Save response was not confirmed: {error}"
-                    ));
-                    start_reconcile(state, WriteKind::Save)
-                }
-            }
-        }
-        M::Undo => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.visible || !s.can_undo() {
-                return none();
-            }
-            let receipt = s.receipt.take().unwrap();
-            let expected_revision = receipt.version.revision;
-            let body = ManualRemoveCollectionItemsRequest {
-                item_keys: vec![CollectionMemberKey::for_media(&receipt.media)],
-                expected_revision: Some(expected_revision),
-            };
-            s.phase = CollectionSavePhase::Undoing;
-            s.error = None;
-            s.focus = Some(CollectionSaveFocus::Dismiss);
-            let request = s.request(Some(receipt.collection)).unwrap();
-            let api = state.api_service.clone();
-            DomainUpdateResult::task(Task::perform(
-                async move {
-                    api.manual_remove_collection_items(receipt.collection, body)
-                        .await
-                        .map_err(|e| e.to_string())
-                },
-                move |result| {
-                    task_message(M::Undone {
-                        request: request.clone(),
-                        expected_revision,
-                        result,
-                    })
-                },
-            ))
-        }
-        M::Undone {
-            request,
-            expected_revision,
-            result,
-        } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.accepts(&request) {
-                return none();
-            }
-            s.pending = None;
-            let key = CollectionMemberKey::for_media(&request.media);
-            match result {
-                Ok(response)
-                    if Some(response.collection_id) == request.destination
-                        && response.removed_item_keys == vec![key.clone()]
-                        && response.missing_item_keys.is_empty()
-                        && Some(response.version.revision)
-                            == expected_revision.checked_add(1)
-                        && response.version.contract_version
-                            == COLLECTION_CONTRACT_VERSION =>
-                {
-                    if let Some(summary) = s.summary_mut(response.collection_id)
-                    {
-                        summary.version = response.version;
-                    }
-                    s.phase = CollectionSavePhase::Outcome;
-                    s.outcome = Some(CollectionSaveOutcome::Removed);
-                    s.focus = Some(CollectionSaveFocus::Dismiss);
-                    none()
-                }
-                _ => {
-                    s.error = Some("Undo response was not confirmed. Checking current membership.".into());
-                    start_reconcile(state, WriteKind::Undo)
-                }
-            }
-        }
-        M::Reconciled {
-            request,
-            kind,
-            result,
-        } => {
-            let s = &mut state.domains.ui.state.collection_save;
-            if !s.accepts(&request) || s.uncertain != Some(kind) {
-                return none();
-            }
-            s.pending = None;
-            s.receipt = None;
-            match result {
-                Ok(readback) => {
-                    s.unresolved
-                        .remove(&(request.media, request.destination.unwrap()));
-                    let writable = eligible(
-                        &readback.summary,
-                        &request.account,
-                        request.media,
-                        s.library_id,
-                    );
-                    if let Some(summary) =
-                        s.summary_mut(readback.summary.identity.id)
-                    {
-                        *summary = readback.summary;
-                    }
-                    s.phase = CollectionSavePhase::Outcome;
-                    s.uncertain = None;
-                    s.outcome = Some(if readback.present {
-                        CollectionSaveOutcome::PresentAfterUncertain
-                    } else if kind == WriteKind::Undo {
-                        CollectionSaveOutcome::Removed
-                    } else {
-                        CollectionSaveOutcome::AbsentAfterUncertain
-                    });
-                    s.error = if s.creation_destination_changed {
-                        Some("This collection's privacy or scope changed after creation. The title was not saved automatically. View it or choose a collection again.".into())
-                    } else {
-                        (!writable).then(|| "This collection is no longer writable for this title.".into())
-                    };
-                }
-                Err(error) => {
-                    s.phase = CollectionSavePhase::Error;
-                    s.error =
-                        Some(format!("Membership is still uncertain: {error}"));
-                }
-            }
-            s.focus = Some(CollectionSaveFocus::Dismiss);
-            none()
-        }
-        M::ViewCollection => view_collection(state),
-        M::RevisitLoaded { request, result } => {
-            let Some(id) = request.destination else {
-                return none();
-            };
-            let s = &mut state.domains.ui.state.collection_save;
-            if s.account.as_ref() != Some(&request.account)
-                || s.revisit_requests.get(&id) != Some(&request)
-            {
-                return none();
-            }
-            s.revisit_requests.remove(&id);
-            let (detail, items) = match result {
-                Ok((detail, items)) => (Ok(detail), Ok(items)),
-                Err(error) => (Err(error.clone()), Err(error)),
-            };
-            let detail = collections::update_collections_ui(
-                state,
-                collections::CollectionsMessage::DetailLoaded {
-                    collection_id: id,
-                    result: detail,
-                },
-            );
-            let items = collections::update_collections_ui(
-                state,
-                collections::CollectionsMessage::ItemsLoaded {
-                    collection_id: id,
-                    append: false,
-                    result: items,
-                },
-            );
-            // Both payloads have passed the original account/request fence.
-            // The feature owner preserves draft state and never marks these
-            // paginated observations as a complete authoring snapshot.
-            if let TabState::Collections(tab) =
-                state.tab_manager.get_or_create_tab(TabId::Collections)
-            {
-                collections::observe_collection_workspace(tab, id);
-            }
-            DomainUpdateResult::with_events(
-                Task::batch([detail.task, items.task]),
-                detail.events.into_iter().chain(items.events).collect(),
-            )
-        }
-    }
-}
-fn validate_add(
-    request: &RequestIdentity,
-    revision: u64,
-    response: ManualAddCollectionItemsResponse,
-) -> Result<(CollectionSaveOutcome, CollectionVersion), String> {
-    if Some(response.collection_id) != request.destination
-        || response.results.len() != 1
-        || response.results[0].item_key
-            != CollectionMemberKey::for_media(&request.media)
-        || response.version.contract_version != COLLECTION_CONTRACT_VERSION
-    {
-        return Err("Mismatched collection save receipt.".into());
-    }
-    let outcome = match response.results[0].status {
-        CollectionManualAddStatus::Added => CollectionSaveOutcome::Added,
-        CollectionManualAddStatus::AlreadyPresent => {
-            CollectionSaveOutcome::AlreadyPresent
-        }
-        CollectionManualAddStatus::Unavailable => {
-            CollectionSaveOutcome::Unavailable
-        }
-        CollectionManualAddStatus::DuplicateSkipped => {
-            CollectionSaveOutcome::AlreadyPresent
-        }
-    };
-    let expected = if outcome == CollectionSaveOutcome::Added {
-        revision.checked_add(1)
-    } else {
-        Some(revision)
-    };
-    if expected != Some(response.version.revision) {
-        return Err("Unexpected collection revision in save receipt.".into());
-    }
-    Ok((outcome, response.version))
+#[derive(Debug, Clone)]
+pub(crate) struct OriginContext {
+    account: Account,
+    history: Vec<ViewState>,
+    view: ViewState,
+    scope: Scope,
+    active_tab: TabId,
+    current_library: Option<LibraryId>,
+    poster: Option<PosterInstanceKey>,
+    background: BackgroundShaderState,
+    carousel_focus: CarouselFocus,
+    home_active_carousel: Option<CarouselKey>,
+    tenfoot_detail: TenFootDetailState,
+    tenfoot_home: TenFootHomeState,
+    scroll: Option<(Id, f32)>,
+    library: super::shell_ui::return_point::LibraryPresentationReturn,
+    // Restoration data never serves as membership/write authority.
+    search: Option<crate::domains::search::SearchState>,
 }
 
 fn media_uuid(media: MediaID) -> Uuid {
@@ -1672,99 +1689,6 @@ fn open_from_search(state: &mut State, media: MediaID) -> DomainUpdateResult {
     result
 }
 
-/// Capture precedes the deliberate selected-reference read. Reopening an
-/// unresolved Save keeps its existing session and original caller.
-pub(crate) fn open_prepared(
-    state: &mut State,
-    media: MediaID,
-    poster: PosterInstanceKey,
-    origin: Option<OriginContext>,
-) -> DomainUpdateResult {
-    let session = state.domains.ui.state.collection_save.session;
-    let result = open(state, media, Some(poster));
-    if state.domains.ui.state.collection_save.session != session {
-        state.domains.ui.state.collection_save.origin = origin;
-    }
-    result
-}
-
-fn open(
-    state: &mut State,
-    media: MediaID,
-    poster: Option<PosterInstanceKey>,
-) -> DomainUpdateResult {
-    let Some(account) = account(state) else {
-        return none();
-    };
-    stop_browse_motion(state);
-    if state.domains.ui.state.collection_save.is_busy()
-        || state.domains.ui.state.collection_save.phase
-            == CollectionSavePhase::CreationUncertain
-    {
-        // A dismissed write may still commit. Reopen its exact title and caller.
-        clear_pointer_state(state, poster.as_ref());
-        state.domains.ui.state.collection_save.visible = true;
-        return none();
-    }
-    let origin = capture_origin(state, poster.clone());
-    clear_pointer_state(state, poster.as_ref());
-    if state.domains.ui.state.collection_save.media_id == Some(media)
-        && (state.domains.ui.state.collection_save.outcome.is_some()
-            || state.domains.ui.state.collection_save.uncertain.is_some()
-            || state.domains.ui.state.collection_save.phase
-                == CollectionSavePhase::NewCollection)
-    {
-        // The receipt may survive, but its earlier navigation caller must not.
-        state.domains.ui.state.collection_save.origin = origin;
-        if state.domains.ui.state.collection_save.error.as_deref()
-            == Some(STALE_ORIGIN)
-        {
-            state.domains.ui.state.collection_save.error = None;
-        }
-        state.domains.ui.state.collection_save.visible = true;
-        return none();
-    }
-    let metadata = metadata(state, media);
-    let s = &mut state.domains.ui.state.collection_save;
-    let revisits = std::mem::take(&mut s.revisit_requests);
-    let unresolved = std::mem::take(&mut s.unresolved);
-    *s = CollectionSaveState {
-        visible: true,
-        media_id: Some(media),
-        account: Some(account),
-        origin,
-        revisit_requests: revisits,
-        unresolved,
-        ..Default::default()
-    };
-    match metadata {
-        Ok((title, library)) => {
-            s.title = title;
-            s.library_id = Some(library);
-            start_destinations(state)
-        }
-        Err(error) => {
-            s.title = "Selected title".into();
-            s.phase = CollectionSavePhase::Error;
-            s.error = Some(error);
-            s.focus = Some(CollectionSaveFocus::Dismiss);
-            none()
-        }
-    }
-}
-
-fn new_collection_name_error(name: &str) -> Option<&'static str> {
-    if name.trim().is_empty() {
-        Some("Enter a collection name.")
-    } else if name.trim().len() > 512 {
-        Some(
-            "This name is too long. Shorten it before creating the collection.",
-        )
-    } else {
-        None
-    }
-}
-
 fn new_collection_request(
     title: String,
     user: Uuid,
@@ -1797,180 +1721,73 @@ fn new_collection_request(
     }
 }
 
-fn start_creation(state: &mut State) -> DomainUpdateResult {
-    let s = &mut state.domains.ui.state.collection_save;
-    let Some(attempt) = &s.creation_attempt else {
-        return none();
-    };
-    let body = attempt.body.clone();
-    s.phase = CollectionSavePhase::Creating;
-    s.error = None;
-    s.outcome = None;
-    s.receipt = None;
-    s.selected = None;
-    s.focus = Some(CollectionSaveFocus::Dismiss);
-    let request = s.request(None).unwrap();
-    let api = state.api_service.clone();
-    DomainUpdateResult::task(Task::perform(
-        async move {
-            api.create_manual_collection_once(body)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| {
-            task_message(CollectionSaveMessage::Created {
-                request: request.clone(),
-                result,
-            })
-        },
-    ))
-}
-
-fn start_save(state: &mut State, require_visible: bool) -> DomainUpdateResult {
-    let s = &mut state.domains.ui.state.collection_save;
-    if (require_visible && !s.visible) || !s.can_save() {
-        return none();
-    }
-    let id = s.selected.unwrap();
-    let media = s.media_id.unwrap();
-    let Some(summary) = s.destinations.iter().find(|d| {
-        d.identity.id == id
-            && eligible(d, s.account.as_ref().unwrap(), media, s.library_id)
-    }) else {
-        return none();
-    };
-    let expected_revision = summary.version.revision;
-    let body = ManualAddCollectionItemsRequest {
-        items: vec![CollectionManualAddItem {
-            media_id: media,
-            title_override: Some(s.title.clone()),
-            position: None,
-        }],
-        duplicate_policy: Some(CollectionDuplicatePolicy::DeduplicateMedia),
-        expected_revision: Some(expected_revision),
-    };
-    s.phase = CollectionSavePhase::Saving;
-    s.error = None;
-    s.outcome = None;
-    s.receipt = None;
-    s.focus = Some(CollectionSaveFocus::Dismiss);
-    let request = s.request(Some(id)).unwrap();
-    let api = state.api_service.clone();
-    DomainUpdateResult::task(Task::perform(
-        async move {
-            api.manual_add_collection_items(id, body)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| {
-            task_message(CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision,
-                result,
-            })
-        },
-    ))
-}
-
-fn view_collection(state: &mut State) -> DomainUpdateResult {
-    let s = &state.domains.ui.state.collection_save;
-    if !s.visible || !s.can_view_collection() {
-        return none();
-    }
-    let id = s.selected.unwrap();
-    let Some(origin) = s.origin.clone().filter(|o| o.is_current(state)) else {
-        state.domains.ui.state.collection_save.error =
-            Some(STALE_ORIGIN.into());
-        return none();
-    };
-    state.domains.ui.state.collection_save.visible = false;
-    let entry =
-        super::shell_ui::return_point::open_saved_collection(state, id, origin);
-    // Mark existing caches loading, but replace their unfenced effects for this entry path.
-    drop(collections::start_collection_detail_load(state, id));
-    drop(collections::start_collection_items_load(
-        state, id, None, false,
-    ));
-    let s = &mut state.domains.ui.state.collection_save;
-    let request = RequestIdentity {
-        session: s.session,
-        request: Uuid::new_v4(),
-        account: s.account.clone().unwrap(),
-        media: s.media_id.unwrap(),
-        destination: Some(id),
-    };
-    s.revisit_requests.insert(id, request.clone());
-    let api = state.api_service.clone();
-    let read = Task::perform(
-        async move {
-            let detail =
-                collections::load_collection_detail(api.clone(), id).await?;
-            let items = api
-                .list_collection_items(
-                    id,
-                    ListCollectionItemsRequest {
-                        page: CollectionPagination::default(),
-                        availability: None,
-                    },
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            if detail.summary.identity.id != id
-                || items.collection_id != id
-                || detail.summary.version != items.version
-            {
-                return Err(
-                    "Collection changed while opening. Refresh its contents."
-                        .into(),
-                );
-            }
-            Ok((
-                detail,
-                collections::CollectionItemsPayload {
-                    items: items.items,
-                    page: items.page,
-                    materialization: items.materialization,
-                },
-            ))
-        },
-        move |result| {
-            task_message(CollectionSaveMessage::RevisitLoaded {
-                request: request.clone(),
-                result,
-            })
-        },
-    );
-    DomainUpdateResult::with_events(
-        Task::batch([entry.task, read]),
-        entry.events,
-    )
-}
-/// Compatibility entry for existing callers; shell is the sole return owner.
-pub fn return_from_collection(state: &mut State) -> Option<DomainUpdateResult> {
-    sync_account(state);
-    super::shell_ui::return_point::return_from_collection(state)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
     use ferrex_core::domain::users::{rbac::UserPermissions, user::User};
-    use ferrex_model::MovieID;
+    use ferrex_core::player_prelude::{Media, MovieBatchId};
     use ferrex_player_api::testing::TestApiService;
     use ferrex_player_auth::types::AuthenticationMode;
+    use ferrex_presentation::collection_save::{
+        LayerState, SaveOutcome, WriteKind,
+    };
+    use futures::StreamExt;
 
+    type Tasks = Vec<Task<DomainMessage>>;
+
+    /// Signed-in state whose API lists one writable collection, and a movie the
+    /// repository can name.
     async fn fixture()
     -> (State, Arc<TestApiService>, CollectionSummary, MediaID) {
+        fixture_with(None).await
+    }
+
+    async fn fixture_with(
+        store: Option<SaveStore>,
+    ) -> (State, Arc<TestApiService>, CollectionSummary, MediaID) {
         let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let mut state = signed_in(api.clone(), store).await;
+        let user = account(&state).unwrap().user;
         let mut summary = api
             .list_collections(ListCollectionsRequest::default())
             .await
             .unwrap()
             .collections
             .remove(0);
+        summary.owner.owner_type = CollectionOwnerType::User;
+        summary.owner.user_id = Some(user);
+        summary.media_scope = CollectionMediaScope::All;
+        let id = summary.identity.id;
+        let mut detail = api
+            .get_collection_detail(id, GetCollectionDetailRequest::default())
+            .await
+            .unwrap()
+            .collection;
+        detail.summary = summary.clone();
+        let items = api
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest::default(),
+            )
+            .await
+            .unwrap()
+            .items;
+        api.upsert_collection(detail, items);
+        let media = seed_title(&mut state, &api).await;
+        (state, api, summary, media)
+    }
+
+    async fn signed_in(
+        api: Arc<TestApiService>,
+        store: Option<SaveStore>,
+    ) -> State {
         let mut state = State::new("http://127.0.0.1:9".into());
         state.api_service = api.clone();
+        if let Some(store) = store {
+            state.domains.ui.state.collection_save =
+                CollectionSaveState::with_store(store);
+        }
         let user = api.fetch_current_user().await.unwrap().id;
         state.is_authenticated = true;
         state.domains.auth.state.is_authenticated = true;
@@ -1994,28 +1811,145 @@ mod tests {
             user_id: user,
             ..Default::default()
         });
-        summary.owner.owner_type = CollectionOwnerType::User;
-        summary.owner.user_id = Some(user);
-        summary.media_scope = CollectionMediaScope::All;
-        let media = MediaID::Movie(MovieID(Uuid::new_v4()));
-        state.domains.ui.state.collection_save = CollectionSaveState {
-            visible: true,
-            media_id: Some(media),
-            title: "A canonical title".into(),
-            destinations: vec![summary.clone()],
-            selected: Some(summary.identity.id),
-            phase: CollectionSavePhase::Choosing,
-            account: account(&state),
-            library_id: Some(LibraryId(Uuid::new_v4())),
-            ..Default::default()
-        };
-        (state, api, summary, media)
+        state
+    }
+
+    async fn seed_title(state: &mut State, api: &TestApiService) -> MediaID {
+        let libraries = api.fetch_libraries().await.unwrap();
+        let library = libraries[0].id;
+        if state.media_repo.read().is_none() {
+            *state.media_repo.write() = Some(
+                crate::infra::repository::media_repo::MediaRepo::new(
+                    rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+                )
+                .unwrap(),
+            );
+        }
+        let movie = ferrex_player_api::testing::media_fixtures::movie_reference(
+            library,
+            MovieBatchId(1),
+            5,
+        );
+        let media = MediaID::Movie(movie.id);
+        let _ = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .upsert(Media::Movie(Box::new(movie)), &library);
+        media
+    }
+
+    fn ui(
+        state: &mut State,
+        message: CollectionSaveMessage,
+    ) -> DomainUpdateResult {
+        super::super::update::update_ui(state, message.into())
+    }
+
+    /// Run `task` to completion, deliver its outputs and return the follow-on
+    /// tasks without running them (a held response, like a gated request).
+    async fn run_once(state: &mut State, task: Task<DomainMessage>) -> Tasks {
+        let mut next = Vec::new();
+        if let Some(mut actions) = iced_runtime::task::into_stream(task) {
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(DomainMessage::Ui(
+                    message,
+                )) = action
+                {
+                    next.push(
+                        super::super::update::update_ui(state, message).task,
+                    );
+                }
+            }
+        }
+        next
+    }
+
+    async fn settle_all(state: &mut State, mut tasks: Tasks) {
+        for _ in 0..256 {
+            let Some(task) = tasks.pop() else {
+                return;
+            };
+            tasks.extend(run_once(state, task).await);
+        }
+        panic!("collection save did not settle");
+    }
+
+    async fn settle(state: &mut State, task: Task<DomainMessage>) {
+        settle_all(state, vec![task]).await
+    }
+
+    async fn send(state: &mut State, message: CollectionSaveMessage) {
+        let task = ui(state, message).task;
+        settle(state, task).await
+    }
+
+    fn layer(state: &State) -> &SaveLayer {
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .layer()
+            .expect("a Save layer")
+    }
+
+    fn offers(state: &State, action: SaveActionKind) -> bool {
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .layer()
+            .is_some_and(|layer| {
+                layer.actions.iter().any(|a| {
+                    a.kind == action
+                        && a.availability
+                            == ferrex_presentation::Availability::Enabled
+                })
+            })
+    }
+
+    /// Open Save on `media`, load destinations and choose `id`.
+    async fn choose(state: &mut State, media: MediaID, id: CollectionId) {
+        send(state, CollectionSaveMessage::Open(media)).await;
+        assert_eq!(layer(state).state, LayerState::Choosing);
+        send(state, CollectionSaveMessage::Choose(id)).await;
+    }
+
+    fn browse_origin(state: &mut State, library: LibraryId, y: f32) {
+        state.tab_manager.register_library(
+            library,
+            ferrex_core::player_prelude::LibraryType::Movies,
+        );
+        state.tab_manager.set_active_tab(TabId::Library(library));
+        let grid = state
+            .tab_manager
+            .get_tab_mut(TabId::Library(library))
+            .unwrap()
+            .grid_state_mut()
+            .unwrap();
+        grid.total_items = 100;
+        grid.columns = 4;
+        grid.row_height = 300.0;
+        grid.viewport_height = 600.0;
+        grid.scroll_position = y;
+        grid.calculate_visible_range();
+        state.domains.ui.state.view = ViewState::Library;
+        state.domains.ui.state.scope = Scope::Library(library);
+        state.domains.ui.state.current_library_id = Some(library);
+        state
+            .domains
+            .ui
+            .state
+            .background_shader_state
+            .set_vertical_scroll_px(y);
     }
 
     #[tokio::test]
     async fn collection_directory_child_captures_its_non_grid_scroll() {
         let (mut state, _, _, _) = fixture().await;
-        state.domains.ui.state.collection_save = CollectionSaveState::default();
         state.domains.ui.state.view = ViewState::Library;
         state.domains.ui.state.scope = Scope::Collections;
         state.tab_manager.set_active_tab(TabId::Collections);
@@ -2039,10 +1973,9 @@ mod tests {
     ) -> (State, Arc<TestApiService>, MediaID) {
         use crate::domains::search::types::{SearchMode, SearchResponse};
         use ferrex_core::domain::content_access::ContentAccessSnapshot;
-        use ferrex_core::player_prelude::{Media, MovieBatchId};
-        let (mut state, api, _, _) = fixture().await;
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let mut state = signed_in(api.clone(), None).await;
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
-        state.domains.ui.state.collection_save = CollectionSaveState::default();
         let libraries = api.fetch_libraries().await.unwrap();
         let library = libraries[0].id;
         *state.media_repo.write() = Some(
@@ -2124,7 +2057,6 @@ mod tests {
     async fn tenfoot_search_save_opens_shared_chooser_and_dismiss_restores_exact_caller()
      {
         use crate::domains::search::types::SearchPresentation;
-        use futures::StreamExt;
         for presentation in [
             SearchPresentation::Page,
             SearchPresentation::Overlay,
@@ -2138,53 +2070,24 @@ mod tests {
             let tab = state.tab_manager.active_tab_id();
             let grant = state.content_access.clone();
             assert!(state.domains.ui.state.repo_accessor.get(&media).is_err());
-            let result = super::super::update::update_ui(
-                &mut state,
-                CollectionSaveMessage::OpenFromSearch(media).into(),
-            );
+            let result =
+                ui(&mut state, CollectionSaveMessage::OpenFromSearch(media));
             assert!(state.domains.ui.state.collection_save.visible);
             assert_eq!(
-                state.domains.ui.state.collection_save.media_id,
-                Some(media)
+                layer(&state).media.id.0,
+                *media.as_uuid(),
+                "the chooser saves the selected search result"
             );
-            assert_eq!(
-                state.domains.ui.state.collection_save.title,
-                "Movie 005"
-            );
+            assert_eq!(layer(&state).title, "Movie 005");
             assert_eq!(
                 state.domains.search.state.presentation,
                 SearchPresentation::Hidden
             );
             assert!(state.domains.ui.state.repo_accessor.get(&media).is_ok());
-            if let Some(mut actions) =
-                iced_runtime::task::into_stream(result.task)
-            {
-                while let Some(action) = actions.next().await {
-                    if let iced_runtime::Action::Output(message) = action {
-                        let DomainMessage::Ui(UiMessage::CollectionSave(
-                            message,
-                        )) = message
-                        else {
-                            panic!(
-                                "Opening Search Save must only read shared destinations"
-                            );
-                        };
-                        drop(super::super::update::update_ui(
-                            &mut state,
-                            message.into(),
-                        ));
-                    }
-                }
-            }
-            assert_eq!(
-                state.domains.ui.state.collection_save.phase,
-                CollectionSavePhase::Choosing
-            );
+            settle(&mut state, result.task).await;
+            assert_eq!(layer(&state).state, LayerState::Choosing);
             assert!(state.domains.ui.state.collection_save.focus.is_some());
-            drop(super::super::update::update_ui(
-                &mut state,
-                CollectionSaveMessage::Dismiss.into(),
-            ));
+            send(&mut state, CollectionSaveMessage::Dismiss).await;
             assert!(!state.domains.ui.state.collection_save.visible);
             assert!(same_route(&state.domains.ui.state.view, &view));
             assert_eq!(
@@ -2277,13 +2180,13 @@ mod tests {
             }
             let session = state.domains.ui.state.search_sessions.active;
             let presentation = state.domains.search.state.presentation;
-            drop(super::super::update::update_ui(
-                &mut state,
-                CollectionSaveMessage::OpenFromSearch(media).into(),
-            ));
+            drop(ui(&mut state, CollectionSaveMessage::OpenFromSearch(media)));
             let save = &state.domains.ui.state.collection_save;
             assert!(!save.visible, "{case}");
-            assert!(save.origin.is_none() && save.pending.is_none(), "{case}");
+            assert!(
+                save.origin.is_none() && save.view.layer.is_none(),
+                "{case}"
+            );
             assert!(
                 state.domains.ui.state.repo_accessor.get(&media).is_err(),
                 "{case}"
@@ -2296,10 +2199,6 @@ mod tests {
                 state.domains.search.state.presentation, presentation,
                 "{case}"
             );
-            assert_eq!(
-                state.interface_mode,
-                crate::state::InterfaceMode::TenFoot
-            );
             assert_eq!(api.collection_add_attempts(), 0);
         }
     }
@@ -2311,11 +2210,12 @@ mod tests {
             self, Key,
             key::{Code, Named, Physical},
         };
-        let (mut state, api, first, _) = fixture().await;
+        let (mut state, api, first, media) = fixture().await;
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
         state.domains.ui.state.collection_save.focus =
             Some(CollectionSaveFocus::Destination(first.identity.id));
-        let mut ui = iced_test::Simulator::new(
+        let mut sim = iced_test::Simulator::new(
             crate::domains::ui::views::collection_save::view_collection_save(
                 &state,
             )
@@ -2332,12 +2232,12 @@ mod tests {
                 repeat,
             })
         };
-        ui.simulate(
+        sim.simulate(
             std::iter::once(event(Named::ArrowDown, false))
                 .chain((0..8).map(|_| event(Named::ArrowDown, true)))
                 .chain(std::iter::once(event(Named::Enter, true))),
         );
-        let messages = ui.into_messages().collect::<Vec<_>>();
+        let messages = sim.into_messages().collect::<Vec<_>>();
         assert_eq!(
             messages.len(),
             1,
@@ -2348,7 +2248,9 @@ mod tests {
             UiMessage::CollectionSave(CollectionSaveMessage::MoveFocus { .. })
         ));
         for message in messages {
-            drop(super::super::update::update_ui(&mut state, message));
+            let task =
+                super::super::update::update_ui(&mut state, message).task;
+            settle(&mut state, task).await;
         }
         assert_eq!(
             api.collection_add_attempts(),
@@ -2366,12 +2268,12 @@ mod tests {
             self, Key,
             key::{Code, Named, Physical},
         };
-        fn key(state: &mut State, named: Named, repeat: bool) -> usize {
-            let mut ui = iced_test::Simulator::new(
+        async fn key(state: &mut State, named: Named, repeat: bool) -> usize {
+            let mut sim = iced_test::Simulator::new(
                 crate::domains::ui::views::collection_save::view_collection_save(state).unwrap(),
             );
             if repeat {
-                ui.simulate([iced::Event::Keyboard(
+                sim.simulate([iced::Event::Keyboard(
                     keyboard::Event::KeyPressed {
                         key: Key::Named(named),
                         modified_key: Key::Named(named),
@@ -2383,56 +2285,60 @@ mod tests {
                     },
                 )]);
             } else {
-                ui.tap_key(named);
+                sim.tap_key(named);
             }
-            let messages = ui.into_messages().collect::<Vec<_>>();
+            let messages = sim.into_messages().collect::<Vec<_>>();
             let count = messages.len();
             for message in messages {
                 assert!(matches!(message, UiMessage::CollectionSave(_)));
-                drop(super::super::update::update_ui(state, message));
+                let task = super::super::update::update_ui(state, message).task;
+                settle(state, task).await;
             }
             count
         }
-        let (mut state, api, first, _) = fixture().await;
+        let (mut state, api, first, media) = fixture().await;
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
         let mut second = first.clone();
         second.identity.id = CollectionId(Uuid::new_v4());
         second.title = "Second destination".into();
         let second_id = second.identity.id;
-        state
-            .domains
-            .ui
-            .state
-            .collection_save
+        api.upsert_collection(
+            CollectionDetail {
+                summary: second,
+                rule: None,
+                items_preview: vec![],
+                shelf_placements: vec![],
+            },
+            vec![],
+        );
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
+        let rows: Vec<CollectionId> = layer(&state)
             .destinations
-            .push(second);
+            .iter()
+            .map(|row| CollectionId(row.key.0))
+            .collect();
+        assert_eq!(rows, vec![first.identity.id, second_id]);
         state.domains.ui.state.collection_save.focus =
             Some(CollectionSaveFocus::Destination(first.identity.id));
-        assert_eq!(key(&mut state, Named::ArrowDown, false), 1);
+        assert_eq!(key(&mut state, Named::ArrowDown, false).await, 1);
         assert_eq!(
             state.domains.ui.state.collection_save.focus,
             Some(CollectionSaveFocus::Destination(second_id))
         );
-        assert_eq!(key(&mut state, Named::ArrowRight, false), 1);
+        assert_eq!(key(&mut state, Named::Enter, false).await, 1);
+        assert!(layer(&state).destinations[1].selected);
+        assert_eq!(key(&mut state, Named::ArrowRight, false).await, 1);
         assert_eq!(
             state.domains.ui.state.collection_save.focus,
-            Some(CollectionSaveFocus::Submit)
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit))
         );
-        assert_eq!(key(&mut state, Named::ArrowLeft, false), 1);
+        assert_eq!(key(&mut state, Named::ArrowLeft, false).await, 1);
         assert_eq!(
             state.domains.ui.state.collection_save.focus,
             Some(CollectionSaveFocus::Destination(second_id))
         );
-        assert_eq!(key(&mut state, Named::Enter, false), 1);
-        assert_eq!(
-            state.domains.ui.state.collection_save.selected,
-            Some(second_id)
-        );
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Choosing
-        );
-        assert_eq!(key(&mut state, Named::Enter, true), 0);
+        assert_eq!(layer(&state).state, LayerState::Choosing);
+        assert_eq!(key(&mut state, Named::Enter, true).await, 0);
         assert_eq!(api.collection_add_attempts(), 0);
 
         // A normalized controller event must stay inside the same modal owner
@@ -2460,18 +2366,24 @@ mod tests {
             Some(tenfoot::HeaderTarget::Channels)
         );
 
-        // The existing busy gate admits only Dismiss; stale Submit cannot be
-        // activated by native arrows or repeated OK.
-        state.domains.ui.state.collection_save.phase =
-            CollectionSavePhase::Saving;
+        // While the save is in flight only Dismiss is admitted; a stale Submit
+        // focus cannot be activated by native arrows or repeated OK.
         state.domains.ui.state.collection_save.focus =
-            Some(CollectionSaveFocus::Submit);
-        assert_eq!(key(&mut state, Named::ArrowDown, false), 1);
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit));
+        let held = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        assert!(state.domains.ui.state.collection_save.is_busy());
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit));
+        assert_eq!(key(&mut state, Named::ArrowDown, false).await, 1);
         assert_eq!(
             state.domains.ui.state.collection_save.focus,
-            Some(CollectionSaveFocus::Dismiss)
+            Some(CollectionSaveFocus::Action(SaveActionKind::Dismiss))
         );
-        assert_eq!(key(&mut state, Named::Enter, true), 0);
+        assert_eq!(key(&mut state, Named::Enter, true).await, 0);
         assert!(state.domains.ui.state.collection_save.visible);
         assert_eq!(api.collection_add_attempts(), 0);
         drop(super::super::shell_ui::update_shell_ui(
@@ -2483,9 +2395,97 @@ mod tests {
             }),
         ));
         assert!(!state.domains.ui.state.collection_save.visible);
+        let op = state.domains.ui.state.collection_save.view.recent[0].op;
+        drop(held);
         assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Saving
+            state.domains.ui.state.collection_save.view.recent[0].op, op,
+            "closing the modal does not cancel the operation"
+        );
+    }
+
+    /// The same traversal as the simulator tests above, without a renderer:
+    /// focus follows the controller's action order, and a busy layer admits
+    /// only Dismiss.
+    #[tokio::test]
+    async fn focus_traversal_follows_controller_actions_and_busy_admits_only_dismiss()
+     {
+        use crate::common::focus::{SpatialAction, SpatialDirection};
+        let (mut state, api, first, media) = fixture().await;
+        let mut second = first.clone();
+        second.identity.id = CollectionId(Uuid::new_v4());
+        second.title = "Second destination".into();
+        let second_id = second.identity.id;
+        api.upsert_collection(
+            CollectionDetail {
+                summary: second,
+                rule: None,
+                items_preview: vec![],
+                shelf_placements: vec![],
+            },
+            vec![],
+        );
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Destination(first.identity.id)),
+            "focus starts on the first destination"
+        );
+        let down = spatial_message(SpatialAction::Move(SpatialDirection::Down))
+            .unwrap();
+        send(&mut state, down.clone()).await;
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Destination(second_id))
+        );
+        send(
+            &mut state,
+            spatial_message(SpatialAction::Activate).unwrap(),
+        )
+        .await;
+        assert!(layer(&state).destinations[1].selected);
+        send(&mut state, down.clone()).await;
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit))
+        );
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus_targets(),
+            vec![
+                CollectionSaveFocus::Destination(first.identity.id),
+                CollectionSaveFocus::Destination(second_id),
+                CollectionSaveFocus::Action(SaveActionKind::Submit),
+                CollectionSaveFocus::Action(SaveActionKind::NewCollection),
+                CollectionSaveFocus::Action(SaveActionKind::Dismiss),
+            ]
+        );
+        let held = ui(&mut state, CollectionSaveMessage::ActivateFocused).task;
+        assert!(state.domains.ui.state.collection_save.is_busy());
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus_targets(),
+            vec![CollectionSaveFocus::Action(SaveActionKind::Dismiss)]
+        );
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Action(SaveActionKind::Submit));
+        send(&mut state, CollectionSaveMessage::ActivateFocused).await;
+        assert_eq!(
+            api.collection_add_attempts(),
+            0,
+            "a stale focus cannot save"
+        );
+        send(&mut state, down).await;
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Action(SaveActionKind::Dismiss))
+        );
+        send(&mut state, spatial_message(SpatialAction::Back).unwrap()).await;
+        assert!(!state.domains.ui.state.collection_save.visible);
+        settle(&mut state, held).await;
+        assert_eq!(api.collection_add_attempts(), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.view.recent[0].state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
         );
     }
 
@@ -2556,490 +2556,6 @@ mod tests {
         }
     }
 
-    fn begin_creation(
-        state: &mut State,
-    ) -> (RequestIdentity, CreateManualCollectionOnceRequest) {
-        drop(update(state, CollectionSaveMessage::NewCollection));
-        assert!(state.domains.ui.state.collection_save.can_create_and_save());
-        drop(update(state, CollectionSaveMessage::CreateAndSave));
-        let save = &state.domains.ui.state.collection_save;
-        (
-            save.pending.clone().unwrap(),
-            save.creation_attempt.as_ref().unwrap().body.clone(),
-        )
-    }
-
-    #[tokio::test]
-    async fn empty_destinations_create_without_typing_and_membership_only_undo()
-    {
-        let (mut state, api, _, media) = fixture().await;
-        state.domains.ui.state.collection_save.destinations.clear();
-        state.domains.ui.state.collection_save.selected = None;
-        let (creation, body) = begin_creation(&mut state);
-        assert_eq!(body.collection.title, "A canonical title");
-        assert_eq!(body.collection.visibility, CollectionVisibility::Private);
-        assert_eq!(body.collection.owner.user_id, Some(creation.account.user));
-        drop(update(&mut state, CollectionSaveMessage::CreateAndSave));
-        assert_eq!(
-            state.domains.ui.state.collection_save.pending.as_ref(),
-            Some(&creation)
-        );
-        let created = api.create_manual_collection_once(body).await.unwrap();
-        let id = created.collection.summary.identity.id;
-        let revision = created.collection.summary.version.revision;
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request: creation,
-                result: Ok(created),
-            },
-        ));
-        let save = &state.domains.ui.state.collection_save;
-        assert!(
-            !save.visible,
-            "finishing creation must not reopen the chooser"
-        );
-        assert_eq!(save.phase, CollectionSavePhase::Saving);
-        assert_eq!(save.created_collection, Some(id));
-        let request = save.pending.clone().unwrap();
-        let added = api
-            .manual_add_collection_items(
-                id,
-                ManualAddCollectionItemsRequest {
-                    items: vec![CollectionManualAddItem {
-                        media_id: media,
-                        title_override: None,
-                        position: None,
-                    }],
-                    duplicate_policy: Some(
-                        CollectionDuplicatePolicy::DeduplicateMedia,
-                    ),
-                    expected_revision: Some(revision),
-                },
-            )
-            .await
-            .unwrap();
-        let revision = added.version.revision;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request,
-                expected_revision: revision - 1,
-                result: Ok(added),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::Open(media)));
-        assert!(state.domains.ui.state.collection_save.can_undo());
-        drop(update(&mut state, CollectionSaveMessage::Undo));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        let removed = api
-            .manual_remove_collection_items(
-                id,
-                ManualRemoveCollectionItemsRequest {
-                    item_keys: vec![CollectionMemberKey::for_media(&media)],
-                    expected_revision: Some(revision),
-                },
-            )
-            .await
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Undone {
-                request,
-                expected_revision: revision,
-                result: Ok(removed),
-            },
-        ));
-        let detail = api
-            .get_collection_detail_for_edit(
-                id,
-                GetCollectionDetailRequest::default(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            detail.collection.summary.identity.id, id,
-            "Undo must retain the newly created collection"
-        );
-        assert!(
-            !read_membership(api.clone(), id, media)
-                .await
-                .unwrap()
-                .present
-        );
-        assert_eq!(api.collection_create_attempts(), 1);
-        assert_eq!(
-            state.domains.ui.state.collection_save.outcome,
-            Some(CollectionSaveOutcome::Removed)
-        );
-    }
-
-    #[tokio::test]
-    async fn uncertain_creation_retains_immutable_operation_and_rejects_late_response()
-     {
-        let (mut state, api, _, media) = fixture().await;
-        let (first, body) = begin_creation(&mut state);
-        api.lose_next_collection_create_response();
-        let result = api
-            .create_manual_collection_once(body.clone())
-            .await
-            .map_err(|e| e.to_string());
-        assert!(result.is_err());
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request: first.clone(),
-                result,
-            },
-        ));
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .collection_save
-                .can_continue_creation()
-        );
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Open(MediaID::Movie(
-                MovieID(Uuid::new_v4()),
-            )),
-        ));
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::NewCollectionNameChanged(
-                "Another name".into(),
-            ),
-        ));
-        drop(update(&mut state, CollectionSaveMessage::CreateAndSave));
-        let save = &state.domains.ui.state.collection_save;
-        assert_eq!(save.media_id, Some(media));
-        assert_eq!(save.creation_attempt.as_ref().unwrap().body, body);
-        assert_eq!(save.new_collection_name, body.collection.title);
-        drop(update(&mut state, CollectionSaveMessage::ContinueCreation));
-        let retry = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        assert_ne!(retry.request, first.request);
-        let response = api.create_manual_collection_once(body).await.unwrap();
-        assert!(response.replayed);
-        let id = response.collection.summary.identity.id;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request: first,
-                result: Ok(response.clone()),
-            },
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.pending.as_ref(),
-            Some(&retry)
-        );
-        assert_eq!(
-            state.domains.ui.state.collection_save.created_collection,
-            None
-        );
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request: retry,
-                result: Ok(response),
-            },
-        ));
-        assert_eq!(state.domains.ui.state.collection_save.selected, Some(id));
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Saving
-        );
-        assert!(
-            !state.domains.ui.state.collection_save.can_undo(),
-            "creation replay alone cannot attribute membership"
-        );
-        assert_eq!(api.collection_create_attempts(), 2);
-    }
-
-    #[tokio::test]
-    async fn creation_response_is_fenced_by_operation_and_account_before_adding()
-     {
-        let (mut state, api, _, _) = fixture().await;
-        let (request, body) = begin_creation(&mut state);
-        let valid = api.create_manual_collection_once(body).await.unwrap();
-        let mut wrong = valid.clone();
-        wrong.request_id = Uuid::new_v4();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request,
-                result: Ok(wrong),
-            },
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.created_collection,
-            None
-        );
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .collection_save
-                .can_continue_creation()
-        );
-        drop(update(&mut state, CollectionSaveMessage::ContinueCreation));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        state.server_url = "http://127.0.0.1:10".into();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request,
-                result: Ok(valid),
-            },
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Idle
-        );
-        assert_eq!(state.domains.ui.state.collection_save.media_id, None);
-        assert_eq!(
-            api.collection_add_attempts(),
-            0,
-            "late old-account creation must not schedule membership"
-        );
-    }
-
-    #[tokio::test]
-    async fn failed_add_preserves_confirmed_creation_and_checks_membership() {
-        let (mut state, api, _, media) = fixture().await;
-        let (request, body) = begin_creation(&mut state);
-        let response = api.create_manual_collection_once(body).await.unwrap();
-        let id = response.collection.summary.identity.id;
-        let revision = response.collection.summary.version.revision;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request,
-                result: Ok(response),
-            },
-        ));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request,
-                expected_revision: revision,
-                result: Err("write rejected".into()),
-            },
-        ));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        let result = read_membership(api.clone(), id, media).await;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request,
-                kind: WriteKind::Save,
-                result,
-            },
-        ));
-        let save = &state.domains.ui.state.collection_save;
-        assert_eq!(save.created_collection, Some(id));
-        assert_eq!(
-            save.outcome,
-            Some(CollectionSaveOutcome::AbsentAfterUncertain)
-        );
-        assert!(save.can_save());
-        assert!(save.can_view_collection());
-        assert!(!save.can_undo());
-        assert_eq!(api.collection_create_attempts(), 1);
-    }
-
-    #[tokio::test]
-    async fn creation_replay_that_became_public_requires_a_new_destination_decision()
-     {
-        let (mut state, api, _, media) = fixture().await;
-        let (request, body) = begin_creation(&mut state);
-        let response = api
-            .create_manual_collection_once(body.clone())
-            .await
-            .unwrap();
-        let id = response.collection.summary.identity.id;
-        api.update_collection(
-            id,
-            UpdateCollectionRequest {
-                visibility: Some(CollectionVisibility::Public),
-                expected_revision: Some(
-                    response.collection.summary.version.revision,
-                ),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let response = api.create_manual_collection_once(body).await.unwrap();
-        assert!(response.replayed);
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Created {
-                request,
-                result: Ok(response),
-            },
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Reconciling,
-            "privacy change must not trigger membership add"
-        );
-        assert_eq!(
-            state.domains.ui.state.collection_save.created_collection,
-            Some(id)
-        );
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        let result = read_membership(api.clone(), id, media).await;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request,
-                kind: WriteKind::Save,
-                result,
-            },
-        ));
-        let save = &state.domains.ui.state.collection_save;
-        assert!(!save.can_save());
-        assert!(!save.can_undo());
-        assert!(save.can_view_collection());
-        assert!(save.can_change_destination());
-        assert!(
-            save.error
-                .as_ref()
-                .unwrap()
-                .contains("privacy or scope changed")
-        );
-        assert_eq!(api.collection_add_attempts(), 0);
-    }
-
-    #[tokio::test]
-    async fn invalid_name_stays_editable_before_creation_identity_is_allocated()
-    {
-        let (mut state, api, _, _) = fixture().await;
-        drop(update(&mut state, CollectionSaveMessage::NewCollection));
-        for name in [" ".to_owned(), "é".repeat(257)] {
-            drop(update(
-                &mut state,
-                CollectionSaveMessage::NewCollectionNameChanged(name.clone()),
-            ));
-            drop(update(&mut state, CollectionSaveMessage::CreateAndSave));
-            let save = &state.domains.ui.state.collection_save;
-            assert_eq!(save.phase, CollectionSavePhase::NewCollection);
-            assert_eq!(
-                save.new_collection_name, name,
-                "do not silently truncate user input"
-            );
-            assert!(save.creation_attempt.is_none());
-            assert!(save.error.is_some());
-        }
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::NewCollectionNameChanged("é".repeat(256)),
-        ));
-        assert!(state.domains.ui.state.collection_save.can_create_and_save());
-        assert!(state.domains.ui.state.collection_save.error.is_none());
-        assert_eq!(api.collection_create_attempts(), 0);
-    }
-
-    fn added(
-        request: &RequestIdentity,
-        revision: u64,
-    ) -> ManualAddCollectionItemsResponse {
-        ManualAddCollectionItemsResponse {
-            collection_id: request.destination.unwrap(),
-            results: vec![CollectionManualAddResult {
-                item_key: CollectionMemberKey::for_media(&request.media),
-                status: CollectionManualAddStatus::Added,
-                message: None,
-            }],
-            version: CollectionVersion {
-                revision: revision + 1,
-                ..Default::default()
-            },
-        }
-    }
-
-    fn browse_origin(state: &mut State, library: LibraryId, y: f32) {
-        state.tab_manager.register_library(
-            library,
-            ferrex_core::player_prelude::LibraryType::Movies,
-        );
-        state.tab_manager.set_active_tab(TabId::Library(library));
-        let grid = state
-            .tab_manager
-            .get_tab_mut(TabId::Library(library))
-            .unwrap()
-            .grid_state_mut()
-            .unwrap();
-        grid.total_items = 100;
-        grid.columns = 4;
-        grid.row_height = 300.0;
-        grid.viewport_height = 600.0;
-        grid.scroll_position = y;
-        grid.calculate_visible_range();
-        state.domains.ui.state.view = ViewState::Library;
-        state.domains.ui.state.scope = Scope::Library(library);
-        state.domains.ui.state.current_library_id = Some(library);
-        state
-            .domains
-            .ui
-            .state
-            .background_shader_state
-            .set_vertical_scroll_px(y);
-        // A conclusive previous receipt allows Open without inventing repo content.
-        state.domains.ui.state.collection_save.phase =
-            CollectionSavePhase::Outcome;
-        state.domains.ui.state.collection_save.outcome =
-            Some(CollectionSaveOutcome::Removed);
-    }
-
     #[tokio::test]
     async fn poster_open_stops_held_motion_and_dismiss_restores_scroll_without_hover()
      {
@@ -3052,27 +2568,28 @@ mod tests {
         browse_origin(&mut state, library, 317.0);
         let poster = PosterInstanceKey::standalone(media_uuid(media));
         let rail = CarouselKey::LibraryMovies(library.0);
-        let ui = &mut state.domains.ui.state;
-        ui.hovered_media_id = Some(poster.clone());
-        ui.poster_menu_open = Some(poster.clone());
+        let ui_state = &mut state.domains.ui.state;
+        ui_state.hovered_media_id = Some(poster.clone());
+        ui_state.poster_menu_open = Some(poster.clone());
         let mut menu =
             super::super::menu::PosterMenuState::new(std::time::Instant::now());
         menu.angle = std::f32::consts::PI;
         menu.target_face = PosterFace::Back;
-        ui.poster_menu_states.insert(poster.clone(), menu);
-        ui.motion_controller.start(1);
-        ui.carousel_registry.ensure_default(
+        ui_state.poster_menu_states.insert(poster.clone(), menu);
+        ui_state.motion_controller.start(1);
+        ui_state.carousel_registry.ensure_default(
             rail.clone(),
             100,
             800.0,
             CarouselConfig::poster_defaults(),
             1.0,
         );
-        ui.carousel_registry
+        ui_state
+            .carousel_registry
             .ensure_scroller_with_config(&rail, Default::default())
             .start(1);
-        ui.carousel_registry.begin_hold_index_at(&rail, 2.0);
-        ui.carousel_registry.ensure_animator(&rail).start_at(
+        ui_state.carousel_registry.begin_hold_index_at(&rail, 2.0);
+        ui_state.carousel_registry.ensure_animator(&rail).start_at(
             2.0,
             5.0,
             500,
@@ -3083,45 +2600,13 @@ mod tests {
             &mut state,
             CollectionSaveMessage::OpenFromPoster(media, poster.clone()),
         ));
+        let registry = &state.domains.ui.state.carousel_registry;
         assert!(!state.domains.ui.state.motion_controller.is_active());
-        assert!(
-            !state
-                .domains
-                .ui
-                .state
-                .carousel_registry
-                .get_scroller(&rail)
-                .unwrap()
-                .is_active()
-        );
-        assert!(
-            !state
-                .domains
-                .ui
-                .state
-                .carousel_registry
-                .get_animator(&rail)
-                .unwrap()
-                .is_active()
-        );
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .carousel_registry
-                .end_hold_elapsed_ms(&rail)
-                .is_none()
-        );
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .carousel_registry
-                .end_hold_moved_units_index(&rail, 2.0)
-                .is_none()
-        );
+        assert!(!registry.get_scroller(&rail).unwrap().is_active());
+        assert!(!registry.get_animator(&rail).unwrap().is_active());
+        let registry = &mut state.domains.ui.state.carousel_registry;
+        assert!(registry.end_hold_elapsed_ms(&rail).is_none());
+        assert!(registry.end_hold_moved_units_index(&rail, 2.0).is_none());
         drop(motion::update(
             &mut state,
             MotionMessage::Tick(
@@ -3147,40 +2632,25 @@ mod tests {
         grid.total_items = 120;
         grid.scroll_position = 800.0;
         drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        let ui = &state.domains.ui.state;
-        assert!(!ui.collection_save.visible);
+        let ui_state = &state.domains.ui.state;
+        assert!(!ui_state.collection_save.visible);
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
+        let grid = state.tab_manager.active_tab().grid_state().unwrap();
+        assert_eq!((grid.scroll_position, grid.total_items), (317.0, 120));
         assert_eq!(
-            state
-                .tab_manager
-                .active_tab()
-                .grid_state()
-                .unwrap()
-                .scroll_position,
-            317.0
-        );
-        assert_eq!(
-            state
-                .tab_manager
-                .active_tab()
-                .grid_state()
-                .unwrap()
-                .total_items,
-            120
-        );
-        assert_eq!(
-            ui.scroll_manager
+            ui_state
+                .scroll_manager
                 .get_tab_scroll(&TabId::Library(library))
                 .unwrap()
                 .position,
             317.0
         );
-        assert_eq!(ui.background_shader_state.scroll_offset, 317.0);
-        assert!(ui.hovered_media_id.is_none());
-        assert!(ui.carousel_focus.hovered_key.is_none());
-        assert!(ui.poster_menu_open.is_none());
+        assert_eq!(ui_state.background_shader_state.scroll_offset, 317.0);
+        assert!(ui_state.hovered_media_id.is_none());
+        assert!(ui_state.carousel_focus.hovered_key.is_none());
+        assert!(ui_state.poster_menu_open.is_none());
         assert_eq!(
-            ui.poster_menu_states[&poster].face_from_angle(),
+            ui_state.poster_menu_states[&poster].face_from_angle(),
             PosterFace::Front
         );
     }
@@ -3193,40 +2663,40 @@ mod tests {
         let library = LibraryId(Uuid::new_v4());
         browse_origin(&mut state, library, 317.0);
         let poster = PosterInstanceKey::standalone(media_uuid(media));
-        drop(update(
+        send(
             &mut state,
             CollectionSaveMessage::OpenFromPoster(media, poster),
-        ));
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
+        )
+        .await;
+        send(
             &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&request, summary.version.revision)),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+            CollectionSaveMessage::Choose(summary.identity.id),
+        )
+        .await;
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
+        );
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::ViewCollection),
+        )
+        .await;
         assert_eq!(state.domains.ui.state.scope, Scope::Collections);
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
         assert!(state.domains.ui.state.current_library_id.is_none());
         assert!(
             matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == summary.identity.id)
         );
-        state
-            .domains
-            .ui
-            .state
-            .navigation_history
-            .push(state.domains.ui.state.view.clone());
+        let child = state.domains.ui.state.view.clone();
+        state.domains.ui.state.navigation_history.push(child);
         state.domains.ui.state.view = ViewState::MovieDetail {
             movie_id: MovieID(Uuid::new_v4()),
             backdrop_handle: None,
@@ -3258,14 +2728,17 @@ mod tests {
             317.0
         );
         assert!(state.domains.ui.state.navigation_history.is_empty());
-        assert!(state.domains.ui.state.collection_save.can_undo());
-        // Reopen the retained receipt after moving to another library: current caller wins.
+        // Reopen the retained receipt after moving to another library: the
+        // receipt keeps Undo and the current caller wins.
         let other = LibraryId(Uuid::new_v4());
         browse_origin(&mut state, other, 521.0);
-        state.domains.ui.state.collection_save.outcome =
-            Some(CollectionSaveOutcome::Added);
-        drop(update(&mut state, CollectionSaveMessage::Open(media)));
-        drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
+        assert!(offers(&state, SaveActionKind::Undo));
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::ViewCollection),
+        )
+        .await;
         assert_eq!(state.domains.ui.state.scope, Scope::Collections);
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
         assert!(state.domains.ui.state.current_library_id.is_none());
@@ -3281,28 +2754,31 @@ mod tests {
                 .scroll_position,
             521.0
         );
-        assert!(state.domains.ui.state.collection_save.can_undo());
     }
 
     #[tokio::test]
     async fn busy_poster_reopen_and_late_dismiss_cannot_retarget_or_navigate() {
-        let (mut state, _, summary, media) = fixture().await;
+        let (mut state, api, summary, media) = fixture().await;
         let first = LibraryId(Uuid::new_v4());
         browse_origin(&mut state, first, 317.0);
         let poster = PosterInstanceKey::standalone(media_uuid(media));
-        drop(update(
+        send(
             &mut state,
-            CollectionSaveMessage::OpenFromPoster(media, poster),
-        ));
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
+            CollectionSaveMessage::OpenFromPoster(media, poster.clone()),
+        )
+        .await;
+        send(
+            &mut state,
+            CollectionSaveMessage::Choose(summary.identity.id),
+        )
+        .await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        let held = run_once(&mut state, read).await;
+        assert_eq!(layer(&state).state, LayerState::Saving);
         drop(update(&mut state, CollectionSaveMessage::Dismiss));
         let other = LibraryId(Uuid::new_v4());
         state.tab_manager.register_library(
@@ -3312,18 +2788,13 @@ mod tests {
         state.tab_manager.set_active_tab(TabId::Library(other));
         state.domains.ui.state.scope = Scope::Library(other);
         state.domains.ui.state.current_library_id = Some(other);
-        let different = MediaID::Series(ferrex_model::SeriesID(Uuid::new_v4()));
-        drop(update(
+        // Reopening the busy title from another poster keeps its first caller.
+        send(
             &mut state,
-            CollectionSaveMessage::OpenFromPoster(
-                different,
-                PosterInstanceKey::standalone(media_uuid(different)),
-            ),
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.media_id,
-            Some(media)
-        );
+            CollectionSaveMessage::OpenFromPoster(media, poster),
+        )
+        .await;
+        assert_eq!(layer(&state).state, LayerState::Saving);
         assert_eq!(
             state
                 .domains
@@ -3333,29 +2804,31 @@ mod tests {
                 .origin
                 .as_ref()
                 .unwrap()
+                .1
                 .active_tab,
             TabId::Library(first)
         );
-        drop(update(
+        settle_all(&mut state, held).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
+        );
+        // View needs the original caller; it moved on, so nothing navigates.
+        send(
             &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&request, summary.version.revision)),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+            CollectionSaveMessage::Activate(SaveActionKind::ViewCollection),
+        )
+        .await;
         assert_eq!(state.domains.ui.state.scope, Scope::Library(other));
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
-        assert_eq!(state.domains.ui.state.current_library_id, Some(other));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-        assert!(state.domains.ui.state.collection_save.error.is_some());
+        assert!(state.domains.ui.state.collection_save.stale_origin);
         drop(update(&mut state, CollectionSaveMessage::Dismiss));
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
-        assert_eq!(state.domains.ui.state.scope, Scope::Library(other));
-        assert_eq!(state.domains.ui.state.current_library_id, Some(other));
         assert!(state.domains.ui.state.navigation_history.is_empty());
-        // A mismatched poster cannot overwrite the retained target or caller.
+        // A mismatched poster cannot open or retarget anything.
         drop(update(
             &mut state,
             CollectionSaveMessage::OpenFromPoster(
@@ -3364,321 +2837,13 @@ mod tests {
             ),
         ));
         assert!(!state.domains.ui.state.collection_save.visible);
-        state.domains.auth.state.is_authenticated = false;
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        assert!(state.domains.ui.state.collection_save.origin.is_none());
+        // Another title gets its own chooser, never the first title's layer (D1).
+        let different = MediaID::Series(SeriesID(Uuid::new_v4()));
+        drop(update(&mut state, CollectionSaveMessage::Open(different)));
+        assert_eq!(layer(&state).state, LayerState::TitleUnavailable);
+        assert_eq!(api.collection_add_attempts(), 1);
     }
 
-    #[tokio::test]
-    async fn dismissed_save_finishes_without_reopening_and_fences_wrong_identity()
-     {
-        let (mut state, _, summary, _) = fixture().await;
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        let mut wrong = request.clone();
-        wrong.destination = Some(CollectionId::new());
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request: wrong.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&wrong, summary.version.revision)),
-            },
-        ));
-        assert!(state.domains.ui.state.collection_save.pending.is_some());
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&request, summary.version.revision)),
-            },
-        ));
-        let s = &state.domains.ui.state.collection_save;
-        assert!(!s.visible);
-        assert_eq!(s.outcome, Some(CollectionSaveOutcome::Added));
-        assert!(s.can_undo());
-        // Replacing the session, including logout/login of the same user, rejects its old reply.
-        state.domains.ui.state.collection_save.session = Uuid::new_v4();
-        state.domains.ui.state.collection_save.pending = Some(request.clone());
-        assert!(!state.domains.ui.state.collection_save.accepts(&request));
-        state
-            .domains
-            .auth
-            .state
-            .user_permissions
-            .as_mut()
-            .unwrap()
-            .user_id = Uuid::new_v4();
-        sync_account(&mut state);
-        assert!(state.domains.ui.state.collection_save.media_id.is_none());
-    }
-
-    #[tokio::test]
-    async fn undo_consumes_only_exact_added_receipt_and_never_blindly_retries()
-    {
-        let (mut state, _, summary, media) = fixture().await;
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        let mut malformed = added(&request, summary.version.revision);
-        malformed.results.push(malformed.results[0].clone());
-        assert!(
-            validate_add(&request, summary.version.revision, malformed)
-                .is_err()
-        );
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&request, summary.version.revision)),
-            },
-        ));
-        assert!(state.domains.ui.state.collection_save.can_undo());
-        drop(update(&mut state, CollectionSaveMessage::Undo));
-        let undo = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        assert!(!state.domains.ui.state.collection_save.can_undo());
-        drop(update(&mut state, CollectionSaveMessage::Undo));
-        assert_eq!(
-            state.domains.ui.state.collection_save.pending.as_ref(),
-            Some(&undo)
-        );
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Undone {
-                request: undo,
-                expected_revision: summary.version.revision + 1,
-                result: Err("revision conflict".into()),
-            },
-        ));
-        let check = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request: check,
-                kind: WriteKind::Undo,
-                result: Ok(MembershipReadback {
-                    summary,
-                    present: true,
-                }),
-            },
-        ));
-        let s = &state.domains.ui.state.collection_save;
-        assert_eq!(s.media_id, Some(media));
-        assert_eq!(
-            s.outcome,
-            Some(CollectionSaveOutcome::PresentAfterUncertain)
-        );
-        assert!(!s.can_undo());
-        assert!(!s.can_save());
-        assert!(!s.focus_targets().iter().any(|target| matches!(
-            target,
-            CollectionSaveFocus::Destination(_)
-        )));
-    }
-
-    #[tokio::test]
-    async fn failed_readback_preserves_destination_until_explicit_versioned_absence()
-     {
-        let (mut state, _, mut summary, media) = fixture().await;
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request,
-                expected_revision: summary.version.revision,
-                result: Err("response lost".into()),
-            },
-        ));
-        let check = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request: check,
-                kind: WriteKind::Save,
-                result: Err("concurrent page revision".into()),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        drop(update(&mut state, CollectionSaveMessage::Open(media)));
-        assert_eq!(
-            state.domains.ui.state.collection_save.media_id,
-            Some(media)
-        );
-        assert!(!state.domains.ui.state.collection_save.can_save());
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .collection_save
-                .can_check_membership()
-        );
-        drop(update(&mut state, CollectionSaveMessage::Retry));
-        let check = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        summary.version.revision += 3;
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request: check,
-                kind: WriteKind::Save,
-                result: Ok(MembershipReadback {
-                    summary: summary.clone(),
-                    present: false,
-                }),
-            },
-        ));
-        assert!(state.domains.ui.state.collection_save.can_save());
-        assert!(!state.domains.ui.state.collection_save.can_undo());
-        assert_eq!(
-            state.domains.ui.state.collection_save.destinations[0].version,
-            summary.version
-        );
-        state.domains.ui.state.collection_save.destinations[0]
-            .timestamps
-            .archived_at = Some(Utc::now());
-        assert!(
-            !state.domains.ui.state.collection_save.can_save(),
-            "known absence in an archived collection cannot offer Save"
-        );
-        assert!(
-            !state
-                .domains
-                .ui
-                .state
-                .collection_save
-                .can_check_membership(),
-            "known membership is not an ambiguous write"
-        );
-    }
-
-    #[tokio::test]
-    async fn membership_readback_scans_later_pages_without_mutating() {
-        let (_, api, summary, media) = fixture().await;
-        let id = summary.identity.id;
-        let mut detail = api
-            .get_collection_detail(id, GetCollectionDetailRequest::default())
-            .await
-            .unwrap()
-            .collection;
-        detail.summary = summary;
-        let mut items = (0..DEFAULT_COLLECTION_PAGE_LIMIT + 1)
-            .map(|i| {
-                CollectionMember::new(
-                    MediaID::Movie(MovieID(Uuid::new_v4())),
-                    "Other title",
-                    u32::from(i),
-                )
-            })
-            .collect::<Vec<_>>();
-        items.push(CollectionMember::new(
-            media,
-            "Last page title",
-            items.len() as u32,
-        ));
-        items.last_mut().unwrap().availability.status =
-            CollectionMemberAvailabilityStatus::Tombstoned;
-        let available_count = items.len() - 1;
-        api.upsert_collection(detail, items);
-        let normal = api
-            .list_collection_items(id, ListCollectionItemsRequest::default())
-            .await
-            .unwrap();
-        assert_eq!(normal.page.total, available_count as u64);
-        assert!(
-            !normal.items.iter().any(|item| item.media_id == media),
-            "normal display hides tombstoned membership"
-        );
-        let found = read_membership(api.clone(), id, media).await.unwrap();
-        assert!(found.present);
-        assert!(
-            !read_membership(
-                api.clone(),
-                id,
-                MediaID::Movie(MovieID(Uuid::new_v4()))
-            )
-            .await
-            .unwrap()
-            .present
-        );
-        assert_eq!(api.collection_add_attempts(), 0);
-    }
-
-    #[tokio::test]
-    async fn destination_filter_rejects_foreign_archived_smart_and_wrong_library()
-     {
-        let (state, _, summary, media) = fixture().await;
-        let s = &state.domains.ui.state.collection_save;
-        let account = s.account.as_ref().unwrap();
-        assert!(eligible(&summary, account, media, s.library_id));
-        let mut changed = summary.clone();
-        changed.owner.user_id = Some(Uuid::new_v4());
-        assert!(!eligible(&changed, account, media, s.library_id));
-        changed = summary.clone();
-        changed.timestamps.archived_at = Some(Utc::now());
-        assert!(!eligible(&changed, account, media, s.library_id));
-        changed = summary.clone();
-        changed.kind = CollectionKind::DynamicRule;
-        assert!(!eligible(&changed, account, media, s.library_id));
-        changed = summary;
-        changed.media_scope = CollectionMediaScope::Library {
-            library_id: LibraryId(Uuid::new_v4()),
-            media_types: vec![],
-        };
-        assert!(!eligible(&changed, account, media, s.library_id));
-        assert!(!eligible(&changed, account, media, None));
-    }
     #[tokio::test]
     async fn revisit_returns_exact_detail_and_late_reads_cannot_reopen_or_retarget()
      {
@@ -3697,30 +2862,22 @@ mod tests {
             .navigation_history
             .push(ViewState::Library);
         state.domains.ui.state.background_shader_state.scroll_offset = 317.0;
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
+        choose(&mut state, media, summary.identity.id).await;
+        send(
             &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: summary.version.revision,
-                result: Ok(added(&request, summary.version.revision)),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::Dismiss));
-        drop(update(&mut state, CollectionSaveMessage::Open(media)));
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .await;
+        send(&mut state, CollectionSaveMessage::Dismiss).await;
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
         assert!(
-            state.domains.ui.state.collection_save.can_undo(),
+            offers(&state, SaveActionKind::Undo),
             "closing/reopening the same title must preserve its receipt"
         );
-        drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        drop(update(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::ViewCollection),
+        ));
         assert_eq!(state.domains.ui.state.scope, Scope::Collections);
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
         assert!(state.domains.ui.state.current_library_id.is_none());
@@ -3782,13 +2939,6 @@ mod tests {
             state.domains.ui.state.view,
             ViewState::MovieDetail { .. }
         ));
-        drop(update(&mut state, CollectionSaveMessage::Open(media)));
-        drop(update(&mut state, CollectionSaveMessage::ChangeDestination));
-        assert!(!state.domains.ui.state.collection_save.can_undo());
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Loading
-        );
         state.domains.auth.state.is_authenticated = false;
         drop(update(
             &mut state,
@@ -3797,163 +2947,404 @@ mod tests {
                 result: Err("previous account".into()),
             },
         ));
-        assert!(state.domains.ui.state.collection_save.account.is_none());
+        assert!(state.domains.ui.state.collection_save.bound.is_none());
         assert!(!state.domains.ui.state.collection_save.visible);
     }
+
     #[tokio::test]
-    async fn inaccessible_uncertain_pair_allows_other_destination_but_requires_check_on_return()
-     {
+    async fn membership_readback_scans_later_pages_without_mutating() {
+        let (_, api, summary, media) = fixture().await;
+        let id = summary.identity.id;
+        let mut detail = api
+            .get_collection_detail(id, GetCollectionDetailRequest::default())
+            .await
+            .unwrap()
+            .collection;
+        detail.summary = summary;
+        let mut items = (0..DEFAULT_COLLECTION_PAGE_LIMIT + 1)
+            .map(|i| {
+                CollectionMember::new(
+                    MediaID::Movie(MovieID(Uuid::new_v4())),
+                    "Other title",
+                    u32::from(i),
+                )
+            })
+            .collect::<Vec<_>>();
+        items.push(CollectionMember::new(
+            media,
+            "Last page title",
+            items.len() as u32,
+        ));
+        items.last_mut().unwrap().availability.status =
+            CollectionMemberAvailabilityStatus::Tombstoned;
+        let available_count = items.len() - 1;
+        api.upsert_collection(detail, items);
+        let normal = api
+            .list_collection_items(id, ListCollectionItemsRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(normal.page.total, available_count as u64);
+        assert!(
+            !normal.items.iter().any(|item| item.media_id == media),
+            "normal display hides tombstoned membership"
+        );
+        let key = CollectionKey(id.0);
+        let found =
+            read_membership(api.clone(), key, save_media(media).unwrap()).await;
+        assert!(matches!(
+            found,
+            SaveResult::Membership { present: true, .. }
+        ));
+        let absent = read_membership(
+            api.clone(),
+            key,
+            save_media(MediaID::Movie(MovieID(Uuid::new_v4()))).unwrap(),
+        )
+        .await;
+        assert!(matches!(
+            absent,
+            SaveResult::Membership { present: false, .. }
+        ));
+        assert_eq!(api.collection_add_attempts(), 0);
+    }
+
+    #[tokio::test]
+    async fn destination_mapping_feeds_the_shared_filter() {
+        use ferrex_presentation::collection_save::eligible;
         let (mut state, _, summary, media) = fixture().await;
-        let mut other = summary.clone();
-        other.identity = CollectionIdentity::for_id(CollectionId::new());
-        other.title = "Other collection".into();
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
+        let binding = binding(&mut state).unwrap();
+        let save = save_media(media).unwrap();
+        let library = Some(LibraryKey(Uuid::new_v4()));
+        let admits = |summary: &CollectionSummary, library| {
+            eligible(&destination(summary), &binding, &save, library)
+        };
+        assert!(admits(&summary, library));
+        let mut changed = summary.clone();
+        changed.owner.user_id = Some(Uuid::new_v4());
+        assert!(!admits(&changed, library));
+        changed = summary.clone();
+        changed.timestamps.archived_at = Some(Utc::now());
+        assert!(!admits(&changed, library));
+        changed = summary.clone();
+        changed.kind = CollectionKind::DynamicRule;
+        assert!(!admits(&changed, library));
+        changed = summary.clone();
+        changed.media_scope = CollectionMediaScope::Types {
+            media_types: vec![CollectionMediaKind::Series],
+        };
+        assert!(!admits(&changed, library));
+        changed = summary;
+        changed.media_scope = CollectionMediaScope::Library {
+            library_id: LibraryId(Uuid::new_v4()),
+            media_types: vec![],
+        };
+        assert!(!admits(&changed, library));
+        assert!(!admits(&changed, None));
+    }
+
+    // ---------------------------------------------- Phase 1 rows on the host
+
+    #[tokio::test]
+    async fn s1_delayed_save_survives_navigating_away_and_back() {
+        let (mut state, api, summary, media) = fixture().await;
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
             &mut state,
-            CollectionSaveMessage::Saved {
-                request,
-                expected_revision: summary.version.revision,
-                result: Err("response lost".into()),
-            },
-        ));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        // The add is issued but its response is held.
+        let held = run_once(&mut state, read).await;
+        assert_eq!(layer(&state).state, LayerState::Saving);
+        let op = layer(&state).id;
+        send(&mut state, CollectionSaveMessage::Dismiss).await;
+        state.domains.ui.state.view = ViewState::Library;
+        assert!(!state.domains.ui.state.collection_save.visible);
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
+        assert_eq!(
+            (layer(&state).id, layer(&state).state),
+            (op, LayerState::Saving)
+        );
+        settle_all(&mut state, held).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
+        );
+        assert_eq!(api.collection_add_attempts(), 1);
+    }
+
+    #[tokio::test]
+    async fn s2_lost_ack_reads_back_present_without_a_second_write() {
+        let (mut state, api, summary, media) = fixture().await;
+        api.lose_next_collection_add_response();
+        choose(&mut state, media, summary.identity.id).await;
+        send(
             &mut state,
-            CollectionSaveMessage::Reconciled {
-                request,
-                kind: WriteKind::Save,
-                result: Err("403 no longer permitted".into()),
-            },
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::PresentAfterRead {
+                    kind: WriteKind::Save
+                }
+            }
+        );
+        assert!(!offers(&state, SaveActionKind::Undo));
+        assert!(!offers(&state, SaveActionKind::SaveAgain));
+        assert_eq!(api.collection_add_attempts(), 1);
+    }
+
+    #[tokio::test]
+    async fn s3_failed_save_is_reconciled_never_retried() {
+        let (mut state, api, summary, media) = fixture().await;
+        api.fail_next_collection_write("connection reset");
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        let add = run_once(&mut state, read).await;
+        // The read-back after the failure fails too: still unconfirmed.
+        api.fail_next_collection_query("timeout");
+        settle_all(&mut state, add).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Unconfirmed {
+                kind: WriteKind::Save
+            }
+        );
+        assert!(!offers(&state, SaveActionKind::SaveAgain));
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::SaveAgain),
+        )
+        .await;
+        assert_eq!(api.collection_add_attempts(), 1, "never retried");
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::CheckMembership),
+        )
+        .await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::AbsentAfterRead
+            }
+        );
+        assert_eq!(api.collection_add_attempts(), 1);
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::SaveAgain),
+        )
+        .await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
+        );
+        assert_eq!(api.collection_add_attempts(), 2);
+    }
+
+    #[tokio::test]
+    async fn s4_undo_with_a_lost_ack_resolves_by_read_back() {
+        let (mut state, api, summary, media) = fixture().await;
+        choose(&mut state, media, summary.identity.id).await;
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .await;
+        api.lose_next_collection_remove_response();
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Undo),
+        )
+        .await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Removed
+            }
+        );
+        assert!(!offers(&state, SaveActionKind::Undo));
+        let items = api
+            .list_collection_items_for_edit(
+                summary.identity.id,
+                ListCollectionItemsRequest::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!items.items.iter().any(
+            |item| item.item_key == CollectionMemberKey::for_media(&media)
         ));
+    }
+
+    #[tokio::test]
+    async fn s5_uncertain_creation_continues_the_same_request() {
+        let (mut state, api, _, media) = fixture().await;
+        send(&mut state, CollectionSaveMessage::Open(media)).await;
+        send(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::NewCollection),
+        )
+        .await;
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Action(SaveActionKind::CreateAndSave))
+        );
+        send(
+            &mut state,
+            CollectionSaveMessage::NewCollectionNameChanged("Weekend".into()),
+        )
+        .await;
+        api.lose_next_collection_create_response();
+        send(&mut state, CollectionSaveMessage::CreateAndSave).await;
+        assert_eq!(layer(&state).state, LayerState::CreationUncertain);
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Action(
+                SaveActionKind::ContinueCreation
+            ))
+        );
+        send(&mut state, CollectionSaveMessage::ActivateFocused).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Added
+            }
+        );
+        assert_eq!(api.collection_create_attempts(), 2);
+        let created: Vec<_> = api
+            .list_collections(ListCollectionsRequest::default())
+            .await
+            .unwrap()
+            .collections
+            .into_iter()
+            .filter(|summary| summary.title == "Weekend")
+            .collect();
+        assert_eq!(
+            created.len(),
+            1,
+            "Continue never creates a second collection"
+        );
+        assert_eq!(layer(&state).destination.as_deref(), Some("Weekend"));
+    }
+
+    #[tokio::test]
+    async fn s8_pending_save_restores_after_restart_and_resolves() {
+        let dir = std::env::temp_dir()
+            .join(format!("ferrex-collection-save-{}", Uuid::new_v4()));
+        let path = dir.join("collection-save").join("pending.bin");
+        let (mut state, api, summary, media) =
+            fixture_with(Some(SaveStore::at(path.clone()))).await;
+        api.lose_next_collection_add_response();
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        let add = run_once(&mut state, read).await;
+        // The add commits but its response is lost; the process dies before
+        // the read-back runs.
+        let read_back = {
+            let mut next = Vec::new();
+            for task in add {
+                next.extend(run_once(&mut state, task).await);
+            }
+            next
+        };
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Reading {
+                kind: WriteKind::Save
+            }
+        );
+        assert!(std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0));
+        drop(read_back);
+        drop(state);
+
+        let mut restarted =
+            signed_in(api.clone(), Some(SaveStore::at(path.clone()))).await;
+        seed_title(&mut restarted, &api).await;
+        let restored = sync_account(&mut restarted);
+        let recent = &restarted.domains.ui.state.collection_save.view.recent;
+        assert_eq!(recent.len(), 1);
+        assert_eq!(
+            recent[0].state,
+            LayerState::Reading {
+                kind: WriteKind::Save
+            }
+        );
+        settle(&mut restarted, restored.task).await;
+        let recent = &restarted.domains.ui.state.collection_save.view.recent;
+        assert_eq!(
+            recent[0].state,
+            LayerState::Settled {
+                outcome: SaveOutcome::PresentAfterRead {
+                    kind: WriteKind::Save
+                }
+            }
+        );
+        assert_eq!(api.collection_add_attempts(), 1, "restore never re-adds");
+        assert!(std::fs::metadata(&path).is_err(), "nothing is pending");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn s9_account_switch_mid_operation_drops_the_late_result() {
+        let dir = std::env::temp_dir()
+            .join(format!("ferrex-collection-save-{}", Uuid::new_v4()));
+        let path = dir.join("pending.bin");
+        let (mut state, api, summary, media) =
+            fixture_with(Some(SaveStore::at(path.clone()))).await;
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        let held = run_once(&mut state, read).await;
+        assert_eq!(layer(&state).state, LayerState::Saving);
+        state.server_url = "https://replacement-server.test".into();
+        let switched = sync_account(&mut state);
         assert!(
             state
                 .domains
                 .ui
                 .state
                 .collection_save
-                .can_change_destination()
+                .view
+                .recent
+                .is_empty()
         );
-        drop(update(&mut state, CollectionSaveMessage::ChangeDestination));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::DestinationsLoaded {
-                request,
-                result: Ok(vec![summary.clone(), other.clone()]),
-            },
-        ));
+        assert!(!state.domains.ui.state.collection_save.visible);
+        settle(&mut state, switched.task).await;
+        // The held add still runs against the old server, and its receipt is
+        // dropped inside the controller.
+        settle_all(&mut state, held).await;
         assert!(
             state
                 .domains
                 .ui
                 .state
                 .collection_save
-                .destination_needs_check(summary.identity.id)
+                .view
+                .recent
+                .is_empty()
         );
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Choose(other.identity.id),
-        ));
-        assert!(state.domains.ui.state.collection_save.can_save());
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        assert_eq!(request.destination, Some(other.identity.id));
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Saved {
-                request: request.clone(),
-                expected_revision: other.version.revision,
-                result: Ok(added(&request, other.version.revision)),
-            },
-        ));
-        drop(update(&mut state, CollectionSaveMessage::ChangeDestination));
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::DestinationsLoaded {
-                request,
-                result: Ok(vec![summary.clone(), other]),
-            },
-        ));
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Choose(summary.identity.id),
-        ));
-        assert_eq!(
-            state.domains.ui.state.collection_save.phase,
-            CollectionSavePhase::Reconciling
-        );
-        assert!(!state.domains.ui.state.collection_save.can_save());
-        let request = state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .pending
-            .clone()
-            .unwrap();
-        drop(update(&mut state, CollectionSaveMessage::Submit));
-        assert_eq!(
-            state.domains.ui.state.collection_save.pending.as_ref(),
-            Some(&request),
-            "reselecting the original pair cannot retry its mutation"
-        );
-        assert_eq!(request.media, media);
-        drop(update(
-            &mut state,
-            CollectionSaveMessage::Reconciled {
-                request,
-                kind: WriteKind::Save,
-                result: Ok(MembershipReadback {
-                    summary: summary.clone(),
-                    present: true,
-                }),
-            },
-        ));
+        assert!(state.domains.ui.state.collection_save.view.layer.is_none());
+        assert_eq!(api.collection_add_attempts(), 1);
         assert!(
-            !state
-                .domains
-                .ui
-                .state
-                .collection_save
-                .destination_needs_check(summary.identity.id)
+            std::fs::metadata(&path).is_err(),
+            "the dropped write is not kept"
         );
-        assert!(!state.domains.ui.state.collection_save.can_undo());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

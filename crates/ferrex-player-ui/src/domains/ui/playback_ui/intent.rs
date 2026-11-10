@@ -175,7 +175,7 @@ fn process_clock_us() -> u64 {
 
 /// The current authority, minting a new epoch whenever the session, the
 /// endpoint or the verified corpus changed (until D6 mints it).
-fn authority(state: &mut State) -> Authority {
+pub(crate) fn authority(state: &mut State) -> Authority {
     let key = AuthorityKey::capture(state);
     let intent = &mut state.domains.ui.state.play_intent;
     if intent.key.as_ref() != Some(&key) {

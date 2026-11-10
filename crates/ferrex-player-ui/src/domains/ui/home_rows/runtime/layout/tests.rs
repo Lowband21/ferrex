@@ -674,8 +674,14 @@ async fn completion_home_layout_menu_hydrates_cold_details_and_save_and_restores
         } else {
             assert!(state.domains.ui.state.collection_save.visible);
             assert_eq!(
-                state.domains.ui.state.collection_save.media_id,
-                Some(movie)
+                state
+                    .domains
+                    .ui
+                    .state
+                    .collection_save
+                    .layer()
+                    .map(|layer| layer.media.id.0),
+                Some(*movie.as_uuid())
             );
             drop(collection_save::update(
                 &mut state,
@@ -1103,11 +1109,13 @@ async fn home_rows_view_build_timing() {
     let focus_visit = visit(&tenfoot);
     drop(update_tenfoot_home(
         &mut tenfoot,
-        TenFootHomeMessage::Focus(TenFootFocusId::Layout(LayoutFocusId::Item {
-            visit: focus_visit,
-            occurrence: focus,
-            menu: false,
-        })),
+        TenFootHomeMessage::Focus(TenFootFocusId::Layout(
+            LayoutFocusId::Item {
+                visit: focus_visit,
+                occurrence: focus,
+                menu: false,
+            },
+        )),
     ));
     let mut samples = Vec::with_capacity(ITERATIONS);
     for _ in 0..ITERATIONS + 5 {
