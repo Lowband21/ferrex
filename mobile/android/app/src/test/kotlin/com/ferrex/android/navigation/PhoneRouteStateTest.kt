@@ -79,6 +79,38 @@ class PhoneRouteStateTest {
         assertEquals(com.ferrex.presentation.core.BackAction.EXIT_APP, navigation.view.systemBack)
     }
 
+    /** I2: a player's end ends the layer it was installed under. An older player whose end is read
+     * after a newer Play never closes the newer layer: Rust drops the end of a layer no longer open. */
+    @Test fun aPlayerEndEndsOnlyTheLayerItWasInstalledUnder() {
+        val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
+        val playback = mutableStateOf<PlaybackRouteContract?>(null)
+        val navigation = boundNavigation()
+        val routes = phoneRoutes({ envelope.value }, { envelope.value = it(envelope.value).bounded() }, playback, navigation)
+        navigation.stopPlayback = { routes.stopPlayback() }
+        val first = MediaRouteArgs(BrowseMediaType.Movie, "movie-a", "library", BrowseSourceSurface.LibraryGrid)
+        val second = MediaRouteArgs(BrowseMediaType.Movie, "movie-b", "library", BrowseSourceSurface.LibraryGrid)
+        fun contract(route: MediaRouteArgs) = PlaybackRouteContract("file", route.mediaId, BrowseMediaType.Movie, 0.0, false, route.toRouteString())
+        routes.selectDestination(PhoneShellDestination.Libraries)
+        assertTrue(routes.openDetail(first))
+        assertTrue(routes.startPlayback(contract(first), routes.caller))
+        val a = navigation.playback!!
+        assertEquals(a, navigation.installedLayer)
+        navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM) // Stop: ClosePlayback.
+        assertNull(playback.value)
+        val ended = navigation.installedLayer // What the host reads when the first player ended.
+        assertEquals(a, ended)
+        assertTrue(routes.openDetail(second))
+        assertTrue(routes.startPlayback(contract(second), routes.caller))
+        val b = navigation.playback!!
+        assertNotEquals(a, b)
+        navigation.installedPlaybackEnded(ended!!) // The first player's end, handled late.
+        assertEquals("the newer layer stays open", b, navigation.playback)
+        assertEquals(b, navigation.installedLayer)
+        navigation.installedPlaybackEnded(b)
+        assertNull(navigation.playback)
+        assertEquals(second, routes.selectedDetailRoute)
+    }
+
     /** D15: Play from a card keeps the grid as its caller: it opens no Details visit, and a Play
      * taken there is dropped once another frame is on top or another destination was chosen. */
     @Test fun cardPlayKeepsItsSurfaceAndExpiresWhenTheSurfaceChanges() {

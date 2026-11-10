@@ -286,7 +286,10 @@ internal fun PhoneHomeScreen(
     }
     val routes = rememberPhoneRouteState(state, routePersistenceScope, shell, playbackSession)
     // The anchor the frame on top left with, when it is a return; a fresh visit has none.
-    val returningAnchor = remember(routes.navigation, routes.navigation.view.top.id) { routes.navigation.takeAnchor(routes.navigation.view.top.id) }
+    // Taken once per Restore of the top frame, so a frame a playback layer returns to again gets the
+    // anchor Rust returned this time, not an earlier return's.
+    val returningAnchor = remember(routes.navigation, routes.navigation.view.top.id, routes.navigation.restores) {
+        routes.navigation.takeAnchor(routes.navigation.view.top.id) }
     val detailList = remember { mutableStateOf<androidx.compose.foundation.lazy.LazyListState?>(null) }
     val selectedDestination by routes::selectedDestination
     val selectedTab by routes::selectedTab
@@ -478,12 +481,12 @@ internal fun PhoneHomeScreen(
         playbackNoticeVisit = null
     }
     // The playback layer follows the installed player: playback installed without a Play here (a
-    // channel start) opens the layer over the frame on top, and a player that ended on its own ends
-    // the layer; Rust consumes each end once (I2).
+    // channel start) opens the layer over the frame on top, and a player that ended ends the layer it
+    // was installed under, read when it ended; Rust drops the end of a layer no longer open (I2).
+    val endedLayer = if (activePlaybackContract == null) routes.navigation.installedLayer else null
     LaunchedEffect(activePlaybackContract == null) {
-        val layer = routes.navigation.playback
-        if (activePlaybackContract == null) layer?.let(routes.navigation::playbackEnded)
-        else if (layer == null) routes.navigation.playStarted(routes.caller)
+        if (activePlaybackContract == null) endedLayer?.let(routes.navigation::installedPlaybackEnded)
+        else routes.navigation.playbackInstalledHere()
     }
 
     val movieLibraries = repositoryState?.movieLibraries.orEmpty()
@@ -1975,10 +1978,13 @@ private fun PhoneCollectionNavigationObservation(
 @Composable
 private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, itemIds: List<String>, initial: PhoneViewport? = null,
     resultGeneration: Long? = null, returning: com.ferrex.presentation.core.ViewportAnchor? = null): LazyGridState {
-    // A returning frame restores where Rust says it was left (by item, then index and offset).
-    val saved = remember(shell, key, shell?.admissionGeneration, resultGeneration) { returning?.phone(key) ?: shell?.viewport(key) ?: initial }
+    // A returning frame restores where Rust says it was left (by item, then index and offset), once:
+    // a later re-derivation (a refreshed result, a new admission) restores the live recorded viewport.
+    val returned = remember(shell, key, returning) { booleanArrayOf(returning == null) }
+    val saved = remember(shell, key, shell?.admissionGeneration, resultGeneration, returning) {
+        returning?.takeUnless { returned[0] }?.phone(key)?.also { returned[0] = true } ?: shell?.viewport(key) ?: initial }
     val grid = remember(shell, key, shell?.admissionGeneration) { LazyGridState(saved?.index ?: 0, saved?.offset ?: 0) }
-    var restored by remember(shell, key, shell?.admissionGeneration, resultGeneration) { mutableStateOf(saved == null) }
+    var restored by remember(shell, key, shell?.admissionGeneration, resultGeneration, returning) { mutableStateOf(saved == null) }
     LaunchedEffect(grid, itemIds) {
         if (!restored && itemIds.isNotEmpty() && (saved?.itemId == null || saved.itemId in itemIds || itemIds.any { !it.startsWith("browse-section:") })) {
             val stableIndex = saved?.itemId?.let(itemIds::indexOf)?.takeIf { it >= 0 }
@@ -1999,8 +2005,16 @@ private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, 
 @Composable
 private fun rememberRetainedPhoneList(shell: PhoneShellViewModel?, key: String,
     returning: com.ferrex.presentation.core.ViewportAnchor? = null): LazyListState {
-    val saved = remember(shell, key, shell?.admissionGeneration) { returning?.phone(key) ?: shell?.viewport(key) }
+    // As for the grid: the returning anchor once, then the live recorded viewport.
+    val returned = remember(shell, key, returning) { booleanArrayOf(returning == null) }
+    val saved = remember(shell, key, shell?.admissionGeneration, returning) {
+        returning?.takeUnless { returned[0] }?.phone(key)?.also { returned[0] = true } ?: shell?.viewport(key) }
     val list = remember(shell, key, shell?.admissionGeneration) { LazyListState(saved?.index ?: 0, saved?.offset ?: 0) }
+    LaunchedEffect(list, saved) {
+        // A new return to a list already composed moves it to the returned position.
+        if (saved != null && (list.firstVisibleItemIndex != saved.index || list.firstVisibleItemScrollOffset != saved.offset))
+            list.scrollToItem(saved.index, saved.offset)
+    }
     LaunchedEffect(shell, list, key) {
         if (shell == null) return@LaunchedEffect
         snapshotFlow {

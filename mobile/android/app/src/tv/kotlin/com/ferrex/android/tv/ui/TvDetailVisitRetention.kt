@@ -39,8 +39,9 @@ internal class TvDetailVisitRetention {
         if (last?.surface != surface || last.item != item) restorer.record(surface, item)
     }
 
-    fun saveRails(): Bundle = Bundle().apply {
-        rails.entries.toList().takeLast(MAX_SAVED).forEach { (frame, states) ->
+    /** The rails of [frames] (the stored stack's), stored beside it. */
+    fun saveRails(frames: Collection<ULong>): Bundle = Bundle().apply {
+        rails.entries.filter { it.key in frames }.takeLast(MAX_SAVED).forEach { (frame, states) ->
             putBundle(frame.toString(), Bundle().apply {
                 states.entries.take(MAX_SAVED).forEach { (rail, state) ->
                     putIntArray(rail, intArrayOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset))
@@ -49,9 +50,10 @@ internal class TvDetailVisitRetention {
         }
     }
 
-    fun restoreRails(saved: Bundle) {
+    /** Stored rails back for [frames] only: the frames of the stack admitted with them. */
+    fun restoreRails(saved: Bundle, frames: Set<ULong>) {
         saved.keySet().forEach { key ->
-            val frame = key.toULongOrNull() ?: return@forEach
+            val frame = key.toULongOrNull()?.takeIf { it in frames } ?: return@forEach
             val states = saved.getBundle(key) ?: return@forEach
             rails[frame] = states.keySet().mapNotNull { rail ->
                 states.getIntArray(rail)?.takeIf { it.size == 2 }?.let { rail to LazyListState(it[0].coerceAtLeast(0), it[1].coerceAtLeast(0)) }

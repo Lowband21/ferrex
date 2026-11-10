@@ -799,17 +799,46 @@ internal fun TvHomeScreen(
     // At Home with nothing playing, the system's own Back leaves the app.
     BackHandler(enabled = nav.view.systemBack != BackAction.EXIT_APP) { handleBack(BackSource.SYSTEM) }
     // The playback layer follows the installed player: playback installed without a Play here (a
-    // channel start) opens the layer over the frame on top, and a player that ended on its own ends
-    // the layer; Rust consumes each end once (I2).
+    // channel start) opens the layer over the frame on top, and a player that ended ends the layer it
+    // was installed under, read when it ended; Rust drops the end of a layer no longer open (I2).
+    val endedLayer = if (activePlaybackContract == null) nav.installedLayer else null
     LaunchedEffect(activePlaybackContract == null) {
-        val layer = nav.playback
-        if (activePlaybackContract == null) layer?.let(nav::playbackEnded)
-        else if (layer == null) nav.playStarted(nav.caller)
+        if (activePlaybackContract == null) endedLayer?.let(nav::installedPlaybackEnded)
+        else nav.playbackInstalledHere()
+    }
+    // A returning root's Rust anchor and focus key, mapped onto that root's native state once it is
+    // shown (I6): the grid's or collection's lazy grid, Home's stage scroll, and the root's focus.
+    var rootReturn by remember { mutableStateOf<Triple<TvHomeChild?, ViewportAnchor?, String?>?>(null) }
+    LaunchedEffect(rootReturn, childScreen) {
+        val (child, anchor, focus) = rootReturn ?: return@LaunchedEffect
+        if (child != childScreen) return@LaunchedEffect
+        rootReturn = null
+        val restorer = when (child) {
+            TvHomeChild.Grid -> gridFocusRestorer
+            TvHomeChild.Collections -> currentCollectionFocus
+            TvHomeChild.Search -> searchFocusRestorer
+            TvHomeChild.Channels -> channelFocus
+            null -> homeFocusRestorer
+            else -> null
+        }
+        val surface = focus?.substringBefore('|', "")?.takeIf { it.isNotBlank() }
+        val item = focus?.substringAfter('|')?.takeIf { it.isNotBlank() }
+        if (restorer != null && surface != null && item != null) {
+            val last = restorer.restorationState.lastTarget(restorer.screen)
+            if (last?.surface != surface || last.item != item) restorer.record(surface, item)
+        }
+        if (anchor != null) when (child) {
+            TvHomeChild.Grid -> libraryGridState.scrollToItem(anchor.index.toInt(), anchor.offset.toInt())
+            TvHomeChild.Collections -> currentCollectionGrid.scrollToItem(anchor.index.toInt(), anchor.offset.toInt())
+            null -> homeStageScroll.scrollTo(anchor.offset.toInt())
+            else -> Unit
+        }
     }
     // The controller's effects reach this screen: a stopped layer finishes the player, and the
     // collection inspection and play reads follow the frame on top. A root's anchor and focused
     // item are read from native state only inside the discrete events that carry them (I6).
     SideEffect {
+        shell.rootRestored = { frame, anchor, focus -> if (anchor != null || focus != null) rootReturn = Triple(shell.childOf(frame), anchor, focus) }
         nav.stopPlayback = { playbackSession?.launchId?.let { playbackSession.finish(it) } }
         shell.screenRestored = { frame ->
             collectionSaveController?.let { com.ferrex.android.ui.home.followCollectionFrame(it, nav, frame, nav.view.below, "tv-current-caller") }
@@ -867,17 +896,22 @@ internal fun TvHomeScreen(
             launch = { resolved ->
                 playbackNotice = null
                 if (ordinaryPlayback == null) {
-                    // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2).
+                    // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2). A
+                    // launch that fails ends only a layer this Play opened, never the one an installed
+                    // player is still playing under.
+                    val open = nav.playback
                     val layer = nav.playStarted(pressedCaller)
-                    if (layer == null || playbackSession?.launch(resolved, expectedSessionKey = state.sessionKey) != true) {
-                        layer?.let(nav::playbackEnded)
+                    if (layer != null && playbackSession?.launch(resolved, expectedSessionKey = state.sessionKey) == true) {
+                        nav.playbackInstalled(layer)
+                    } else {
+                        layer?.takeIf { it != open }?.let(nav::playbackEnded)
                         playbackNotice = "Playback authorization changed. Reopen the media and try again."
                     }
                 } else {
                     val current = { pressedSurface() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
                     if (!ordinaryPlayback.request(resolved, callerCurrent = current) { result ->
                             when (result) {
-                                com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> nav.playStarted(pressedCaller)
+                                com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> nav.playStarted(pressedCaller)?.let(nav::playbackInstalled)
                                 is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> if (current()) playbackNotice = result.message
                             }
                         }) playbackNotice = "Playback is unavailable while another viewing request needs attention."

@@ -128,6 +128,16 @@ internal fun PhoneDetailScreen(
     val page = remember(ordinaryPage, manual) { ordinaryPage.copy(actions = ordinaryPage.actions.filterNot {
         it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)
     } + manual?.actions.orEmpty().map { it.first }) }
+    // This visit's DetailPage controllers (D17, I2): the page's, and the global watch record's. Each
+    // is shown the facts behind the actions it renders, so a tap carries that view's revision and only
+    // an effect Rust returns for it is carried out. A selected remote device plays whatever the local
+    // launch gate says, so the page's controller sees that gate open while a remote is selected.
+    val pageSession = remember(ordinaryPage.route) { com.ferrex.android.core.detail.DetailPageSession() }
+    val watchSession = remember(ordinaryPage.route) { com.ferrex.android.core.detail.DetailPageSession() }
+    val pageRevision = ordinaryPage.detailFacts?.let { facts ->
+        pageSession.show(if (remotePlaybackEnabled == true) facts.copy(readiness = com.ferrex.presentation.core.Readiness(true, null, true)) else facts)
+    }
+    val watchRevision = manual?.facts?.let(watchSession::show)
     val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
         when (manualWatch?.operation?.phase) {
             // Pending shows Rust's disabled Updating…; an unknown result offers Rust's Retry watch action.
@@ -174,7 +184,11 @@ internal fun PhoneDetailScreen(
                 }
                 val callbacks = DetailPrimitiveCallbacks(
                     onAction = { action ->
-                        action.dispatchPhoneDetailAction(
+                        // A tap steps Activate on the controller whose view showed it; a tap on a
+                        // stale view, or on an action Rust no longer enables, does nothing (I2).
+                        val record = manual?.actions?.any { it.first == action } == true
+                        val revision = if (record) watchRevision else pageRevision
+                        if (revision != null && (if (record) watchSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
                             page = page,
                             onBack = onBack,
                             onRetryCacheSync = onRetryCacheSync,

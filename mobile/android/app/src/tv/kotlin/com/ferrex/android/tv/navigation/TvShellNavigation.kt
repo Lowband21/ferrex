@@ -17,7 +17,6 @@ import com.ferrex.android.navigation.restoreLibraries
 import com.ferrex.android.tv.ui.TvDetailVisitRetention
 import com.ferrex.android.tv.ui.TvHomeChild
 import com.ferrex.presentation.core.Authority
-import com.ferrex.presentation.core.BackAction
 import com.ferrex.presentation.core.BackSource
 import com.ferrex.presentation.core.FormFactor
 import com.ferrex.presentation.core.ItemKey
@@ -61,22 +60,34 @@ class TvShellNavigation internal constructor(
 
     /** The screen's half of a Restore: its collection inspection and play reads follow the top frame. */
     internal var screenRestored: (NavFrame) -> Unit = {}
+    /** A returning root frame's anchor and focus key (NavEffect.Restore), for the screen to map onto
+     * that root's native grid, scroll and focus state (I6); both are none for a fresh visit. */
+    internal var rootRestored: (NavFrame, ViewportAnchor?, String?) -> Unit = { _, _, _ -> }
     /** A root frame's viewport and focused item, read only inside the events that carry them. */
     internal var rootAnchorOf: () -> ViewportAnchor? = { null }
     internal var rootFocusOf: () -> String? = { null }
 
+    /** The rails stored beside the stack, held until the stack they were stored with is admitted. */
+    private var storedRails: Bundle? = null
+
     init {
-        savedState.get<Bundle>(RAILS_KEY)?.let(details::restoreRails)
+        storedRails = savedState.get<Bundle>(RAILS_KEY)
         navigation.host = object : AndroidNavigation.Host {
             override fun persist(bytes: ByteArray) {
                 if (bytes.isEmpty()) {
                     savedState.remove<String>(NAVIGATION_KEY)
                     savedState.remove<Bundle>(ROUTES_KEY)
+                    savedState.remove<Bundle>(RAILS_KEY)
+                    storedRails = null
                 } else {
                     savedState[NAVIGATION_KEY] = Base64.getEncoder().encodeToString(bytes)
+                    // Stored rails return only to frames of the stack now stored: an admitted stack's,
+                    // never frames of a refused or abandoned one that a new frame's identity could match.
+                    storedRails?.let { details.restoreRails(it, navigation.storedFrames.toSet()) }
+                    storedRails = null
                     // The host route each stored frame showed; a frame without one derives its route.
                     savedState[ROUTES_KEY] = Bundle().apply {
-                        navigation.frameRoutes().entries.toList().takeLast(MAX_STORED_ROUTES).forEach { (frame, route) ->
+                        navigation.frameRoutes().forEach { (frame, route) ->
                             putString(frame.toString(), MediaRoutePersistence.encode(route))
                         }
                     }
@@ -86,8 +97,9 @@ class TvShellNavigation internal constructor(
                 read(op, items)
         }
         navigation.restored = { frame ->
-            val detail = frame.surface is Surface.Detail
-            if (detail) details.restore(frame.id, navigation.takeAnchor(frame.id), navigation.takeFocus(frame.id))
+            val anchor = navigation.takeAnchor(frame.id)
+            val focus = navigation.takeFocus(frame.id)
+            if (frame.surface is Surface.Detail) details.restore(frame.id, anchor, focus) else rootRestored(frame, anchor, focus)
             screenRestored(frame)
         }
         navigation.anchorOf = { child.let { if (it is TvHomeChild.Detail) details.anchor(it.frame) else rootAnchorOf() } }
@@ -95,7 +107,7 @@ class TvShellNavigation internal constructor(
         // The top frame's anchor and focus cross as one Observe when the system saves state.
         savedState.setSavedStateProvider(RAILS_KEY) {
             if (!closed && binding != null) navigation.observe()
-            details.saveRails()
+            storedRails ?: details.saveRails(navigation.storedFrames)
         }
         viewModelScope.launch {
             combine(sessions, authorities) { session, access -> session to access }
@@ -153,17 +165,8 @@ class TvShellNavigation internal constructor(
         navigation.restoreStored(stored)
     }
 
-    /**
-     * Back from the TV shell, after its host layers closed (D14). On TV an on-screen Back at a
-     * destination root goes Home, as the remote's Back does there; the shared rule keeps an
-     * on-screen Back at a root on its surface (the desktop header's Back).
-     */
-    internal fun back(source: BackSource) {
-        val view = navigation.view
-        if (source == BackSource.EXPLICIT && view.explicitBack == BackAction.STAY_ON_SURFACE &&
-            view.destination != NavDestination.HOME) navigation.home()
-        else navigation.back(source)
-    }
+    /** Back from the TV shell, after its host layers closed: the shared rule decides (D14). */
+    internal fun back(source: BackSource) = navigation.back(source)
 
     /** Read a failed restore again (the controller ignores it otherwise). */
     internal fun retryRestore() {
@@ -201,8 +204,6 @@ class TvShellNavigation internal constructor(
         private const val ROUTES_KEY = "ferrex.tv.navigation.routes.v1"
         private const val RAILS_KEY = "ferrex.tv.navigation.rails.v1"
         private const val MAX_STORED_TEXT = (64 * 1024 / 3 + 1) * 4
-        /** The stored stack's bound (MAX_PERSISTED_FRAMES in Rust). */
-        private const val MAX_STORED_ROUTES = 16
 
         /** Restore reads over the existing library repository; null when there is none. */
         fun resolver(repository: LibraryRepository?): suspend (RouteRestoreBinding, List<Pair<ItemKey, MediaRouteArgs>>) -> List<ItemKey>? = { binding, routes ->

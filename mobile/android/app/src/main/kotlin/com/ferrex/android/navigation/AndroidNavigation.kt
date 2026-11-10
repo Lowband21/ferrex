@@ -27,6 +27,7 @@ import com.ferrex.presentation.core.Surface
 import com.ferrex.presentation.core.ViewportAnchor
 import com.ferrex.presentation.ffi.NavigationHandle
 import com.ferrex.presentation.ffi.navigationSlot
+import com.ferrex.presentation.ffi.navigationStoredFrames
 import java.util.UUID
 
 /**
@@ -91,11 +92,20 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
     private val roots = HashMap<NavDestination, ULong>()
     private val queue = ArrayDeque<Pair<NavEvent, Opened?>>()
     private var stepping = false
+    /** The frames the stored stack holds, root first (Rust's reading of the stored bytes). */
+    private var stored: List<ULong> = emptyList()
+    /** The playback layer the installed player belongs to: its end ends that layer only (I2). */
+    private var installed: ULong? = null
 
     /** The host route or title of the frame an Open is about to push. */
     private data class Opened(val route: MediaRouteArgs?, val title: String?)
 
     private var published: NavView? by mutableStateOf(null)
+
+    /** Counts the Restores of the frame on top: a returning frame's anchor is taken once per Restore,
+     * also when the same frame returns again (a playback layer closing over it). */
+    var restores: Int by mutableStateOf(0)
+        private set
 
     /** The latest view; the first step (an unbound Bind) publishes it. */
     val view: NavView get() = published!!
@@ -135,8 +145,12 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
     /** The focus key a returning frame left with, once; none for a fresh visit. */
     fun takeFocus(frame: ULong): String? = focuses.remove(frame)
 
-    /** Host routes for frames this process opened, for the shell envelope's bounded copy. */
-    fun frameRoutes(): Map<ULong, MediaRouteArgs> = routes.toMap()
+    /** The frames the stored stack holds, root first; host state stored per frame is kept for these. */
+    val storedFrames: List<ULong> get() = stored
+
+    /** The host routes of the stored frames, root first: a frame still stored keeps its route however
+     * many frames were opened and closed above it. */
+    fun frameRoutes(): Map<ULong, MediaRouteArgs> = stored.mapNotNull { frame -> routes[frame]?.let { frame to it } }.toMap()
 
     fun adoptRoutes(stored: Map<ULong, MediaRouteArgs>) {
         stored.forEach { (frame, route) -> remember(routes, frame, route) }
@@ -144,7 +158,10 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
 
     fun bind(authority: Authority?) = step(NavEvent.Bind(authority))
     fun permitted(libraries: List<String>) = step(NavEvent.Permitted(libraries.filter(::isUuid).distinct().take(MAX_LIBRARIES)))
-    fun restoreStored(bytes: ByteArray) = step(NavEvent.Restored(navigationSlot(), bytes))
+    fun restoreStored(bytes: ByteArray) {
+        stored = navigationStoredFrames(bytes)
+        step(NavEvent.Restored(navigationSlot(), bytes))
+    }
     fun retryRestore() = step(NavEvent.RetryRestore)
     fun resolved(op: ULong, result: NavResult) = step(NavEvent.Effect(op, result))
     fun observe() = step(NavEvent.Observe(view.caller, anchorOf(), focusOf()))
@@ -173,6 +190,27 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
     fun playStarted(caller: CallerToken): ULong? {
         step(NavEvent.PlayStarted(caller, anchorOf(), focusOf()))
         return view.playback
+    }
+
+    /** A player was installed under [layer] (the one its Play opened); its end ends that layer. */
+    fun playbackInstalled(layer: ULong) {
+        installed = layer
+    }
+
+    /** A player was installed without a Play here (a channel start): the open layer, or a new one over
+     * the frame on top, is the one it belongs to. */
+    fun playbackInstalledHere() {
+        if (installed == null || installed != view.playback) installed = view.playback ?: playStarted(caller)
+    }
+
+    /** The layer the installed player belongs to; a host reads it when the player ends. */
+    val installedLayer: ULong? get() = installed
+
+    /** The player installed under [layer] ended: that layer ends, never a newer one (Rust drops the end
+     * of a layer that is no longer open). */
+    fun installedPlaybackEnded(layer: ULong) {
+        playbackEnded(layer)
+        if (installed == layer) installed = null
     }
 
     private fun open(caller: CallerToken, surface: Surface, destination: NavDestination?, opened: Opened): Boolean {
@@ -216,11 +254,15 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
                         if (anchor != null) remember(anchors, effect.frame, anchor) else anchors.remove(effect.frame)
                         val focus = effect.focus?.takeIf { returning }
                         if (focus != null) remember(focuses, effect.frame, focus) else focuses.remove(effect.frame)
+                        if (effect.frame == view.top.id) restores++
                         restored(view.top)
                     }
                     is NavEffect.StopPlayback -> stopPlayback(effect.op)
                     is NavEffect.ResolveRestore -> host.resolveRestore(effect.op, effect.authority, effect.items, effect.collections)
-                    is NavEffect.Persist -> host.persist(effect.bytes)
+                    is NavEffect.Persist -> {
+                        stored = if (effect.bytes.isEmpty()) emptyList() else navigationStoredFrames(effect.bytes)
+                        host.persist(effect.bytes)
+                    }
                     // Diagnostics close before Back reaches the controller; at Home the system Back exits (BackHandler is off).
                     NavEffect.CloseDiagnostics, NavEffect.ExitApp -> Unit
                 }

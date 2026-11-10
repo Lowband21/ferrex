@@ -100,9 +100,12 @@ class TvDetailReturnTest {
         val nav = shell.navigation
         var stopped: ULong? = null
         nav.stopPlayback = { stopped = it }
+        var rootReturn: Triple<ULong, ViewportAnchor?, String?>? = null
+        shell.rootRestored = { frame, anchor, focus -> rootReturn = Triple(frame.id, anchor, focus) }
         nav.selectDestination(NavDestination.LIBRARIES)
         assertEquals(TvHomeChild.Grid, shell.child)
         val grid = nav.view.top.id
+        assertEquals("a fresh grid visit carries nothing to map", Triple(grid, null, null), rootReturn)
         assertTrue(nav.openDetail(nav.caller, movie))
         val detail = shell.detail()
         assertEquals(movie, detail.route)
@@ -123,8 +126,7 @@ class TvDetailReturnTest {
         shell.back(BackSource.SYSTEM)
         assertEquals(TvHomeChild.Grid, shell.child)
         assertEquals(grid, nav.view.top.id)
-        assertEquals("the grid returns to the card it was left on", gridAnchor, nav.takeAnchor(grid))
-        assertEquals("cards|movie:7", nav.takeFocus(grid))
+        assertEquals("the grid's Rust anchor and focus reach the screen's mapping", Triple(grid, gridAnchor, "cards|movie:7"), rootReturn)
 
         assertEquals(BackAction.RETURN_HOME, nav.view.systemBack)
         shell.back(BackSource.SYSTEM)
@@ -137,6 +139,8 @@ class TvDetailReturnTest {
         authorize()
         val shell = owner(); runCurrent()
         val nav = shell.navigation
+        var returned: ViewportAnchor? = null
+        shell.rootRestored = { _, anchor, _ -> returned = anchor }
         nav.selectDestination(NavDestination.LIBRARIES)
         val grid = nav.view.top.id
         val pressed = nav.caller
@@ -144,7 +148,7 @@ class TvDetailReturnTest {
         assertEquals(TvHomeChild.Grid, shell.child)
         nav.playbackEnded(layer)
         assertEquals(grid, nav.view.top.id)
-        assertEquals(gridAnchor, nav.takeAnchor(grid))
+        assertEquals("the grid's anchor at Play reaches the screen's mapping", gridAnchor, returned)
         nav.playbackEnded(layer)
         assertNull("an end is consumed once", nav.playback)
         nav.selectDestination(NavDestination.HOME)
@@ -209,7 +213,7 @@ class TvDetailReturnTest {
         assertNotNull(nav.collectionFrame())
         shell.back(BackSource.EXPLICIT)
         assertEquals(directory, nav.view.top.id)
-        assertEquals(BackAction.STAY_ON_SURFACE, nav.view.explicitBack)
+        assertEquals("the shared rule sends TV's on-screen Back at a root Home (D14)", BackAction.RETURN_HOME, nav.view.explicitBack)
         shell.back(BackSource.EXPLICIT)
         assertNull("on-screen Back at the Collections root goes Home", shell.child)
     }
@@ -247,6 +251,31 @@ class TvDetailReturnTest {
         assertEquals(3, second.details.rails(detail.frame).getValue("cast").firstVisibleItemIndex)
         second.back(BackSource.SYSTEM)
         assertEquals(grid, second.navigation.view.top.id)
+    }
+
+    /**
+     * Rails stored beside a stack return only to that stack's admitted frames: another account's
+     * new frame, whatever its identity, starts with no stored rail positions.
+     */
+    @Test fun storedRailsReturnOnlyWithTheStackTheyWereStoredWith() = runTest(dispatcher) {
+        authorize()
+        val saved = SavedStateHandle()
+        val first = owner(saved); runCurrent()
+        first.navigation.selectDestination(NavDestination.LIBRARIES)
+        assertTrue(first.navigation.openDetail(first.navigation.caller, movie))
+        val frame = first.detail().frame
+        first.details.rails(frame)["cast"] = LazyListState(3, 5)
+        val state = saved.savedStateProvider().saveState()
+        owners.clear() // The process dies.
+
+        sessions.value = authenticated.copy(user = CurrentUser("other", "name"))
+        authorities.value = ContentAccessState("http://server", "other", grant.copy(accountId = "other"), 1)
+        val second = owner(SavedStateHandle.createHandle(state, null)); runCurrent()
+        assertNull(second.child)
+        second.navigation.selectDestination(NavDestination.LIBRARIES)
+        assertTrue(second.navigation.openDetail(second.navigation.caller, movie))
+        val opened = second.detail().frame
+        assertTrue("a new frame has no stored rails", second.details.rails(opened).isEmpty())
     }
 
     /**

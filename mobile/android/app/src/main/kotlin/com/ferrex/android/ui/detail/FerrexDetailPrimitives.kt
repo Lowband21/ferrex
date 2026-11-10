@@ -1536,11 +1536,8 @@ private fun Modifier.detailRailItemSemantics(presentation: DetailRailItemPresent
     if (!presentation.activatable) disabled()
 }
 
+/** Every action tap, a start included, reaches the host's one action site, which steps it (I2). */
 private fun DetailPageAction.dispatch(callbacks: DetailPrimitiveCallbacks) {
-    playbackContract?.let {
-        callbacks.onPlaybackContract(it)
-        return
-    }
     callbacks.onAction(this)
 }
 

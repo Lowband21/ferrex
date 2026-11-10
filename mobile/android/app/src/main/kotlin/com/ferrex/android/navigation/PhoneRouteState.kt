@@ -87,7 +87,8 @@ internal class PhoneRouteState(
     /** Installs playback admitted from the frame [caller] names (D15); a late admission installs nothing. */
     fun startPlayback(value: PlaybackRouteContract, caller: CallerToken): Boolean {
         if (!playbackAllowed()) return false
-        navigation.playStarted(caller) ?: return false
+        val layer = navigation.playStarted(caller) ?: return false
+        navigation.playbackInstalled(layer)
         if (!playbackAlreadyInstalled(value)) changePlayback(value)
         return true
     }

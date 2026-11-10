@@ -107,6 +107,28 @@ class PhoneShellRestoreTest {
         assertEquals("the grid returns where it was left", left, second.navigation.takeAnchor(frames.second))
     }
 
+    @Test fun aStoredFrameKeepsItsRouteHoweverManyFramesOpenAndCloseAboveIt() = runTest(dispatcher) {
+        authorize()
+        val saved = SavedStateHandle()
+        val first = owner(saved); runCurrent()
+        val routes = routes(first)
+        routes.selectDestination(PhoneShellDestination.Libraries)
+        val season = MediaRouteArgs(BrowseMediaType.Season, "season-s", library, BrowseSourceSurface.Search)
+        assertTrue(routes.openDetail(season))
+        val frame = first.navigation.view.top.id
+        repeat(16) { n ->
+            assertTrue(routes.openDetail(MediaRouteArgs(BrowseMediaType.Episode, "episode-$n", library, BrowseSourceSurface.LibraryGrid)))
+            first.navigation.back(BackSource.SYSTEM)
+        }
+        assertEquals(frame, first.navigation.view.top.id)
+        val state = saved.savedStateProvider().saveState()
+        owners.clear() // The process dies.
+        val second = owner(SavedStateHandle.createHandle(state, null)); runCurrent()
+        assertEquals(frame, second.navigation.view.top.id)
+        assertEquals("the stored frame keeps the route it was opened with, not one derived from its item",
+            season, second.navigation.detailRoute)
+    }
+
     @Test fun aFailedReadKeepsHomeUsableAndTheStoredStackWaitsForRetry() = runTest(dispatcher) {
         val (state, frames) = leaveADetailOpen()
         var reads = 0
