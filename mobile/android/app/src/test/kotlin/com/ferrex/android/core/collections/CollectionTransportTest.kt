@@ -73,6 +73,20 @@ class CollectionTransportTest {
             assertTrue(transport.snapshot(authority, "collection") is ApiResult.ParseError)
         }
     }
+    @Test fun deletedCollectionReads404FromAnyPage() = runTest {
+        // D24: a 404 settles the save as Gone in Rust, so it must reach the controller as Http(404).
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setBody(page(member(movie), 2, 3, "1")))
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            val transport = OkHttpCollectionTransport(OkHttpClient(), { CollectionCredentials(authority, "fixture") })
+            assertEquals(404, (transport.snapshot(authority, "collection") as ApiResult.HttpError).code)
+            assertEquals(404, (transport.snapshot(authority, "collection") as ApiResult.HttpError).code)
+            assertEquals(3, server.requestCount)
+        }
+    }
     @Test fun partialTerminalPageAndDuplicateMembersNeverBecomeCompleteSnapshot() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody(page(member(movie), 2, 1)))

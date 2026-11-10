@@ -107,7 +107,7 @@ internal class CollectionSaveQaFixture(private val activity: ComponentActivity, 
             put("members", JsonArray(memberships.members.map { JsonPrimitive(it.mediaId.itemKey) }))
             put("operations", JsonArray(state.save.recent.asReversed().map { op -> buildJsonObject {
                 put("id", op.op.toString()); put("title", op.title); put("destination", op.destination?.let(::JsonPrimitive) ?: JsonNull)
-                put("phase", collectionSaveQaPhase(op.state)); put("status", op.status.short)
+                put("phase", op.phase.name.lowercase()); put("status", op.status.short)
                 put("can_undo", state.layer?.takeIf { it.id == op.op }?.actions?.any { it.kind == com.ferrex.presentation.core.SaveActionKind.UNDO } == true)
             } }))
             put("inspection", state.inspection?.collectionId?.let(::JsonPrimitive) ?: JsonNull)
@@ -159,10 +159,4 @@ internal class CollectionSaveQaMemberships(private val authority: CollectionAuth
         if (removed.isNotEmpty()) revision++
         return ApiResult.Success(CollectionRemoveResponse(collectionId, removed, request.itemKeys - removed.toSet(), CollectionVersion(revision)))
     }
-}
-
-/** The shared controller's layer state as one QA journal word (Settled shows its outcome). */
-internal fun collectionSaveQaPhase(state: com.ferrex.presentation.core.LayerState): String = when (state) {
-    is com.ferrex.presentation.core.LayerState.Settled -> state.outcome.javaClass.simpleName
-    else -> state.javaClass.simpleName
 }

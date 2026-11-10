@@ -32,7 +32,7 @@ internal fun tvCollectionSavePresentation(
     val dismiss = { if (current()) { controller.dismiss(id); onDismissed() }; Unit }
     val actions = buildList {
         layer.destinations.forEach { row ->
-            add(TvCollectionAction("destination:${row.key}", if (row.needsCheck) "${row.title} · Needs membership check" else row.title, !layer.busy) {
+            add(TvCollectionAction("destination:${row.key}", row.label, !layer.busy) {
                 if (current()) controller.choose(id, row.key)
             })
         }

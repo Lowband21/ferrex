@@ -19,7 +19,10 @@ import com.ferrex.presentation.core.SaveFailure
 import com.ferrex.presentation.core.SaveLayer
 import com.ferrex.presentation.core.SaveMedia
 import com.ferrex.presentation.core.SaveMediaKind
+import com.ferrex.presentation.core.SaveNotice
 import com.ferrex.presentation.core.SaveResult
+import com.ferrex.android.core.auth.AuthConnectionHealth
+import com.ferrex.android.core.auth.ConnectionRecoveryRefreshGate
 import com.ferrex.presentation.ffi.CollectionSaveHandle
 import com.ferrex.presentation.ffi.collectionSaveSlot
 import com.ferrex.presentation.ffi.windowMax
@@ -28,7 +31,12 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -171,6 +179,21 @@ class CollectionSaveController(
         step(CollectionSaveEvent.Dismiss(id))
     }
     fun reopen(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.Reopen(op)); Unit }
+    /** The connection is usable again or the app came back (D24). Sent blindly: Rust checks what is unresolved. */
+    fun resumed() = synchronized(lock) { step(CollectionSaveEvent.Resumed); Unit }
+    /** The host showed the notice for [op]: it clears and counts as seen. */
+    fun noticeShown(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.NoticeShown(op)); Unit }
+    /**
+     * Each notice (D24) once, as it appears: it is marked shown as it is handed over. Hosts show it
+     * without the Save layer and [reopen] its operation when it is selected.
+     */
+    fun notices(): Flow<SaveNotice> =
+        state.map { it.save.notice }.distinctUntilChanged().filterNotNull().onEach { noticeShown(it.op) }
+    /** Resumed each time [health] returns to Online from anything else (D24). */
+    suspend fun resumeOnReconnect(health: Flow<AuthConnectionHealth>) {
+        val gate = ConnectionRecoveryRefreshGate(AuthConnectionHealth.Online)
+        health.collect { if (gate.consumeOnlineRecoveryRefresh(it)) resumed() }
+    }
     /** One tap: select the destination and save to it. */
     fun choose(layer: ULong, destinationId: String) = synchronized(lock) {
         step(CollectionSaveEvent.Choose(layer, destinationId))
@@ -180,7 +203,7 @@ class CollectionSaveController(
         }
     }
     fun nameChanged(layer: ULong, name: String) = synchronized(lock) { step(CollectionSaveEvent.NameChanged(layer, name)); Unit }
-    /** Create the named collection with a fresh create-once key; Continue resends that key. */
+    /** Create the named collection with a fresh create-once key; Try again resends that key. */
     fun createAndSave(layer: ULong) = synchronized(lock) {
         step(CollectionSaveEvent.CreateAndSave(layer, UUID.randomUUID().toString())); Unit
     }

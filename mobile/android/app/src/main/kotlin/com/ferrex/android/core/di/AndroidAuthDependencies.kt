@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.collectLatest
 import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -362,6 +363,8 @@ internal class AndroidAuthDependencies(
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             authManager.notifyConnectivityAvailable()
+            // D24: unresolved saves are checked when a network returns; Rust decides what is unresolved.
+            collectionSaveController.resumed()
         }
     }
 
@@ -376,7 +379,11 @@ internal class AndroidAuthDependencies(
     }
 
     private val leaseLifecycle = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityResumed(activity: Activity) { contentAccessMonitor.onForeground() }
+        override fun onActivityResumed(activity: Activity) {
+            contentAccessMonitor.onForeground()
+            // D24: the app came back, so unresolved saves are checked again.
+            collectionSaveController.resumed()
+        }
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityPaused(activity: Activity) = Unit
@@ -436,6 +443,9 @@ internal class AndroidAuthDependencies(
                 collectionSaveController.bind(membership)
                 collectionAuthoringController.bind(authoring)
             }
+        }
+        authScope.launch(Dispatchers.Main.immediate) {
+            collectionSaveController.resumeOnReconnect(authManager.sessionState.mapNotNull { (it as? SessionState.Authenticated)?.connectionHealth })
         }
     }
 

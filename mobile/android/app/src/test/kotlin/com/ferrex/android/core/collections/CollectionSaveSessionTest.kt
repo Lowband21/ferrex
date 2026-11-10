@@ -14,6 +14,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import com.ferrex.android.core.auth.AuthConnectionHealth
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -253,6 +257,47 @@ class CollectionSaveSessionTest {
         assertTrue(other.state.value.save.recent.isEmpty())
         assertEquals("nothing was read back or written", 1, server.reads)
         assertArrayEquals(stored, otherStore.bytes)
+    }
+
+    @Test fun d24ReconnectAndResumeCheckAnUnresolvedSaveAgain() = runTest {
+        // The add commits with its reply lost and the read-back fails: the outcome is unknown.
+        val server = server().apply { addReply = { ApiResult.NetworkError("Response lost") }; failRead = 2 }
+        val controller = controller(server)
+        val health = MutableStateFlow(AuthConnectionHealth.Online)
+        backgroundScope.launch { controller.resumeOnReconnect(health) }
+        save(controller, 1)
+        assertEquals(LayerState.Unconfirmed(WriteKind.SAVE), controller.layer().state)
+        health.value = AuthConnectionHealth.Offline; runCurrent()
+        assertEquals("going offline sends nothing", 2, server.reads)
+        // The connection returns: the host sends Resumed and Rust reads once more.
+        health.value = AuthConnectionHealth.Online; runCurrent()
+        assertEquals(LayerState.Settled(SaveOutcome.PresentAfterRead(WriteKind.SAVE)), controller.layer().state)
+        assertEquals(3, server.reads)
+        // Another resume (the app came back) has nothing left to check.
+        controller.resumed(); runCurrent()
+        assertEquals(3, server.reads)
+        assertEquals("never re-added", 1, server.adds.size)
+    }
+
+    @Test fun d24NoticeIsHandedOverOnceAndReopensItsOperation() = runTest {
+        val server = server().apply { addGate = CompletableDeferred() }
+        val controller = controller(server)
+        val notices = mutableListOf<com.ferrex.presentation.core.SaveNotice>()
+        backgroundScope.launch { controller.notices().toList(notices) }
+        save(controller, 1)
+        val op = controller.layer().id
+        controller.dismiss(op); runCurrent()
+        // The save finishes out of sight: one notice, marked shown as it is handed over.
+        server.addGate!!.complete(Unit); runCurrent()
+        assertEquals(listOf(op), notices.map { it.op })
+        assertEquals("Saved Work 1 to Keep", notices.single().text.en)
+        assertNull(controller.state.value.save.notice)
+        assertNull(controller.state.value.layer)
+        // Selecting the notice reopens the operation.
+        controller.reopen(op); runCurrent()
+        assertEquals(op, controller.layer().id)
+        assertEquals(SavePhase.DONE, controller.layer().phase)
+        assertEquals(1, notices.size)
     }
 
     @Test fun s9SameAccountRebindDropsPendingOperationsWithoutRestoringThem() = runTest {

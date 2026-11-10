@@ -334,7 +334,13 @@ internal fun TvHomeScreen(
             browseRestoreOpener = false
         }
     }
-    val modalVisible = collectionState.layer != null || collectionActionId != null || browseEditorVisit != null
+    // D24: an outcome reached out of sight, handed over once (NoticeShown) and kept here while it shows.
+    var saveNotice by remember { mutableStateOf<com.ferrex.presentation.core.SaveNotice?>(null) }
+    val noticesAllowed = playbackSession?.activeRoute == null
+    LaunchedEffect(collectionSaveController, noticesAllowed) {
+        if (noticesAllowed) collectionSaveController?.notices()?.collect { saveNotice = it }
+    }
+    val modalVisible = collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
@@ -1428,6 +1434,9 @@ internal fun TvHomeScreen(
             viewCurrent={ playbackSession?.activeRoute == null &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
                 admittedCollectionAuthority() == collectionState.authority })
+        saveNotice?.let { notice ->
+            TvCollectionSaveNotice(notice, onSelect = { saveNotice = null; controller.reopen(notice.op) }, onDismiss = { saveNotice = null })
+        }
     }
     }
     }

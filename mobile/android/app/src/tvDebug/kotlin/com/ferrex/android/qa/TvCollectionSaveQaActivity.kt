@@ -27,7 +27,7 @@ class TvCollectionSaveQaActivity : ComponentActivity() {
                 put("revision",fixture.memberships.revision)
                 put("members",JsonArray(fixture.memberships.members.map{JsonPrimitive(it.mediaId.itemKey)}))
                 put("operations",JsonArray(state.save.recent.asReversed().map{op->buildJsonObject {
-                    put("id",op.op.toString());put("title",op.title);put("phase",collectionSaveQaPhase(op.state));put("status",op.status.short)
+                    put("id",op.op.toString());put("title",op.title);put("phase",op.phase.name.lowercase());put("status",op.status.short)
                     put("can_undo",state.layer?.takeIf{it.id==op.op}?.actions?.any{it.kind==com.ferrex.presentation.core.SaveActionKind.UNDO}==true)
                     put("destination",op.destination?.let(::JsonPrimitive) ?: JsonNull)
                 }}))

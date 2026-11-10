@@ -38,6 +38,9 @@ import com.ferrex.android.core.collections.*
 import com.ferrex.presentation.core.Availability
 import com.ferrex.presentation.core.SaveAction
 import com.ferrex.presentation.core.SaveActionKind
+import com.ferrex.presentation.core.SavePhase
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -70,14 +73,13 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
             // AlertDialog bounds this body after measuring its title and footer.
             // Let measured rows determine its height, scrolling only when they exceed it.
             LazyColumn(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (layer.operation) layer.destination?.let { item("destination") { Text(it) } }
-                layer.status?.let { status -> item("status") { Text(status.short) } }
+                // One status line names the collection and the outcome (D24); one reason when it failed.
+                layer.status?.let { status -> item("status") { Text(status.short, color = phaseColor(layer.phase)) } }
                 if (layer.busy) item("busy") { CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                 items(layer.destinations, key = { "destination:${it.key}" }) { row ->
                     TextButton(onClick = { controller.choose(layer.id, row.key) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("collection-destination-${row.key}")) {
-                        Text(if (row.needsCheck) "${row.title} · Needs membership check" else row.title,
-                            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
+                        Text(row.label, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
                     }
                 }
                 layer.name?.let { name ->
@@ -88,8 +90,8 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
                             modifier = Modifier.fillMaxWidth().testTag("collection-new-name"))
                     }
                 }
-                items(layer.notes.size, key = { "note:$it" }) { index ->
-                    Text(layer.notes[index].en, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                layer.notes.firstOrNull()?.let { note ->
+                    item("note") { Text(note.en, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary) }
                 }
                 items(layer.actions.filter { it.kind != SaveActionKind.DISMISS }, key = { "action:${it.kind}" }) { action ->
                     val disabled = action.availability as? Availability.Disabled
@@ -105,6 +107,31 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
         },
         confirmButton = { TextButton(onClick = dismiss) { Text(close?.short?.en ?: "Close") } },
     )
+}
+
+@Composable
+private fun phaseColor(phase: SavePhase?) =
+    if (phase == SavePhase.FAILED) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified
+
+/**
+ * The shared controller's notice (D24) as a snackbar over every phone surface, so an outcome reached
+ * out of sight shows without the Save dialog. Tapping it reopens that operation.
+ */
+@Composable
+fun CollectionSaveNoticeHost(controller: CollectionSaveController, enabled: Boolean) {
+    val host = remember { SnackbarHostState() }
+    LaunchedEffect(controller, enabled) {
+        if (enabled) controller.notices().collect { notice ->
+            launch { if (host.showSnackbar(notice.text.en) == SnackbarResult.ActionPerformed) controller.reopen(notice.op) }
+        }
+    }
+    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.BottomCenter) {
+        SnackbarHost(host) { data ->
+            Snackbar(Modifier.padding(12.dp).clickable(role = Role.Button) { data.performAction() }.testTag("collection-save-notice")) {
+                Text(data.visuals.message)
+            }
+        }
+    }
 }
 
 @Composable
@@ -196,7 +223,8 @@ fun PhoneCollectionsScreen(
                         TextButton(onClick = { controller.reopen(recent.op) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(recent.title, color = PhoneMediaColors.Primary)
-                                Text(listOfNotNull(recent.destination, recent.status.short).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                                Text(recent.status.short, style = MaterialTheme.typography.bodySmall,
+                                    color = if (recent.phase == SavePhase.FAILED) MaterialTheme.colorScheme.error else PhoneMediaColors.Secondary)
                             }
                         }
                     }

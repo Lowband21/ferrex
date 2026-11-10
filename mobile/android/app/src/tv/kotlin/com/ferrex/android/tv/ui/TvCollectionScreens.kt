@@ -19,6 +19,11 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import com.ferrex.presentation.core.SaveNotice
+import com.ferrex.presentation.core.SavePhase
+import kotlinx.coroutines.delay
 import coil.ImageLoader
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.BrowseMediaPresentation
@@ -29,7 +34,29 @@ import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
-internal data class TvCollectionAction(val id: String, val label: String, val enabled: Boolean = true, val select: () -> Unit)
+internal data class TvCollectionAction(val id: String, val label: String, val enabled: Boolean = true, val failed: Boolean = false, val select: () -> Unit)
+
+/**
+ * A save outcome reached out of sight (D24), as one remote-focusable line over the current screen:
+ * select reopens its operation; Back, or a few seconds, close it.
+ */
+@Composable
+internal fun TvCollectionSaveNotice(notice: SaveNotice, onSelect: () -> Unit, onDismiss: () -> Unit) {
+    LaunchedEffect(notice) { delay(6_000); onDismiss() }
+    Popup(alignment = Alignment.BottomCenter, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+        // The popup composes in its own window; focus is requested there, once its button exists.
+        val focus = remember(notice) { FocusRequester() }
+        LaunchedEffect(notice) { runCatching { focus.requestFocus() } }
+        CompositionLocalProvider(LocalTvFocusAllowed provides true) {
+            Surface(Modifier.padding(28.dp).widthIn(max = 620.dp), color = MaterialTheme.colorScheme.surface) {
+                TvCompactButton(notice.text.en, onSelect, Modifier.padding(8.dp), focusRequester = focus, testTag = "tv-collection-notice") {
+                    TvCompactText(notice.text.en, TvCompactTextRole.Control, maxLines = 2,
+                        color = if (notice.failed) MaterialTheme.colorScheme.error else null)
+                }
+            }
+        }
+    }
+}
 
 /** A separate window owns remote input; operation identity outlives dismissal. */
 @Composable
@@ -49,8 +76,10 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
                 color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvCompactText(layer.title, TvCompactTextRole.Heading, maxLines = 2)
-                    TvCompactText(layer.destination?.takeIf { layer.operation } ?: "Save to collection", TvCompactTextRole.Section, maxLines = 2)
-                    layer.status?.let { TvCompactText(it.short) }
+                    TvCompactText("Save to collection", TvCompactTextRole.Section, maxLines = 2)
+                    // One status line names the collection and the outcome (D24); one reason when it failed.
+                    layer.status?.let { TvCompactText(it.short, color = if (layer.phase == SavePhase.FAILED) MaterialTheme.colorScheme.error else null) }
+                    layer.notes.firstOrNull()?.let { TvCompactText(it.en, TvCompactTextRole.Metadata) }
                     if (layer.busy) LinearProgressIndicator(Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceVariant)
                     // Remote text entry stays with the phone and desktop: the new collection takes the prefilled name.
@@ -153,7 +182,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             state.directoryError?.let { TvCompactText("Couldn't load collections · Refresh to retry") }
             if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) TvCompactText("No collections")
             val entries=state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
-                state.save.recent.map { op -> TvCollectionAction("receipt:${op.op}",listOfNotNull(op.title, op.destination, op.status.short).joinToString(" · ")) { if (controller.state.value.authority==state.authority) controller.reopen(op.op) } }
+                state.save.recent.map { op -> TvCollectionAction("receipt:${op.op}","${op.title} · ${op.status.short}", failed = op.phase == SavePhase.FAILED) { if (controller.state.value.authority==state.authority) controller.reopen(op.op) } }
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
             val target=remember(directoryRestorer,keys) { derivedStateOf { keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) } } }.value
             val allowed=LocalTvFocusAllowed.current
@@ -183,7 +212,8 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
                                 Modifier.width(48.dp).height(32.dp), fallback = destination.artwork?.presentationOrLegacy())
                             Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
                         }
-                        TvCompactText(a.label, TvCompactTextRole.Control, Modifier.weight(1f), maxLines = 2)
+                        TvCompactText(a.label, TvCompactTextRole.Control, Modifier.weight(1f), maxLines = 2,
+                            color = if (a.failed) MaterialTheme.colorScheme.error else null)
                     } }
             }
             }

@@ -1902,6 +1902,7 @@ internal fun PhoneHomeScreen(
             CollectionSaveDialog(collectionState, collectionSaveController) { request ->
                 inspectCollection(request.collectionId, request.title)
             }
+            com.ferrex.android.ui.collections.CollectionSaveNoticeHost(collectionSaveController, enabled = activePlaybackContract == null)
         }
         }
         }
