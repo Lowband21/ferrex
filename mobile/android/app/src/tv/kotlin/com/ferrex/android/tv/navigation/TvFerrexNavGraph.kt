@@ -109,6 +109,7 @@ internal fun TvFerrexNavGraph(
     tvAuthorization: TvAuthorizationCoordinator? = null,
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
+    shellNavigation: TvShellNavigation? = null,
 ) {
     val sessionState by authManager.sessionState.collectAsState()
     val retryScope = rememberCoroutineScope()
@@ -164,6 +165,7 @@ internal fun TvFerrexNavGraph(
             }) {
             TvHomeScreen(
             state = state,
+            shellNavigation = shellNavigation,
             channelFeature = channelFeature,
             ordinaryPlayback = ordinaryPlayback,
             layoutPreferences = layoutPreferences,

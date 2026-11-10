@@ -1,6 +1,5 @@
 package com.ferrex.android.tv.ui.channels
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,7 +47,6 @@ internal fun TvChannelsScreen(
     directoryAutoFocus: Boolean = false,
     currentScroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
 ) {
-    BackHandler(onBack = onBack)
     val p = presentation
     ModernBrowseTypography {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {

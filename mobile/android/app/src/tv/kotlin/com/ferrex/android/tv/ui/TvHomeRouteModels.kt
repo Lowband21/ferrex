@@ -1,50 +1,21 @@
 package com.ferrex.android.tv.ui
 
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.browse.AuthenticatedDetailBackDestination
-import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.MediaRouteArgs
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
 
-internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this is TvReturnTarget.Detail) parent else if (this == TvReturnTarget.Channels) TvHomeChild.Channels else if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
-    // Detail Back returns to its caller in every connection state.
-    toDetailBackDestination()
-) {
-    AuthenticatedDetailBackDestination.Home -> null
-    AuthenticatedDetailBackDestination.Search -> TvHomeChild.Search
-    AuthenticatedDetailBackDestination.MovieGrid -> TvHomeChild.Grid(HomeLibraryTab.Movies)
-    AuthenticatedDetailBackDestination.SeriesGrid -> TvHomeChild.Grid(HomeLibraryTab.Series)
-}
-
-internal fun TvReturnTarget.toDetailBackDestination(): AuthenticatedDetailBackDestination = when (this) {
-    is TvReturnTarget.Detail -> parent.returnTo.toDetailBackDestination()
-    TvReturnTarget.Home -> AuthenticatedDetailBackDestination.Home
-    TvReturnTarget.Search -> AuthenticatedDetailBackDestination.Search
-    TvReturnTarget.Collections -> AuthenticatedDetailBackDestination.Home
-    TvReturnTarget.Channels -> AuthenticatedDetailBackDestination.Home
-    is TvReturnTarget.Grid -> when (tab) {
-        HomeLibraryTab.Movies -> AuthenticatedDetailBackDestination.MovieGrid
-        HomeLibraryTab.Series -> AuthenticatedDetailBackDestination.SeriesGrid
-    }
-}
-
+/**
+ * What TvHomeScreen shows for the navigation controller's top frame (D17): Home is the Home root
+ * (no child); Channels, Collections, Account, Search and the library Grid are their destinations'
+ * roots, and a collection's members show under Collections; a Detail is a detail frame, named by
+ * its FrameId. The frames below, their visits and the Back target are Rust's.
+ */
 internal sealed interface TvHomeChild {
     data object Channels : TvHomeChild
     data object Collections : TvHomeChild
     data object Account : TvHomeChild
     data object Search : TvHomeChild
-    data class Grid(val tab: HomeLibraryTab) : TvHomeChild
-    data class Detail(val route: MediaRouteArgs, val returnTo: TvReturnTarget, val focusScope: String = java.util.UUID.randomUUID().toString()) : TvHomeChild
-}
-
-internal sealed interface TvReturnTarget {
-    data class Detail(val parent: TvHomeChild.Detail) : TvReturnTarget
-    data object Channels : TvReturnTarget
-    data object Collections : TvReturnTarget
-    data object Home : TvReturnTarget
-    data object Search : TvReturnTarget
-    data class Grid(val tab: HomeLibraryTab) : TvReturnTarget
+    /** The Libraries root, showing the host's selected tab (browse state, Phase 2). */
+    data object Grid : TvHomeChild
+    data class Detail(val route: MediaRouteArgs, val frame: ULong) : TvHomeChild
 }
 
 internal sealed interface MovieIndexUiState {
@@ -61,9 +32,3 @@ internal sealed interface MovieIndexUiState {
 
 internal const val GRID_IMAGE_PREFETCH_LIMIT = 96
 internal const val GRID_IMAGE_OVERSCAN_ITEMS = 32
-
-/** Playback stores the origin surface while the live detail chain retains each exact visit. */
-internal tailrec fun TvReturnTarget.rootTarget(): TvReturnTarget = when (this) {
-    is TvReturnTarget.Detail -> parent.returnTo.rootTarget()
-    else -> this
-}

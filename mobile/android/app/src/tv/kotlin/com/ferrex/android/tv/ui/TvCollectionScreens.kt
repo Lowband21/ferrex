@@ -1,6 +1,5 @@
 package com.ferrex.android.tv.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -109,7 +108,6 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     directoryRestorer: TvFocusRestorer = restorer,
 ) {
     RememberTvFocusEntry(restorer)
-    BackHandler(onBack=onBack)
     val inspection=state.inspection
     val snapshot = inspection?.snapshot ?: directoryPreview?.snapshot.takeIf { inspection == null }
     val shownCollectionId = inspection?.collectionId ?: directoryPreview?.collectionId

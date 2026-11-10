@@ -2,7 +2,6 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -150,7 +149,6 @@ fun TvMediaDetailScreen(
     retainedRailStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>? = null,
     restoreFocus: Boolean = true,
 ) {
-    BackHandler(onBack = onBack)
 
     val page = remember(
         detailResult,

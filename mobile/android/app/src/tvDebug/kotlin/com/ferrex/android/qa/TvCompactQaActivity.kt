@@ -410,7 +410,7 @@ class TvCompactQaActivity : ComponentActivity() {
                             presentation={summaries[byId[it.route.mediaId]?.stableKey]},
                             onPlay={card->action="Authored Play ${card.route.mediaId}";detail=members[cards.indexOfFirst { it.stableKey==card.stableKey }]},
                             playable={true},playLabel={"Play"},
-                            onSyncSelected={hydrate("Retry selected library")},onRetryAll={hydrate("Retry all libraries")},onClearSelected={},onClearAll={},onChangeServer={},onResetConnection={},onOpenDiagnostics={},onBack={finish()},
+                            onSyncSelected={hydrate("Retry selected library")},onRetryAll={hydrate("Retry all libraries")},onClearSelected={},onClearAll={},onChangeServer={},onResetConnection={},onOpenDiagnostics={},
                             contentPadding=rootPadding,onFocusHeader={runCatching {headerEntry.requestFocus();true}.getOrDefault(false)})
                     } else {
                         Column(Modifier.fillMaxSize().padding(rootPadding).cancelTvFocusEntryOnNavigation(focus),verticalArrangement=Arrangement.spacedBy(12.dp)) {

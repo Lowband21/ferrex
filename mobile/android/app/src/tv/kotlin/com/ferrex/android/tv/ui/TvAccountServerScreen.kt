@@ -53,7 +53,7 @@ internal data class TvAccountCacheContext(
     val visit: Any,
 ) {
     fun matches(other: TvAccountCacheContext?, action: TvAccountCacheAction): Boolean = other != null &&
-        visit === other.visit && sameConfigurationTarget(other, action)
+        visit == other.visit && sameConfigurationTarget(other, action)
 
     fun sameConfigurationTarget(other: TvAccountCacheContext?, action: TvAccountCacheAction): Boolean = other != null &&
         scope == other.scope && sessionKey == other.sessionKey && tab == other.tab &&
@@ -239,10 +239,10 @@ internal fun TvAccountServerScreen(
     val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
     val accountScroll = rememberScrollState()
     val toolsScroll = rememberScrollState()
-    val goBack = { if (toolsVisible) toolsVisible = false else onBack() }
     fun cacheActionEnabled(action: TvAccountCacheAction): Boolean = cacheStatus?.pending != true || cacheStatus.action == action
 
-    BackHandler(onBack = goBack)
+    // Connection tools close first (I6); the account root's own Back is TvHomeScreen's (D14).
+    BackHandler(enabled = toolsVisible) { toolsVisible = false }
     TvFullScreenSurface(contentPadding = contentPadding) {
         Column(
             modifier = Modifier
@@ -265,7 +265,7 @@ internal fun TvAccountServerScreen(
                         TvActionPanelAction("clear-selected", "Clear selected cache", TvActionRole.Cache, enabled = cacheActionEnabled(TvAccountCacheAction.ClearSelected), onSelect = onClearSelected),
                         TvActionPanelAction("clear-all", "Clear all cache", TvActionRole.Cache, enabled = cacheActionEnabled(TvAccountCacheAction.ClearAll), onSelect = onClearAll),
                         TvActionPanelAction("reset", "Reset connection", TvActionRole.Recovery, enabled = cacheStatus?.pending != true, onSelect = onResetConnection),
-                        TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = goBack),
+                        TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = { toolsVisible = false }),
                     ),
                     focusRestorer = focusRestorer,
                     surfaceKey = ConnectionToolsSurface,

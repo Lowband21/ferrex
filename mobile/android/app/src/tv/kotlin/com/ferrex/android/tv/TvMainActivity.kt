@@ -2,6 +2,7 @@ package com.ferrex.android.tv
 
 import android.os.Bundle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.ui.player.PlaybackSessionViewModel
@@ -50,6 +51,13 @@ class TvMainActivity : ComponentActivity() {
         val playbackSession = ViewModelProvider(this, viewModelFactory {
             initializer { PlaybackSessionViewModel(applicationContext, dependencies.playbackSessions, dependencies.streamingHttpClient) }
         })[PlaybackSessionViewModel::class.java]
+        val shellNavigation = ViewModelProvider(this, viewModelFactory {
+            initializer {
+                com.ferrex.android.tv.navigation.TvShellNavigation(createSavedStateHandle(), dependencies.authManager.sessionState,
+                    com.ferrex.android.core.contentaccess.ContentAccessAuthority.state,
+                    com.ferrex.android.tv.navigation.TvShellNavigation.resolver(dependencies.libraryRepository))
+            }
+        })[com.ferrex.android.tv.navigation.TvShellNavigation::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
             FerrexTheme(tv = true) {
@@ -59,6 +67,7 @@ class TvMainActivity : ComponentActivity() {
                     channelFeature = channelFeature,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,
                     playbackSession = playbackSession,
+                    shellNavigation = shellNavigation,
                     layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,
                     collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,

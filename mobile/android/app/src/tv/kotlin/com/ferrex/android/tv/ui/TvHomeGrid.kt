@@ -112,7 +112,6 @@ internal fun TvLibraryGridScreen(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onBack: () -> Unit,
     viewMode: BrowseViewMode,
     onViewModeChanged: (BrowseViewMode) -> Unit,
     presentation: (LibraryMediaCard) -> BrowseMediaPresentation?,
@@ -127,13 +126,8 @@ internal fun TvLibraryGridScreen(
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
     val toolbarEntry = remember { FocusRequester() }
     val cardEntry = remember { FocusRequester() }
-    BackHandler(enabled = !browseQuery.open) {
-        if (openPanel != null) {
-            openPanel = null
-        } else {
-            onBack()
-        }
-    }
+    // An open control panel closes first (I6); the grid's own Back is TvHomeScreen's (D14).
+    BackHandler(enabled = openPanel != null && !browseQuery.open) { openPanel = null }
 
     val cards = when (tab) {
         HomeLibraryTab.Movies -> indexedMovieCards.cards

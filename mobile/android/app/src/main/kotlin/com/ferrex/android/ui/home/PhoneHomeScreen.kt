@@ -1457,7 +1457,7 @@ internal fun PhoneHomeScreen(
         val navigation = routes.navigation
         navigation.stopPlayback = { routes.stopPlayback() }
         navigation.restored = { frame ->
-            collectionSaveController?.let { controller -> followCollectionFrame(controller, routes, frame, navigation.view.below) }
+            collectionSaveController?.let { controller -> followCollectionFrame(controller, navigation, frame, navigation.view.below, routes.selectedDestination.name) }
             playIntent.synchronize()
         }
         navigation.anchorOf = anchor@{
@@ -1467,7 +1467,7 @@ internal fun PhoneHomeScreen(
                 routes.selectedDestination == PhoneShellDestination.Libraries -> libraryGridState
                 else -> null
             }
-            grid?.let(::phoneGridAnchor)
+            grid?.let(::gridAnchor)
         }
     }
     // Back's one decision site (D14, D15): host modal layers close first, then the shared
@@ -2021,7 +2021,8 @@ private fun phoneListAnchor(list: androidx.compose.foundation.lazy.LazyListState
 private fun com.ferrex.presentation.core.ViewportAnchor.phone(key: String) = PhoneViewport(key, item, index.toInt(), offset.toInt())
 
 /** The grid's first visible item as a logical anchor with the grid's own hints (I6). */
-private fun phoneGridAnchor(grid: LazyGridState): com.ferrex.presentation.core.ViewportAnchor? {
+/** A lazy grid's viewport as a navigation anchor: the first visible item's key, its index and offset. */
+internal fun gridAnchor(grid: LazyGridState): com.ferrex.presentation.core.ViewportAnchor? {
     val first = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == grid.firstVisibleItemIndex } ?: return null
     return com.ferrex.presentation.core.ViewportAnchor(first.key.toString().takeIf { it.length <= 1024 },
         grid.firstVisibleItemIndex.coerceAtLeast(0).toUInt(), grid.firstVisibleItemScrollOffset.coerceAtLeast(0).toUInt())
@@ -2031,8 +2032,8 @@ private fun phoneGridAnchor(grid: LazyGridState): com.ferrex.presentation.core.V
  * The collection inspection follows the frame on top: a collection's members show its inspection,
  * a detail keeps the collection it was opened from, and any other frame closes it.
  */
-private fun followCollectionFrame(controller: CollectionSaveController, routes: com.ferrex.android.navigation.PhoneRouteState,
-    top: com.ferrex.presentation.core.NavFrame, below: com.ferrex.presentation.core.NavFrame?) {
+internal fun followCollectionFrame(controller: CollectionSaveController, navigation: com.ferrex.android.navigation.AndroidNavigation,
+    top: com.ferrex.presentation.core.NavFrame, below: com.ferrex.presentation.core.NavFrame?, surfaceKey: String) {
     val shown = (top.surface as? com.ferrex.presentation.core.Surface.CollectionMembers
         ?: below?.surface?.takeIf { top.surface is com.ferrex.presentation.core.Surface.Detail } as? com.ferrex.presentation.core.Surface.CollectionMembers)
     val frame = if (top.surface is com.ferrex.presentation.core.Surface.CollectionMembers) top else below
@@ -2041,9 +2042,9 @@ private fun followCollectionFrame(controller: CollectionSaveController, routes: 
         shown == null -> if (inspection != null) controller.clearInspection()
         inspection?.collectionId != shown.collection -> {
             controller.clearInspection()
-            val title = routes.navigation.title(frame)
+            val title = navigation.title(frame)
                 ?: controller.state.value.destinations.firstOrNull { it.identity.id == shown.collection }?.title ?: "Collection"
-            controller.inspect(shown.collection, title, CollectionCaller(null, routes.selectedDestination.name))
+            controller.inspect(shown.collection, title, CollectionCaller(null, surfaceKey))
         }
     }
 }

@@ -105,6 +105,8 @@ private fun ProductionTvDetailStory(route: MediaRouteArgs, onBack: () -> Unit) {
     val scope = remember { ServerCacheScope.from(FerrexVisualQaFixtures.ServerLabel, FerrexVisualQaFixtures.user.id) }
     var notice by remember { mutableStateOf<String?>("Synthetic preview; playback and server mutations are unavailable.") }
     val unavailable = { notice = "Preview only: no server mutation or playback was performed." }
+    // The production detail's Back is its shell's; the story is its own shell.
+    androidx.activity.compose.BackHandler(onBack = onBack)
     TvMediaDetailScreen(
         detailResult = if (route.mediaType == BrowseMediaType.Series) FerrexVisualQaFixtures.seriesDetailResult else FerrexVisualQaFixtures.movieDetailResult,
         watchState = FerrexVisualQaFixtures.watchState,

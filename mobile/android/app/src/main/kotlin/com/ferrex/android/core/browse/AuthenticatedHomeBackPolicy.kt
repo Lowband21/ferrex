@@ -8,10 +8,3 @@ enum class PhoneShellDestination(val label: String) {
     Channels("Channels"),
     AccountServer("Account"),
 }
-
-enum class AuthenticatedDetailBackDestination {
-    Home,
-    Search,
-    MovieGrid,
-    SeriesGrid,
-}

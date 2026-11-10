@@ -1,6 +1,5 @@
 package com.ferrex.android.tv.ui.search
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,12 +42,10 @@ import kotlinx.coroutines.flow.first
 internal fun TvSearchPanel(
     presentation: TvSearchPresentation,
     focus: TvFocusRestorer,
-    onBack: () -> Unit,
     onDiagnostics: () -> Unit,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     showHeader: Boolean = true,
 ) {
-    BackHandler(onBack = onBack)
     val p = presentation
     val input = remember { FocusRequester() }
     var queryFocused by remember(p.scope.directoryName) { mutableStateOf(false) }

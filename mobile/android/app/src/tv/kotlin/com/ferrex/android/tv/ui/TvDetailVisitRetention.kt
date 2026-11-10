@@ -3,102 +3,72 @@ package com.ferrex.android.tv.ui
 import android.os.Bundle
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.saveable.Saver
-import com.ferrex.android.core.browse.HomeLibraryTab
-import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.presentation.core.ViewportAnchor
 
-/** Only stable route identities and small viewport anchors cross activity recreation. */
+/**
+ * The visual half of each detail frame (I6), keyed by the navigation controller's FrameId: the
+ * focus restorer and main scroll that the frame's focus key and anchor map onto, and its rails' list
+ * states. The anchor and focus key are Rust's (they cross when the frame is left, at a state save
+ * and in a Restore); only the rails' positions are host state, stored beside the stack.
+ */
 internal class TvDetailVisitRetention {
-    val focus = mutableMapOf<String, TvFocusRestorer>()
-    val scroll = mutableMapOf<String, ScrollState>()
-    val rails = mutableMapOf<String, MutableMap<String, LazyListState>>()
+    private val focus = LinkedHashMap<ULong, TvFocusRestorer>()
+    private val scroll = LinkedHashMap<ULong, ScrollState>()
+    private val rails = LinkedHashMap<ULong, MutableMap<String, LazyListState>>()
 
-    companion object {
-        fun saver(authority: String) = Saver<TvDetailVisitRetention, Bundle>(save = { visits ->
-            Bundle().apply {
-                putString("authority", authority)
-                visits.focus.keys.toList().takeLast(24).forEach { key ->
-                    putBundle(key, Bundle().apply {
-                        val restorer = visits.focus.getValue(key)
-                        val target = restorer.restorationState.lastTarget(restorer.screen)
-                        putString("surface", target?.surface); putString("item", target?.item)
-                        putInt("scroll", visits.scroll[key]?.value ?: 0)
-                        putBundle("rails", Bundle().apply {
-                            visits.rails[key]?.entries?.take(24)?.forEach { (rail, state) ->
-                                putIntArray(rail, intArrayOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset))
-                            }
-                        })
-                    })
+    fun focus(frame: ULong): TvFocusRestorer = focus.getOrPut(frame) { TvFocusRestorer("detail:$frame") }.also { trim(focus) }
+    fun scroll(frame: ULong): ScrollState = scroll.getOrPut(frame) { ScrollState(0) }.also { trim(scroll) }
+    fun rails(frame: ULong): MutableMap<String, LazyListState> = rails.getOrPut(frame) { mutableMapOf() }.also { trim(rails) }
+
+    /** The frame's viewport as the user leaves it: the main scroll offset. */
+    fun anchor(frame: ULong): ViewportAnchor? = scroll[frame]?.let { ViewportAnchor(null, 0u, it.value.coerceAtLeast(0).toUInt()) }
+
+    /** The frame's focused item as the user leaves it, as "surface|item". */
+    fun focusKey(frame: ULong): String? = focus[frame]?.let { restorer ->
+        restorer.restorationState.lastTarget(restorer.screen)?.let { "${it.surface}|${it.item}" }
+    }
+
+    /** A returning frame's anchor and focus key (NavEffect.Restore), mapped onto its native state. */
+    fun restore(frame: ULong, anchor: ViewportAnchor?, focusKey: String?) {
+        anchor?.offset?.toInt()?.takeIf { it >= 0 && scroll[frame]?.value != it }?.let { scroll[frame] = ScrollState(it) }
+        val surface = focusKey?.substringBefore('|', "")?.takeIf { it.isNotBlank() } ?: return
+        val item = focusKey.substringAfter('|').takeIf { it.isNotBlank() } ?: return
+        val restorer = focus(frame)
+        val last = restorer.state.lastTarget(restorer.screen)
+        if (last?.surface != surface || last.item != item) restorer.record(surface, item)
+    }
+
+    fun saveRails(): Bundle = Bundle().apply {
+        rails.entries.toList().takeLast(MAX_SAVED).forEach { (frame, states) ->
+            putBundle(frame.toString(), Bundle().apply {
+                states.entries.take(MAX_SAVED).forEach { (rail, state) ->
+                    putIntArray(rail, intArrayOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset))
                 }
-            }
-        }, restore = { saved ->
-            if (saved.getString("authority") != authority) null else TvDetailVisitRetention().apply {
-                saved.keySet().filter { it != "authority" }.forEach { key ->
-                    val b = saved.getBundle(key) ?: return@forEach
-                    focus[key] = TvFocusRestorer("detail:$key").apply {
-                        val surface = b.getString("surface"); val item = b.getString("item")
-                        if (!surface.isNullOrBlank() && !item.isNullOrBlank()) record(surface, item)
-                    }
-                    scroll[key] = ScrollState(b.getInt("scroll").coerceAtLeast(0))
-                    rails[key] = mutableMapOf<String, LazyListState>().apply {
-                        val r = b.getBundle("rails") ?: Bundle()
-                        r.keySet().forEach { rail -> r.getIntArray(rail)?.takeIf { it.size == 2 }?.let {
-                            put(rail, LazyListState(it[0].coerceAtLeast(0), it[1].coerceAtLeast(0)))
-                        } }
-                    }
-                }
-            }
-        })
-    }
-}
-
-internal fun tvNavigationSaver(authority: String) = Saver<TvHomeNavigationState, Bundle>(
-    save = { state -> encodeTvChild(state.current).apply { putString("authority", authority) } },
-    restore = { saved -> if (saved.getString("authority") == authority) TvHomeNavigationState(decodeTvChild(saved)) else null },
-)
-
-internal fun encodeTvChild(child: TvHomeChild?): Bundle = Bundle().apply {
-    putString("kind", when (child) {
-        null -> "home"; TvHomeChild.Search -> "search"; TvHomeChild.Account -> "account"
-        TvHomeChild.Channels -> "channels"; TvHomeChild.Collections -> "collections"
-        is TvHomeChild.Grid -> "grid"; is TvHomeChild.Detail -> "detail"
-    })
-    if (child is TvHomeChild.Grid) putString("tab", child.tab.name)
-    if (child is TvHomeChild.Detail) {
-        putString("route", MediaRoutePersistence.encode(child.route)); putString("visit", child.focusScope)
-        val target = child.returnTo
-        val parent = when (target) {
-            is TvReturnTarget.Detail -> target.parent
-            is TvReturnTarget.Grid -> TvHomeChild.Grid(target.tab)
-            TvReturnTarget.Search -> TvHomeChild.Search
-            TvReturnTarget.Collections -> TvHomeChild.Collections
-            TvReturnTarget.Channels -> TvHomeChild.Channels
-            TvReturnTarget.Home -> null
+            })
         }
-        putBundle("parent", encodeTvChild(parent))
     }
-}
 
-internal fun decodeTvChild(saved: Bundle): TvHomeChild? = when (saved.getString("kind")) {
-    "search" -> TvHomeChild.Search; "account" -> TvHomeChild.Account
-    "channels" -> TvHomeChild.Channels; "collections" -> TvHomeChild.Collections
-    "grid" -> saved.getString("tab")?.let { name -> HomeLibraryTab.entries.firstOrNull { it.name == name } }?.let { TvHomeChild.Grid(it) }
-    "detail" -> {
-        val route = saved.getString("route")?.let(MediaRoutePersistence::decode)
-        val visit = saved.getString("visit")?.takeIf { it.isNotBlank() }
-        val parent = saved.getBundle("parent")?.let(::decodeTvChild)
-        val target = when (parent) {
-            is TvHomeChild.Detail -> TvReturnTarget.Detail(parent)
-            is TvHomeChild.Grid -> TvReturnTarget.Grid(parent.tab)
-            TvHomeChild.Search -> TvReturnTarget.Search
-            TvHomeChild.Collections -> TvReturnTarget.Collections
-            TvHomeChild.Channels -> TvReturnTarget.Channels
-            else -> TvReturnTarget.Home
+    fun restoreRails(saved: Bundle) {
+        saved.keySet().forEach { key ->
+            val frame = key.toULongOrNull() ?: return@forEach
+            val states = saved.getBundle(key) ?: return@forEach
+            rails[frame] = states.keySet().mapNotNull { rail ->
+                states.getIntArray(rail)?.takeIf { it.size == 2 }?.let { rail to LazyListState(it[0].coerceAtLeast(0), it[1].coerceAtLeast(0)) }
+            }.toMap(mutableMapOf())
         }
-        if (route != null && visit != null) TvHomeChild.Detail(route, target, visit) else null
+        trim(rails)
     }
-    else -> null
+
+    private fun <V> trim(map: LinkedHashMap<ULong, V>) {
+        while (map.size > MAX_FRAMES) map.remove(map.keys.first())
+    }
+
+    private companion object {
+        /** The live stack's bound (MAX_FRAMES in Rust). */
+        const val MAX_FRAMES = 64
+        const val MAX_SAVED = 24
+    }
 }
 
 internal fun com.ferrex.android.core.detail.DetailLoadResult.tvWithRoute(route: com.ferrex.android.core.browse.MediaRouteArgs): com.ferrex.android.core.detail.DetailLoadResult = when (this) {
