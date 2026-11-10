@@ -8,6 +8,10 @@
 // Linking the core crate keeps its exported scaffolding symbols in the cdylib.
 pub use ferrex_presentation;
 
+use ferrex_presentation::collection_save::{
+    CollectionSave, CollectionSaveEffect, CollectionSaveEvent,
+    CollectionSaveView, MAX_PAGE,
+};
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, EpisodeWatch, LaunchGate, MediaKey, PlayIntent,
     PlayIntentEffect, PlayIntentEvent, PlayIntentView, ProgressFact,
@@ -50,6 +54,52 @@ impl PlayIntentHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .step(event, now);
         PlayIntentStep {
+            revision: step.revision,
+            view: step.view,
+            effects: step.effects,
+            wake_at_us: step.wake_at_us,
+        }
+    }
+}
+
+/// One collection-save step, as the host receives it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CollectionSaveStep {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Present only when the view changed.
+    pub view: Option<CollectionSaveView>,
+    /// Work for the host.
+    pub effects: Vec<CollectionSaveEffect>,
+    /// Deliver a tick at this monotonic time; always absent for collection save.
+    pub wake_at_us: Option<u64>,
+}
+
+/// A collection-save controller owned by one host. Hosts call `step` on their
+/// main thread; the lock only makes the handle safe to share.
+#[derive(Debug, uniffi::Object)]
+pub struct CollectionSaveHandle(Mutex<CollectionSave>);
+
+#[uniffi::export]
+impl CollectionSaveHandle {
+    /// A controller that pages destinations `page_size` at a time.
+    #[uniffi::constructor]
+    pub fn new(page_size: u32) -> Self {
+        Self(Mutex::new(CollectionSave::new(page_size.min(MAX_PAGE))))
+    }
+
+    /// Apply one event at host time `now`.
+    pub fn step(
+        &self,
+        event: CollectionSaveEvent,
+        now: Now,
+    ) -> CollectionSaveStep {
+        let step = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .step(event, now);
+        CollectionSaveStep {
             revision: step.revision,
             view: step.view,
             effects: step.effects,

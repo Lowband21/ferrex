@@ -1,0 +1,667 @@
+{
+  "description": "An empty or over-long name shows why and cannot be created; a valid name can, and Back returns to the destinations.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                }
+              ]
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "new_collection",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "name_changed": {
+          "layer": 1,
+          "name": "   "
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "create_and_save": {
+          "layer": 1,
+          "request": "636f6c6c-7361-7000-8000-000000003001"
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    },
+    {
+      "event": {
+        "name_changed": {
+          "layer": 1,
+          "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "now": {
+        "mono_us": 2500000,
+        "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "name_changed": {
+          "layer": 1,
+          "name": "  Weekend  "
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "cancel_new_collection",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 3000000,
+        "unix_ms": 1762700002000
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 2
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "Keep",
+              "needs_check": false,
+              "selected": false,
+              "title": "Keep"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001001"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a destination",
+            "key": "collection_save.status.choose",
+            "short": "Save to collection"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "create_and_save",
+              "label": {
+                "en": "Create collection and save",
+                "key": "collection_save.action.create_and_save"
+              },
+              "primary": true,
+              "short": {
+                "en": "Create and save",
+                "key": "collection_save.action.create_and_save_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "create_and_save"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": {
+            "error": null,
+            "value": "Work 1"
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": "name_field",
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": {
+            "error": {
+              "en": "Enter a collection name.",
+              "key": "collection_save.name.empty"
+            },
+            "value": "   "
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 5,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": "name_field",
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": {
+            "error": {
+              "en": "This name is too long. Shorten it before creating the collection.",
+              "key": "collection_save.name.too_long"
+            },
+            "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 6,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "create_and_save",
+              "label": {
+                "en": "Create collection and save",
+                "key": "collection_save.action.create_and_save"
+              },
+              "primary": true,
+              "short": {
+                "en": "Create and save",
+                "key": "collection_save.action.create_and_save_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "create_and_save"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": {
+            "error": null,
+            "value": "  Weekend  "
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 7,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "Keep",
+              "needs_check": false,
+              "selected": false,
+              "title": "Keep"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001001"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a destination",
+            "key": "collection_save.status.choose",
+            "short": "Save to collection"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

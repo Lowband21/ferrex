@@ -1,0 +1,456 @@
+{
+  "description": "A failed or duplicated destination list offers Retry; a title the host cannot name shows why and offers only Close.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "retry_load",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 3,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                }
+              ]
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": null,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "title": null
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 2
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "retry_load",
+              "label": {
+                "en": "Retry loading collections",
+                "key": "collection_save.action.retry_load"
+              },
+              "primary": false,
+              "short": {
+                "en": "Retry",
+                "key": "collection_save.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "retry_load"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Collections could not be loaded. Reload destinations.",
+              "key": "collection_save.note.list_failed"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "load_failed",
+          "status": {
+            "detail": "This request could not be completed.",
+            "key": "collection_save.status.load_failed",
+            "short": "Couldn't load collections"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 3
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "retry_load",
+              "label": {
+                "en": "Retry loading collections",
+                "key": "collection_save.action.retry_load"
+              },
+              "primary": false,
+              "short": {
+                "en": "Retry",
+                "key": "collection_save.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "retry_load"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Collection list changed while loading. Reload destinations.",
+              "key": "collection_save.note.list_changed"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "load_failed",
+          "status": {
+            "detail": "This request could not be completed.",
+            "key": "collection_save.status.load_failed",
+            "short": "Couldn't load collections"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 5,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 4,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": null,
+          "state": "title_unavailable",
+          "status": {
+            "detail": "Title details are not ready. Return to browsing and retry loading this title.",
+            "key": "collection_save.status.title_unavailable",
+            "short": "Title details are not ready"
+          },
+          "title": "Selected title"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

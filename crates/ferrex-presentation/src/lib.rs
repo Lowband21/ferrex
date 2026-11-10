@@ -5,11 +5,13 @@
 //! Desktop uses it as a plain Rust dependency. Mobile hosts reach it through
 //! `ferrex-presentation-ffi` with the `uniffi` feature enabled.
 
+pub mod collection_save;
 pub mod core;
 pub mod play_intent;
 
 pub use crate::core::{
-    AccountKey, Authority, Controller, CopyText, Now, OpId, ServerKey, Step,
+    AccountKey, Authority, Availability, Controller, CopyText, Now, OpId,
+    ServerKey, StatusText, Step,
 };
 
 #[cfg(feature = "uniffi")]

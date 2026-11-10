@@ -1,0 +1,749 @@
+{
+  "description": "Only live manual collections the account owns that admit this movie from its library are offered, sorted by case-insensitive title; an admin also sees other users' collections.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "zeta",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001002",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000bb",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Foreign",
+                  "user_scope": true
+                },
+                {
+                  "archived": true,
+                  "key": "636f6c6c-7361-7000-8000-000000001003",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Archived",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001004",
+                  "kind_manual": false,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Smart",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001005",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": false,
+                  "title": "Imported",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001006",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "library": {
+                      "library": "636f6c6c-7361-7000-8000-000000002999",
+                      "movies": true,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Other library",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001007",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "library": {
+                      "library": "636f6c6c-7361-7000-8000-000000002000",
+                      "movies": true,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Same library",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001008",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "kinds": {
+                      "movies": false,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Series only",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001009",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "items": {
+                      "item_keys": [
+                        "movie:636f6c6c-7361-7000-8000-000000000001"
+                      ]
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Listed item",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-00000000100a",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Alpha",
+                  "user_scope": true
+                }
+              ]
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": true,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 2,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "zeta",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001002",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000bb",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Foreign",
+                  "user_scope": true
+                },
+                {
+                  "archived": true,
+                  "key": "636f6c6c-7361-7000-8000-000000001003",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Archived",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001004",
+                  "kind_manual": false,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Smart",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001005",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": false,
+                  "title": "Imported",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001006",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "library": {
+                      "library": "636f6c6c-7361-7000-8000-000000002999",
+                      "movies": true,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Other library",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001007",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "library": {
+                      "library": "636f6c6c-7361-7000-8000-000000002000",
+                      "movies": true,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Same library",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001008",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "kinds": {
+                      "movies": false,
+                      "series": true
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Series only",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001009",
+                  "kind_manual": true,
+                  "media_scope": {
+                    "items": {
+                      "item_keys": [
+                        "movie:636f6c6c-7361-7000-8000-000000000001"
+                      ]
+                    }
+                  },
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Listed item",
+                  "user_scope": true
+                },
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-00000000100a",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Alpha",
+                  "user_scope": true
+                }
+              ]
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 2
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-00000000100a",
+              "label": "Alpha",
+              "needs_check": false,
+              "selected": false,
+              "title": "Alpha"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001009",
+              "label": "Listed item",
+              "needs_check": false,
+              "selected": false,
+              "title": "Listed item"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001007",
+              "label": "Same library",
+              "needs_check": false,
+              "selected": false,
+              "title": "Same library"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "zeta",
+              "needs_check": false,
+              "selected": false,
+              "title": "zeta"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-00000000100a"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 4
+          },
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a destination",
+            "key": "collection_save.status.choose",
+            "short": "Save to collection"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "layer": null,
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 2,
+              "server": "https://ferrex.test"
+            },
+            "op": 4
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 5,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-00000000100a",
+              "label": "Alpha",
+              "needs_check": false,
+              "selected": false,
+              "title": "Alpha"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001002",
+              "label": "Foreign",
+              "needs_check": false,
+              "selected": false,
+              "title": "Foreign"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001009",
+              "label": "Listed item",
+              "needs_check": false,
+              "selected": false,
+              "title": "Listed item"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001007",
+              "label": "Same library",
+              "needs_check": false,
+              "selected": false,
+              "title": "Same library"
+            },
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "zeta",
+              "needs_check": false,
+              "selected": false,
+              "title": "zeta"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-00000000100a"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 5
+          },
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a destination",
+            "key": "collection_save.status.choose",
+            "short": "Save to collection"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

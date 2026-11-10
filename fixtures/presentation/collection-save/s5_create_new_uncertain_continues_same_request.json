@@ -1,0 +1,1576 @@
+{
+  "description": "S5: creating a collection with an uncertain answer keeps its request key; Continue resends that key, and the confirmed collection is read, then saved to.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "title": "Work 3"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                }
+              ]
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "new_collection",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "name_changed": {
+          "layer": 1,
+          "name": "Weekend"
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "create_and_save": {
+          "layer": 1,
+          "request": "636f6c6c-7361-7000-8000-000000003007"
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2500000,
+        "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "dismiss",
+          "layer": 3
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "title": "Work 3"
+        }
+      },
+      "now": {
+        "mono_us": 3000000,
+        "unix_ms": 1762700002000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "continue_creation",
+          "layer": 3
+        }
+      },
+      "now": {
+        "mono_us": 3250000,
+        "unix_ms": 1762700002250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 5,
+          "result": {
+            "created": {
+              "destination": {
+                "archived": false,
+                "key": "636f6c6c-7361-7000-8000-000000001005",
+                "kind_manual": true,
+                "media_scope": "all",
+                "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                "private": true,
+                "revision": 0,
+                "source_manual": true,
+                "title": "Weekend",
+                "user_scope": true
+              },
+              "request": "636f6c6c-7361-7000-8000-000000003007"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3500000,
+        "unix_ms": 1762700002500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 6,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001005",
+              "present": false,
+              "revision": 0
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3750000,
+        "unix_ms": 1762700002750
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 7,
+          "result": {
+            "added": {
+              "receipt": {
+                "collection": "636f6c6c-7361-7000-8000-000000001005",
+                "items": [
+                  {
+                    "item_key": "series:636f6c6c-7361-7000-8000-000000000003",
+                    "status": "added"
+                  }
+                ],
+                "revision": 1
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4000000,
+        "unix_ms": 1762700003000
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "op": 2
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel and return to the title.",
+              "key": "collection_save.note.close_loading"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading writable collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "Keep",
+              "needs_check": false,
+              "selected": false,
+              "title": "Keep"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001001"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a destination",
+            "key": "collection_save.status.choose",
+            "short": "Save to collection"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "create_and_save",
+              "label": {
+                "en": "Create collection and save",
+                "key": "collection_save.action.create_and_save"
+              },
+              "primary": true,
+              "short": {
+                "en": "Create and save",
+                "key": "collection_save.action.create_and_save_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "create_and_save"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": {
+            "error": null,
+            "value": "Work 3"
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "create_and_save",
+              "label": {
+                "en": "Create collection and save",
+                "key": "collection_save.action.create_and_save"
+              },
+              "primary": true,
+              "short": {
+                "en": "Create and save",
+                "key": "collection_save.action.create_and_save_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "cancel_new_collection",
+              "label": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "Back to collections",
+                "key": "collection_save.action.cancel_new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "create_and_save"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": {
+            "error": null,
+            "value": "Weekend"
+          },
+          "notes": [
+            {
+              "en": "Private · Movies and series. You can rename it later.",
+              "key": "collection_save.note.new_collection"
+            }
+          ],
+          "operation": false,
+          "page": null,
+          "state": "naming",
+          "status": null,
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "create": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "name": "Weekend",
+            "op": 4,
+            "request": "636f6c6c-7361-7000-8000-000000003007"
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              2,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              3,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              51,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              48,
+              7,
+              7,
+              0,
+              0,
+              0,
+              87,
+              101,
+              101,
+              107,
+              101,
+              110,
+              100
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "New collection: Weekend",
+              "key": "collection_save.note.new_collection_name"
+            },
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "creating",
+          "status": {
+            "detail": "Creating the collection before saving this title…",
+            "key": "collection_save.status.creating",
+            "short": "Creating collection…"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "op": 3,
+            "state": "creating",
+            "status": {
+              "detail": "Creating the collection before saving this title…",
+              "key": "collection_save.status.creating",
+              "short": "Creating collection…"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 6,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "continue_creation",
+              "label": {
+                "en": "Continue creating this collection",
+                "key": "collection_save.action.continue_creation"
+              },
+              "primary": true,
+              "short": {
+                "en": "Continue creating",
+                "key": "collection_save.action.continue_creation_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "continue_creation"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "New collection: Weekend",
+              "key": "collection_save.note.new_collection_name"
+            },
+            {
+              "en": "The creation response did not arrive or could not be read.",
+              "key": "collection_save.note.creation_failed"
+            },
+            {
+              "en": "This continues the original creation request. It will not create another collection.",
+              "key": "collection_save.note.continue_creation"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "creation_uncertain",
+          "status": {
+            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
+            "key": "collection_save.status.creation_uncertain",
+            "short": "Creation unconfirmed"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "op": 3,
+            "state": "creation_uncertain",
+            "status": {
+              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
+              "key": "collection_save.status.creation_uncertain",
+              "short": "Creation unconfirmed"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 7,
+      "view": {
+        "layer": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "op": 3,
+            "state": "creation_uncertain",
+            "status": {
+              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
+              "key": "collection_save.status.creation_uncertain",
+              "short": "Creation unconfirmed"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 8,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "continue_creation",
+              "label": {
+                "en": "Continue creating this collection",
+                "key": "collection_save.action.continue_creation"
+              },
+              "primary": true,
+              "short": {
+                "en": "Continue creating",
+                "key": "collection_save.action.continue_creation_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "continue_creation"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "New collection: Weekend",
+              "key": "collection_save.note.new_collection_name"
+            },
+            {
+              "en": "The creation response did not arrive or could not be read.",
+              "key": "collection_save.note.creation_failed"
+            },
+            {
+              "en": "This continues the original creation request. It will not create another collection.",
+              "key": "collection_save.note.continue_creation"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "creation_uncertain",
+          "status": {
+            "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
+            "key": "collection_save.status.creation_uncertain",
+            "short": "Creation unconfirmed"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "op": 3,
+            "state": "creation_uncertain",
+            "status": {
+              "detail": "Creation is not confirmed. Continue the same request to check or finish it before saving this title.",
+              "key": "collection_save.status.creation_uncertain",
+              "short": "Creation unconfirmed"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "create": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "name": "Weekend",
+            "op": 5,
+            "request": "636f6c6c-7361-7000-8000-000000003007"
+          }
+        }
+      ],
+      "revision": 9,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "New collection: Weekend",
+              "key": "collection_save.note.new_collection_name"
+            },
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "creating",
+          "status": {
+            "detail": "Creating the collection before saving this title…",
+            "key": "collection_save.status.creating",
+            "short": "Creating collection…"
+          },
+          "title": "Work 3"
+        },
+        "observed": [],
+        "recent": [
+          {
+            "destination": null,
+            "op": 3,
+            "state": "creating",
+            "status": {
+              "detail": "Creating the collection before saving this title…",
+              "key": "collection_save.status.creating",
+              "short": "Creating collection…"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
+            "op": 6
+          }
+        },
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 10,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Wait for this save to finish.",
+                    "key": "collection_save.disabled.wait"
+                  }
+                }
+              },
+              "kind": "view_collection",
+              "label": {
+                "en": "View Weekend",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Weekend",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Collection created. Saving the title is a separate step.",
+              "key": "collection_save.note.created"
+            },
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "reading_before_save",
+          "status": {
+            "detail": "Checking this collection before saving…",
+            "key": "collection_save.status.reading_before_save",
+            "short": "Reading collection…"
+          },
+          "title": "Work 3"
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001005",
+            "revision": 0
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Weekend",
+            "op": 3,
+            "state": "reading_before_save",
+            "status": {
+              "detail": "Checking this collection before saving…",
+              "key": "collection_save.status.reading_before_save",
+              "short": "Reading collection…"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "add": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001005",
+            "expected_revision": 0,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
+            "op": 7
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              3,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              51,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              5,
+              7,
+              0,
+              0,
+              0,
+              87,
+              101,
+              101,
+              107,
+              101,
+              110,
+              100,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 11,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Wait for this save to finish.",
+                    "key": "collection_save.disabled.wait"
+                  }
+                }
+              },
+              "kind": "view_collection",
+              "label": {
+                "en": "View Weekend",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Weekend",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Collection created. Saving the title is a separate step.",
+              "key": "collection_save.note.created"
+            },
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": "saving",
+          "status": {
+            "detail": "Saving this title…",
+            "key": "collection_save.status.saving",
+            "short": "Saving…"
+          },
+          "title": "Work 3"
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001005",
+            "revision": 0
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Weekend",
+            "op": 3,
+            "state": "saving",
+            "status": {
+              "detail": "Saving this title…",
+              "key": "collection_save.status.saving",
+              "short": "Saving…"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 12,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "undo",
+              "label": {
+                "en": "Undo saving Work 3",
+                "key": "collection_save.action.undo"
+              },
+              "primary": false,
+              "short": {
+                "en": "Undo",
+                "key": "collection_save.action.undo_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "view_collection",
+              "label": {
+                "en": "View Weekend",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "change_destination",
+              "label": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              },
+              "primary": false,
+              "short": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Weekend",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000003",
+            "kind": "series"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "Collection created. Saving the title is a separate step.",
+              "key": "collection_save.note.created"
+            },
+            {
+              "en": "Undo removes this title. The new collection remains.",
+              "key": "collection_save.note.undo_keeps_collection"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": {
+            "settled": {
+              "outcome": "added"
+            }
+          },
+          "status": {
+            "detail": "Saved to this collection.",
+            "key": "collection_save.status.added",
+            "short": "Added"
+          },
+          "title": "Work 3"
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001005",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Weekend",
+            "op": 3,
+            "state": {
+              "settled": {
+                "outcome": "added"
+              }
+            },
+            "status": {
+              "detail": "Saved to this collection.",
+              "key": "collection_save.status.added",
+              "short": "Added"
+            },
+            "title": "Work 3"
+          }
+        ]
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

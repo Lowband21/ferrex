@@ -1,0 +1,782 @@
+{
+  "description": "S8: after process death the restored save is read back under the same account and server, and resolves.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "restored": {
+          "bytes": [
+            70,
+            88,
+            67,
+            83,
+            1,
+            36,
+            0,
+            0,
+            0,
+            54,
+            102,
+            56,
+            98,
+            50,
+            97,
+            53,
+            49,
+            45,
+            48,
+            48,
+            48,
+            48,
+            45,
+            52,
+            48,
+            48,
+            48,
+            45,
+            56,
+            48,
+            48,
+            48,
+            45,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            97,
+            97,
+            19,
+            0,
+            0,
+            0,
+            104,
+            116,
+            116,
+            112,
+            115,
+            58,
+            47,
+            47,
+            102,
+            101,
+            114,
+            114,
+            101,
+            120,
+            46,
+            116,
+            101,
+            115,
+            116,
+            1,
+            0,
+            0,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            6,
+            0,
+            0,
+            0,
+            87,
+            111,
+            114,
+            107,
+            32,
+            49,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            32,
+            0,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16,
+            1,
+            4,
+            0,
+            0,
+            0,
+            75,
+            101,
+            101,
+            112,
+            0
+          ],
+          "slot": "collection_save.pending"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": true,
+              "revision": 2
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "restored": {
+          "bytes": [
+            70,
+            88,
+            67,
+            83,
+            1,
+            36,
+            0,
+            0,
+            0,
+            54,
+            102,
+            56,
+            98,
+            50,
+            97,
+            53,
+            49,
+            45,
+            48,
+            48,
+            48,
+            48,
+            45,
+            52,
+            48,
+            48,
+            48,
+            45,
+            56,
+            48,
+            48,
+            48,
+            45,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            48,
+            97,
+            97,
+            19,
+            0,
+            0,
+            0,
+            104,
+            116,
+            116,
+            112,
+            115,
+            58,
+            47,
+            47,
+            102,
+            101,
+            114,
+            114,
+            101,
+            120,
+            46,
+            116,
+            101,
+            115,
+            116,
+            1,
+            0,
+            0,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            6,
+            0,
+            0,
+            0,
+            87,
+            111,
+            114,
+            107,
+            32,
+            49,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            32,
+            0,
+            1,
+            99,
+            111,
+            108,
+            108,
+            115,
+            97,
+            112,
+            0,
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16,
+            1,
+            4,
+            0,
+            0,
+            0,
+            75,
+            101,
+            101,
+            112,
+            0
+          ],
+          "slot": "collection_save.pending"
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 2
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              0,
+              0,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              49,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              1,
+              4,
+              0,
+              0,
+              0,
+              75,
+              101,
+              101,
+              112,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": "Keep",
+            "op": 1,
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Checking collection membership…",
+              "key": "collection_save.status.reading",
+              "short": "Reading membership…"
+            },
+            "title": "Work 1"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Wait for this save to finish.",
+                    "key": "collection_save.disabled.wait"
+                  }
+                }
+              },
+              "kind": "view_collection",
+              "label": {
+                "en": "View Keep",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Continue browsing",
+                "key": "collection_save.action.continue_browsing"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Keep",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "You can close this panel. An in-progress change may still finish.",
+              "key": "collection_save.note.close_busy"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "state": {
+            "reading": {
+              "kind": "save"
+            }
+          },
+          "status": {
+            "detail": "Checking collection membership…",
+            "key": "collection_save.status.reading",
+            "short": "Reading membership…"
+          },
+          "title": "Work 1"
+        },
+        "observed": [],
+        "recent": [
+          {
+            "destination": "Keep",
+            "op": 1,
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Checking collection membership…",
+              "key": "collection_save.status.reading",
+              "short": "Reading membership…"
+            },
+            "title": "Work 1"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "view_collection",
+              "label": {
+                "en": "View Keep",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "change_destination",
+              "label": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              },
+              "primary": false,
+              "short": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Keep",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "state": {
+            "settled": {
+              "outcome": {
+                "present_after_read": {
+                  "kind": "save"
+                }
+              }
+            }
+          },
+          "status": {
+            "detail": "This title is in the collection.",
+            "key": "collection_save.status.present_after_read",
+            "short": "In collection"
+          },
+          "title": "Work 1"
+        },
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "op": 1,
+            "state": {
+              "settled": {
+                "outcome": {
+                  "present_after_read": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "This title is in the collection.",
+              "key": "collection_save.status.present_after_read",
+              "short": "In collection"
+            },
+            "title": "Work 1"
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

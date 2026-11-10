@@ -96,6 +96,48 @@ impl CopyText {
     }
 }
 
+/// Whether an action can be taken (I4): a disabled action always says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Availability {
+    /// The action can be taken.
+    Enabled,
+    /// The action is shown but cannot be taken.
+    Disabled {
+        /// Why, in Rust-owned copy.
+        reason: CopyText,
+    },
+}
+
+/// State-dependent status copy in two lengths (D5): `short` for compact
+/// surfaces (phone, TV) and `detail` for sentence-style surfaces (desktop).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StatusText {
+    /// Stable localization key.
+    pub key: String,
+    /// Compact English text.
+    pub short: String,
+    /// Sentence-style English text.
+    pub detail: String,
+}
+
+impl StatusText {
+    /// Status copy with a stable key and both lengths.
+    pub fn new(
+        key: &str,
+        short: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.to_owned(),
+            short: short.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
 /// The result of one controller step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step<V, E> {
