@@ -119,7 +119,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.TvFocusTreatmentRole
 
 @Composable
-fun TvMediaDetailScreen(
+internal fun TvMediaDetailScreen(
     detailResult: DetailLoadResult?,
     watchState: WatchRepositoryState,
     libraryFreshness: LibraryFreshness,
@@ -148,9 +148,11 @@ fun TvMediaDetailScreen(
     retainedScrollState: ScrollState? = null,
     retainedRailStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>? = null,
     restoreFocus: Boolean = true,
+    manualWatch: com.ferrex.android.core.watch.GlobalWatchPresentation? = null,
+    onManualWatch: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)? = null,
 ) {
 
-    val page = remember(
+    val ordinaryPage = remember(
         detailResult,
         watchState,
         libraryFreshness,
@@ -169,6 +171,15 @@ fun TvMediaDetailScreen(
             )
         }
     }
+    // D11: a movie's or episode's global watch record supplies the toggle, Undo last and Retry
+    // watch action, from Rust with their Availability and copy, as on the phone. Keyed on what the
+    // projection reads, so an image emission crosses no bridge.
+    val manual = remember(ordinaryPage?.route, ordinaryPage?.kind, manualWatch, connectionStatus.networkActionsEnabled,
+        connectionStatus.networkActionMessage, onManualWatch != null) {
+        ordinaryPage?.takeIf { manualWatch != null }?.let { com.ferrex.android.ui.detail.phoneDetailManualWatch(it, manualWatch,
+            connectionStatus.networkActionsEnabled, onManualWatch != null, connectionStatus.networkActionMessage) }
+    }
+    val page = remember(ordinaryPage, manual) { ordinaryPage?.withManualWatch(manual) }
     val focusPageKey = page?.stableKey ?: detailResult?.route?.stableKey ?: "loading"
     val localRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
     val focusRestorer = retainedFocusRestorer ?: localRestorer
@@ -273,6 +284,8 @@ fun TvMediaDetailScreen(
                 onAction = { action ->
                     action.dispatchDetailAction(
                         page = page,
+                        manualWatch = manual,
+                        onManualWatch = onManualWatch,
                         onBack = onBack,
                         onRetryCacheSync = onRetryCacheSync,
                         onClearSelectedCache = onClearSelectedCache,
@@ -852,8 +865,24 @@ private fun Modifier.tvDetailRemoteActivation(
 
 private fun Key.isTvDetailActivationKey(): Boolean = this == Key.DirectionCenter || this == Key.Enter || this == Key.NumPadEnter
 
+/** D11 on TV: a movie's or episode's global watch record supplies the toggle, Undo last and Retry. */
+internal fun DetailPageModel.withManualWatch(manual: com.ferrex.android.ui.detail.PhoneDetailManualWatch?): DetailPageModel =
+    if (manual == null) this else copy(actions = actions.filterNot {
+        it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)
+    } + manual.actions.map { it.first })
+
+/** The global watch record's own actions dispatch to it, never to the page's; a disabled one does nothing. */
+internal fun com.ferrex.android.ui.detail.PhoneDetailManualWatch?.claims(action: DetailPageAction,
+    run: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)?): Boolean {
+    if (this == null || actions.none { it.first == action }) return false
+    dispatch(action)?.let { run?.invoke(it) }
+    return true
+}
+
 private fun DetailPageAction.dispatchDetailAction(
     page: DetailPageModel,
+    manualWatch: com.ferrex.android.ui.detail.PhoneDetailManualWatch?,
+    onManualWatch: ((() -> kotlinx.coroutines.Deferred<com.ferrex.android.core.watch.ManualWatchOutcome>) -> Unit)?,
     onBack: () -> Unit,
     onRetryCacheSync: () -> Unit,
     onClearSelectedCache: () -> Unit,
@@ -875,6 +904,7 @@ private fun DetailPageAction.dispatchDetailAction(
         onPlaybackContract(it)
         return
     }
+    if (manualWatch.claims(this, onManualWatch)) return
     when (kind) {
         DetailPageActionKind.Back -> onBack()
         DetailPageActionKind.RetryCache -> onRetryCacheSync()
@@ -883,7 +913,7 @@ private fun DetailPageAction.dispatchDetailAction(
         DetailPageActionKind.ChangeServer -> onChangeServer()
         DetailPageActionKind.ResetConnection -> onResetConnection()
         DetailPageActionKind.Diagnostics -> onOpenDiagnostics()
-        // TV's detail carries no manual watch record, so Rust offers no Undo here.
+        // Undo last is the global watch record's only (above).
         DetailPageActionKind.UndoWatch -> Unit
         DetailPageActionKind.RetryWatch -> onRetryWatch()
         DetailPageActionKind.ClearProgress -> targetId?.let(onClearProgress)

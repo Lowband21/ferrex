@@ -605,8 +605,14 @@ internal fun TvHomeScreen(
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit) {
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
+            com.ferrex.android.ui.home.refreshPhoneGlobalWatchAfterInvalidation(watchRepository?.globalWatch,
+                com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)) { detailWatchCurrent(detailResult) }
         }
     }
+    // D11: the global watch record of the movie or episode on top, so Rust offers Undo last on TV.
+    val detailManualWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(watchRepository?.globalWatch,
+        com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
+        detailScreen != null && activePlaybackContract == null) { detailWatchCurrent(detailResult) }
 
     val gridDemandIndex = remember(browseGridIndex) { BrowseViewportIndex(browseGridIndex.items) { it.second.focusKey } }
     val gridCardsForImages = remember(gridDemandIndex, libraryGridVisibleKeys, childScreen) {
@@ -727,6 +733,7 @@ internal fun TvHomeScreen(
     fun retryDetailWatch(detail: DetailLoadResult?) {
         coroutineScope.launch {
             watchRepository?.refreshDetailProgress(detail) { detailWatchCurrent(detail) }
+            com.ferrex.android.ui.detail.phoneManualWatchTarget(detail)?.let { watchRepository?.globalWatch?.refresh(listOf(it)) }
         }
     }
 
@@ -1288,6 +1295,18 @@ internal fun TvHomeScreen(
             onMarkMovieWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markMovieWatched(mediaId, watched) } },
             onMarkEpisodeWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markEpisodeWatched(mediaId, watched) } },
             onMarkSeriesWatched = { tmdbId, watched -> runNetworkAction { watchRepository?.markSeriesWatched(tmdbId, watched) } },
+            manualWatch = detailManualWatch,
+            onManualWatch = { original -> coroutineScope.launch {
+                if (nav.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) {
+                    val outcome = original().await()
+                    if (nav.isCurrent(watchDetailVisit)) playbackNotice = when (outcome) {
+                        is com.ferrex.android.core.watch.ManualWatchOutcome.Committed -> null
+                        is com.ferrex.android.core.watch.ManualWatchOutcome.Rejected -> outcome.message
+                        is com.ferrex.android.core.watch.ManualWatchOutcome.RecoveryRequired -> outcome.message
+                        is com.ferrex.android.core.watch.ManualWatchOutcome.Unavailable -> outcome.message
+                    }
+                }
+            } },
             onPlaybackContract = { launchPlayback(it) },
             onOpenDetail = { openDetail(it) },
             onOpenDiagnostics = onOpenDiagnostics,
