@@ -72,8 +72,12 @@ class PhoneShellViewModel internal constructor(
         }
     }
 
-    /** The envelope after the last scroll frame, not yet written to [savedState]. */
-    private var unsavedScroll: PhoneShellRestoreEnvelope? = null
+    /**
+     * The envelope not yet written to [savedState]. A discrete change, a scroll frame and a
+     * navigation change all leave it here, and it is encoded once, with the stored frames' routes,
+     * when the system saves state (S11): SavedStateHandle writes nothing sooner.
+     */
+    private var unsaved: PhoneShellRestoreEnvelope? = null
 
     init {
         layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
@@ -82,15 +86,16 @@ class PhoneShellViewModel internal constructor(
             override fun persist(bytes: ByteArray) {
                 if (bytes.isEmpty()) savedState.remove<String>(NAVIGATION_KEY)
                 else savedState[NAVIGATION_KEY] = Base64.getEncoder().encodeToString(bytes)
-                state?.let { save(it) }
+                // The stored frames changed, and their routes are written with the envelope.
+                state?.let { unsaved = it }
             }
             override fun resolveRestore(op: ULong, authority: Authority, items: List<ItemKey>, collections: List<String>) =
                 read(op, items)
         }
-        // Scroll frames stay off the bridge: their envelope is written, and the top frame's anchor
-        // crosses as one Observe, when the system saves state.
+        // The envelope is encoded, and the top frame's anchor crosses as one Observe, when the
+        // system saves state; scroll frames and discrete changes stay off the bridge until then.
         savedState.setSavedStateProvider(SCROLL_FLUSH_KEY) {
-            flushScroll()
+            flush()
             if (isAdmitted()) navigation.observe()
             Bundle()
         }
@@ -122,7 +127,7 @@ class PhoneShellViewModel internal constructor(
         if (signedOut || authenticated != null && pending?.identity?.matches(authenticated) == false ||
             next != null && pending?.identity?.let { it != next.identity } == true) {
             pending = null
-            unsavedScroll = null
+            unsaved = null
             savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
         }
         if (next == null) {
@@ -201,25 +206,24 @@ class PhoneShellViewModel internal constructor(
 
     /**
      * A scroll frame only moves a viewport the envelope already records, so the envelope stays
-     * within its bounds and is neither bounded nor encoded through Rust per frame.
+     * within its bounds and is not bounded through Rust per frame. Nothing is encoded here.
      */
     private fun publish(value: PhoneShellRestoreEnvelope, scrollFrame: Boolean = false) {
         val bounded = if (scrollFrame) value else value.bounded()
         state = bounded
         pending = bounded
-        if (scrollFrame) unsavedScroll = bounded else save(bounded)
+        unsaved = bounded
     }
 
     /** The shell envelope with the host routes of the frames this process opened. */
     private fun save(value: PhoneShellRestoreEnvelope) {
-        unsavedScroll = null
+        unsaved = null
         val routes = navigation.frameRoutes().map { (frame, route) -> PhoneFrameRoute(frame.toLong(), MediaRoutePersistence.encode(route)) }
         savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(value.copy(frameRoutes = routes))
     }
 
-    private fun flushScroll() {
-        val unsaved = unsavedScroll ?: return
-        save(unsaved)
+    private fun flush() {
+        unsaved?.let(::save)
     }
 
     internal fun change(update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) = applyChange(false, update)

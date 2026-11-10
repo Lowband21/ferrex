@@ -1219,6 +1219,12 @@ internal fun TvHomeScreen(
     com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
+    // A stored stack is admitted only after its reads (I5); until then nothing on the shell can be
+    // pressed, so no tap abandons it, as on the phone.
+    if (nav.restore == com.ferrex.presentation.core.RestoreState.RESOLVING) {
+        TvLoadingScreen()
+        return@Box
+    }
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> "Account & Server"; else -> "Home" },

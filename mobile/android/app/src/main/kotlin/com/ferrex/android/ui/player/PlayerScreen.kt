@@ -10,6 +10,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -406,6 +407,7 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chr
         } else {
             val window = activity.window
             val previousOrientation = activity.requestedOrientation
+            val previousShape = activity.resources.configuration.orientation
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             WindowCompat.setDecorFitsSystemWindows(window, false)
             if (policy.transientSystemBarsBySwipe) {
@@ -418,7 +420,7 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chr
                 // Phone MainActivity owns edge-to-edge for the whole shell. TV retains its fitted host policy.
                 WindowCompat.setDecorFitsSystemWindows(window, chrome == PlayerChrome.Tv)
                 if (restoresOrientation) {
-                    activity.requestedOrientation = previousOrientation
+                    activity.restoreOrientation(previousOrientation, previousShape)
                 }
             }
         }
@@ -437,6 +439,41 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chr
         }
     }
 }
+
+/**
+ * Hands the orientation back to what the shell requested before playback. With auto-rotate on,
+ * Android keeps the current rotation until the sensor proposes another, so a phone held still
+ * would stay in the player's landscape: the shape the shell had before playback is requested
+ * once, then the shell's own request returns and auto-rotate takes over from there.
+ */
+private fun Activity.restoreOrientation(requested: Int, shape: Int) {
+    val nudge = when (shape) {
+        Configuration.ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        else -> null
+    }
+    if (nudge == null || resources.configuration.orientation == shape) {
+        requestedOrientation = requested
+        return
+    }
+    requestedOrientation = nudge
+    val view = window.decorView
+    var waited = 0L
+    fun release() {
+        // A new request (another player) since the nudge keeps its own orientation.
+        if (isFinishing || isDestroyed || requestedOrientation != nudge) return
+        if (resources.configuration.orientation == shape || waited >= ORIENTATION_NUDGE_MAX_MS) {
+            requestedOrientation = requested
+        } else {
+            waited += ORIENTATION_NUDGE_POLL_MS
+            view.postDelayed(::release, ORIENTATION_NUDGE_POLL_MS)
+        }
+    }
+    view.postDelayed(::release, ORIENTATION_NUDGE_POLL_MS)
+}
+
+private const val ORIENTATION_NUDGE_POLL_MS = 50L
+private const val ORIENTATION_NUDGE_MAX_MS = 2_000L
 
 private fun PlayerChrome.surfaceKind(): PlaybackSurfaceKind = when (this) {
     PlayerChrome.Phone -> PlaybackSurfaceKind.Phone

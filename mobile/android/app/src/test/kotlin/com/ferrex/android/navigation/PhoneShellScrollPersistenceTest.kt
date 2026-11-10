@@ -18,7 +18,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,21 +46,20 @@ class PhoneShellScrollPersistenceTest {
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun close() { owners.clear(); Dispatchers.resetMain() }
 
-    @Test fun scrollFramesAreWrittenWhenTheSystemSavesStateNotPerFrame() = runTest(dispatcher) {
+    @Test fun theEnvelopeIsWrittenWhenTheSystemSavesStateNotPerChange() = runTest(dispatcher) {
         sessions.value = SessionState.Authenticated("http://server", CurrentUser("user", "name"), false,
             sessionKey = "runtime", loginGeneration = "login")
         authorities.value = ContentAccessState("http://server", "user", grant, 1)
         val saved = SavedStateHandle()
         val first = owner(saved); runCurrent()
+        val written = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
         val key = "library:Movies:library:Posters"
         first.recordViewport(PhoneViewport(key, "movie:0", 0, 0)) // A new viewport is a discrete change.
-        val recorded = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
-        assertNotNull(recorded)
-
         for (frame in 1..30) first.recordViewport(PhoneViewport(key, "movie:${frame / 10}", frame / 10, frame * 9))
         val last = PhoneViewport(key, "movie:3", 3, 270)
         assertEquals(last, first.viewport(key))
-        assertEquals("scroll frames must not re-encode the envelope", recorded, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+        assertEquals("neither a discrete change nor a scroll frame encodes the envelope (S11)",
+            written, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
 
         val state = saved.savedStateProvider().saveState() // The system saves state before the process can die.
         owners.clear()
