@@ -1035,8 +1035,10 @@ pub(crate) fn update(
                     | ViewState::LoadingVideo { .. }
                     | ViewState::VideoError { .. }
             ) {
+                let layer =
+                    super::super::shell_ui::navigation::stopped_layer(state);
                 tasks.push(super::super::shell_ui::navigation::playback_ended(
-                    state,
+                    state, layer,
                 ));
             }
             Task::batch(tasks)
@@ -1282,9 +1284,13 @@ fn complete(
                             | ViewState::VideoError { .. }
                     )
                 {
+                    let layer =
+                        super::super::shell_ui::navigation::stopped_layer(
+                            state,
+                        );
                     tasks.push(
                         super::super::shell_ui::navigation::playback_ended(
-                            state,
+                            state, layer,
                         ),
                     );
                 }

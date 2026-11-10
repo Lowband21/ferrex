@@ -64,6 +64,10 @@ pub enum UiMessage {
         crate::domains::ui::views::cache_debug_overlay::CacheOverlaySample,
     ),
 
+    /// A press on a detail action, stepped on its page's DetailPage
+    /// controller first (D17, I2).
+    DetailActivate(Box<super::views::detail::page::DetailTap>),
+
     // No-op variant for UI elements that are not yet implemented
     NoOp,
 }
@@ -98,6 +102,7 @@ impl UiMessage {
             #[cfg(feature = "debug-cache-overlay")]
             Self::CacheOverlayUpdated(_) => "UI::CacheOverlayUpdated",
 
+            Self::DetailActivate(_) => "UI::DetailActivate",
             Self::NoOp => "UI::NoOp",
         }
     }
@@ -143,6 +148,9 @@ impl std::fmt::Debug for UiMessage {
             #[cfg(feature = "debug-cache-overlay")]
             Self::CacheOverlayUpdated(sample) => {
                 write!(f, "UI::CacheOverlayUpdated({:?})", sample)
+            }
+            Self::DetailActivate(tap) => {
+                write!(f, "UI::DetailActivate({tap:?})")
             }
             Self::NoOp => write!(f, "UI::NoOp"),
         }

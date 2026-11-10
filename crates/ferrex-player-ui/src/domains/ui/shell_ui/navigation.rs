@@ -69,6 +69,8 @@ pub(crate) struct FrameVisual {
 
 /// The most frames whose visuals are kept; the controller keeps 64 frames.
 const MAX_VISUALS: usize = 64;
+/// The most player attempts whose playback layer is remembered.
+const MAX_ATTEMPTS: usize = 8;
 
 /// Everything whose change mints a new session epoch (until D6 mints it):
 /// the session and the endpoint generation.
@@ -84,6 +86,19 @@ pub struct NavigationHost {
     controller: Navigation,
     view: NavView,
     visuals: HashMap<FrameId, FrameVisual>,
+    /// The frames with visuals, least recently left first.
+    recency: Vec<FrameId>,
+    /// The current destination root, whose visual is never evicted.
+    root: FrameId,
+    /// Each player attempt and the playback layer it played under, newest
+    /// last; an attempt a later one replaced under the same layer is gone.
+    attempts: Vec<(u64, OpId)>,
+    /// The open layer and the player attempt current when it opened: the
+    /// attempts begun after it play under it.
+    opened: Option<(OpId, u64)>,
+    /// A restore read waiting for the repository to load: answering it from
+    /// an unloaded repository would report every item missing.
+    pending_read: Option<(OpId, Vec<ItemKey>, Vec<CollectionKey>)>,
     /// The host route the frame being opened shows.
     opening: Option<ViewState>,
     /// The playback layer's caller presentation.
@@ -116,8 +131,13 @@ impl Default for NavigationHost {
             .expect("a first step has a view");
         Self {
             controller,
+            root: view.top.id,
             view,
             visuals: HashMap::new(),
+            recency: Vec::new(),
+            attempts: Vec::new(),
+            opened: None,
+            pending_read: None,
             opening: None,
             layer: None,
             stopping: None,
@@ -156,9 +176,45 @@ impl NavigationHost {
 
     fn remember(&mut self, frame: FrameId, visual: FrameVisual) {
         self.visuals.insert(frame, visual);
+        self.recency.retain(|kept| *kept != frame);
+        self.recency.push(frame);
         while self.visuals.len() > MAX_VISUALS {
-            let oldest = *self.visuals.keys().min().expect("not empty");
+            // The frame left longest ago, never the live root.
+            let Some(index) =
+                self.recency.iter().position(|kept| *kept != self.root)
+            else {
+                break;
+            };
+            let oldest = self.recency.remove(index);
             self.visuals.remove(&oldest);
+        }
+    }
+
+    /// Keep the visuals of the frames `keep` accepts.
+    fn forget(&mut self, keep: impl Fn(FrameId) -> bool) {
+        self.visuals.retain(|frame, _| keep(*frame));
+        self.recency.retain(|frame| keep(*frame));
+    }
+
+    /// After a step: track the root, and drop what frames the controller
+    /// dropped drew. A new root ends every frame above the old one; a top
+    /// that left as the stack shrank was popped.
+    fn follow(&mut self, previous: &NavView) {
+        let view = &self.view;
+        if view.depth == 1 {
+            self.root = view.top.id;
+            let top = view.top.id;
+            self.forget(|frame| frame == top);
+        } else {
+            if view.depth == 2
+                && let Some(below) = &view.below
+            {
+                self.root = below.id;
+            }
+            if view.depth < previous.depth && view.top.id != previous.top.id {
+                let gone = previous.top.id;
+                self.forget(|frame| frame != gone);
+            }
         }
     }
 }
@@ -426,6 +482,7 @@ fn step(state: &mut State, event: NavEvent) -> Task<DomainMessage> {
     for effect in step.effects {
         tasks.push(execute(state, effect, &previous));
     }
+    state.domains.ui.state.navigation.follow(&previous);
     Task::batch(tasks)
 }
 
@@ -447,7 +504,36 @@ fn execute(
             collections,
             ..
         } => {
-            // Answered from the local repository and collection catalog.
+            // Answered once the repository is loaded: an emptied one (a
+            // corpus change clears it) cannot say what still exists.
+            state.domains.ui.state.navigation.pending_read =
+                Some((op, items, collections));
+            answer_read(state)
+        }
+        // Desktop never delivers `Restored`, so nothing is persisted; it
+        // passes no diagnostics or recovery context, so neither closes here.
+        NavEffect::Persist { .. }
+        | NavEffect::CloseDiagnostics
+        | NavEffect::ExitApp => Task::none(),
+    }
+}
+
+/// Answer the waiting restore read from the local repository and collection
+/// catalog, once the repository is loaded. A collection counts as gone only
+/// when the loaded catalog lacks it.
+fn answer_read(state: &mut State) -> Task<DomainMessage> {
+    if state.domains.ui.state.navigation.pending_read.is_none()
+        || state.media_repo.read().is_none()
+    {
+        return Task::none();
+    }
+    let Some((op, items, collections)) =
+        state.domains.ui.state.navigation.pending_read.take()
+    else {
+        return Task::none();
+    };
+    {
+        {
             let missing_items = items
                 .into_iter()
                 .filter(|item| !item_exists(state, item))
@@ -456,8 +542,8 @@ fn execute(
             let missing_collections = collections
                 .into_iter()
                 .filter(|collection| {
-                    !tab.is_some_and(|tab| {
-                        tab.summary(CollectionId(collection.0)).is_some()
+                    tab.is_some_and(|tab| {
+                        tab.summary(CollectionId(collection.0)).is_none()
                     })
                 })
                 .collect();
@@ -472,11 +558,6 @@ fn execute(
                 },
             )
         }
-        // Desktop never delivers `Restored`, so nothing is persisted; it
-        // passes no diagnostics or recovery context, so neither closes here.
-        NavEffect::Persist { .. }
-        | NavEffect::CloseDiagnostics
-        | NavEffect::ExitApp => Task::none(),
     }
 }
 
@@ -766,15 +847,35 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         };
         if identity(&previous) != identity(&authority) {
             let host = &mut state.domains.ui.state.navigation;
-            host.visuals.clear();
+            host.forget(|_| false);
             host.layer = None;
             host.stopping = None;
             host.permitted = None;
+            host.attempts.clear();
         } else if previous.as_ref().map(|a| a.epoch)
             != authority.as_ref().map(|a| a.epoch)
         {
             // A new session leaves no layer whose end could land.
             state.domains.ui.state.navigation.layer = None;
+        }
+    }
+    // A restore read waits for the repository; answer it once loaded.
+    tasks.push(answer_read(state));
+    // An attempt begun after the open layer opened plays under it, so its
+    // end names that layer; an attempt it replaced under the same layer
+    // names none.
+    let attempt = state.domains.player.state.playback_attempt;
+    let host = &mut state.domains.ui.state.navigation;
+    if let Some(op) = host.view.playback
+        && host
+            .opened
+            .is_some_and(|(opened, at)| opened == op && attempt > at)
+        && !host.attempts.contains(&(attempt, op))
+    {
+        host.attempts.retain(|(_, layer)| *layer != op);
+        host.attempts.push((attempt, op));
+        if host.attempts.len() > MAX_ATTEMPTS {
+            host.attempts.remove(0);
         }
     }
     let permitted = state
@@ -983,16 +1084,50 @@ pub(crate) fn play_started(
             focus: None,
         },
     ));
+    let attempt = state.domains.player.state.playback_attempt;
     let host = &mut state.domains.ui.state.navigation;
     if let Some(op) = host.view.playback {
         host.layer = Some((op, origin));
+        host.opened = Some((op, attempt));
     }
 }
 
-/// The playback layer ended (Stop, end of file, an exit).
-pub(crate) fn playback_ended(state: &mut State) -> Task<DomainMessage> {
+/// The playback layer player attempt `attempt` played under: the one
+/// recorded while it played, or, for the attempt that just finished with no
+/// later one begun, the layer open now. `None` when the attempt had none (a
+/// refused or late Play) or a later attempt replaced it under its layer.
+pub(crate) fn layer_of(state: &State, attempt: u64) -> Option<OpId> {
+    let host = &state.domains.ui.state.navigation;
+    host.attempts
+        .iter()
+        .find(|(recorded, _)| *recorded == attempt)
+        .map(|(_, op)| *op)
+        .or_else(|| {
+            (state.domains.player.state.last_finished_attempt == Some(attempt))
+                .then_some(host.view.playback)
+                .flatten()
+        })
+}
+
+/// The layer of the playback that just stopped: the finished attempt's, or
+/// the running one's.
+pub(crate) fn stopped_layer(state: &State) -> Option<OpId> {
+    let player = &state.domains.player.state;
+    player
+        .last_finished_attempt
+        .and_then(|attempt| layer_of(state, attempt))
+        .or_else(|| layer_of(state, player.playback_attempt))
+}
+
+/// The playback layer `layer` ended (Stop, end of file, an exit). Rust
+/// drops the end of a layer that is no longer open (I2); `None` is the end
+/// of a playback that had no layer.
+pub(crate) fn playback_ended(
+    state: &mut State,
+    layer: Option<OpId>,
+) -> Task<DomainMessage> {
     let host = &mut state.domains.ui.state.navigation;
-    let Some(op) = host.view.playback else {
+    let Some(op) = layer else {
         // No layer was opened (Play was refused or dropped as late): show
         // the frame on top again in place of the player.
         if matches!(
@@ -1010,25 +1145,35 @@ pub(crate) fn playback_ended(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let caller = host.view.top.id;
-    if let Some((layer, origin)) = host.layer.take()
-        && layer == op
+    if host.view.playback == Some(op)
+        && let Some((layer, origin)) = host.layer.take()
     {
-        host.stopping = Some((caller, origin));
+        if layer == op {
+            host.stopping = Some((caller, origin));
+        } else {
+            host.layer = Some((layer, origin));
+        }
     }
     step(state, NavEvent::PlaybackEnded { op })
 }
 
-/// A channel exit closed the layer and draws its own surface: the layer
-/// ends without restoring its caller's presentation.
-pub(crate) fn abandon_playback(state: &mut State) {
+/// A channel exit, or a player that stopped itself before Home, closed the
+/// layer `layer` and draws its own surface: the layer ends without
+/// restoring its caller's presentation. Returns whether it ended; Rust
+/// drops the end of a layer that is no longer open (I2).
+pub(crate) fn abandon_playback(state: &mut State, layer: Option<OpId>) -> bool {
     let host = &mut state.domains.ui.state.navigation;
-    let Some(op) = host.view.playback else {
-        return;
+    let Some(op) = layer else {
+        return true;
     };
+    if host.view.playback != Some(op) {
+        return false;
+    }
     host.layer = None;
     host.quiet = true;
     drop(step(state, NavEvent::PlaybackEnded { op }));
     state.domains.ui.state.navigation.quiet = false;
+    true
 }
 
 /// Open the ten-foot shell's desktop editor as a frame over the frame on top.
@@ -1140,4 +1285,39 @@ pub fn below_view(state: &State) -> Option<ViewState> {
     host.visuals
         .get(&below.id)
         .map(|visual| visual.view.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// S10 after many detail visits: the live root keeps what it drew, so
+    /// Back to it still maps its anchor; a popped frame's visual goes with it.
+    #[tokio::test]
+    async fn the_live_root_keeps_its_visual_through_many_detail_visits() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        stack(&mut state, &[ViewState::Library]);
+        let root = state.domains.ui.state.navigation.view.top.id;
+        for n in 0..(MAX_VISUALS as u128 + 2) {
+            let movie = MovieID(Uuid::from_u128(n + 1));
+            drop(open(
+                &mut state,
+                ViewState::MovieDetail { movie_id: movie },
+                None,
+            ));
+            drop(back(&mut state, BackSource::System));
+            assert_eq!(state.domains.ui.state.navigation.view.top.id, root);
+        }
+        let host = &state.domains.ui.state.navigation;
+        assert!(
+            host.visuals.contains_key(&root),
+            "the live root's visual is never evicted"
+        );
+        assert!(
+            host.visuals.len() <= 2,
+            "popped frames' visuals are dropped: {}",
+            host.visuals.len()
+        );
+    }
 }

@@ -1554,3 +1554,63 @@ async fn d14_back_at_a_non_home_root_goes_home_and_stays_at_home() {
         assert_eq!(home.task.units(), 0);
     }
 }
+
+/// F2: a corpus change of the same account keeps the navigation frames. The
+/// read-back waits for the emptied repository to reload, so no detail frame
+/// is dropped as missing, and the frame on top stays on screen with the
+/// controller's top.
+#[tokio::test]
+async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
+    use ferrex_core::domain::content_access::ContentAccessSnapshot;
+    use ferrex_presentation::navigation::Surface;
+    let mut state = fixture().await;
+    let now = chrono::Utc::now();
+    let session =
+        crate::domains::library::startup::SessionScope::capture(&state)
+            .expect("an authenticated session");
+    let grant = ContentAccessSnapshot {
+        account_id: session.account_id,
+        server_id: Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        permitted_library_ids: Vec::new(),
+        verified_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+    };
+    state.content_access = Some(grant.clone());
+    let movie = MovieID(Uuid::new_v4());
+    super::navigation::stack(
+        &mut state,
+        &[
+            ViewState::Library,
+            ViewState::MovieDetail { movie_id: movie },
+        ],
+    );
+    assert_eq!(state.domains.ui.state.navigation.depth(), 2);
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+            session,
+            snapshot: Some(ContentAccessSnapshot {
+                corpus_revision: 2,
+                ..grant
+            }),
+            unreachable: false,
+        }),
+    ));
+    let host = &state.domains.ui.state.navigation;
+    assert_eq!(
+        host.depth(),
+        2,
+        "the detail frame is not dropped as missing"
+    );
+    assert!(matches!(host.view().top.surface, Surface::Detail { .. }));
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id } if movie_id == movie),
+        "the host shows the controller's top frame"
+    );
+    // The kept detail draws while the emptied repository reloads.
+    drop(crate::domains::ui::views::movies::view_movie_detail(
+        &state, movie,
+    ));
+}

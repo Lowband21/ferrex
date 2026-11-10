@@ -176,7 +176,9 @@ pub(super) fn retire_completed(
         state,
         crate::domains::player::messages::PlayerMessage::ResetAfterStop,
     );
-    crate::domains::ui::shell_ui::navigation::abandon_playback(state);
+    // The stopped attempt's layer ends; Rust drops it if it is no longer open.
+    let layer = crate::domains::ui::shell_ui::navigation::stopped_layer(state);
+    crate::domains::ui::shell_ui::navigation::abandon_playback(state, layer);
     if return_to_guide {
         state.domains.ui.state.view = ViewState::Channels;
         state.domains.ui.state.channels.selected =

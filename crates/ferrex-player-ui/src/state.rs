@@ -315,6 +315,7 @@ impl State {
             library_maintenance_confirmation: None,
             library_maintenance_in_flight: None,
             navigation: Default::default(),
+            detail_pages: Default::default(),
             play_intent: Default::default(),
             watch_status_unavailable: false,
             poster_anim_active_until: None,

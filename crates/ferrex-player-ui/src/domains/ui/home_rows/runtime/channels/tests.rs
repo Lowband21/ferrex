@@ -817,8 +817,13 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         {
             home.focus.scroll_y = 999.0;
         }
+        // The player stops; its end names the stopped attempt's layer.
+        state.domains.player.state.reset();
+        let layer =
+            crate::domains::ui::shell_ui::navigation::stopped_layer(&state);
+        assert!(layer.is_some(), "the stopped attempt names its layer");
         drop(crate::domains::ui::shell_ui::navigation::playback_ended(
-            &mut state,
+            &mut state, layer,
         ));
         if mode.is_tenfoot() {
             assert_eq!(

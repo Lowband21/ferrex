@@ -942,11 +942,14 @@ struct TvActionInput<'a> {
     save: Option<MediaID>,
     primary: &'static str,
     show_target_label: bool,
+    /// The state whose frame on top owns the page's DetailPage controller;
+    /// none in projection tests.
+    state: Option<&'a State>,
 }
 
 impl<'a> TvActionInput<'a> {
     fn new(
-        state: &State,
+        state: &'a State,
         kind: DetailKind,
         target: Option<&'a EpisodePlaybackTarget>,
         first: Option<EpisodeID>,
@@ -978,6 +981,7 @@ impl<'a> TvActionInput<'a> {
             save: None,
             primary,
             show_target_label: kind != DetailKind::Episode,
+            state: Some(state),
         }
     }
 }
@@ -1027,7 +1031,15 @@ fn tv_actions(
         recovery: Vec::new(),
         sections: Vec::new(),
     };
-    let view = detail_page::project(&facts);
+    // The page's controller shows these facts; a press steps it (I2).
+    let (view, gate) = match input.state {
+        Some(state) => {
+            let (view, gate) =
+                page::shown(state, page::DetailSite::Episodes, &facts);
+            (view, Some(gate))
+        }
+        None => (detail_page::project(&facts), None),
+    };
     let targets = page::Targets {
         item: target_media,
         next: target_media,
@@ -1045,6 +1057,7 @@ fn tv_actions(
         },
         page::Placement::MenuWatchOnly,
         "episode-more",
+        gate,
     );
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
@@ -1459,6 +1472,7 @@ mod tests {
                 _ => "play-episode",
             },
             show_target_label: kind != DetailKind::Episode,
+            state: None,
         }
     }
 

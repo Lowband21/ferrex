@@ -503,9 +503,13 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
                             .is_ok()
                     })
             {
+                let layer =
+                    crate::domains::ui::shell_ui::navigation::stopped_layer(
+                        state,
+                    );
                 tasks.push(
                     crate::domains::ui::shell_ui::navigation::playback_ended(
-                        state,
+                        state, layer,
                     ),
                 );
             }

@@ -59,11 +59,18 @@ pub fn handle_event(
                 }
                 state.content_access_unreachable = false;
                 state.content_access = None;
+                // The host leaves what it can no longer draw for Home, and
+                // the navigation controller goes Home with it.
+                let home =
+                    crate::domains::ui::shell_ui::navigation::home(state);
                 clear_cached_content(state);
                 state.domains.ui.state.error_message = Some("Content access could not be verified. Reconnect to refresh your libraries.".into());
-                return Task::done(DomainMessage::Player(
-                    player::messages::PlayerMessage::Stop,
-                ));
+                return Task::batch([
+                    home,
+                    Task::done(DomainMessage::Player(
+                        player::messages::PlayerMessage::Stop,
+                    )),
+                ]);
             };
             // The server answered with a current grant.
             state.content_access_unreachable = false;
@@ -94,10 +101,11 @@ pub fn handle_event(
             }
             state.content_access = Some(snapshot);
             if changed {
-                clear_cached_content(state);
+                let kept = clear_cached_content_keeping_frames(state);
                 let scan = library::update_handlers::scan_monitor::fetch(state)
                     .map(DomainMessage::Library);
                 return Task::batch([
+                    kept,
                     scan,
                     Task::done(DomainMessage::Player(
                         player::messages::PlayerMessage::Stop,
@@ -124,11 +132,16 @@ pub fn handle_event(
                 .is_some_and(|s| !s.is_current_at(chrono::Utc::now()))
             {
                 state.content_access = None;
+                let home =
+                    crate::domains::ui::shell_ui::navigation::home(state);
                 clear_cached_content(state);
                 state.domains.ui.state.error_message = Some("Content access verification expired. Reconnect to refresh your libraries.".into());
-                return Task::done(DomainMessage::Player(
-                    player::messages::PlayerMessage::Stop,
-                ));
+                return Task::batch([
+                    home,
+                    Task::done(DomainMessage::Player(
+                        player::messages::PlayerMessage::Stop,
+                    )),
+                ]);
             }
             Task::none()
         }
@@ -712,6 +725,30 @@ pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
 
 /// Drop every resident catalog projection synchronously when authority is lost.
 pub(crate) fn clear_cached_content(state: &mut State) {
+    reset_content(state, false);
+}
+
+/// [`clear_cached_content`] for a corpus or policy change of the same
+/// account. The navigation controller keeps its frames and, once the
+/// repository reloads, reads back which items still exist (I2), so a frame
+/// above its root stays on screen. A root's browse state is reset, so a root
+/// goes Home, and the controller with it.
+pub(crate) fn clear_cached_content_keeping_frames(
+    state: &mut State,
+) -> Task<DomainMessage> {
+    use ferrex_presentation::navigation::Surface;
+    let keep =
+        state.domains.ui.state.navigation.view().top.surface != Surface::Root;
+    let home = if keep {
+        Task::none()
+    } else {
+        crate::domains::ui::shell_ui::navigation::home(state)
+    };
+    reset_content(state, keep);
+    home
+}
+
+fn reset_content(state: &mut State, keep_frame: bool) {
     library::startup::invalidate(state);
     crate::domains::ui::views::library_surface::card_summaries::invalidate_content(state);
     state.scan_monitor = Default::default();
@@ -739,9 +776,11 @@ pub(crate) fn clear_cached_content(state: &mut State) {
         epoch: uuid::Uuid::new_v4(),
         ..Default::default()
     };
-    ui.view = crate::domains::ui::types::ViewState::Library;
-    ui.scope = Scope::Home;
-    ui.current_library_id = None;
+    if !keep_frame {
+        ui.view = crate::domains::ui::types::ViewState::Library;
+        ui.scope = Scope::Home;
+        ui.current_library_id = None;
+    }
     ui.movie_yoke_cache.clear();
     ui.series_yoke_cache.clear();
     ui.season_yoke_cache.clear();

@@ -1,9 +1,11 @@
-//! Desktop host for the shared detail page (D10-D13).
+//! Desktop host for the shared detail page (D10-D13, D17).
 //!
 //! The desktop reads its repository and watch caches into `DetailFacts`, and
 //! maps the Rust-ordered actions onto its own widgets and messages. Which
 //! actions exist, their labels, whether they are enabled and why not, and
 //! what each one starts all come from `ferrex_presentation::detail_page`.
+//! A drawn action steps its page's `DetailPage` controller when pressed
+//! ([`DetailPages`]), so a press on a stale view does nothing (I2).
 
 use crate::domains::ui::views::detail::DetailRailActivationPolicy;
 use crate::{
@@ -25,7 +27,247 @@ use ferrex_presentation::detail_page::{
     SectionKind, WatchCommand, WatchFacts, WatchKnowledge,
 };
 use ferrex_presentation::play_intent::{ProgressFact, Readiness, StartRequest};
+use ferrex_presentation::{
+    Controller,
+    detail_page::{DetailFacts, DetailPage, DetailPageEvent},
+    navigation::VisitId,
+};
 use lucide_icons::Icon;
+
+/// Which of a desktop detail's action sets a controller shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailSite {
+    /// A standard movie detail.
+    Movie,
+    /// A standard series, season or episode detail.
+    Episodes,
+    /// The ten-foot detail's action shelf.
+    TenFoot,
+}
+
+/// One drawn press: the controller, and the view revision it was drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gate {
+    visit: VisitId,
+    site: DetailSite,
+    revision: u64,
+}
+
+/// A press on a detail action, stepped as Activate before `then` (the
+/// action's effect as the host's message) is carried out.
+#[derive(Clone)]
+pub struct DetailTap {
+    gate: Gate,
+    action: DetailActionKind,
+    then: UiMessage,
+}
+
+impl DetailTap {
+    /// The message the press runs once Rust returns the action's effect.
+    #[cfg(test)]
+    pub(crate) fn then(&self) -> &UiMessage {
+        &self.then
+    }
+}
+
+impl std::fmt::Debug for DetailTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "DetailTap({:?}, {:?}, {:?})",
+            self.gate, self.action, self.then
+        )
+    }
+}
+
+#[derive(Debug)]
+struct Site {
+    site: DetailSite,
+    page: DetailPage,
+    facts: Option<DetailFacts>,
+    view: DetailPageView,
+    revision: u64,
+}
+
+/// The `DetailPage` controllers of the frame on top's visit (D17, I2), one
+/// per site. A view shows its controller the facts behind the actions it
+/// draws, when they change; a press carries the revision of the view it was
+/// drawn in, and its message runs only when Rust returns the action's effect
+/// for that revision. A new visit starts new controllers, so a press drawn
+/// for a visit the user left has none to step.
+#[derive(Debug, Default)]
+pub struct DetailPages(std::sync::Mutex<(Option<VisitId>, Vec<Site>)>);
+
+impl DetailPages {
+    /// The view of `facts` for `site` and the gate its presses carry.
+    fn show(
+        &self,
+        visit: VisitId,
+        site: DetailSite,
+        facts: &DetailFacts,
+    ) -> (DetailPageView, Gate) {
+        let mut pages = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (shown, sites) = &mut *pages;
+        if *shown != Some(visit) {
+            *shown = Some(visit);
+            sites.clear();
+        }
+        let index = match sites.iter().position(|kept| kept.site == site) {
+            Some(index) => index,
+            None => {
+                sites.push(Site {
+                    site,
+                    page: DetailPage::new(),
+                    facts: None,
+                    view: DetailPageView::default(),
+                    revision: 0,
+                });
+                sites.len() - 1
+            }
+        };
+        let kept = &mut sites[index];
+        if kept.facts.as_ref() != Some(facts) {
+            kept.facts = Some(facts.clone());
+            let step = kept.page.step(
+                DetailPageEvent::Show {
+                    facts: facts.clone(),
+                },
+                crate::domains::ui::playback_ui::intent::now(),
+            );
+            kept.revision = step.revision;
+            if let Some(view) = step.view {
+                kept.view = view;
+            }
+        }
+        (
+            kept.view.clone(),
+            Gate {
+                visit,
+                site,
+                revision: kept.revision,
+            },
+        )
+    }
+
+    /// The gate of the view last shown at `site` in `visit`.
+    fn gate(&self, visit: VisitId, site: DetailSite) -> Option<Gate> {
+        let pages = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (shown, sites) = &*pages;
+        (*shown == Some(visit))
+            .then(|| sites.iter().find(|kept| kept.site == site))
+            .flatten()
+            .map(|kept| Gate {
+                visit,
+                site,
+                revision: kept.revision,
+            })
+    }
+
+    /// Step a press on `action` drawn under `gate`; true when Rust returned
+    /// the action's effect for that view. A press drawn for a visit the user
+    /// left has no controller to step.
+    fn activate(&self, gate: Gate, action: DetailActionKind) -> bool {
+        let mut pages = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (shown, sites) = &mut *pages;
+        if *shown != Some(gate.visit) {
+            return false;
+        }
+        let Some(kept) = sites.iter_mut().find(|kept| kept.site == gate.site)
+        else {
+            return false;
+        };
+        !kept
+            .page
+            .step(
+                DetailPageEvent::Activate {
+                    revision: gate.revision,
+                    action,
+                },
+                crate::domains::ui::playback_ui::intent::now(),
+            )
+            .effects
+            .is_empty()
+    }
+}
+
+/// The gate of the view last shown at `site` for the frame on top, read
+/// before an update shows the controller newer facts.
+pub(crate) fn shown_gate(state: &State, site: DetailSite) -> Option<Gate> {
+    let visit = state.domains.ui.state.navigation.view().top.visit;
+    state.domains.ui.state.detail_pages.gate(visit, site)
+}
+
+/// A press on a slot showing Rust action `source`, made on the view `shown`
+/// names: true when Rust returns the action's effect for that view (I2). A
+/// slot with no Rust action (a host-only one) is the host's.
+pub(crate) fn pressed(
+    state: &State,
+    shown: Option<Gate>,
+    source: Option<DetailActionKind>,
+) -> bool {
+    let Some(action) = source else {
+        return true;
+    };
+    shown.is_some_and(|gate| {
+        state.domains.ui.state.detail_pages.activate(gate, action)
+    })
+}
+
+/// The view a desktop detail draws for `facts` at `site`, shown to the
+/// frame on top's controller, with the gate its presses carry.
+pub(crate) fn shown(
+    state: &State,
+    site: DetailSite,
+    facts: &DetailFacts,
+) -> (DetailPageView, Gate) {
+    let visit = state.domains.ui.state.navigation.view().top.visit;
+    state.domains.ui.state.detail_pages.show(visit, site, facts)
+}
+
+/// `message`, pressed on `action` as drawn under `gate`.
+pub(crate) fn gated(
+    gate: Option<Gate>,
+    action: DetailActionKind,
+    message: Option<UiMessage>,
+) -> Option<UiMessage> {
+    let message = message?;
+    Some(match gate {
+        Some(gate) => UiMessage::DetailActivate(Box::new(DetailTap {
+            gate,
+            action,
+            then: message,
+        })),
+        None => message,
+    })
+}
+
+/// A press: its message runs only when the page's controller returns the
+/// action's effect for the view it was drawn in (I2).
+pub(crate) fn activate(
+    state: &mut State,
+    tap: DetailTap,
+) -> crate::common::messages::DomainUpdateResult {
+    use crate::common::messages::{DomainMessage, DomainUpdateResult};
+    if !state
+        .domains
+        .ui
+        .state
+        .detail_pages
+        .activate(tap.gate, tap.action)
+    {
+        return DomainUpdateResult::task(iced::Task::none());
+    }
+    DomainUpdateResult::task(iced::Task::done(DomainMessage::Ui(tap.then)))
+}
 
 /// D13: how a relationship rail's items respond, from the shared rule.
 pub(crate) fn rail_policy(kind: SectionKind) -> DetailRailActivationPolicy {
@@ -439,12 +681,14 @@ pub(crate) fn standard_actions(
     ids: &ActionIds,
     placement: Placement,
     more_id: &str,
+    gate: Option<Gate>,
 ) -> (Vec<DetailAction>, Vec<String>) {
     let mut actions = Vec::new();
     let mut playback = Vec::new();
     let mut menu = Vec::new();
     for (index, action) in view.actions.iter().enumerate() {
-        let on_press = message(action.effect, targets, watch);
+        let on_press =
+            gated(gate, action.kind, message(action.effect, targets, watch));
         // A page with a personal watch record keeps its watch actions under
         // More; a season's Retry watch state (D12) stays beside Play.
         let to_menu = (action.group == ActionGroup::Watch && watch.is_some())
@@ -471,7 +715,8 @@ pub(crate) fn standard_actions(
         });
     }
     for action in &view.recovery {
-        let on_press = message(action.effect, targets, watch);
+        let on_press =
+            gated(gate, action.kind, message(action.effect, targets, watch));
         actions.push(button(action, action_id(ids, action.kind, 1), on_press));
     }
     (actions, playback)

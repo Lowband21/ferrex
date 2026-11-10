@@ -330,7 +330,7 @@ fn movie_actions(
         self, ActionIds, Placement, Targets,
     };
     use ferrex_presentation::detail_page::{
-        self, DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
+        DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
     };
     let watch = page::personal_watch(state, media_id);
     let facts = DetailFacts {
@@ -355,13 +355,16 @@ fn movie_actions(
         watch: Some(media_id),
         ..Targets::default()
     };
+    // The page's controller shows these facts; a press steps it (I2).
+    let (view, gate) = page::shown(state, page::DetailSite::Movie, &facts);
     page::standard_actions(
-        &detail_page::project(&facts),
+        &view,
         &targets,
         watch.as_ref(),
         &ActionIds { primary: "play" },
         Placement::MenuWithMpv,
         "more",
+        Some(gate),
     )
     .0
 }
@@ -685,9 +688,61 @@ mod tests {
 
     fn playback(action: &DetailAction) -> Option<&PlaybackMessage> {
         match action.on_press.as_ref() {
-            Some(UiMessage::Playback(message)) => Some(message),
+            Some(UiMessage::DetailActivate(tap)) => match tap.then() {
+                UiMessage::Playback(message) => Some(message),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    fn press(
+        action: &DetailAction,
+    ) -> crate::domains::ui::views::detail::page::DetailTap {
+        match action.on_press.clone() {
+            Some(UiMessage::DetailActivate(tap)) => *tap,
+            other => panic!("a detail action steps its controller: {other:?}"),
+        }
+    }
+
+    /// D17, I2: a press steps the page's DetailPage controller with the
+    /// revision of the view it was drawn in. Once the facts change and the
+    /// page is drawn again, a press on the old view's Resume does nothing;
+    /// the redrawn view's Play runs.
+    #[tokio::test]
+    async fn a_press_on_a_stale_movie_view_is_dropped_in_rust() {
+        use crate::domains::ui::views::detail::page;
+        let movie = MovieID(Uuid::from_u128(0x78));
+        let media = MediaID::Movie(movie);
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.is_authenticated = true;
+        let mut watch = UserWatchState::new();
+        watch.in_progress.insert(
+            movie.to_uuid(),
+            InProgressItem {
+                media_id: movie.to_uuid(),
+                position: 754.0,
+                duration: 3_600.0,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        let shown = movie_actions(&state, media);
+        assert_eq!(shown[0].label, "Resume · 12:34");
+        let stale = press(&shown[0]);
+        // The saved progress is cleared, and the page is drawn again.
+        state.domains.media.state.user_watch_state =
+            Some(UserWatchState::new());
+        let redrawn = movie_actions(&state, media);
+        assert_eq!(redrawn[0].label, "Play");
+        assert_eq!(
+            page::activate(&mut state, stale).task.units(),
+            0,
+            "the old view's Resume is dropped"
+        );
+        assert!(
+            page::activate(&mut state, press(&redrawn[0])).task.units() > 0
+        );
     }
 
     /// D10 on the desktop movie detail: a resumable movie offers Resume at

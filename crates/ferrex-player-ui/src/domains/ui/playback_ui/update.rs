@@ -435,26 +435,33 @@ fn update_playback_ui_inner(
             fence_prepared_start(state, result, attempt, external, false, None)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
-            if state.domains.player.state.last_finished_attempt != Some(attempt)
-                || state.domains.player.state.current_media_id.is_some()
+            use crate::domains::ui::shell_ui::navigation;
+            // The end of the layer this attempt played under: the navigation
+            // controller consumes it once and returns to the frame where Play
+            // was pressed (D15), and drops it if that layer is no longer open
+            // (I2), a newer Play's included.
+            let layer = navigation::layer_of(state, attempt);
+            // An attempt with no layer (a refused or late Play, or one a later
+            // attempt replaced under its layer) has only the player's own
+            // surface to close, while that surface is still this attempt's.
+            if layer.is_none()
+                && (state.domains.player.state.last_finished_attempt
+                    != Some(attempt)
+                    || state.domains.player.state.current_media_id.is_some())
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            // The navigation controller consumes the layer's end once and
-            // returns to the frame where Play was pressed (D15).
             if home {
                 // The player stopped itself; Home then needs no second stop.
-                crate::domains::ui::shell_ui::navigation::abandon_playback(
-                    state,
-                );
+                if !navigation::abandon_playback(state, layer) {
+                    return DomainUpdateResult::task(Task::none());
+                }
                 return crate::domains::ui::shell_ui::update::update_shell_ui(
                     state,
                     UiShellMessage::NavigateHome,
                 );
             }
-            DomainUpdateResult::task(
-                crate::domains::ui::shell_ui::navigation::playback_ended(state),
-            )
+            DomainUpdateResult::task(navigation::playback_ended(state, layer))
         }
 
         PlaybackMessage::PlayMediaWithId(media_id) => {

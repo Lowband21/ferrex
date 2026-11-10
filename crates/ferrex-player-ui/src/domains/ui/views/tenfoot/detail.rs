@@ -1078,12 +1078,28 @@ impl From<TenFootDetailMessage> for UiMessage {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct DetailActionSpec {
     action: TenFootDetailAction,
     label: String,
     subtitle: String,
     activation: TenFootDetailActivation,
+    /// The Rust action shown in this slot, stepped as Activate when the slot
+    /// is activated (D17, I2); none for host-only slots (Save).
+    source: Option<ferrex_presentation::detail_page::DetailActionKind>,
+}
+
+// The layout reducers' goldens hash this data's Debug form; the Rust source
+// is a press concern, so it is left out of it.
+impl std::fmt::Debug for DetailActionSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetailActionSpec")
+            .field("action", &self.action)
+            .field("label", &self.label)
+            .field("subtitle", &self.subtitle)
+            .field("activation", &self.activation)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1402,6 +1418,7 @@ impl TenFootDetailData {
                     label: "Save".into(),
                     subtitle: String::new(),
                     activation: TenFootDetailActivation::Save(media),
+                    source: None,
                 },
             );
         }
@@ -2248,6 +2265,20 @@ impl TenFootDetailData {
             .iter()
             .position(|candidate| candidate.id() == *item)?;
         Some((panel.clone(), index, panel_ref.items.len()))
+    }
+
+    /// The Rust action the focused shelf slot shows, if any.
+    fn source_for_focus(
+        &self,
+        focus: &TenFootDetailFocusId,
+    ) -> Option<ferrex_presentation::detail_page::DetailActionKind> {
+        let TenFootDetailFocusId::Action(action) = focus else {
+            return None;
+        };
+        self.actions
+            .iter()
+            .find(|spec| spec.action == *action)
+            .and_then(|spec| spec.source)
     }
 
     fn activation_for_focus(
@@ -3244,21 +3275,45 @@ pub fn update_tenfoot_detail(
             DomainUpdateResult::task(task.map(DomainMessage::Ui))
         }
         TenFootDetailMessage::ActivateFocused => {
+            // The view the press was made on: the shelf as last shown.
+            let shown = crate::domains::ui::views::detail::page::shown_gate(
+                state,
+                crate::domains::ui::views::detail::page::DetailSite::TenFoot,
+            );
             let data = TenFootDetailData::from_state(state);
             let focus =
                 state.domains.ui.state.tenfoot_detail.resolved_focus(&data);
             let activation = focus
                 .as_ref()
                 .and_then(|focus| data.activation_for_focus(focus));
+            let source = focus
+                .as_ref()
+                .and_then(|focus| data.source_for_focus(focus));
+            if !crate::domains::ui::views::detail::page::pressed(
+                state, shown, source,
+            ) {
+                return DomainUpdateResult::task(Task::none());
+            }
             DomainUpdateResult::task(task_for_activation(activation))
         }
         TenFootDetailMessage::Activate(focus) => {
+            let shown = crate::domains::ui::views::detail::page::shown_gate(
+                state,
+                crate::domains::ui::views::detail::page::DetailSite::TenFoot,
+            );
             let plan = tenfoot_detail_layout_plan(state);
             let data = TenFootDetailData::from_state_with_plan(state, &plan);
             if !data.contains_focus(&focus) {
                 return DomainUpdateResult::task(Task::none());
             }
             let activation = data.activation_for_focus(&focus);
+            if !crate::domains::ui::views::detail::page::pressed(
+                state,
+                shown,
+                data.source_for_focus(&focus),
+            ) {
+                return DomainUpdateResult::task(Task::none());
+            }
             {
                 let (columns, rows) = data.panel_grid_for_focus(
                     Some(&focus),
@@ -4583,6 +4638,7 @@ fn action_specs(
             label: primary_label.to_string(),
             subtitle: primary_subtitle.to_string(),
             activation,
+            source: None,
         });
     }
     if let Some(activation) = start_over {
@@ -4591,6 +4647,7 @@ fn action_specs(
             label: "Start Over".to_string(),
             subtitle: String::new(),
             activation,
+            source: None,
         });
     }
     actions.push(DetailActionSpec {
@@ -4598,6 +4655,7 @@ fn action_specs(
         label: "Back".to_string(),
         subtitle: String::new(),
         activation: TenFootDetailActivation::Back,
+        source: None,
     });
     actions
 }
@@ -4646,7 +4704,8 @@ fn tenfoot_shelf(
         recovery: vec![RecoveryKind::Back],
         sections: Vec::new(),
     };
-    let view = detail_page::project(&facts);
+    // The shelf's controller shows these facts; activating a slot steps it.
+    let (view, _) = page::shown(state, page::DetailSite::TenFoot, &facts);
     let note = view
         .status
         .as_ref()
@@ -4680,6 +4739,7 @@ fn tenfoot_shelf(
             label: action.label.en.clone(),
             subtitle,
             activation,
+            source: Some(action.kind),
         });
     }
     (specs, note)
@@ -6561,6 +6621,7 @@ mod tests {
             label: format!("{action:?}"),
             subtitle: "Test action".to_string(),
             activation: TenFootDetailActivation::Back,
+            source: None,
         }
     }
 

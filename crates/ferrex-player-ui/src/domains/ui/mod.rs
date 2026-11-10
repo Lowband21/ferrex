@@ -2,9 +2,9 @@
 //!
 //! Contains all UI-related state and logic
 
+pub mod artwork;
 pub mod background_ui;
 pub mod channels;
-pub mod artwork;
 pub mod collection_save;
 pub mod collections;
 pub mod components;
@@ -161,6 +161,8 @@ pub struct UIDomainState {
 
     /// The shared navigation controller and the frames' visual cache (D17).
     pub navigation: shell_ui::navigation::NavigationHost,
+    /// The DetailPage controllers of the frame on top's visit (D17, I2).
+    pub(crate) detail_pages: views::detail::page::DetailPages,
     /// The shared play-intent controller every Play activation steps.
     pub(crate) play_intent: playback_ui::intent::DesktopPlayIntent,
     /// The watch cache's last read failed and nothing is cached (D12).

@@ -143,6 +143,9 @@ fn update_ui_inner(
             update_view_model_ui(state, view_model_msg)
         }
         UiMessage::Playback(play_msg) => update_playback_ui(state, play_msg),
+        UiMessage::DetailActivate(tap) => {
+            super::views::detail::page::activate(state, *tap)
+        }
         #[cfg(feature = "debug-cache-overlay")]
         UiMessage::CacheOverlayTick => {
             let image_service = state.image_service.clone();
