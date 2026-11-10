@@ -136,6 +136,7 @@
             "role": "retry"
           }
         ],
+        "item_note": null,
         "recovery": [
           {
             "availability": "enabled",

@@ -521,6 +521,8 @@ private fun TvDetailHero(page: DetailPageModel, presentation: DetailStagePresent
                     com.ferrex.android.core.detail.DetailWatchStateKind.Unknown,
                     com.ferrex.android.core.detail.DetailWatchStateKind.Unavailable,
                 ) }?.let { watch -> TvCompactText(watch.message, TvCompactTextRole.Metadata) }
+                // D12: Rust's note beside Play from beginning.
+                page.statusNote?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
             }
         }
     }

@@ -186,6 +186,7 @@
             "role": "secondary"
           }
         ],
+        "item_note": null,
         "recovery": [
           {
             "availability": "enabled",
@@ -291,6 +292,7 @@
             "role": "secondary"
           }
         ],
+        "item_note": null,
         "recovery": [
           {
             "availability": "enabled",

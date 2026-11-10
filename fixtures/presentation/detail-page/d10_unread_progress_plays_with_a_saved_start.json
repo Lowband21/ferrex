@@ -141,6 +141,7 @@
             "role": "primary"
           }
         ],
+        "item_note": null,
         "recovery": [
           {
             "availability": "enabled",

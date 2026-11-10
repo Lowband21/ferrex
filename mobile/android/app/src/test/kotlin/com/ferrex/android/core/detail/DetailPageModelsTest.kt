@@ -580,6 +580,37 @@ class DetailPageModelsTest {
         assertTrue(failed.enabled)
         assertTrue(failed.playbackContract!!.startOver)
         assertTrue(DetailPageMapper.toPage(orphan, unavailable).actions.any { it.kind == DetailPageActionKind.RetryWatch })
+        // D12: the status note beside it is Rust's, carrying the read's explanation.
+        assertEquals("Season resume could not be checked.", DetailPageMapper.toPage(orphan, unavailable).statusNote)
+        assertNull(DetailPageMapper.toPage(orphan, loading).statusNote)
+    }
+
+    /**
+     * D5 with D9 and D16: a movie's watch summary is Rust's item note, so it offers a resume
+     * exactly when the actions do. Under the 30 s floor it says Play starts from the beginning,
+     * and at the end of the known duration it counts as watched.
+     */
+    @Test
+    fun watchSummaryOffersResumeExactlyWhenTheActionsDo() {
+        val movie = movieDetail(progressFile = "movie-file")
+        val result = DetailLoadResult.Movie(route(BrowseMediaType.Movie, movie.id, movie.libraryId), movie)
+        fun page(position: Double, duration: Double) = DetailPageMapper.toPage(result,
+            watchState = WatchRepositoryState(media = mapOf(movie.id to WatchMediaProgress(movie.id, positionSeconds = position, durationSeconds = duration))))
+
+        val short = page(10.0, 6_000.0)
+        assertEquals(DetailWatchStateKind.Unwatched, short.watchState?.state)
+        assertEquals("Unwatched. Play starts from the beginning.", short.watchState?.message)
+        assertTrue(short.actions.none { it.kind == DetailPageActionKind.Resume || it.kind == DetailPageActionKind.StartOver })
+
+        val resumable = page(754.0, 3_600.0)
+        assertEquals(DetailWatchStateKind.InProgress, resumable.watchState?.state)
+        assertEquals("Resume from 12:34 (20% watched) or start over.", resumable.watchState?.message)
+        assertTrue(resumable.actions.any { it.kind == DetailPageActionKind.Resume })
+
+        val atEnd = page(6_000.0, 6_000.0)
+        assertEquals(DetailWatchStateKind.Watched, atEnd.watchState?.state)
+        assertEquals("Completed. Start over or mark unwatched if this state is wrong.", atEnd.watchState?.message)
+        assertEquals("Play again", atEnd.actions.first { it.kind == DetailPageActionKind.Play }.label)
     }
 
     /** Detail fixtures with long rails, cross-rail duplicate art, missing art and unplayable items. */

@@ -226,6 +226,7 @@
             "role": "primary"
           }
         ],
+        "item_note": null,
         "recovery": [
           {
             "availability": "enabled",
@@ -332,6 +333,13 @@
             "role": "primary"
           }
         ],
+        "item_note": {
+          "copy": {
+            "en": "Unwatched. Play starts from the beginning.",
+            "key": "detail.note.unwatched"
+          },
+          "watch": "unwatched"
+        },
         "recovery": [
           {
             "availability": "enabled",

@@ -213,6 +213,13 @@
             "role": "secondary"
           }
         ],
+        "item_note": {
+          "copy": {
+            "en": "Resume from 12:34 (20% watched) or start over.",
+            "key": "detail.note.in_progress"
+          },
+          "watch": "in_progress"
+        },
         "recovery": [
           {
             "availability": "enabled",

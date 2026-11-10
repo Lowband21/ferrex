@@ -409,6 +409,17 @@ pub struct DetailSection {
     pub activation: RailActivation,
 }
 
+/// How the page's own movie or episode stands by the shared rule, for a host's
+/// watch summary (D5, D9, D16): the same classification the actions follow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ItemNote {
+    /// Resumable, counted as watched, or neither.
+    pub watch: play_intent::EpisodeWatch,
+    /// What to show.
+    pub copy: CopyText,
+}
+
 /// What the host renders.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -419,6 +430,9 @@ pub struct DetailPageView {
     pub recovery: Vec<DetailAction>,
     /// The playback subject's status note (D12, D5).
     pub status: Option<CopyText>,
+    /// The page item's recorded progress, summarized (D5); `None` without a
+    /// recorded row.
+    pub item_note: Option<ItemNote>,
     /// Sections, in order.
     pub sections: Vec<DetailSection>,
 }
@@ -541,6 +555,18 @@ pub mod copy {
         "detail.status.position_unavailable",
         "Saved position unavailable",
     );
+    /// Item note key for a resumable item; the text names the position.
+    pub const NOTE_IN_PROGRESS: &str = "detail.note.in_progress";
+    /// Item note for an item that counts as watched.
+    pub const NOTE_WATCHED: (&str, &str) = (
+        "detail.note.watched",
+        "Completed. Start over or mark unwatched if this state is wrong.",
+    );
+    /// Item note for an item Play starts from the beginning.
+    pub const NOTE_UNWATCHED: (&str, &str) = (
+        "detail.note.unwatched",
+        "Unwatched. Play starts from the beginning.",
+    );
     /// Back.
     pub const BACK: (&str, &str) = ("detail.recovery.back", "Back");
     /// Home.
@@ -621,6 +647,57 @@ pub fn progress_status(
             }
         }
     }
+}
+
+/// A position as minutes and seconds, `8:05` or `100:00`, truncated to whole
+/// seconds.
+fn minutes_label(ms: play_intent::Ms) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// The page item's progress summarized under the shared rule (D5, D9, D16):
+/// resumable exactly when Resume is offered, watched exactly when Play again
+/// is, and otherwise a start from the beginning.
+pub fn item_note(
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Option<ItemNote> {
+    let ProgressFact::Recorded { row } = fact else {
+        return None;
+    };
+    Some(match play_intent::start_choice(fact, policy) {
+        StartChoice::Resume { position_ms } => ItemNote {
+            watch: play_intent::EpisodeWatch::InProgress,
+            copy: CopyText::new(
+                copy::NOTE_IN_PROGRESS,
+                match row.duration_ms {
+                    Some(duration) => format!(
+                        "Resume from {} ({}% watched) or start over.",
+                        minutes_label(position_ms),
+                        (u128::from(position_ms) * 100 / u128::from(duration))
+                            .min(100)
+                    ),
+                    None => format!(
+                        "Resume from {} or start over.",
+                        minutes_label(position_ms)
+                    ),
+                },
+            ),
+        },
+        StartChoice::Beginning
+            if play_intent::counts_as_watched(row, policy) =>
+        {
+            ItemNote {
+                watch: play_intent::EpisodeWatch::Completed,
+                copy: text(copy::NOTE_WATCHED),
+            }
+        }
+        StartChoice::Beginning => ItemNote {
+            watch: play_intent::EpisodeWatch::Unwatched,
+            copy: text(copy::NOTE_UNWATCHED),
+        },
+    })
 }
 
 /// Resume starts exactly where its label says.
@@ -1198,10 +1275,17 @@ pub fn project(facts: &DetailFacts) -> DetailPageView {
         });
     }
     actions.extend(watch);
+    let item_note = match &facts.playback {
+        PlaybackFacts::Item { progress, .. } => {
+            item_note(progress, &facts.policy)
+        }
+        _ => None,
+    };
     DetailPageView {
         actions,
         recovery: recovery_actions(facts),
         status,
+        item_note,
         sections: sections(facts),
     }
 }

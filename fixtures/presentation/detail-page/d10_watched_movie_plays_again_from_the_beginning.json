@@ -165,6 +165,13 @@
             "role": "secondary"
           }
         ],
+        "item_note": {
+          "copy": {
+            "en": "Completed. Start over or mark unwatched if this state is wrong.",
+            "key": "detail.note.watched"
+          },
+          "watch": "completed"
+        },
         "recovery": [
           {
             "availability": "enabled",

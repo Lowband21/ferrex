@@ -6,7 +6,8 @@
 
 use ferrex_presentation::detail_page::*;
 use ferrex_presentation::play_intent::{
-    ProgressFact, ProgressRow, Readiness, ResumePolicy, StartRequest,
+    EpisodeWatch, ProgressFact, ProgressRow, Readiness, ResumePolicy,
+    StartRequest,
 };
 use ferrex_presentation::{Availability, Controller, Now};
 use serde_json::{Value, json};
@@ -369,6 +370,62 @@ fn d10_items(f: &mut Fixtures) {
     );
     t.tap(K::Play);
     assert!(t.effects.is_empty());
+    t.finish(f);
+}
+
+/// D5 with D9 and D16: the item note says what the actions do, never more.
+fn d5_item_notes(f: &mut Fixtures) {
+    let mut t = Trace::new(
+        "d5_item_note_follows_the_shared_resume_rule",
+        "D5, D9, D16: the item's progress note is resumable exactly when Resume is offered; under the 30 s floor it says Play starts from the beginning, at the end of a known duration it counts as watched, and with an unknown duration the floor alone decides.",
+    );
+    let note = |t: &Trace| {
+        let note = t
+            .view
+            .item_note
+            .as_ref()
+            .expect("a recorded row has a note");
+        (note.watch, note.copy.en.clone())
+    };
+    t.show(movie(row(10_000, Some(6_000_000))));
+    assert_eq!(t.kinds()[0], K::Play);
+    assert_eq!(
+        note(&t),
+        (
+            EpisodeWatch::Unwatched,
+            "Unwatched. Play starts from the beginning.".into()
+        )
+    );
+    t.show(movie(row(754_000, HOUR)));
+    assert_eq!(t.kinds()[0], K::Resume);
+    assert_eq!(
+        note(&t),
+        (
+            EpisodeWatch::InProgress,
+            "Resume from 12:34 (20% watched) or start over.".into()
+        )
+    );
+    t.show(movie(row(6_000_000, Some(6_000_000))));
+    assert_eq!(t.kinds()[0], K::PlayAgain);
+    assert_eq!(
+        note(&t),
+        (
+            EpisodeWatch::Completed,
+            "Completed. Start over or mark unwatched if this state is wrong."
+                .into()
+        )
+    );
+    t.show(movie(row(522_000, None)));
+    assert_eq!(t.kinds()[0], K::Resume);
+    assert_eq!(
+        note(&t),
+        (
+            EpisodeWatch::InProgress,
+            "Resume from 8:42 or start over.".into()
+        )
+    );
+    t.show(movie(ProgressFact::Absent));
+    assert!(t.view.item_note.is_none());
     t.finish(f);
 }
 
@@ -820,6 +877,7 @@ fn layout(f: &mut Fixtures) {
 fn build() -> BTreeMap<String, Value> {
     let mut f = Fixtures(BTreeMap::new());
     d10_items(&mut f);
+    d5_item_notes(&mut f);
     d10_episodes(&mut f);
     d12_seasons(&mut f);
     d11_watch(&mut f);

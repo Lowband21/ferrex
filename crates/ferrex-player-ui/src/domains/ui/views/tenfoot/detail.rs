@@ -1819,7 +1819,7 @@ impl TenFootDetailData {
             metadata.push(format!("{} min avg", runtime));
         }
 
-        let actions = tenfoot_actions(
+        let (actions, progress_note) = tenfoot_shelf(
             state,
             ferrex_presentation::detail_page::DetailKind::Season,
             episode_playback(state, next_episode, first_episode, true),
@@ -1830,10 +1830,12 @@ impl TenFootDetailData {
             },
         );
 
+        // D12: with progress unavailable, Rust's note sits beside Play from
+        // beginning.
         let notice = if next_episode.is_none() {
             Some("No playable episodes are available.".into())
         } else {
-            None
+            progress_note
         };
 
         Self {
@@ -4609,11 +4611,30 @@ fn tenfoot_actions(
     playback: ferrex_presentation::detail_page::PlaybackFacts,
     targets: crate::domains::ui::views::detail::page::Targets,
 ) -> Vec<DetailActionSpec> {
+    tenfoot_shelf(state, kind, playback, targets).0
+}
+
+/// [`tenfoot_actions`] plus Rust's status note where the shelf shows one:
+/// the D12 note beside Play from beginning when episode progress could not
+/// be read.
+fn tenfoot_shelf(
+    state: &State,
+    kind: ferrex_presentation::detail_page::DetailKind,
+    playback: ferrex_presentation::detail_page::PlaybackFacts,
+    targets: crate::domains::ui::views::detail::page::Targets,
+) -> (Vec<DetailActionSpec>, Option<String>) {
     use crate::domains::ui::views::detail::page;
     use ferrex_presentation::Availability;
     use ferrex_presentation::detail_page::{
         self, DetailActionKind, DetailFacts, RecoveryKind,
     };
+    let progress_unavailable = matches!(
+        playback,
+        detail_page::PlaybackFacts::Episodes {
+            progress: detail_page::EpisodeProgress::Unavailable { .. },
+            ..
+        }
+    );
     let facts = DetailFacts {
         kind,
         playback,
@@ -4626,6 +4647,11 @@ fn tenfoot_actions(
         sections: Vec::new(),
     };
     let view = detail_page::project(&facts);
+    let note = view
+        .status
+        .as_ref()
+        .filter(|_| progress_unavailable)
+        .map(|status| status.en.clone());
     let mut specs = Vec::new();
     for (index, action) in view.actions.iter().chain(&view.recovery).enumerate()
     {
@@ -4656,7 +4682,7 @@ fn tenfoot_actions(
             activation,
         });
     }
-    specs
+    (specs, note)
 }
 
 /// A ten-foot series or season's playback facts. With no episode the shelf
@@ -8556,6 +8582,36 @@ mod tests {
             );
             state.domains.ui.state.tenfoot_shell.header_focus = None;
         }
+    }
+
+    /// D12 on the ten-foot season shelf: while the watch cache loads, Play
+    /// waits; once its read failed with nothing cached, the shelf offers Play
+    /// from beginning and Retry with Rust's status note as its notice.
+    #[tokio::test]
+    async fn season_shelf_shows_the_d12_note_when_progress_is_unavailable() {
+        let (mut state, series_id, seasons, _) =
+            series_detail_state(1, 4, 0, false).await;
+        state.domains.ui.state.view =
+            crate::domains::ui::types::ViewState::SeasonDetail {
+                series_id,
+                season_id: seasons[0],
+                backdrop_handle: None,
+            };
+        state.domains.media.state.user_watch_state = None;
+        state.domains.ui.state.watch_status_unavailable = false;
+        let loading = TenFootDetailData::from_state(&state);
+        assert_eq!(loading.actions[0].label, "Checking watch progress…");
+        assert_eq!(loading.notice, None);
+
+        state.domains.ui.state.watch_status_unavailable = true;
+        let data = TenFootDetailData::from_state(&state);
+        assert_eq!(data.actions[0].label, "Play from beginning");
+        assert!(
+            data.actions
+                .iter()
+                .any(|spec| spec.action == TenFootDetailAction::Retry)
+        );
+        assert_eq!(data.notice.as_deref(), Some("Saved position unavailable"));
     }
 
     #[tokio::test]

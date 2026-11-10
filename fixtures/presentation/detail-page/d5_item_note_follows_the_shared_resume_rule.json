@@ -1,0 +1,1020 @@
+{
+  "description": "D5, D9, D16: the item's progress note is resumable exactly when Resume is offered; under the 30 s floor it says Play starts from the beginning, at the end of a known duration it counts as watched, and with an unknown duration the floor alone decides.",
+  "events": [
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 6000000,
+                      "pending_mutation": false,
+                      "position_ms": 10000
+                    }
+                  }
+                }
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 3600000,
+                      "pending_mutation": false,
+                      "position_ms": 754000
+                    }
+                  }
+                }
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 6000000,
+                      "pending_mutation": false,
+                      "position_ms": 6000000
+                    }
+                  }
+                }
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": null,
+                      "pending_mutation": false,
+                      "position_ms": 522000
+                    }
+                  }
+                }
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": "absent"
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "saved",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "play",
+            "label": {
+              "en": "Play",
+              "key": "detail.action.play"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "item_note": {
+          "copy": {
+            "en": "Unwatched. Play starts from the beginning.",
+            "key": "detail.note.unwatched"
+          },
+          "watch": "unwatched"
+        },
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": {
+          "en": "Saved position unavailable",
+          "key": "detail.status.position_unavailable"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": {
+                  "at": {
+                    "seconds": 754.0
+                  }
+                },
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "resume",
+            "label": {
+              "en": "Resume · 12:34",
+              "key": "detail.action.resume"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "from_beginning",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "start_over",
+            "label": {
+              "en": "Start over",
+              "key": "detail.action.start_over"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "item_note": {
+          "copy": {
+            "en": "Resume from 12:34 (20% watched) or start over.",
+            "key": "detail.note.in_progress"
+          },
+          "watch": "in_progress"
+        },
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": null
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "from_beginning",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "play_again",
+            "label": {
+              "en": "Play again",
+              "key": "detail.action.play_again"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "item_note": {
+          "copy": {
+            "en": "Completed. Start over or mark unwatched if this state is wrong.",
+            "key": "detail.note.watched"
+          },
+          "watch": "completed"
+        },
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": {
+          "en": "Watched",
+          "key": "detail.status.watched"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": {
+                  "at": {
+                    "seconds": 522.0
+                  }
+                },
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "resume",
+            "label": {
+              "en": "Resume · 08:42",
+              "key": "detail.action.resume"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "from_beginning",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "start_over",
+            "label": {
+              "en": "Start over",
+              "key": "detail.action.start_over"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "item_note": {
+          "copy": {
+            "en": "Resume from 8:42 or start over.",
+            "key": "detail.note.in_progress"
+          },
+          "watch": "in_progress"
+        },
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": null
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 5,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "saved",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "play",
+            "label": {
+              "en": "Play",
+              "key": "detail.action.play"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "item_note": null,
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": {
+          "en": "No saved position",
+          "key": "detail.status.no_position"
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

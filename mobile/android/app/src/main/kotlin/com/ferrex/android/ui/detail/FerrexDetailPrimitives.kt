@@ -462,9 +462,20 @@ object DetailPrimitivePresenter {
                 ),
             )
         }
+        page.statusNote?.let { add(statusSlab(page.stableKey, it, mode)) }
         page.recovery.freshness?.let { add(freshnessSlab(page.stableKey, it, page.recovery.actions, mode)) }
         addAll(imageSlabs(page, mode))
     }
+
+    /** D12: Rust's note beside Play from beginning; its Retry watch state is a page action. */
+    private fun statusSlab(pageKey: String, note: String, mode: DetailSurfaceInteractionMode) = DetailSlabPresentation(
+        testTag = FerrexQaTags.namespaced(mode.targetKey, "theater-plate", "status", pageKey, "playback"),
+        title = "Watch progress",
+        message = note,
+        tone = FerrexStageSurfaceTone.Warning,
+        contentDescription = slabDescription("Watch progress", note, emptyList()),
+        actions = emptyList(),
+    )
 
     fun rail(pageKey: String, rail: DetailRail, mode: DetailSurfaceInteractionMode): DetailRailPresentation {
         val stateLabel = rail.state.label

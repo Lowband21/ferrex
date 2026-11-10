@@ -23,6 +23,8 @@ import com.ferrex.android.core.playback.toProgressFact
 import com.ferrex.presentation.core.DetailKind
 import com.ferrex.presentation.core.DetailPageView
 import com.ferrex.presentation.core.EpisodeProgress
+import com.ferrex.presentation.core.EpisodeWatch
+import com.ferrex.presentation.core.ItemNote
 import com.ferrex.presentation.core.PlaySubject
 import com.ferrex.presentation.core.PlaybackFacts
 import com.ferrex.presentation.core.ProgressFact
@@ -54,6 +56,8 @@ data class DetailPageModel(
     val rails: List<DetailRail>,
     val emptyState: DetailEmptyState? = null,
     val imagePrefetch: DetailImagePrefetchPlan,
+    /** Rust's status note for the page's playback when its progress could not be read (D12). */
+    val statusNote: String? = null,
 ) {
     val imageKeys: Set<ImageRequestKey> get() = imagePrefetch.keys
 
@@ -443,6 +447,7 @@ object DetailPageMapper {
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
+            statusNote = plan.statusNote,
         )
     }
 
@@ -608,6 +613,8 @@ object DetailPageMapper {
         val contracts: DetailPageActions.Contracts,
         val watchTarget: String?,
         val libraryId: String?,
+        /** Rust's status note, where the host shows one: season progress unavailable (D12). */
+        val statusNote: String? = null,
     ) {
         val actions: List<DetailPageAction> get() = DetailPageActions.actions(view, contracts, watchTarget)
         /** Rails in Rust section order (D13), each with Rust's activation. */
@@ -758,7 +765,8 @@ object DetailPageMapper {
                     ?: DetailRouteContracts.episodeStartOver(choice.first, route)
                 else -> DetailRouteContracts.episodeStartOver(choice.first, route)
             }
-        }, series?.tmdbId?.toString() ?: season.id, route.libraryId)
+        }, series?.tmdbId?.toString() ?: season.id, route.libraryId,
+            statusNote = view.status?.en?.takeIf { progress is EpisodeProgress.Unavailable })
     }
 
     private fun episodeSeriesStatus(result: DetailLoadResult.Episode, watchState: WatchRepositoryState): WatchSeriesStatus? =
@@ -830,7 +838,7 @@ object DetailPageMapper {
             hero = hero,
             metadata = movieMetadata(movie, progress),
             facts = movieFacts(movie),
-            watchState = mediaWatchState(movie.id, "Movie watch state", progress, watchState.lastError),
+            watchState = mediaWatchState(movie.id, "Movie watch state", progress, plan.view.itemNote, watchState.lastError),
             actions = plan.actions,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
@@ -940,7 +948,7 @@ object DetailPageMapper {
             hero = hero,
             metadata = episodeMetadata(episode, progress, episodeStatus),
             facts = episodeFacts(episode),
-            watchState = episodeWatchState(episode, progress, episodeStatus, watchState.lastError),
+            watchState = episodeWatchState(episode, progress, episodeStatus, plan.view.itemNote, watchState.lastError),
             actions = plan.actions,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
@@ -1004,6 +1012,7 @@ object DetailPageMapper {
         rails: List<DetailRail>,
         emptyState: DetailEmptyState? = null,
         prefetchPolicy: DetailImagePrefetchPolicy,
+        statusNote: String? = null,
     ): DetailPageModel = DetailPageModel(
         stableKey = stableKey,
         kind = kind,
@@ -1020,6 +1029,7 @@ object DetailPageMapper {
         rails = rails,
         emptyState = emptyState,
         imagePrefetch = prefetchPlan(hero, rails, prefetchPolicy),
+        statusNote = statusNote,
     )
 
     private fun prefetchPlan(
@@ -1637,13 +1647,18 @@ object DetailPageMapper {
         episode.tmdbSeriesId?.let { add(DetailFactItem("TMDB series", it.toString(), DetailTone.Muted)) }
     }
 
+    /**
+     * A movie's or episode's watch summary. With a progress record, its state and message are
+     * Rust's item note (D5, D9, D16), so the summary never offers a resume the actions do not.
+     */
     private fun mediaWatchState(
         scopeKey: String,
         label: String,
         progress: WatchMediaProgress?,
+        note: ItemNote?,
         lastError: String? = null,
     ): DetailWatchState = when {
-        progress == null -> DetailWatchState(
+        progress == null || note == null -> DetailWatchState(
             scopeKey = scopeKey,
             label = label,
             state = DetailWatchStateKind.Unknown,
@@ -1654,29 +1669,21 @@ object DetailPageMapper {
                 fallback = "Watch state has not loaded yet. Retry watch state keeps this detail recoverable.",
             ),
         )
-        progress.isCompleted -> DetailWatchState(
-            scopeKey = scopeKey,
-            label = label,
-            state = DetailWatchStateKind.Watched,
-            progress = 1f,
-            pendingMutation = progress.pendingMutation,
-            message = "Completed. Start over or mark unwatched if this state is wrong.",
-        )
-        progress.progressRatio > 0f -> DetailWatchState(
-            scopeKey = scopeKey,
-            label = label,
-            state = DetailWatchStateKind.InProgress,
-            progress = progress.progressRatio,
-            pendingMutation = progress.pendingMutation,
-            message = "Resume from ${formatSeconds(progress.positionSeconds)} (${detailProgressPercent(progress.progressRatio)} watched) or start over.",
-        )
         else -> DetailWatchState(
             scopeKey = scopeKey,
             label = label,
-            state = DetailWatchStateKind.Unwatched,
-            progress = 0f,
+            state = when (note.watch) {
+                EpisodeWatch.COMPLETED -> DetailWatchStateKind.Watched
+                EpisodeWatch.IN_PROGRESS -> DetailWatchStateKind.InProgress
+                EpisodeWatch.UNWATCHED -> DetailWatchStateKind.Unwatched
+            },
+            progress = when (note.watch) {
+                EpisodeWatch.COMPLETED -> 1f
+                EpisodeWatch.IN_PROGRESS -> progress.progressRatio
+                EpisodeWatch.UNWATCHED -> 0f
+            },
             pendingMutation = progress.pendingMutation,
-            message = "Unwatched. Play starts from the beginning.",
+            message = note.copy.en,
         )
     }
 
@@ -1766,9 +1773,10 @@ object DetailPageMapper {
         episode: EpisodeDetail,
         progress: WatchMediaProgress?,
         status: WatchEpisodeStatus?,
+        note: ItemNote?,
         lastError: String? = null,
     ): DetailWatchState {
-        val mediaState = mediaWatchState(episode.id, "Episode watch state", progress, lastError)
+        val mediaState = mediaWatchState(episode.id, "Episode watch state", progress, note, lastError)
         if (progress != null || status == null) return mediaState
         return DetailWatchState(
             scopeKey = episode.id,
@@ -1837,12 +1845,6 @@ object DetailPageMapper {
         BrowseImageCategory.Episode -> DetailArtRole.Still
     }
 
-    private fun formatSeconds(seconds: Double): String {
-        val total = seconds.toInt().coerceAtLeast(0)
-        val minutes = total / 60
-        val remaining = total % 60
-        return "$minutes:${remaining.toString().padStart(2, '0')}"
-    }
 }
 
 /** Shared detail copy only: never infer a position or a positive ratio from an activity badge. */
