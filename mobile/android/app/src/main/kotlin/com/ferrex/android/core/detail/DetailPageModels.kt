@@ -20,7 +20,9 @@ import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
 import com.ferrex.android.core.watch.WatchParentResumePhase
 import com.ferrex.android.core.playback.toProgressFact
+import com.ferrex.presentation.core.DetailFacts
 import com.ferrex.presentation.core.DetailKind
+import com.ferrex.presentation.ffi.detailPageView
 import com.ferrex.presentation.core.DetailPageView
 import com.ferrex.presentation.core.EpisodeProgress
 import com.ferrex.presentation.core.EpisodeWatch
@@ -58,6 +60,8 @@ data class DetailPageModel(
     val imagePrefetch: DetailImagePrefetchPlan,
     /** Rust's status note for the page's playback when its progress could not be read (D12). */
     val statusNote: String? = null,
+    /** The facts behind its Rust actions: a host's DetailPage controller is shown them (I2). */
+    val detailFacts: com.ferrex.presentation.core.DetailFacts? = null,
 ) {
     val imageKeys: Set<ImageRequestKey> get() = imagePrefetch.keys
 
@@ -204,6 +208,9 @@ data class DetailPageAction(
     val playbackContract: PlaybackRouteContract? = null,
     val targetId: String? = null,
     val targetWatched: Boolean? = null,
+    /** The Rust action it shows, and the effect Rust names for it: a tap is stepped as Activate (I2). */
+    val source: com.ferrex.presentation.core.DetailActionKind? = null,
+    val effect: com.ferrex.presentation.core.DetailEffect? = null,
 ) {
     init {
         require(enabled || !disabledReason.isNullOrBlank()) {
@@ -446,6 +453,7 @@ object DetailPageMapper {
             facts = seasonFacts(season),
             watchState = seasonWatchState(season, seasonStatus, series?.tmdbId, watchState.lastError),
             actions = plan.actions,
+            detailFacts = plan.facts,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
@@ -612,6 +620,8 @@ object DetailPageMapper {
     /** One Rust view per page, with the host contracts its starts map onto (D10-D13). */
     private class Plan(
         val view: DetailPageView,
+        /** The facts [view] was projected from, for a host's DetailPage controller (I2). */
+        val facts: DetailFacts,
         val contracts: DetailPageActions.Contracts,
         val watchTarget: String?,
         val libraryId: String?,
@@ -667,7 +677,7 @@ object DetailPageMapper {
         val progress = watchState.mediaProgress(movie.id)
         val resume = DetailRouteContracts.movieResume(movie, progress, result.route)
         val startOver = DetailRouteContracts.movieStartOver(movie, result.route)
-        val view = DetailPageActions.view(
+        val facts = DetailPageActions.facts(
             kind = DetailKind.MOVIE,
             playback = PlaybackFacts.Item(progress.toProgressFact(), playable = startOver != null),
             watch = mediaWatch(progress, progress?.isCompleted),
@@ -676,8 +686,9 @@ object DetailPageMapper {
             recovery = DetailPageActions.recoveryKinds(result.route),
             rails = rails,
         )
+        val view = detailPageView(facts)
         // Resume plays the resume route; every other start replays from the beginning.
-        return Plan(view, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, movie.id, result.route.libraryId)
+        return Plan(view, facts, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, movie.id, result.route.libraryId)
     }
 
     private fun seriesPlan(
@@ -703,7 +714,7 @@ object DetailPageMapper {
                 else -> ProgressFact.Unread
             }
         }
-        val view = DetailPageActions.view(
+        val facts = DetailPageActions.facts(
             kind = DetailKind.SERIES,
             playback = PlaybackFacts.Episodes(
                 next = nextFact,
@@ -719,7 +730,8 @@ object DetailPageMapper {
             recovery = DetailPageActions.recoveryKinds(result.route),
             rails = rails,
         )
-        return Plan(view, { subject, _ -> if (subject == PlaySubject.NEXT) nextContract ?: startOver else startOver },
+        val view = detailPageView(facts)
+        return Plan(view, facts, { subject, _ -> if (subject == PlaySubject.NEXT) nextContract ?: startOver else startOver },
             series.tmdbId?.toString(), result.route.libraryId)
     }
 
@@ -743,7 +755,7 @@ object DetailPageMapper {
             read?.phase == WatchParentResumePhase.Unavailable -> EpisodeProgress.Unavailable(read.message)
             else -> EpisodeProgress.Loading
         }
-        val view = DetailPageActions.view(
+        val facts = DetailPageActions.facts(
             kind = DetailKind.SEASON,
             playback = PlaybackFacts.Episodes(
                 next = choice?.let { (_, chosen) -> chosen.toProgressFact() },
@@ -759,8 +771,9 @@ object DetailPageMapper {
             recovery = DetailPageActions.recoveryKinds(route),
             rails = rails,
         )
+        val view = detailPageView(facts)
         val startFirst = first?.let { DetailRouteContracts.episodeStartOver(it, route) }
-        return Plan(view, { subject, start ->
+        return Plan(view, facts, { subject, start ->
             when {
                 subject != PlaySubject.NEXT || choice == null -> startFirst
                 start is StartRequest.At -> DetailRouteContracts.episodeResume(choice.first, choice.second, route)
@@ -796,7 +809,7 @@ object DetailPageMapper {
         val fact = progress?.toProgressFact() ?: if (watched == true) {
             ProgressFact.Recorded(progressRowFromSeconds(0.0, 0.0, true, false))
         } else ProgressFact.Absent
-        val view = DetailPageActions.view(
+        val facts = DetailPageActions.facts(
             kind = DetailKind.EPISODE,
             playback = PlaybackFacts.Item(fact, playable = startOver != null),
             watch = mediaWatch(progress, watched),
@@ -805,7 +818,8 @@ object DetailPageMapper {
             recovery = DetailPageActions.recoveryKinds(result.route),
             rails = rails,
         )
-        return Plan(view, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, episode.id, result.route.libraryId)
+        val view = detailPageView(facts)
+        return Plan(view, facts, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, episode.id, result.route.libraryId)
     }
 
     private fun moviePage(
@@ -842,6 +856,7 @@ object DetailPageMapper {
             facts = movieFacts(movie),
             watchState = mediaWatchState(movie.id, "Movie watch state", progress, plan.view.itemNote, watchState.lastError),
             actions = plan.actions,
+            detailFacts = plan.facts,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
@@ -895,6 +910,7 @@ object DetailPageMapper {
             facts = seriesFacts(series),
             watchState = seriesWatchState(series, seriesStatus, watchState.lastError),
             actions = plan.actions,
+            detailFacts = plan.facts,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
@@ -952,6 +968,7 @@ object DetailPageMapper {
             facts = episodeFacts(episode),
             watchState = episodeWatchState(episode, progress, episodeStatus, plan.view.itemNote, watchState.lastError),
             actions = plan.actions,
+            detailFacts = plan.facts,
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
@@ -964,7 +981,7 @@ object DetailPageMapper {
         prefetchPolicy: DetailImagePrefetchPolicy,
     ): DetailPageModel {
         val noArt = noArt("No detail artwork", "Detail artwork is unavailable because the detail record is missing.")
-        val view = DetailPageActions.view(
+        val facts = DetailPageActions.facts(
             kind = DetailKind.MISSING,
             playback = PlaybackFacts.NoPlayback,
             watch = null,
@@ -973,6 +990,7 @@ object DetailPageMapper {
             recovery = DetailPageActions.recoveryKinds(result.route),
             rails = emptyList(),
         )
+        val view = detailPageView(facts)
         return page(
             stableKey = "missing:${result.route.stableKey}",
             kind = DetailPageKind.MissingDetail,
@@ -988,6 +1006,7 @@ object DetailPageMapper {
             facts = emptyList(),
             watchState = null,
             actions = emptyList(),
+            detailFacts = facts,
             recovery = DetailRecoveryState(
                 freshness = libraryFreshness?.toDetailFreshnessNotice(),
                 actions = DetailPageActions.recovery(view, result.route.libraryId),
@@ -1010,6 +1029,7 @@ object DetailPageMapper {
         facts: List<DetailFactItem>,
         watchState: DetailWatchState?,
         actions: List<DetailPageAction>,
+        detailFacts: DetailFacts? = null,
         recovery: DetailRecoveryState,
         rails: List<DetailRail>,
         emptyState: DetailEmptyState? = null,
@@ -1032,6 +1052,7 @@ object DetailPageMapper {
         emptyState = emptyState,
         imagePrefetch = prefetchPlan(hero, rails, prefetchPolicy),
         statusNote = statusNote,
+        detailFacts = detailFacts,
     )
 
     private fun prefetchPlan(

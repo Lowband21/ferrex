@@ -12,8 +12,9 @@ import com.ferrex.presentation.core.WatchFacts
 import com.ferrex.presentation.core.WatchKnowledge
 import kotlinx.coroutines.Deferred
 
-/** The manual watch record's actions, each with the dispatch it runs (D11). */
-internal data class PhoneDetailManualWatch(val actions: List<Pair<DetailPageAction, (() -> Deferred<ManualWatchOutcome>)?>>) {
+/** The manual watch record's actions, each with the dispatch it runs (D11), and the facts Rust read. */
+internal data class PhoneDetailManualWatch(val actions: List<Pair<DetailPageAction, (() -> Deferred<ManualWatchOutcome>)?>>,
+    val facts: com.ferrex.presentation.core.DetailFacts? = null) {
     /** The dispatch for [action], when it is one of these and enabled. */
     fun dispatch(action: DetailPageAction): (() -> Deferred<ManualWatchOutcome>)? =
         actions.firstOrNull { it.first == action }?.second?.takeIf { action.enabled }
@@ -77,10 +78,9 @@ internal fun phoneDetailManualWatch(page: DetailPageModel, presentation: GlobalW
         undo = dispatchAvailable && displayed?.undo != null,
         failedWrite = dispatchAvailable && phase == ManualWatchPhase.RecoveryRequired && displayed?.recover != null,
     )
-    val actions = DetailPageActions.watchActions(
-        if (kind == MediaId.Kind.Movie) DetailKind.MOVIE else DetailKind.EPISODE,
-        facts, networkEnabled, networkMessage, target.id.value,
-    ).mapNotNull { (action, command) ->
+    val detailFacts = DetailPageActions.watchFacts(if (kind == MediaId.Kind.Movie) DetailKind.MOVIE else DetailKind.EPISODE,
+        facts, networkEnabled, networkMessage)
+    val actions = DetailPageActions.watchActions(detailFacts, target.id.value).mapNotNull { (action, command) ->
         val dispatch = when (command) {
             WatchCommand.MARK_WATCHED -> displayed?.markWatched
             WatchCommand.MARK_UNWATCHED -> displayed?.markUnwatched
@@ -91,5 +91,5 @@ internal fun phoneDetailManualWatch(page: DetailPageModel, presentation: GlobalW
         }
         action to dispatch
     }
-    return PhoneDetailManualWatch(actions)
+    return PhoneDetailManualWatch(actions, detailFacts)
 }

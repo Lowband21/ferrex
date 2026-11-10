@@ -187,6 +187,12 @@ internal fun TvMediaDetailScreen(
     // Reusing a Season body for its Series caller can relocate the caller's viewport.
     key(focusRestorer.screen) {
     com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry(focusRestorer)
+    // This visit's DetailPage controllers (I2): the page's, and the global watch record's. Each
+    // is shown the facts behind the actions it renders, so a tap carries that view's revision.
+    val pageSession = remember { com.ferrex.android.core.detail.DetailPageSession() }
+    val watchSession = remember { com.ferrex.android.core.detail.DetailPageSession() }
+    val pageRevision = page?.detailFacts?.let(pageSession::show)
+    val watchRevision = manual?.facts?.let(watchSession::show)
     val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
     val railStates = retainedRailStates ?: localRailStates
     val stagePresentation = remember(page) { page?.let { DetailPrimitivePresenter.stage(it, DetailSurfaceInteractionMode.TvDpad) } }
@@ -282,7 +288,11 @@ internal fun TvMediaDetailScreen(
                 playbackNotice = playbackNotice,
                 railStates = railStates,
                 onAction = { action ->
-                    action.dispatchDetailAction(
+                    // A tap steps Activate on the controller whose view showed it; only an effect
+                    // Rust returns for that view's revision is carried out (a stale tap is dropped).
+                    val record = manual?.actions?.any { it.first == action } == true
+                    val revision = if (record) watchRevision else pageRevision
+                    if (revision != null && (if (record) watchSession else pageSession).activate(revision, action)) action.dispatchDetailAction(
                         page = page,
                         manualWatch = manual,
                         onManualWatch = onManualWatch,

@@ -38,18 +38,27 @@ internal object DetailPageActions {
         networkActionMessage: String?,
         recovery: List<RecoveryKind>,
         rails: List<DetailRail>,
-    ): DetailPageView = detailPageView(
-        DetailFacts(
-            kind = kind,
-            playback = playback,
-            watch = watch,
-            save = null,
-            readiness = Readiness(networkActionsEnabled, networkActionMessage, substrate = true),
-            policy = PlayIntentPolicy.resume,
-            mpv = false,
-            recovery = recovery,
-            sections = rails.map { rail -> SectionFact(rail.kind.section, rail.state.section(rail.items.size)) },
-        ),
+    ): DetailPageView = detailPageView(facts(kind, playback, watch, networkActionsEnabled, networkActionMessage, recovery, rails))
+
+    /** What the host knows about a page, as the shared projection and DetailPage controller read it. */
+    fun facts(
+        kind: DetailKind,
+        playback: PlaybackFacts,
+        watch: WatchFacts?,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+        recovery: List<RecoveryKind>,
+        rails: List<DetailRail>,
+    ): DetailFacts = DetailFacts(
+        kind = kind,
+        playback = playback,
+        watch = watch,
+        save = null,
+        readiness = Readiness(networkActionsEnabled, networkActionMessage, substrate = true),
+        policy = PlayIntentPolicy.resume,
+        mpv = false,
+        recovery = recovery,
+        sections = rails.map { rail -> SectionFact(rail.kind.section, rail.state.section(rail.items.size)) },
     )
 
     /**
@@ -62,8 +71,14 @@ internal object DetailPageActions {
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
         target: String,
-    ): List<Pair<DetailPageAction, WatchCommand>> = view(kind, PlaybackFacts.NoPlayback, facts,
-        networkActionsEnabled, networkActionMessage, recovery = emptyList(), rails = emptyList())
+    ): List<Pair<DetailPageAction, WatchCommand>> = watchActions(watchFacts(kind, facts, networkActionsEnabled, networkActionMessage), target)
+
+    /** A watch record's facts alone, as its own DetailPage controller is shown them. */
+    fun watchFacts(kind: DetailKind, watch: WatchFacts, networkActionsEnabled: Boolean, networkActionMessage: String?): DetailFacts =
+        facts(kind, PlaybackFacts.NoPlayback, watch, networkActionsEnabled, networkActionMessage, recovery = emptyList(), rails = emptyList())
+
+    /** [facts]' watch actions, each with the command it carries out. One bridge call per change. */
+    fun watchActions(facts: DetailFacts, target: String): List<Pair<DetailPageAction, WatchCommand>> = detailPageView(facts)
         .actions.mapNotNull { action ->
             val command = (action.effect as? DetailEffect.Watch)?.command ?: return@mapNotNull null
             action.toHost(Contracts { _, _ -> null }, target, null)?.let { it to command }
@@ -122,6 +137,8 @@ internal object DetailPageActions {
         val contract = (effect as? DetailEffect.Play)?.let { contracts.contract(it.subject, it.start) }
         val reason = (availability as? Availability.Disabled)?.reason?.en
         return DetailPageAction(
+            source = kind,
+            effect = effect,
             kind = hostKind,
             label = label.en,
             role = role.host,
