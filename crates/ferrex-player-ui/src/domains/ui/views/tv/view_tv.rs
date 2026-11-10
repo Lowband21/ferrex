@@ -202,6 +202,9 @@ pub fn view_series_detail(
         "play-next",
     );
     input.save = Some(MediaID::Series(series_id));
+    // D11: the series' watch actions, through the server's series route.
+    input.watch = page::series_watch(state, series_id);
+    input.watch_target = Some(MediaID::Series(series_id));
     let (actions, context) = tv_actions(input);
     model.actions = actions;
     if next_episode.is_none() {
@@ -934,6 +937,8 @@ struct TvActionInput<'a> {
     progress: EpisodeProgress,
     readiness: Readiness,
     watch: Option<page::PersonalWatch>,
+    /// The record watch actions act on: the episode, or the series.
+    watch_target: Option<MediaID>,
     save: Option<MediaID>,
     primary: &'static str,
     show_target_label: bool,
@@ -967,6 +972,9 @@ impl<'a> TvActionInput<'a> {
                 .then_some(target_media)
                 .flatten()
                 .and_then(|media| page::personal_watch(state, media)),
+            watch_target: (kind == DetailKind::Episode)
+                .then_some(target_media)
+                .flatten(),
             save: None,
             primary,
             show_target_label: kind != DetailKind::Episode,
@@ -1025,9 +1033,7 @@ fn tv_actions(
         next: target_media,
         first: input.first.map(MediaID::Episode),
         save: input.save,
-        watch: (input.kind == DetailKind::Episode)
-            .then_some(target_media)
-            .flatten(),
+        watch: input.watch_target,
         series: None,
     };
     let (actions, playback_ids) = page::standard_actions(
@@ -1445,6 +1451,7 @@ mod tests {
                 substrate: true,
             },
             watch: None,
+            watch_target: None,
             save: None,
             primary: match kind {
                 DetailKind::Series => "play-next",

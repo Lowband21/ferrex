@@ -399,6 +399,13 @@ pub trait ApiService: Send + Sync + Debug {
     /// Clear a media item's saved progress.
     async fn clear_progress(&self, media_id: Uuid) -> RepositoryResult<()>;
 
+    /// Mark every episode of a TMDB series watched or unwatched.
+    async fn mark_series_watched(
+        &self,
+        tmdb_series_id: u64,
+        watched: bool,
+    ) -> RepositoryResult<()>;
+
     /// Get series watch state
     async fn get_series_watch_state(
         &self,

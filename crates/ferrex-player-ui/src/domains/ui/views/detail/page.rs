@@ -183,6 +183,70 @@ pub(crate) fn personal_watch_facts(
     })
 }
 
+/// A series page's watch facts (D11), from the watch cache and the series
+/// write: the series counts as watched when every episode is completed. The
+/// server's series route marks and unmarks it; it has no clear or undo.
+pub(crate) fn series_watch(
+    state: &State,
+    series: ferrex_model::SeriesID,
+) -> Option<PersonalWatch> {
+    use crate::domains::ui::playback_ui::ordinary;
+    use ferrex_presentation::play_intent::EpisodeWatch;
+    let write = state
+        .ordinary_playback
+        .series_write
+        .filter(|write| write.series == series);
+    if let Some(write) = write {
+        return Some(PersonalWatch {
+            facts: WatchFacts {
+                knowledge: WatchKnowledge::Loading,
+                pending: !write.failed,
+                manual: !write.failed,
+                clear: false,
+                undo: false,
+                failed_write: write.failed,
+            },
+            retry: write.failed.then(|| {
+                PlaybackMessage::Ordinary(ordinary::Message::MarkSeries(
+                    series,
+                    write.watched,
+                ))
+                .into()
+            }),
+        });
+    }
+    let rows =
+        crate::domains::media::selectors::series_episode_rows(state, series);
+    let knowledge = if state.domains.media.state.user_watch_state.is_none() {
+        if state.domains.ui.state.watch_status_unavailable {
+            WatchKnowledge::Unavailable
+        } else {
+            WatchKnowledge::Loading
+        }
+    } else if rows.is_empty() {
+        WatchKnowledge::Unavailable
+    } else {
+        WatchKnowledge::Known {
+            watched: rows
+                .iter()
+                .all(|row| row.watch == EpisodeWatch::Completed),
+            server_progress: false,
+        }
+    };
+    let known = matches!(knowledge, WatchKnowledge::Known { .. });
+    Some(PersonalWatch {
+        facts: WatchFacts {
+            knowledge,
+            pending: false,
+            manual: known,
+            clear: false,
+            undo: false,
+            failed_write: false,
+        },
+        retry: None,
+    })
+}
+
 /// The media each of the page's subjects names.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Targets {
@@ -251,6 +315,15 @@ pub(crate) fn message(
                     .into()
             }
             (WatchCommand::RetryWrite, _) => watch?.retry.clone()?,
+            // A series is marked through the server's series route.
+            (
+                WatchCommand::MarkWatched | WatchCommand::MarkUnwatched,
+                Some(MediaID::Series(series)),
+            ) => PlaybackMessage::Ordinary(ordinary::Message::MarkSeries(
+                series,
+                command == WatchCommand::MarkWatched,
+            ))
+            .into(),
             (WatchCommand::MarkWatched, Some(media)) => {
                 ChannelsMessage::Personal(Message::Mark(media, true)).into()
             }
@@ -407,6 +480,79 @@ pub(crate) fn standard_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D11 on the standard series page: the shared set offers Mark watched
+    /// or Mark unwatched by the record, sent through the server's series
+    /// route, and "Updating…" while that write is in flight.
+    #[test]
+    fn series_watch_actions_reach_the_series_route() {
+        let series = SeriesID(Uuid::from_u128(0x55));
+        let project = |watch: &PersonalWatch| {
+            detail_page::project(&DetailFacts {
+                kind: DetailKind::Series,
+                playback: PlaybackFacts::NoPlayback,
+                watch: Some(watch.facts),
+                save: None,
+                readiness: Readiness {
+                    network_actions: true,
+                    network_message: None,
+                    substrate: true,
+                },
+                policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                mpv: false,
+                recovery: Vec::new(),
+                sections: Vec::new(),
+            })
+        };
+        let targets = Targets {
+            watch: Some(MediaID::Series(series)),
+            ..Default::default()
+        };
+        for (watched, kind, mark) in [
+            (false, DetailActionKind::MarkWatched, true),
+            (true, DetailActionKind::MarkUnwatched, false),
+        ] {
+            let watch = PersonalWatch {
+                facts: WatchFacts {
+                    knowledge: WatchKnowledge::Known {
+                        watched,
+                        server_progress: false,
+                    },
+                    pending: false,
+                    manual: true,
+                    clear: false,
+                    undo: false,
+                    failed_write: false,
+                },
+                retry: None,
+            };
+            let view = project(&watch);
+            let action = view.action(kind).expect("the toggle is offered");
+            assert_eq!(action.availability, Availability::Enabled);
+            assert!(matches!(
+                message(action.effect, &targets, Some(&watch)),
+                Some(UiMessage::Playback(PlaybackMessage::Ordinary(
+                    ordinary::Message::MarkSeries(id, value)
+                ))) if id == series && value == mark
+            ));
+            assert!(view.action(DetailActionKind::ClearProgress).is_none());
+        }
+        let pending = PersonalWatch {
+            facts: WatchFacts {
+                knowledge: WatchKnowledge::Loading,
+                pending: true,
+                manual: true,
+                clear: false,
+                undo: false,
+                failed_write: false,
+            },
+            retry: None,
+        };
+        let view = project(&pending);
+        assert!(view.actions.iter().any(|action| action.label.en
+            == "Updating…"
+            && matches!(action.availability, Availability::Disabled { .. })));
+    }
     use ferrex_model::MovieID;
     use ferrex_presentation::detail_page::{
         DetailFacts, DetailKind, PlaybackFacts,

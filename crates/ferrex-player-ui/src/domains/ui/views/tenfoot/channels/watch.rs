@@ -27,8 +27,16 @@ use iced::{
 #[derive(Debug, Clone)]
 pub(super) struct WatchAction {
     pub(super) label: String,
-    pub(super) message: Message,
+    pub(super) send: WatchSend,
     pub(super) reason: Option<String>,
+}
+
+/// Where a watch action goes: the personal watch record, or the ordinary
+/// playback executor's Clear progress (D11).
+#[derive(Debug, Clone)]
+pub(super) enum WatchSend {
+    Personal(Message),
+    ClearProgress(MediaID),
 }
 
 /// The Rust watch actions for the record `verified` (when every fence
@@ -38,10 +46,11 @@ pub(super) fn actions(
     id: MediaID,
     verified: Option<&GlobalItem>,
     readiness: Readiness,
+    server_progress: bool,
 ) -> Vec<WatchAction> {
-    // The ten-foot record's controls are keyed by personal-channel messages;
-    // Clear progress is a playback write, so it is not offered here.
-    let Some(watch) = page::personal_watch_facts(state, id, verified, false)
+    // Clear progress (D11) is offered while the server holds progress.
+    let Some(watch) =
+        page::personal_watch_facts(state, id, verified, server_progress)
     else {
         return Vec::new();
     };
@@ -67,14 +76,24 @@ pub(super) fn actions(
             let DetailEffect::Watch { command } = action.effect else {
                 return None;
             };
-            let message = match command {
+            let send = match command {
                 WatchCommand::MarkWatched => Message::Mark(id, true),
                 WatchCommand::MarkUnwatched => Message::Mark(id, false),
                 WatchCommand::Undo => Message::Undo(id),
                 WatchCommand::Reload => Message::RefreshWatch(id),
                 WatchCommand::RetryWrite => Message::RetryWrite(retry?),
-                // The ten-foot record carries no saved progress to clear.
-                WatchCommand::ClearProgress => return None,
+                WatchCommand::ClearProgress => {
+                    return Some(WatchAction {
+                        label: action.label.en,
+                        send: WatchSend::ClearProgress(id),
+                        reason: match action.availability {
+                            Availability::Enabled => None,
+                            Availability::Disabled { reason } => {
+                                Some(reason.en)
+                            }
+                        },
+                    });
+                }
             };
             let reason = match action.availability {
                 Availability::Enabled => None,
@@ -82,7 +101,7 @@ pub(super) fn actions(
             };
             Some(WatchAction {
                 label: action.label.en,
-                message,
+                send: WatchSend::Personal(send),
                 reason,
             })
         })
@@ -116,22 +135,50 @@ fn content<'a>(
     }
     // D11: the shared action set, with Updating… while a write is pending and
     // the Rust reason under any disabled action.
+    let server_progress = root
+        .domains
+        .media
+        .state
+        .user_watch_state
+        .as_ref()
+        .is_some_and(|watch| {
+            watch.in_progress.contains_key(id.as_uuid())
+                || watch.completed.contains(id.as_uuid())
+        });
     let shared = actions(
         state,
         id,
         page::verified_watch_item(root, id),
         page::readiness(root),
+        server_progress,
     );
     let mut controls = row![].spacing(c.scale(16.0));
     let mut reasons = Vec::new();
     for action in shared {
-        controls = controls.push(super::controls::action(
-            c,
-            action.label,
-            action.message,
-            action.reason.is_none(),
-            false,
-        ));
+        let enabled = action.reason.is_none();
+        controls = controls.push(match action.send {
+            WatchSend::Personal(message) => super::controls::action(
+                c,
+                action.label,
+                message,
+                enabled,
+                false,
+            ),
+            WatchSend::ClearProgress(media) => super::controls::domain_action(
+                c,
+                iced::widget::Id::new("tenfoot-watch-clear-progress"),
+                action.label,
+                enabled.then(|| {
+                    DomainMessage::Ui(
+                        crate::domains::ui::playback_ui::PlaybackMessage::Ordinary(
+                            crate::domains::ui::playback_ui::ordinary::Message::ClearProgress(media),
+                        )
+                        .into(),
+                    )
+                }),
+                false,
+            ),
+        });
         reasons.extend(action.reason);
     }
     if let Some(item) = state.global.get(&id) {

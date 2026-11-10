@@ -142,7 +142,7 @@ fn manual_watch_and_undo_come_from_the_shared_action_set() {
         substrate: true,
     };
     let labels = |state: &PersonalState, id: MediaID| {
-        watch::actions(state, id, state.global.get(&id), ready.clone())
+        watch::actions(state, id, state.global.get(&id), ready.clone(), false)
             .into_iter()
             .map(|action| (action.label, action.reason.is_none()))
             .collect::<Vec<_>>()
@@ -161,10 +161,19 @@ fn manual_watch_and_undo_come_from_the_shared_action_set() {
     state.limits.as_mut().unwrap().manual_watch = true;
     assert_eq!(labels(&state, id), [("Mark watched".to_string(), true)]);
     assert!(matches!(
-        watch::actions(&state, id, state.global.get(&id), ready.clone())[0]
-            .message,
-        Message::Mark(media, true) if media == id
+        watch::actions(&state, id, state.global.get(&id), ready.clone(), false)[0]
+            .send,
+        watch::WatchSend::Personal(Message::Mark(media, true)) if media == id
     ));
+    // D11 on ten-foot: with progress on the server, Clear progress is in the
+    // shared set and goes to the ordinary playback executor.
+    assert!(
+        watch::actions(&state, id, state.global.get(&id), ready.clone(), true)
+            .iter()
+            .any(|action| action.label == "Clear progress"
+                && action.reason.is_none()
+                && matches!(action.send, watch::WatchSend::ClearProgress(media) if media == id))
+    );
     let alias = MediaID::Episode(EpisodeID(Uuid::new_v4()));
     state.global.observe(GlobalItem {
         media_id: alias,
@@ -185,10 +194,10 @@ fn manual_watch_and_undo_come_from_the_shared_action_set() {
         Some(&("Undo last watch action".to_string(), true))
     );
     assert!(matches!(
-        watch::actions(&state, id, state.global.get(&id), ready.clone())
+        watch::actions(&state, id, state.global.get(&id), ready.clone(), false)
             .last()
-            .map(|action| &action.message),
-        Some(Message::Undo(media)) if *media == id
+            .map(|action| &action.send),
+        Some(watch::WatchSend::Personal(Message::Undo(media))) if *media == id
     ));
     let attempt = WriteAttempt::new(
         state.authority.clone().unwrap(),
@@ -202,7 +211,7 @@ fn manual_watch_and_undo_come_from_the_shared_action_set() {
     );
     state.writes.insert(attempt.command_id, attempt);
     let pending =
-        watch::actions(&state, id, state.global.get(&id), ready.clone());
+        watch::actions(&state, id, state.global.get(&id), ready.clone(), false);
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].label, "Updating…");
     assert_eq!(

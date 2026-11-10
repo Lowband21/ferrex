@@ -57,6 +57,8 @@ pub struct TestApiService {
 
 #[derive(Debug, Clone)]
 struct InnerApiState {
+    /// Series watch writes, in order: (TMDB series id, watched).
+    series_marks: Vec<(u64, bool)>,
     content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     channel_fixture: Option<channels::ChannelFixture>,
@@ -152,6 +154,7 @@ impl TestApiService {
 
         Self {
             inner: Arc::new(RwLock::new(InnerApiState {
+                series_marks: Vec::new(),
                 content_access: None,
                 channel_fixture: None,
                 channel_acceptance: None,
@@ -539,6 +542,11 @@ impl TestApiService {
             .read()
             .expect("lock poisoned")
             .collection_create_attempts
+    }
+
+    /// The series watch writes this stub received.
+    pub fn series_marks(&self) -> Vec<(u64, bool)> {
+        self.inner.read().expect("lock poisoned").series_marks.clone()
     }
 
     pub fn collection_add_attempts(&self) -> usize {
@@ -1492,6 +1500,17 @@ impl ApiService for TestApiService {
     async fn clear_progress(&self, media_id: Uuid) -> RepositoryResult<()> {
         if let Ok(mut guard) = self.inner.write() {
             guard.watch_state.clear_progress(&media_id);
+        }
+        Ok(())
+    }
+
+    async fn mark_series_watched(
+        &self,
+        tmdb_series_id: u64,
+        watched: bool,
+    ) -> RepositoryResult<()> {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.series_marks.push((tmdb_series_id, watched));
         }
         Ok(())
     }

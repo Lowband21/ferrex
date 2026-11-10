@@ -1705,6 +1705,35 @@ impl ApiClient {
         }
     }
 
+    /// Mark every episode of a TMDB series watched (POST) or unwatched
+    /// (DELETE) (204 No Content).
+    pub async fn mark_series_watched(
+        &self,
+        tmdb_series_id: u64,
+        watched: bool,
+    ) -> Result<()> {
+        let path = replace_param(
+            v1::watch::SERIES_WATCHED,
+            "{tmdb_series_id}",
+            tmdb_series_id.to_string(),
+        );
+        let url = self.build_url(&path);
+        let request = if watched {
+            self.client.post(url)
+        } else {
+            self.client.delete(url)
+        };
+        let request = self.build_request(request).await;
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let response = self.send_authenticated(request).await?;
+        match response.status() {
+            StatusCode::OK | StatusCode::NO_CONTENT => {
+                self.ensure_session_generation(generation)
+            }
+            _ => Err(Self::response_error(response).await),
+        }
+    }
+
     /// Update watch progress for a media item
     pub async fn update_progress(
         &self,

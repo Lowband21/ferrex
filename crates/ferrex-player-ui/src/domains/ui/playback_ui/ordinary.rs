@@ -55,6 +55,19 @@ pub enum Message {
     RefreshWatch,
     /// Clear the item's saved progress, then read the watch cache again (D11).
     ClearProgress(ferrex_model::MediaID),
+    /// Mark every episode of the series watched or unwatched (D11), then read
+    /// the watch cache again.
+    MarkSeries(ferrex_model::SeriesID, bool),
+    /// The series write finished.
+    MarkedSeries(ferrex_model::SeriesID, bool, Result<(), String>),
+}
+
+/// A series watch write (D11): in flight, or failed and retryable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SeriesWrite {
+    pub(crate) series: ferrex_model::SeriesID,
+    pub(crate) watched: bool,
+    pub(crate) failed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +154,8 @@ pub(crate) struct Controller {
     deferred: Option<(Fence, Deferred)>,
     watch_read: Option<(Uuid, u64)>,
     watch_revision: u64,
+    /// The series watch write, while in flight or after it failed (D11).
+    pub(crate) series_write: Option<SeriesWrite>,
     identified_media: HashSet<ferrex_model::MediaID>,
     // Immutable delivery issuance, separate from advancing watch-row revisions.
     connected_issued: Option<OrdinaryViewingBinding>,
@@ -777,6 +792,27 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
         }
         Message::RefreshWatch => refresh_projection(state),
         Message::ClearProgress(media) => clear_progress(state, media),
+        Message::MarkSeries(series, watched) => {
+            mark_series(state, series, watched)
+        }
+        Message::MarkedSeries(series, watched, outcome) => {
+            let write = &mut state.ordinary_playback.series_write;
+            if *write
+                != Some(SeriesWrite {
+                    series,
+                    watched,
+                    failed: false,
+                })
+            {
+                return result(housekeeping);
+            }
+            *write = outcome.is_err().then_some(SeriesWrite {
+                series,
+                watched,
+                failed: true,
+            });
+            refresh_projection(state)
+        }
         Message::Watch(id, value) => {
             let Some((expected, revision)) = state.ordinary_playback.watch_read
             else {
@@ -843,6 +879,53 @@ fn clear_progress(
             }
         },
         |()| message(Message::RefreshWatch),
+    )
+}
+
+/// D11's series watch toggle: one write to the server's series route under
+/// the current lineage, then the watch cache is read again. One write at a
+/// time; a write from an older lineage is never sent.
+fn mark_series(
+    state: &mut State,
+    series: ferrex_model::SeriesID,
+    watched: bool,
+) -> Task<DomainMessage> {
+    if state
+        .ordinary_playback
+        .series_write
+        .is_some_and(|write| !write.failed)
+    {
+        return Task::none();
+    }
+    let Ok(lineage) = capture_api(state) else {
+        return Task::none();
+    };
+    let Ok(tmdb) = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_series_yoke(&ferrex_model::MediaID::Series(series))
+        .map(|yoke| yoke.get().tmdb_id.to_native())
+    else {
+        return Task::none();
+    };
+    state.ordinary_playback.series_write = Some(SeriesWrite {
+        series,
+        watched,
+        failed: false,
+    });
+    let api = state.api_service.clone();
+    Task::perform(
+        async move {
+            lineage
+                .check_current()
+                .map_err(|_| "The session changed.".to_string())?;
+            api.mark_series_watched(tmdb, watched)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        move |outcome| message(Message::MarkedSeries(series, watched, outcome)),
     )
 }
 

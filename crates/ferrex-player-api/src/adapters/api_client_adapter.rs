@@ -829,6 +829,17 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
     }
 
+    async fn mark_series_watched(
+        &self,
+        tmdb_series_id: u64,
+        watched: bool,
+    ) -> RepositoryResult<()> {
+        self.client
+            .mark_series_watched(tmdb_series_id, watched)
+            .await
+            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
+    }
+
     async fn get_series_watch_state(
         &self,
         tmdb_series_id: u64,
