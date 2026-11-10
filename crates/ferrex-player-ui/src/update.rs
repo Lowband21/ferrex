@@ -472,6 +472,9 @@ pub fn update(
     tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(
         state,
     ));
+    // Report Back and authority changes to the play-intent controller as
+    // events, before any later result reaches it.
+    crate::domains::ui::playback_ui::intent::synchronize(state);
     if refresh_personal {
         tasks.push(crate::domains::ui::channels::personal_root::invalidate(
             state,

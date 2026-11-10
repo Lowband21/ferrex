@@ -137,6 +137,7 @@ mod detail_tests {
         bounded_two_row_window_start, primary_label_for_watch_info,
         start_over_available_for_watch_info, visible_panel_columns_for_width,
     };
+    use ferrex_presentation::play_intent::{ProgressFact, ProgressRow};
     use crate::{
         domains::ui::views::detail::{
             DetailInterfaceMode, DetailLayoutPlan,
@@ -196,8 +197,9 @@ mod detail_tests {
             primary_label_for_watch_info(TenFootWatchInfo {
                 has_watch_state: true,
                 in_progress: true,
-                position: 10.0,
-                duration: 100.0,
+                progress: ProgressFact::Recorded {
+                    row: ProgressRow::from_seconds(600.0, 1500.0, false, false),
+                },
             }),
             "Resume"
         );
@@ -205,8 +207,9 @@ mod detail_tests {
             primary_label_for_watch_info(TenFootWatchInfo {
                 has_watch_state: true,
                 in_progress: false,
-                position: 0.0,
-                duration: 0.0,
+                progress: ProgressFact::Recorded {
+                    row: ProgressRow::from_seconds(0.0, 0.0, true, false),
+                },
             }),
             "Play"
         );
@@ -221,8 +224,9 @@ mod detail_tests {
         assert!(start_over_available_for_watch_info(TenFootWatchInfo {
             has_watch_state: true,
             in_progress: false,
-            position: 0.0,
-            duration: 0.0,
+            progress: ProgressFact::Recorded {
+                row: ProgressRow::from_seconds(0.0, 0.0, true, false),
+            },
         }));
         assert!(!start_over_available_for_watch_info(
             TenFootWatchInfo::default()

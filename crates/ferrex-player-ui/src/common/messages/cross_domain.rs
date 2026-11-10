@@ -52,8 +52,12 @@ pub fn handle_event(
                         .as_ref()
                         .is_some_and(|s| s.is_current_at(chrono::Utc::now()))
                 {
+                    // Browsing continues on the retained grant; Play waits
+                    // for the server (D8).
+                    state.content_access_unreachable = true;
                     return Task::none();
                 }
+                state.content_access_unreachable = false;
                 state.content_access = None;
                 clear_cached_content(state);
                 state.domains.ui.state.error_message = Some("Content access could not be verified. Reconnect to refresh your libraries.".into());
@@ -61,6 +65,8 @@ pub fn handle_event(
                     player::messages::PlayerMessage::Stop,
                 ));
             };
+            // The server answered with a current grant.
+            state.content_access_unreachable = false;
             if state.content_access.as_ref().is_some_and(|current| {
                 current.account_id == snapshot.account_id
                     && current.server_id == snapshot.server_id
@@ -97,7 +103,8 @@ pub fn handle_event(
                         player::messages::PlayerMessage::Stop,
                     )),
                     library::startup::update(
-                        state, library::startup::Message::AccessChanged,
+                        state,
+                        library::startup::Message::AccessChanged,
                     ),
                 ]);
             }

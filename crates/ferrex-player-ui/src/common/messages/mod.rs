@@ -248,6 +248,10 @@ impl DomainMessage {
                 | Self::Remote(_)
                 | Self::LiveTarget(_)
                 | Self::CompanionBoundary(_)
+                // The play-intent controller fences its own results (I2).
+                | Self::Ui(UiMessage::Playback(
+                    crate::domains::ui::playback_ui::PlaybackMessage::Intent { .. }
+                ))
                 | Self::Ui(UiMessage::Library(
                     LibraryUiMessage::ViewPreferencesLoaded(..)
                         | LibraryUiMessage::ViewPreferencesSaved(..)

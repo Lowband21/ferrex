@@ -6,18 +6,17 @@ use crate::{
     },
     state::State,
 };
-use ferrex_core::player_prelude::{
-    EpisodeID, EpisodeLike, Media, MediaID, MovieLike,
-};
+use ferrex_core::player_prelude::{EpisodeLike, Media, MediaID, MovieLike};
 use ferrex_player_playback::contract::{
     BackendRequest, PlaybackTarget, default_in_process_mpv_target,
 };
-use ferrex_presentation::play_intent::{self, MediaKey};
+use ferrex_presentation::play_intent::{self, LaunchDecision};
 use iced::Task;
 
 fn unavailable(state: &mut State) -> DomainUpdateResult {
+    // Rust-owned copy (D5), shared with the play-intent controller's view.
     state.domains.ui.state.view = super::super::types::ViewState::VideoError {
-        message: "This item is not available to play. Return to its details and choose another episode.".into(),
+        message: play_intent::not_playable_copy().en,
     };
     DomainUpdateResult::task(Task::none())
 }
@@ -158,38 +157,56 @@ pub fn update_playback_ui(
     if let PlaybackMessage::Ordinary(message) = message {
         return super::ordinary::update(state, message);
     }
-    if let PlaybackMessage::PlayMediaWithIdAt(_, position) = &message
-        && let Err(copy) = play_intent::explicit_start(f64::from(*position))
-    {
-        state.domains.ui.state.error_message = Some(copy.en);
-        return DomainUpdateResult::task(Task::none());
+    if let PlaybackMessage::Intent { op, result } = message {
+        return match super::intent::deliver(state, op, result) {
+            super::intent::Outcome::Launch(media_id, decision) => {
+                // This completes an existing intent. Never treat a delayed
+                // lookup as a fresh click or rotate the reconciliation epoch.
+                let attempt = state.domains.player.state.playback_attempt;
+                let result = update_playback_ui_inner(
+                    state,
+                    PlaybackMessage::PlayMediaWithId(media_id),
+                );
+                fence_prepared_start(
+                    state,
+                    result,
+                    attempt,
+                    false,
+                    false,
+                    Some(decision),
+                )
+            }
+            super::intent::Outcome::Pending(task) => {
+                DomainUpdateResult::task(task)
+            }
+            super::intent::Outcome::Refused(copy) => {
+                state.domains.ui.state.error_message = Some(copy);
+                DomainUpdateResult::task(Task::none())
+            }
+            super::intent::Outcome::Unavailable => unavailable(state),
+            super::intent::Outcome::Dropped => {
+                DomainUpdateResult::task(Task::none())
+            }
+        };
     }
-    if let PlaybackMessage::ResolvedOrdinary {
-        attempt,
-        epoch,
-        server_url,
-        media_id,
-    } = &message
-    {
-        if !resolved_ordinary_is_current(
-            &state.domains.ui.state.channels,
-            state.is_authenticated,
-            state.domains.player.state.playback_attempt,
-            *attempt,
-            &state.server_url,
-            *epoch,
-            server_url,
-        ) {
-            return DomainUpdateResult::task(Task::none());
-        }
-        // This completes an existing intent. Never treat a delayed lookup as
-        // a fresh click or rotate the reconciliation epoch here.
-        let result = update_playback_ui_inner(
-            state,
-            PlaybackMessage::PlayMediaWithId(*media_id),
-        );
-        return fence_prepared_start(state, result, *attempt, false, false);
-    }
+    // Every Play activation asks the shared controller first: the launch gate
+    // (D8), the explicit-position refusal and the start decision come from Rust
+    // before any host side effect.
+    let activation = match super::intent::Request::of(&message) {
+        None => None,
+        Some(request) => match super::intent::activate(state, request) {
+            super::intent::Outcome::Launch(_, decision) => Some(Ok(decision)),
+            super::intent::Outcome::Pending(task) => Some(Err(task)),
+            super::intent::Outcome::Refused(copy) => {
+                state.domains.ui.state.error_message = Some(copy);
+                return DomainUpdateResult::task(Task::none());
+            }
+            super::intent::Outcome::Unavailable => return unavailable(state),
+            super::intent::Outcome::Dropped => {
+                return DomainUpdateResult::task(Task::none());
+            }
+        },
+    };
     let external =
         matches!(&message, PlaybackMessage::PlayMediaWithIdExternally(_))
             || (!cfg!(feature = "mpv")
@@ -212,6 +229,8 @@ pub fn update_playback_ui(
         )
         .is_some()
     {
+        // The personal channel path owns this start; abandon the controller's.
+        super::intent::back(state);
         return DomainUpdateResult::task(
             super::super::channels::personal_playback::start_ordinary(
                 state, message,
@@ -251,6 +270,7 @@ pub fn update_playback_ui(
             .begin_playback_attempt()
             .is_none()
         {
+            super::intent::back(state);
             return DomainUpdateResult::task(Task::none());
         }
     }
@@ -260,10 +280,34 @@ pub fn update_playback_ui(
         state.domains.player.state.start_paused = start_paused;
     }
     let attempt = state.domains.player.state.playback_attempt;
-    let mut result = update_playback_ui_inner(state, message);
-    if ordinary {
-        result = fence_prepared_start(state, result, attempt, external, replay);
-    }
+    let mut result = match activation {
+        // A series lookup: its result returns through the controller.
+        Some(Err(lookup)) => {
+            super::intent::hold(state);
+            DomainUpdateResult::task(lookup)
+        }
+        Some(Ok(decision)) => {
+            let result = update_playback_ui_inner(state, message);
+            fence_prepared_start(
+                state,
+                result,
+                attempt,
+                external,
+                replay,
+                Some(decision),
+            )
+        }
+        None => {
+            let result = update_playback_ui_inner(state, message);
+            if ordinary {
+                fence_prepared_start(
+                    state, result, attempt, external, replay, None,
+                )
+            } else {
+                result
+            }
+        }
+    };
     result.task = Task::batch([result.task, reconcile]);
     result
 }
@@ -276,6 +320,7 @@ fn fence_prepared_start(
     attempt: u64,
     external: bool,
     replay: bool,
+    decision: Option<LaunchDecision>,
 ) -> DomainUpdateResult {
     let watch = state.domains.media.state.user_watch_state.clone();
     let mut tasks = vec![result.task];
@@ -288,6 +333,10 @@ fn fence_prepared_start(
     let duration = state.domains.player.state.last_valid_duration;
     let backend = state.domains.player.state.backend_request;
     let start_paused = state.domains.player.state.start_paused;
+    // The controller's decision is the start; without one (an automatic
+    // continuation) the same shared rule reads the watch cache.
+    let replay = decision.as_ref().map_or(replay, super::intent::replays);
+    let decided = decision.as_ref().map(super::intent::start_seconds);
     result.task = Task::batch(tasks).map(move |message| {
         use crate::domains::player::messages::PlayerMessage;
         match message {
@@ -295,15 +344,15 @@ fn fence_prepared_start(
                 media,
                 media_id,
             )) => {
-                let position = if replay {
-                    Some(0.0)
-                } else {
-                    position.or_else(|| {
+                let position = match decided {
+                    Some(decided) => decided,
+                    None if replay => Some(0.0),
+                    None => position.or_else(|| {
                         super::start::saved_start_seconds(
                             watch.as_ref(),
                             media_id,
                         )
-                    })
+                    }),
                 };
                 DomainMessage::Ui(
                     PlaybackMessage::Ordinary(super::ordinary::Message::Start(
@@ -354,27 +403,8 @@ fn update_playback_ui_inner(
                 UiShellMessage::OpenPlayerOverlay,
             )
         }
-        PlaybackMessage::NoPlayableEpisode {
-            attempt,
-            epoch,
-            server_url,
-        } => {
-            if resolved_ordinary_is_current(
-                &state.domains.ui.state.channels,
-                state.is_authenticated,
-                state.domains.player.state.playback_attempt,
-                attempt,
-                &state.server_url,
-                epoch,
-                &server_url,
-            ) {
-                unavailable(state)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
-        }
-        PlaybackMessage::ResolvedOrdinary { .. } => {
-            unreachable!("checked before intent dispatch")
+        PlaybackMessage::Intent { .. } => {
+            unreachable!("delivered to the play-intent controller")
         }
         PlaybackMessage::ContinueMedia {
             media_id,
@@ -402,7 +432,7 @@ fn update_playback_ui_inner(
                 || (!cfg!(feature = "mpv")
                     && mode == PlaybackStartMode::MpvNativeWindow);
             let result = update_playback_ui_inner(state, next);
-            fence_prepared_start(state, result, attempt, external, false)
+            fence_prepared_start(state, result, attempt, external, false, None)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             if state.domains.player.state.last_finished_attempt != Some(attempt)
@@ -473,196 +503,17 @@ fn update_playback_ui_inner(
         PlaybackMessage::PlayMediaWithIdExternally(media_id) => {
             play_media_with_mpv_mode(state, media_id, true)
         }
-        PlaybackMessage::PlaySeriesNextEpisode(series_id) => {
-            // The shared rule prefers the server's playable next-up and falls
-            // back to local selection over the episodes read here.
-            let rows = crate::domains::media::selectors::series_episode_rows(
-                state, series_id,
-            );
-            let next = move |server: Option<uuid::Uuid>| {
-                play_intent::next_episode(&rows, server.map(MediaKey))
-                    .map(|key| EpisodeID(key.0))
-            };
-
-            // Resolve TMDB series id from repository (SeriesReference)
-            let tmdb_series_id = match state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .get(&MediaID::Series(series_id))
-            {
-                Ok(Media::Series(series)) => Some(series.tmdb_id),
-                _ => None,
-            };
-
-            let epoch = state.domains.ui.state.channels.epoch;
-            let attempt = state.domains.player.state.playback_attempt;
-            let server_url = state.server_url.clone();
-            if let (Some(api), Some(tmdb_id)) = (
-                state.domains.media.state.api_service.clone(),
-                tmdb_series_id,
-            ) {
-                DomainUpdateResult::task(resolve_ordinary_task(
-                    async move {
-                        next(match api.get_series_next_episode(tmdb_id).await {
-                            Ok(Some(next_up)) => next_up.playable_media_id,
-                            _ => None,
-                        })
-                    },
-                    epoch,
-                    attempt,
-                    server_url,
-                ))
-            } else {
-                DomainUpdateResult::task(resolve_ordinary_task(
-                    async move { next(None) },
-                    epoch,
-                    attempt,
-                    server_url,
-                ))
-            }
+        // Series activations resolve through the play-intent controller,
+        // which reads the next-up before any start (see `intent`).
+        PlaybackMessage::PlaySeriesNextEpisode(_) => {
+            DomainUpdateResult::task(Task::none())
         }
     }
-}
-
-fn resolved_ordinary_is_current(
-    channels: &super::super::channels::ChannelsState,
-    authenticated: bool,
-    current_attempt: u64,
-    attempt: u64,
-    current_server: &str,
-    epoch: uuid::Uuid,
-    server_url: &str,
-) -> bool {
-    authenticated
-        && current_attempt == attempt
-        && channels.ordinary_selected
-        && channels.epoch == epoch
-        && current_server == server_url
-}
-
-fn resolve_ordinary_task(
-    future: impl std::future::Future<Output = Option<EpisodeID>> + Send + 'static,
-    epoch: uuid::Uuid,
-    attempt: u64,
-    server_url: String,
-) -> Task<DomainMessage> {
-    Task::perform(future, move |episode| match episode {
-        Some(id) => DomainMessage::Ui(
-            PlaybackMessage::ResolvedOrdinary {
-                attempt,
-                epoch,
-                server_url: server_url.clone(),
-                media_id: MediaID::Episode(id),
-            }
-            .into(),
-        ),
-        None => DomainMessage::Ui(
-            PlaybackMessage::NoPlayableEpisode {
-                attempt,
-                epoch,
-                server_url: server_url.clone(),
-            }
-            .into(),
-        ),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn delayed_series_lookup_is_scoped_before_any_ordinary_intent_mutation()
-     {
-        use futures::StreamExt;
-        let epoch = uuid::Uuid::new_v4();
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let task = resolve_ordinary_task(
-            async move { receive.await.unwrap() },
-            epoch,
-            7,
-            "fixture".into(),
-        );
-        let mut stream = iced_runtime::task::into_stream(task).unwrap();
-        send.send(Some(EpisodeID(uuid::Uuid::new_v4()))).unwrap();
-        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
-            UiMessage::Playback(PlaybackMessage::ResolvedOrdinary {
-                epoch: delivered,
-                server_url,
-                ..
-            }),
-        ))) = stream.next().await
-        else {
-            panic!("scoped series completion expected")
-        };
-        let mut channels = super::super::super::channels::ChannelsState {
-            epoch,
-            ordinary_selected: true,
-            ..Default::default()
-        };
-        assert!(resolved_ordinary_is_current(
-            &channels,
-            true,
-            7,
-            7,
-            "fixture",
-            delivered,
-            &server_url
-        ));
-        // Stop/back/home advance the local attempt without a new channel epoch.
-        assert!(!resolved_ordinary_is_current(
-            &channels,
-            true,
-            8,
-            7,
-            "fixture",
-            delivered,
-            &server_url
-        ));
-        // New ordinary selection, then explicit channel selection, then logout.
-        channels.epoch = uuid::Uuid::new_v4();
-        assert!(!resolved_ordinary_is_current(
-            &channels,
-            true,
-            7,
-            7,
-            "fixture",
-            delivered,
-            &server_url
-        ));
-        channels.epoch = epoch;
-        channels.ordinary_selected = false;
-        assert!(!resolved_ordinary_is_current(
-            &channels,
-            true,
-            7,
-            7,
-            "fixture",
-            delivered,
-            &server_url
-        ));
-        channels.ordinary_selected = true;
-        assert!(!resolved_ordinary_is_current(
-            &channels,
-            false,
-            7,
-            7,
-            "fixture",
-            delivered,
-            &server_url
-        ));
-        assert!(!resolved_ordinary_is_current(
-            &channels,
-            true,
-            7,
-            7,
-            "other-server",
-            delivered,
-            &server_url
-        ));
-    }
-
     #[test]
     fn explicit_in_process_action_selects_the_built_platform_target() {
         let expected = default_in_process_mpv_target()

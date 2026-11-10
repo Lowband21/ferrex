@@ -1,3 +1,4 @@
+pub(crate) mod intent;
 pub mod ordinary;
 pub(crate) mod origin;
 pub(crate) mod start;
@@ -14,16 +15,11 @@ pub enum PlaybackMessage {
     PreparedOverlay {
         attempt: u64,
     },
-    NoPlayableEpisode {
-        attempt: u64,
-        epoch: uuid::Uuid,
-        server_url: String,
-    },
-    ResolvedOrdinary {
-        attempt: u64,
-        epoch: uuid::Uuid,
-        server_url: String,
-        media_id: MediaID,
+    /// A play-intent effect finished; the controller decides whether it
+    /// still applies (I2).
+    Intent {
+        op: ferrex_presentation::OpId,
+        result: ferrex_presentation::play_intent::EffectResult,
     },
     ContinueMedia {
         media_id: MediaID,
@@ -59,8 +55,7 @@ impl PlaybackMessage {
         match self {
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
             Self::PreparedOverlay { .. } => "UI::PreparedOverlay",
-            Self::NoPlayableEpisode { .. } => "UI::NoPlayableEpisode",
-            Self::ResolvedOrdinary { .. } => "UI::ResolvedOrdinary",
+            Self::Intent { .. } => "UI::PlayIntent",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
             Self::PlayMediaWithOptions { .. } => "UI::PlayMediaWithOptions",
@@ -86,12 +81,7 @@ impl std::fmt::Debug for PlaybackMessage {
             Self::PreparedOverlay { attempt } => {
                 write!(f, "UI::PreparedOverlay({attempt})")
             }
-            Self::NoPlayableEpisode { attempt, .. } => {
-                write!(f, "UI::NoPlayableEpisode({attempt})")
-            }
-            Self::ResolvedOrdinary { epoch, .. } => {
-                write!(f, "UI::ResolvedOrdinary({epoch})")
-            }
+            Self::Intent { op, .. } => write!(f, "UI::PlayIntent({})", op.0),
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
             }

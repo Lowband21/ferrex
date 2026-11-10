@@ -38,6 +38,10 @@ use crate::{
     infra::api_types::LibraryType,
     state::State,
 };
+use ferrex_presentation::{
+    OpId,
+    play_intent::{EffectResult, MediaKey},
+};
 
 const SCROLL_Y: f32 = 618.5;
 const EPISODE: EpisodeID = EpisodeID(Uuid::from_u128(0x301));
@@ -371,11 +375,13 @@ async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
 async fn pending_launch_back_invalidates_lookup_then_restores_original_detail()
 {
     let mut state = fixture().await;
-    origin::capture(&mut state);
-    let launch = state.domains.player.state.begin_playback_attempt().unwrap();
-    let epoch = state.domains.ui.state.channels.epoch;
-    let server_url = state.server_url.clone();
-    state.domains.ui.state.channels.ordinary_selected = true;
+    // A series Play: the controller's next-up read is in flight (op 1).
+    drop(update_playback_ui(
+        &mut state,
+        PlaybackMessage::PlaySeriesNextEpisode(SERIES),
+    ));
+    assert!(state.domains.ui.state.playback_origin.is_some());
+    let launch = state.domains.player.state.playback_attempt;
     state.domains.ui.state.view = ViewState::LoadingVideo {
         url: "pending".into(),
     };
@@ -398,13 +404,14 @@ async fn pending_launch_back_invalidates_lookup_then_restores_original_detail()
     // result incorrectly entered PlayMediaWithId; empty task alone is weaker.
     state.domains.player.state.backend_request =
         BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    // The late next-up reaches the controller, which drops it (S6).
     assert_inert(update_playback_ui(
         &mut state,
-        PlaybackMessage::ResolvedOrdinary {
-            attempt: launch,
-            epoch,
-            server_url,
-            media_id: MediaID::Episode(EPISODE),
+        PlaybackMessage::Intent {
+            op: OpId(1),
+            result: EffectResult::NextUp {
+                playable: Some(MediaKey(EPISODE.to_uuid())),
+            },
         },
     ));
     assert_eq!(
@@ -484,12 +491,11 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
             PlaybackMessage::PlayMediaWithId(MediaID::Episode(EPISODE))
         };
         // Optional API reconciliation is outside this lifecycle test. The
-        // empty resolver's identity-fenced completion is delivered explicitly.
+        // empty next-up read's result is delivered explicitly.
         drop(update_playback_ui(&mut state, intent));
-        let no_playable = PlaybackMessage::NoPlayableEpisode {
-            attempt: state.domains.player.state.playback_attempt,
-            epoch: state.domains.ui.state.channels.epoch,
-            server_url: state.server_url.clone(),
+        let no_playable = PlaybackMessage::Intent {
+            op: OpId(1),
+            result: EffectResult::NextUp { playable: None },
         };
         if empty_series {
             assert_inert(update_playback_ui(&mut state, no_playable.clone()));
@@ -508,4 +514,294 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
         assert_inert(update_playback_ui(&mut state, no_playable));
         assert_origin_restored(&state);
     }
+}
+
+/// S6 on the desktop host: a series Play's next-up read is pending when Stop,
+/// a channel selection, a newer Play, sign-out or a server change happens
+/// (Back is covered above). The late result is delivered to the controller unfiltered and the
+/// controller drops it; without any of them the same result starts playback.
+#[tokio::test]
+async fn late_next_up_after_any_abandoning_transition_never_starts() {
+    use crate::domains::ui::playback_ui::intent;
+    let late = || PlaybackMessage::Intent {
+        op: OpId(1),
+        result: EffectResult::NextUp {
+            playable: Some(MediaKey(EPISODE.to_uuid())),
+        },
+    };
+    let transitions: [(&str, fn(&mut State)); 5] = [
+        ("stop", |state| {
+            state.domains.player.state.begin_playback_attempt();
+        }),
+        ("channel selection", |state| {
+            let channels = &mut state.domains.ui.state.channels;
+            channels.ordinary_selected = false;
+            channels.epoch = Uuid::new_v4();
+        }),
+        ("sign-out", |state| state.is_authenticated = false),
+        ("server change", |state| {
+            state.server_url = "http://127.0.0.1:10".into()
+        }),
+        ("newer play", |state| {
+            drop(update_playback_ui(
+                state,
+                PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(
+                    EPISODE,
+                )),
+            ));
+        }),
+    ];
+    for (name, transition) in transitions {
+        let mut state = fixture().await;
+        drop(update_playback_ui(
+            &mut state,
+            PlaybackMessage::PlaySeriesNextEpisode(SERIES),
+        ));
+        transition(&mut state);
+        // The top-level update reports host transitions after every message.
+        intent::synchronize(&mut state);
+        state.domains.player.state.backend_request =
+            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+        assert_inert(update_playback_ui(&mut state, late()));
+        assert_eq!(
+            state.domains.player.state.backend_request,
+            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+            "{name}: a late next-up must not reach PlayMediaWithId"
+        );
+    }
+
+    // Back is pending_launch_back_invalidates_lookup_then_restores_original_detail.
+
+    // Control: the same result, still current, enters the ordinary start.
+    let mut state = fixture().await;
+    drop(update_playback_ui(
+        &mut state,
+        PlaybackMessage::PlaySeriesNextEpisode(SERIES),
+    ));
+    intent::synchronize(&mut state);
+    state.domains.player.state.backend_request =
+        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    drop(update_playback_ui(&mut state, late()));
+    assert_eq!(
+        state.domains.player.state.backend_request,
+        BackendRequest::Auto
+    );
+}
+
+/// D8 on the desktop host: with the server unreachable on the latest access
+/// check, Play is refused with the controller's copy and nothing starts.
+#[tokio::test]
+async fn unreachable_server_blocks_play_with_rust_copy() {
+    let mut state = fixture().await;
+    state.content_access_unreachable = true;
+    let attempt = state.domains.player.state.playback_attempt;
+    assert_inert(update_playback_ui(
+        &mut state,
+        PlaybackMessage::PlaySeriesNextEpisode(SERIES),
+    ));
+    assert_eq!(
+        state.domains.ui.state.error_message.as_deref(),
+        Some("Reconnect before starting playback.")
+    );
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+    assert!(state.domains.ui.state.playback_origin.is_none());
+}
+
+/// S7, desktop half: every golden activation and saved-progress fact that the
+/// desktop can express (its watch cache has no pending-write flag and its
+/// transport is always configured) decides the same start, classification
+/// and label through the desktop adapter as in the fixture, from progress the
+/// desktop's own cache conversion produced.
+#[tokio::test]
+async fn desktop_start_decisions_match_every_play_intent_fixture() {
+    use crate::domains::ui::playback_ui::{intent, start};
+    use ferrex_core::player_prelude::{
+        InProgressItem, MovieID, UserWatchState,
+    };
+    use ferrex_presentation::play_intent::{
+        LaunchGate, PlayIntentEffect, PlayIntentEvent, PlayIntentView,
+        PlayTarget, ProgressFact, StartChoice, episode_watch, launch_gate,
+        progress_label, seconds_from_ms,
+    };
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/presentation/play-intent"
+    );
+    let mut checked = 0;
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    names.sort();
+    for path in names {
+        let golden_file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                .unwrap();
+        if golden_file["kind"] == "progress" {
+            // The desktop cache conversion and the start, classification and
+            // label the desktop shows for one saved-progress fact.
+            let fact: ProgressFact =
+                serde_json::from_value(golden_file["fact"].clone()).unwrap();
+            let ProgressFact::Recorded { row } = fact else {
+                continue;
+            };
+            if row.pending_mutation {
+                continue;
+            }
+            let id = MediaID::Movie(MovieID(Uuid::from_u128(0x501)));
+            let mut watch = UserWatchState {
+                in_progress: Default::default(),
+                completed: Default::default(),
+            };
+            if row.completed {
+                watch.completed.insert(*id.as_uuid());
+            }
+            if !row.completed
+                || row.position_ms > 0
+                || row.duration_ms.is_some()
+            {
+                watch.in_progress.insert(
+                    *id.as_uuid(),
+                    InProgressItem {
+                        media_id: *id.as_uuid(),
+                        position: seconds_from_ms(row.position_ms) as f32,
+                        duration: row
+                            .duration_ms
+                            .map_or(0.0, |ms| seconds_from_ms(ms) as f32),
+                        last_watched: 0,
+                    },
+                );
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let desktop = start::progress_fact(Some(&watch), id);
+            assert_eq!(desktop, fact, "{name}: desktop cache conversion");
+            let expected: StartChoice =
+                serde_json::from_value(golden_file["start_choice"].clone())
+                    .unwrap();
+            assert_eq!(
+                start::saved_start_seconds(Some(&watch), id),
+                match expected {
+                    StartChoice::Resume { position_ms } => {
+                        Some(seconds_from_ms(position_ms) as f32)
+                    }
+                    StartChoice::Beginning => None,
+                },
+                "{name}: start"
+            );
+            assert_eq!(
+                serde_json::to_value(episode_watch(
+                    &desktop,
+                    &start::RESUME_POLICY
+                ))
+                .unwrap(),
+                golden_file["episode_watch"],
+                "{name}: classification"
+            );
+            assert_eq!(
+                serde_json::to_value(progress_label(
+                    &desktop,
+                    &start::RESUME_POLICY
+                ))
+                .unwrap(),
+                golden_file["progress_label"],
+                "{name}: label"
+            );
+            checked += 1;
+            continue;
+        }
+        if golden_file["kind"] != "trace" {
+            continue;
+        }
+        let event: PlayIntentEvent =
+            serde_json::from_value(golden_file["events"][0]["event"].clone())
+                .unwrap();
+        let PlayIntentEvent::Activate { request } = event else {
+            continue;
+        };
+        let PlayTarget::Media { media, progress } = request.target else {
+            continue;
+        };
+        let expressible = match progress {
+            ProgressFact::Unread => false,
+            ProgressFact::Absent => true,
+            ProgressFact::Recorded { row } => !row.pending_mutation,
+        };
+        if !expressible || !request.readiness.substrate {
+            continue;
+        }
+        let mut state = fixture().await;
+        state.content_access_unreachable = !request.readiness.network_actions;
+        let id = MediaID::Movie(MovieID(media.0));
+        let mut watch = UserWatchState {
+            in_progress: Default::default(),
+            completed: Default::default(),
+        };
+        if let ProgressFact::Recorded { row } = progress {
+            watch.in_progress.insert(
+                media.0,
+                InProgressItem {
+                    media_id: media.0,
+                    position: seconds_from_ms(row.position_ms) as f32,
+                    duration: row
+                        .duration_ms
+                        .map_or(0.0, |ms| seconds_from_ms(ms) as f32),
+                    last_watched: 0,
+                },
+            );
+            if row.completed {
+                watch.completed.insert(media.0);
+            }
+        }
+        state.domains.media.state.user_watch_state = Some(watch);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            start::progress_fact(
+                state.domains.media.state.user_watch_state.as_ref(),
+                id
+            ),
+            progress,
+            "{name}: desktop cache conversion"
+        );
+        let expected: ferrex_presentation::Step<
+            PlayIntentView,
+            PlayIntentEffect,
+        > = serde_json::from_value(golden_file["steps"][0].clone()).unwrap();
+        let outcome = intent::activate(
+            &mut state,
+            intent::Request::Media(id, request.start),
+        );
+        match (outcome, expected.effects.as_slice(), expected.view) {
+            (
+                intent::Outcome::Launch(_, decision),
+                [
+                    PlayIntentEffect::Launch {
+                        decision: golden, ..
+                    },
+                ],
+                _,
+            ) => assert_eq!(decision, *golden, "{name}"),
+            (
+                intent::Outcome::Refused(copy),
+                [],
+                Some(
+                    PlayIntentView::Blocked { copy: golden, .. }
+                    | PlayIntentView::Unavailable { copy: golden, .. },
+                ),
+            ) => {
+                // The desktop has no connection message of its own.
+                let golden = match launch_gate(&request.readiness) {
+                    LaunchGate::Blocked { .. }
+                        if request.readiness.network_message.is_some() =>
+                    {
+                        "Reconnect before starting playback.".to_string()
+                    }
+                    _ => golden.en,
+                };
+                assert_eq!(copy, golden, "{name}");
+            }
+            _ => panic!("{name}: desktop outcome differs from the fixture"),
+        }
+        checked += 1;
+    }
+    assert!(checked >= 25, "only {checked} fixtures checked");
 }

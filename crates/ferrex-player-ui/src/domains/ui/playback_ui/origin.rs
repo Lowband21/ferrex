@@ -334,5 +334,8 @@ pub(crate) fn abandon(state: &mut State) {
     if state.domains.ui.state.playback_origin.take().is_some() {
         state.domains.player.state.begin_playback_attempt();
         state.domains.media.state.pending_resume_position = None;
+        // A pending play intent is abandoned with it; its late result is
+        // dropped inside the controller (S6).
+        super::intent::back(state);
     }
 }

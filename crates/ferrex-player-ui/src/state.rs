@@ -120,6 +120,9 @@ pub struct State {
     pub scan_monitor: crate::domains::library::update_handlers::scan_monitor::ScanMonitorState,
     pub content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+    /// The latest access check could not reach the server while the retained
+    /// grant was still current: connection health for the launch gate (D8).
+    pub content_access_unreachable: bool,
     pub image_receiver:
         Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
     /// Top-level application state
@@ -315,6 +318,7 @@ impl State {
             library_maintenance_in_flight: None,
             navigation_history: Vec::new(),
             playback_origin: None,
+            play_intent: Default::default(),
             poster_anim_active_until: None,
             motion_controller: MotionController::new(),
             carousel_registry: CarouselRegistry::new(),
@@ -437,6 +441,7 @@ impl State {
             disk_media_repo_cache,
             scan_monitor: Default::default(),
             content_access: None,
+            content_access_unreachable: false,
             image_receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
             loading: true,
             is_authenticated: false,

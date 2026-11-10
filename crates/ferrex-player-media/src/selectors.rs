@@ -6,7 +6,7 @@ use ferrex_core::player_prelude::{
 use ferrex_model::{EpisodeReference, Media};
 use ferrex_player_library::repository::{Accessor, ReadOnly};
 use ferrex_presentation::play_intent::{
-    self, EpisodeRow, EpisodeWatch, MediaKey,
+    self, EpisodeRow, MediaKey, ProgressFact, ProgressRow, ResumePolicy,
 };
 
 pub fn select_next_episode_for_series_with_repo(
@@ -49,8 +49,8 @@ pub fn select_next_episode_for_season_with_repo(
 }
 
 /// The shared next-episode rule (`ferrex_presentation::play_intent::next_episode`)
-/// over local state: the first in-progress episode, else the first unwatched
-/// episode, else the first episode of `episodes`.
+/// over local state: the first resumable episode, else the first unwatched
+/// episode, else the first episode of `episodes` (D7).
 ///
 /// `episodes` must already be in canonical play order: for a season, sorted
 /// by episode number; for a series, the per-season lists concatenated and
@@ -65,30 +65,54 @@ pub fn select_next_from_ordered_episodes(
         .map(|key| EpisodeID(key.0))
 }
 
-/// Watch states for `episodes`, kept in their given order.
+/// Watch states for `episodes`, kept in their given order, classified by the
+/// shared rule under the server's resume thresholds (D7, D9): an episode with
+/// progress below them counts as unwatched, as the server's next-up counts it.
 pub fn episode_rows(
     watch_state: Option<&UserWatchState>,
     episodes: &[ferrex_core::player_prelude::EpisodeReference],
 ) -> Vec<EpisodeRow> {
     episodes
         .iter()
-        .map(|episode| {
-            let id = episode.id.to_uuid();
-            let watch = match watch_state {
-                Some(watch) if watch.in_progress.contains_key(&id) => {
-                    EpisodeWatch::InProgress
-                }
-                Some(watch) if watch.completed.contains(&id) => {
-                    EpisodeWatch::Completed
-                }
-                _ => EpisodeWatch::Unwatched,
-            };
-            EpisodeRow {
-                media: MediaKey(id),
-                watch,
-            }
+        .map(|episode| EpisodeRow {
+            media: MediaKey(episode.id.to_uuid()),
+            watch: play_intent::episode_watch(
+                &episode_progress(watch_state, episode),
+                &ResumePolicy::SERVER_DEFAULT,
+            ),
         })
         .collect()
+}
+
+/// One episode's progress as the local watch cache records it.
+fn episode_progress(
+    watch_state: Option<&UserWatchState>,
+    episode: &ferrex_core::player_prelude::EpisodeReference,
+) -> ProgressFact {
+    let Some(watch) = watch_state else {
+        return ProgressFact::Absent;
+    };
+    let id = episode.id.to_uuid();
+    let completed = watch.completed.contains(&id);
+    match watch.in_progress.get(&id) {
+        Some(item) => ProgressFact::Recorded {
+            row: ProgressRow::from_seconds(
+                f64::from(item.position),
+                f64::from(item.duration),
+                completed,
+                false,
+            ),
+        },
+        None if completed => ProgressFact::Recorded {
+            row: ProgressRow {
+                position_ms: 0,
+                duration_ms: None,
+                completed: true,
+                pending_mutation: false,
+            },
+        },
+        None => ProgressFact::Absent,
+    }
 }
 
 /// A series' episodes in canonical play order, with their watch states.

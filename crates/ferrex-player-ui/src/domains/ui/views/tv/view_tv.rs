@@ -825,14 +825,28 @@ fn episode_watch_info(
         return EpisodeWatchInfo::Completed;
     }
     match watch_state.get_by_media_id(&id) {
-        // The shared start rule (D2): the label and the start position agree.
+        // The shared rule (D2, D9, D16): the label and the start position
+        // agree, and a position at or past the duration counts as watched.
         Some(item) if item.media_id == id => {
-            match crate::domains::ui::playback_ui::start::saved_start_seconds(
-                Some(watch_state),
-                MediaID::Episode(episode_id),
+            use ferrex_presentation::play_intent::{
+                EpisodeWatch, StartChoice, episode_watch, seconds_from_ms,
+                start_choice,
+            };
+            let policy = crate::domains::ui::playback_ui::start::RESUME_POLICY;
+            let progress =
+                crate::domains::ui::playback_ui::start::progress_fact(
+                    Some(watch_state),
+                    MediaID::Episode(episode_id),
+                );
+            match (
+                start_choice(&progress, &policy),
+                episode_watch(&progress, &policy),
             ) {
-                Some(position) => EpisodeWatchInfo::Resume(position),
-                None => EpisodeWatchInfo::Unknown,
+                (StartChoice::Resume { position_ms }, _) => {
+                    EpisodeWatchInfo::Resume(seconds_from_ms(position_ms) as f32)
+                }
+                (_, EpisodeWatch::Completed) => EpisodeWatchInfo::Completed,
+                _ => EpisodeWatchInfo::Unknown,
             }
         }
         Some(_) => EpisodeWatchInfo::Unknown,
@@ -1582,23 +1596,16 @@ mod tests {
             episode_watch_info(Some(&watch), id),
             EpisodeWatchInfo::NoSavedPosition
         );
-        // D2: an unknown duration resumes at the recorded position, and a
-        // known duration clamps an overshoot, exactly as playback starts.
+        // D2: an unknown duration resumes at the recorded position. D9: a
+        // position under the server's thresholds does not resume. D16: at or
+        // past the known duration the episode counts as watched and restarts.
         for (position, duration, item_id, expected) in [
             (0.0, 1440.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
             (522.0, 0.0, id.to_uuid(), EpisodeWatchInfo::Resume(522.0)),
-            (
-                1440.0,
-                1440.0,
-                id.to_uuid(),
-                EpisodeWatchInfo::Resume(1440.0),
-            ),
-            (
-                1500.0,
-                1440.0,
-                id.to_uuid(),
-                EpisodeWatchInfo::Resume(1440.0),
-            ),
+            (10.0, 1440.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
+            (10.0, 0.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
+            (1440.0, 1440.0, id.to_uuid(), EpisodeWatchInfo::Completed),
+            (1500.0, 1440.0, id.to_uuid(), EpisodeWatchInfo::Completed),
             (f32::NAN, 1440.0, id.to_uuid(), EpisodeWatchInfo::Unknown),
             (
                 522.0,

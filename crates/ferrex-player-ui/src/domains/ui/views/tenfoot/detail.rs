@@ -4640,59 +4640,56 @@ fn task_for_activation(
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct TenFootWatchInfo {
     pub has_watch_state: bool,
     pub in_progress: bool,
-    pub position: f32,
-    pub duration: f32,
+    /// The item's saved progress, for the shared rule and its copy.
+    pub progress: ferrex_presentation::play_intent::ProgressFact,
 }
 
-impl TenFootWatchInfo {
-    fn progress_label(self) -> Option<String> {
-        if self.in_progress && self.duration > 0.0 {
-            Some(format!(
-                "Resume at {} • {}% watched",
-                timestamp_label(self.position),
-                ((self.position / self.duration).clamp(0.0, 1.0) * 100.0)
-                    as u32
-            ))
-        } else if self.in_progress {
-            // Unknown duration still resumes (D2); there is no percentage.
-            Some(format!("Resume at {}", timestamp_label(self.position)))
-        } else if self.has_watch_state {
-            Some("Watched".to_string())
-        } else {
-            None
+impl Default for TenFootWatchInfo {
+    fn default() -> Self {
+        Self {
+            has_watch_state: false,
+            in_progress: false,
+            progress: ferrex_presentation::play_intent::ProgressFact::Absent,
         }
     }
 }
 
+impl TenFootWatchInfo {
+    /// Rust-owned progress copy (D5): where Play resumes, or Watched.
+    fn progress_label(self) -> Option<String> {
+        ferrex_presentation::play_intent::progress_label(
+            &self.progress,
+            &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+        )
+        .map(|copy| copy.en)
+    }
+}
+
 fn watch_info_for_media(state: &State, media_id: &MediaID) -> TenFootWatchInfo {
-    let Some(watch_state) = &state.domains.media.state.user_watch_state else {
+    let watch = state.domains.media.state.user_watch_state.as_ref();
+    let Some(watch_state) = watch else {
         return TenFootWatchInfo::default();
     };
-
-    if let Some(item) = watch_state.get_by_media_id(media_id.as_uuid()) {
-        // The shared start rule (D2): Resume exactly when Play resumes.
-        let resume =
-            crate::domains::ui::playback_ui::start::saved_start_seconds(
-                Some(watch_state),
-                *media_id,
-            );
-        return TenFootWatchInfo {
-            has_watch_state: true,
-            in_progress: resume.is_some(),
-            position: resume.unwrap_or(item.position),
-            duration: item.duration,
-        };
-    }
-
+    // The shared start rule (D2, D9, D16): Resume exactly when Play resumes.
+    let progress =
+        crate::domains::ui::playback_ui::start::progress_fact(watch, *media_id);
     TenFootWatchInfo {
-        has_watch_state: watch_state.completed.contains(media_id.as_uuid()),
-        in_progress: false,
-        position: 0.0,
-        duration: 0.0,
+        has_watch_state: watch_state
+            .get_by_media_id(media_id.as_uuid())
+            .is_some()
+            || watch_state.completed.contains(media_id.as_uuid()),
+        in_progress: matches!(
+            ferrex_presentation::play_intent::start_choice(
+                &progress,
+                &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+            ),
+            ferrex_presentation::play_intent::StartChoice::Resume { .. }
+        ),
+        progress,
     }
 }
 
@@ -5089,17 +5086,6 @@ fn runtime_label(minutes: u32) -> String {
 fn duration_label(seconds: f64) -> String {
     let total_minutes = (seconds / 60.0).round().max(0.0) as u32;
     runtime_label(total_minutes)
-}
-
-fn timestamp_label(seconds: f32) -> String {
-    let total = seconds.max(0.0).round() as u32;
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    if hours > 0 {
-        format!("{}h {:02}m", hours, minutes)
-    } else {
-        format!("{}m", minutes)
-    }
 }
 
 fn plural_label(count: usize, singular: &str, plural: &str) -> String {
