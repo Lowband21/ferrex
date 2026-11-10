@@ -29,7 +29,8 @@ import org.json.JSONObject
  * Run: adb shell am instrument -w -r -e samples 2000
  *   com.ferrex.android.debug.test/com.ferrex.android.qa.PresentationBridgeBenchmarkInstrumentation
  * Results arrive in the instrumentation result bundle and in a JSON journal under the target's
- * files dir (presentation-bridge-benchmark/). Budget: p95 at most 0.5 ms per event kind.
+ * files dir (presentation-bridge-benchmark/). Budget: p95 at most 1.5 ms per event kind, on a
+ * non-debuggable build (user plan, section 2.4).
  */
 class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
     private var samples = DEFAULT_SAMPLES
@@ -128,6 +129,6 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
     private companion object {
         const val DEFAULT_SAMPLES = 2_000
         const val WARMUP = 200
-        const val BUDGET_P95_NS = 500_000L
+        const val BUDGET_P95_NS = 1_500_000L
     }
 }
