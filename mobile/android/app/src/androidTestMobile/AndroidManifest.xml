@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- AGP binds the first instrumentation to the flavor's testInstrumentationRunner
-         (PosterSeedMeasurementInstrumentation); the second is the presentation bridge benchmark. -->
+         (PosterSeedMeasurementInstrumentation); the second is the presentation bridge benchmark.
+         Both target the tested build: debug by default, benchmark for the bridge benchmark. -->
     <instrumentation
         android:name="com.ferrex.android.qa.PosterSeedMeasurementInstrumentation"
-        android:targetPackage="com.ferrex.android.debug" />
+        android:targetPackage="${ferrexTestTarget}" />
     <instrumentation
         android:name="com.ferrex.android.qa.PresentationBridgeBenchmarkInstrumentation"
         android:label="Presentation bridge benchmark"
-        android:targetPackage="com.ferrex.android.debug" />
+        android:targetPackage="${ferrexTestTarget}" />
 </manifest>

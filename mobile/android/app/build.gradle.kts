@@ -59,6 +59,17 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            manifestPlaceholders["ferrexTestTarget"] = "com.ferrex.android.debug"
+        }
+        // The bridge benchmark build (user plan, section 2.4): not debuggable, like a release,
+        // but unminified and debug-signed, so its test APK can instrument it on a device.
+        create("benchmark") {
+            applicationIdSuffix = ".benchmark"
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            manifestPlaceholders["ferrexTestTarget"] = "com.ferrex.android.benchmark"
         }
         release {
             isMinifyEnabled = true
@@ -72,6 +83,10 @@ android {
             }
         }
     }
+
+    // The instrumented APK tests the debug build unless asked otherwise; the bridge benchmark's
+    // test APK is -Pferrex.testBuildType=benchmark :app:assembleMobileBenchmarkAndroidTest.
+    testBuildType = providers.gradleProperty("ferrex.testBuildType").orElse("debug").get()
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
