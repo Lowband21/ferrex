@@ -1,6 +1,14 @@
 package com.ferrex.android.core.playback
 
+import androidx.compose.runtime.mutableStateOf
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.browse.BrowseSourceSurface
+import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.navigation.PhoneRouteState
+import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.navigation.PhoneShellRestoreEnvelope
+import com.ferrex.android.navigation.RouteRestoreIdentity
+import com.ferrex.presentation.core.Authority
 import com.ferrex.presentation.core.EffectResult
 import com.ferrex.presentation.core.Now
 import com.ferrex.presentation.core.PlayIntentView
@@ -41,17 +49,68 @@ class PlayIntentSessionTest {
     private fun recorded(positionMs: Long, durationMs: Long?) =
         EffectResult.Progress(ProgressFact.Recorded(ProgressRow(positionMs.toULong(), durationMs?.toULong(), completed = false, pendingMutation = false)))
 
-    private class Gated(scope: TestScope) {
+    private class Gated(scope: TestScope, authority: (() -> Authority)? = null) {
         val reads = mutableListOf<Pair<String, CompletableDeferred<EffectResult>>>()
         val launched = mutableListOf<PlaybackRouteContract>()
         val refused = mutableListOf<String>()
         val session = PlayIntentSession(scope, readProgress = { id ->
             CompletableDeferred<EffectResult>().also { reads += id to it }.await()
-        }, clock = { Now(1_000_000uL, 1_762_700_000_000L) })
+        }, clock = { Now(1_000_000uL, 1_762_700_000_000L) }, authority = authority)
     }
 
-    private fun Gated.play(route: PlaybackRouteContract, readiness: Readiness = ready) =
-        session.activate(route, signedIn, readiness, launch = { launched += it }, refuse = { refused += it })
+    private fun Gated.play(route: PlaybackRouteContract, readiness: Readiness = ready, current: () -> Boolean = { true }) =
+        session.activate(route, signedIn, readiness, launch = { launched += it }, refuse = { refused += it }, current = current)
+
+    private fun phoneRoutes(): PhoneRouteState {
+        val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://ferrex.test", "account-a", "login", "server-id")))
+        return PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
+    }
+
+    /**
+     * S6 through the phone's wiring: detail Play captures its caller at the press, Back changes
+     * only the route state (the composition has not run yet), and the read lands before the next
+     * frame. The session reports Back to Rust before stepping the result, so nothing launches.
+     */
+    @Test
+    fun aReadLandingAfterBackBeforeTheNextFrameNeverLaunches() = runTest {
+        val host = Gated(this)
+        val routes = phoneRoutes()
+        routes.selectDestination(PhoneShellDestination.Libraries)
+        routes.selectDetail(MediaRouteArgs(BrowseMediaType.Series, "series-id", "library", BrowseSourceSurface.LibraryGrid))
+        host.play(serverResume(), current = routes.captureDetailCaller()); runCurrent()
+        routes.backFromDetail()
+        host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
+        assertTrue(host.launched.isEmpty())
+        assertEquals(PlayIntentView.Idle, host.session.view)
+    }
+
+    /** S9 before recomposition: the account switches, and the read lands before any effect runs. */
+    @Test
+    fun aReadLandingAfterAnAccountSwitchBeforeRecompositionIsDropped() = runTest {
+        var authority = signedIn
+        val host = Gated(this) { authority }
+        host.play(serverResume()); runCurrent()
+        authority = authorities.of("https://ferrex.test", "account-b", "session-2")
+        host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
+        assertTrue(host.launched.isEmpty())
+    }
+
+    /**
+     * TV Collections Play on a series member: the detail opens, then Play runs in the same turn.
+     * The navigation effect after the next frame reports only what changed since the press, so
+     * the read stays current and launches at Rust's start.
+     */
+    @Test
+    fun openingTheDetailBeforePlayKeepsTheReadCurrent() = runTest {
+        val host = Gated(this)
+        var child: Any? = "collections"
+        child = "detail" // openDetail, then playResolved in the same turn.
+        val originating = child
+        host.play(serverResume(), current = { child == originating }); runCurrent()
+        host.session.synchronize() // LaunchedEffect keyed on the child screen.
+        host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
+        assertEquals(listOf(600_000L), host.launched.map { it.initialStartPositionMs })
+    }
 
     @Test
     fun lateProgressAfterBackNeverRevivesTheOldVisit() = runTest {

@@ -90,15 +90,22 @@ fun elapsedNow(): Now = Now(
  * decision (D2, D9, D16) come from Rust. A route that resumes from the server's saved
  * position reads that position as a controller effect. The surface reports Back and
  * authority changes as events and delivers every read result to `step`, which drops a late
- * one (I2, S6); the host never filters results itself. Call on the main thread.
+ * one (I2, S6); the host never filters results itself. Before a result is stepped, the
+ * session reports what changed since the activation, as desktop's `intent::synchronize`
+ * does: a new [authority], then Back once the activation's `current` surface has moved on.
+ * So a read that finishes between a Back and the next frame cannot launch. Call on the
+ * main thread.
  */
 class PlayIntentSession(
     private val scope: CoroutineScope,
     private val readProgress: suspend (logicalMediaId: String) -> EffectResult,
     private val clock: () -> Now = ::elapsedNow,
+    /** The surface's authority now; read again before every delivered result. */
+    private val authority: (() -> Authority)? = null,
 ) {
     private val handle = PlayIntentHandle()
     private var activation: Pending? = null
+    private var reported: Authority? = null
 
     /** What the controller shows; `Resolving` carries Rust copy while a position is read. */
     var view: PlayIntentView = PlayIntentView.Idle
@@ -109,12 +116,14 @@ class PlayIntentSession(
         val launch: (PlaybackRouteContract) -> Unit,
         val refuse: (String) -> Unit,
         val invalidated: () -> Unit,
+        val current: () -> Boolean,
     )
 
     /**
      * Play [route]: [launch] receives the route carrying Rust's start, or [refuse] receives
      * Rust's copy. A route without a position and not starting over resumes from the
-     * server's saved position, read first.
+     * server's saved position, read first. [current] is the surface where Play was pressed,
+     * captured at the press: once it returns false, a pending read is abandoned as Back.
      */
     fun activate(
         route: PlaybackRouteContract,
@@ -123,6 +132,7 @@ class PlayIntentSession(
         launch: (PlaybackRouteContract) -> Unit,
         refuse: (String) -> Unit,
         invalidated: () -> Unit = {},
+        current: () -> Boolean = { true },
     ) {
         val id = route.logicalMediaId
         if (id.length != 36 || runCatching { UUID.fromString(id) }.isFailure) {
@@ -135,7 +145,8 @@ class PlayIntentSession(
             }
             return
         }
-        activation = Pending(route, launch, refuse, invalidated)
+        activation = Pending(route, launch, refuse, invalidated, current)
+        reported = authority
         val start = route.startRequest()
         val target = PlayTarget.Media(
             media = route.logicalMediaId,
@@ -156,7 +167,21 @@ class PlayIntentSession(
     fun back() = apply(handle.step(PlayIntentEvent.Back, clock()))
 
     /** The account, server or session changed. */
-    fun authorityChanged(authority: Authority) = apply(handle.step(PlayIntentEvent.AuthorityChanged(authority), clock()))
+    fun authorityChanged(authority: Authority) {
+        reported = authority
+        apply(handle.step(PlayIntentEvent.AuthorityChanged(authority), clock()))
+    }
+
+    /**
+     * Report the host transitions a pending read must not outlive: an authority change, then
+     * Back when the surface where Play was pressed is no longer current. Runs before every
+     * delivered result; hosts may also call it after a navigation change.
+     */
+    fun synchronize() {
+        if (view !is PlayIntentView.Resolving) return
+        authority?.invoke()?.takeIf { it != reported }?.let(::authorityChanged)
+        if (view is PlayIntentView.Resolving && activation?.current?.invoke() == false) back()
+    }
 
     private fun apply(step: PlayIntentStep) {
         step.view?.let { view = it }
@@ -164,6 +189,9 @@ class PlayIntentSession(
             when (effect) {
                 is PlayIntentEffect.ReadProgress -> scope.launch {
                     val result = readProgress(effect.media)
+                    // A Back or account switch since the press reaches Rust first, so the
+                    // result is dropped inside `step` (I2, S6).
+                    synchronize()
                     apply(handle.step(PlayIntentEvent.Effect(effect.op, result), clock()))
                 }
                 is PlayIntentEffect.Launch -> activation?.let { it.launch(it.route.resolved(effect.decision)) }

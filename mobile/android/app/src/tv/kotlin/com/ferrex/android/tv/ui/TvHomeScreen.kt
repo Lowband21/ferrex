@@ -755,17 +755,19 @@ internal fun TvHomeScreen(
         }
     }
 
-    // Every Play activation steps the shared Rust controller (I2, D8, D9). The surface reports
-    // Back, navigation and authority changes; a late progress read is dropped inside Rust.
+    // Every Play activation steps the shared Rust controller (I2, D8, D9). Before a progress
+    // read's result is stepped, the session reports an authority change and, once the surface
+    // where Play was pressed is no longer current, Back; so the late read is dropped inside Rust.
     val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
-    fun currentPlayAuthority() = playIntentAuthority.of(state.serverUrl, state.user.id, state.sessionKey)
+    val latestSession by androidx.compose.runtime.rememberUpdatedState(state)
+    fun currentPlayAuthority() = playIntentAuthority.of(latestSession.serverUrl, latestSession.user.id, latestSession.sessionKey)
     val playIntent = remember(playbackResumeProgressProvider) {
         com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
             playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
-        })
+        }, authority = ::currentPlayAuthority)
     }
     LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
-    LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId) { playIntent.back() }
+    LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
 
     fun launchPlayback(contract: PlaybackRouteContract) {
@@ -774,6 +776,23 @@ internal fun TvHomeScreen(
             com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(contract.sourceDetailRoute)?.libraryId != null) {
             // Fixed reason only: no media, account or server identifiers in device logs.
             android.util.Log.i("FerrexPlayback", "detail_owner_added_to_playback_route type=${contract.mediaType.routeValue}")
+        }
+        // The surface where Play was pressed, captured at the press (S6, D15): a progress read
+        // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
+        val originatingChild = childScreen
+        val originatingTab = selectedTab
+        val originatingMovieLibrary = selectedMovieLibraryId
+        val originatingSeriesLibrary = selectedSeriesLibraryId
+        val pressedAuthorized = com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+        val pressed = { childScreen == originatingChild && selectedTab == originatingTab &&
+            selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary &&
+            (!pressedAuthorized || com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) }
+        val caller = when (val target = (originatingChild as? TvHomeChild.Detail)?.returnTo?.rootTarget()
+            ?: (originatingChild as? TvHomeChild.Grid)?.let { TvReturnTarget.Grid(it.tab) }) {
+            TvReturnTarget.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
+            TvReturnTarget.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
+            is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
+            else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
         }
         playIntent.activate(
             route = contract,
@@ -785,23 +804,13 @@ internal fun TvHomeScreen(
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
             ),
+            current = pressed,
             launch = { resolved ->
                 playbackNotice = null
-                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo?.rootTarget()
-                    ?: (childScreen as? TvHomeChild.Grid)?.let { TvReturnTarget.Grid(it.tab) }) {
-                    TvReturnTarget.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
-                    TvReturnTarget.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
-                    is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
-                    else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
-                }
                 if (ordinaryPlayback == null) {
                     if (playbackSession?.launch(resolved, caller, expectedSessionKey = state.sessionKey) != true)
                         playbackNotice = "Playback authorization changed. Reopen the media and try again."
                 } else {
-                    val originatingChild = childScreen
-                    val originatingTab = selectedTab
-                    val originatingMovieLibrary = selectedMovieLibraryId
-                    val originatingSeriesLibrary = selectedSeriesLibraryId
                     val current = { childScreen == originatingChild && selectedTab == originatingTab &&
                         selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }

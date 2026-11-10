@@ -425,7 +425,9 @@ object DetailPageMapper {
                 imageResolutions = imageResolutions,
             ),
         )
-        val plan = seasonPlan(route, series, season, episodes, watchState, networkActionsEnabled, networkActionMessage, rails)
+        val plan = memo(listOf(series, season, episodes, watchState), listOf(route, networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
+            seasonPlan(route, series, season, episodes, watchState, networkActionsEnabled, networkActionMessage, rails)
+        }
         return page(
             stableKey = pageKey,
             kind = DetailPageKind.Season,
@@ -568,6 +570,37 @@ object DetailPageMapper {
         episodes.asSequence().flatMap { episode -> episode.guestStars.asSequence().map { credit -> episode to credit } }
 
     private val PLAYBACK_KINDS = setOf(DetailPageActionKind.Resume, DetailPageActionKind.Play, DetailPageActionKind.StartOver)
+
+    /**
+     * A plan's inputs: detail results and watch states by identity (they are the same objects
+     * until their flows emit), everything else by value. Artwork is never an input, so a remap
+     * for a new image resolution reuses the plan and makes no bridge call.
+     */
+    private class PlanKey(private val same: List<Any?>, private val equal: List<Any?>) {
+        override fun equals(other: Any?): Boolean = other is PlanKey && same.size == other.same.size &&
+            same.indices.all { same[it] === other.same[it] } && equal == other.equal
+        override fun hashCode(): Int = same.fold(equal.hashCode()) { hash, value -> 31 * hash + System.identityHashCode(value) }
+    }
+
+    private const val MAX_PLANS = 16
+    private val plans = object : LinkedHashMap<PlanKey, Plan>(MAX_PLANS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PlanKey, Plan>) = size > MAX_PLANS
+    }
+
+    /** Plans built so far; every build crosses the bridge, a reused plan does not. */
+    @Volatile
+    internal var planBuilds = 0L
+        private set
+
+    /** The plan for these inputs, built (with its bridge calls) only when they changed. */
+    private fun memo(same: List<Any?>, equal: List<Any?>, build: () -> Plan): Plan {
+        val key = PlanKey(same, equal)
+        synchronized(plans) { plans[key] }?.let { return it }
+        return build().also { plan -> synchronized(plans) { plans[key] = plan; planBuilds++ } }
+    }
+
+    /** What a plan reads of the rails: kinds, states and counts, never their artwork. */
+    private fun sectionInputs(rails: List<DetailRail>): List<Any> = rails.map { Triple(it.kind, it.state, it.items.size) }
 
     /** One Rust view per page, with the host contracts its starts map onto (D10-D13). */
     private class Plan(
@@ -784,7 +817,9 @@ object DetailPageMapper {
             relatedRail("movie:${movie.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, movie.recommendations, imageResolutions),
             relatedRail("movie:${movie.id}:similar", "Similar", DetailRailKind.Similar, movie.similar, imageResolutions),
         )
-        val plan = moviePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
+            moviePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        }
         return page(
             stableKey = "movie:${movie.id}",
             kind = DetailPageKind.Movie,
@@ -835,7 +870,9 @@ object DetailPageMapper {
             relatedRail("series:${series.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, series.recommendations, imageResolutions),
             relatedRail("series:${series.id}:similar", "Similar", DetailRailKind.Similar, series.similar, imageResolutions),
         )
-        val plan = seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
+            seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        }
         return page(
             stableKey = "series:${series.id}",
             kind = DetailPageKind.Series,
@@ -889,7 +926,9 @@ object DetailPageMapper {
             castRail("episode:${episode.id}:guest-stars", "Guest stars", DetailRailKind.GuestCast, episode.guestStars, imageResolutions),
             crewRail("episode:${episode.id}:crew", episode.crew, imageResolutions),
         )
-        val plan = episodePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
+            episodePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
+        }
         return page(
             stableKey = "episode:${episode.id}",
             kind = DetailPageKind.Episode,

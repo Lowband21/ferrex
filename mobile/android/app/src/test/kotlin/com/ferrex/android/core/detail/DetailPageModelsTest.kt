@@ -59,6 +59,35 @@ class DetailPageModelsTest {
         assertTrue(page.imageKeys.contains(key("crew-profile", BrowseImageCategory.Profile)))
     }
 
+    /**
+     * The bridge carries discrete events only: a page remapped because artwork resolved reuses
+     * its Rust plan, and only a changed watch state, network state or detail builds a new one.
+     */
+    @Test
+    fun artworkRemapsReuseTheRustPlanAndOnlyRealInputChangesRebuildIt() {
+        val movie = movieDetail(
+            progressFile = "movie-file",
+            cast = listOf(castCredit("actor-one", "Actor One", "Captain", profile = key("actor-profile", BrowseImageCategory.Profile))),
+        )
+        val result = DetailLoadResult.Movie(route(BrowseMediaType.Movie, movie.id, movie.libraryId), movie)
+        val watch = WatchRepositoryState(media = mapOf(movie.id to WatchMediaProgress(movie.id, positionSeconds = 120.0, durationSeconds = 1_200.0)))
+        val poster = key("poster", BrowseImageCategory.Poster)
+        val builds = DetailPageMapper.planBuilds
+        val first = DetailPageMapper.toPage(result, watchState = watch)
+        val emissions = listOf(
+            mapOf(poster to ImageResolution.Pending(key = poster, retryAfterMillis = 1_000, retryAtMillis = 2_000, stale = false, offlineMessage = null)),
+            mapOf(poster to ImageResolution.Failed(key = poster, reason = "decode failed", retryable = true)),
+        )
+        val remapped = emissions.map { DetailPageMapper.toPage(result, watchState = watch, imageResolutions = it) }
+        assertEquals("one plan for every artwork emission", builds + 1, DetailPageMapper.planBuilds)
+        remapped.forEach { assertEquals(first.actions, it.actions) }
+        assertTrue(remapped.last().hero.foreground?.imageState is DetailImageState.Failed)
+
+        DetailPageMapper.toPage(result, watchState = watch.copy(media = emptyMap()))
+        DetailPageMapper.toPage(result, watchState = watch, networkActionsEnabled = false)
+        assertEquals(builds + 3, DetailPageMapper.planBuilds)
+    }
+
     @Test
     fun watchRefreshFailureShowsStatusAndRetryWithoutDroppingPlaybackActions() {
         val movie = movieDetail(progressFile = "movie-file")

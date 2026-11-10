@@ -448,17 +448,19 @@ internal fun PhoneHomeScreen(
         playbackNotice = message
         playbackNoticeVisit = message?.let { Any() }
     }
-    // Every Play activation steps the shared Rust controller (I2, D8, D9). The surface reports
-    // Back, visit and authority changes; a late progress read is dropped inside Rust.
+    // Every Play activation steps the shared Rust controller (I2, D8, D9). Before a progress
+    // read's result is stepped, the session reports an authority change and, once the surface
+    // where Play was pressed is no longer current, Back; so the late read is dropped inside Rust.
     val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
-    fun currentPlayAuthority() = playIntentAuthority.of(state.serverUrl, state.user.id, state.sessionKey)
+    val latestSession by androidx.compose.runtime.rememberUpdatedState(state)
+    fun currentPlayAuthority() = playIntentAuthority.of(latestSession.serverUrl, latestSession.user.id, latestSession.sessionKey)
     val playIntent = remember(playbackResumeProgressProvider) {
         com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
             playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
-        })
+        }, authority = ::currentPlayAuthority)
     }
     LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
-    LaunchedEffect(playIntent, routes.selectedDetailVisit, routes.selectedDetailRoute, routes.selectedDestination) { playIntent.back() }
+    LaunchedEffect(playIntent, routes.selectedDetailVisit, routes.selectedDetailRoute, routes.selectedDestination) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     val detailHydrations = remember(routePersistenceScope, scope) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
@@ -997,6 +999,12 @@ internal fun PhoneHomeScreen(
                 showPlaybackFailure("The selected device cannot play here right now.")
             return
         }
+        // The surface where Play was pressed, captured at the press (S6, D15): a progress read
+        // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
+        val detailCurrent = routes.captureDetailCaller()
+        val pressedAuthorized = com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+        val pressed = { detailCurrent() && entered?.current() != false &&
+            (!pressedAuthorized || com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) }
         playIntent.activate(
             route = contract,
             authority = currentPlayAuthority(),
@@ -1007,6 +1015,7 @@ internal fun PhoneHomeScreen(
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
             ),
+            current = pressed,
             launch = { route ->
                 playbackNotice = null
                 playbackNoticeVisit = null
@@ -1016,7 +1025,6 @@ internal fun PhoneHomeScreen(
                     routes.selectPlayback(route)
                     if (routes.activePlaybackContract == null) showPlaybackFailure("Playback authorization changed")
                 } else {
-                    val detailCurrent = routes.captureDetailCaller()
                     val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
                     val current = { detailCurrent() && entered?.current() != false && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
                         companionRoot.playbackDestinationCurrent() &&
