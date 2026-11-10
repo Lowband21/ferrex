@@ -27,6 +27,7 @@ import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.DetailRail
 import com.ferrex.android.core.detail.DetailRailItem
+import com.ferrex.android.core.detail.DetailRailActivationPolicy
 import com.ferrex.android.core.detail.EpisodesAvailability
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -465,12 +466,12 @@ private fun handleRailActivation(
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
 ) {
-    item.playbackContract?.let {
-        onPlaybackContract(it)
-        return
-    }
-    if (rail.isAvailable) {
-        item.route?.let(onOpenDetail)
+    // D13: episode, sibling and season rails open the item's detail; play is one tap away there.
+    when (rail.activationPolicy) {
+        DetailRailActivationPolicy.Navigate -> if (rail.isAvailable) item.route?.let(onOpenDetail)
+        DetailRailActivationPolicy.Play -> item.playbackContract?.let(onPlaybackContract)
+            ?: if (rail.isAvailable) item.route?.let(onOpenDetail) else Unit
+        DetailRailActivationPolicy.Disabled -> Unit
     }
 }
 

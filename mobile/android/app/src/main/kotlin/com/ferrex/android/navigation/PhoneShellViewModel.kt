@@ -1,5 +1,6 @@
 package com.ferrex.android.navigation
 
+import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -55,9 +56,14 @@ class PhoneShellViewModel internal constructor(
         }
     }
 
+    /** The envelope after the last scroll frame, not yet written to [savedState]. */
+    private var unsavedScroll: PhoneShellRestoreEnvelope? = null
+
     init {
         layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
         if (pending == null) savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
+        // Scroll frames stay off the bridge: their envelope is written when the system saves state.
+        savedState.setSavedStateProvider(SCROLL_FLUSH_KEY) { flushScroll(); Bundle() }
         viewModelScope.launch {
             combine(sessions, authorities) { session, authority -> session to authority }
                 .collect { (session, authority) -> bind(session, authority) }
@@ -91,6 +97,7 @@ class PhoneShellViewModel internal constructor(
             authenticated != null && pending?.identity?.matches(authenticated) == false ||
             next != null && pending?.identity?.let { it != next.identity } == true) {
             pending = null
+            unsavedScroll = null
             savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
         }
         if (next == null) return
@@ -143,15 +150,32 @@ class PhoneShellViewModel internal constructor(
         }
     }
 
-    private fun publish(value: PhoneShellRestoreEnvelope) {
-        val bounded = value.bounded()
+    /**
+     * A scroll frame only moves a viewport the envelope already records, so the envelope stays
+     * within its bounds and is neither bounded nor encoded through Rust per frame.
+     */
+    private fun publish(value: PhoneShellRestoreEnvelope, scrollFrame: Boolean = false) {
+        val bounded = if (scrollFrame) value else value.bounded()
         if (state == null || state?.detail != bounded.detail || state?.destination != bounded.destination) detailVisit = Any()
         state = bounded
         pending = bounded
-        savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(bounded)
+        if (scrollFrame) {
+            unsavedScroll = bounded
+        } else {
+            unsavedScroll = null
+            savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(bounded)
+        }
     }
 
-    internal fun change(update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) {
+    private fun flushScroll() {
+        val unsaved = unsavedScroll ?: return
+        unsavedScroll = null
+        savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(unsaved)
+    }
+
+    internal fun change(update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) = applyChange(false, update)
+
+    private fun applyChange(scrollFrame: Boolean, update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) {
         if (!isAdmitted()) return
         revision++
         readJob?.cancel()
@@ -163,7 +187,7 @@ class PhoneShellViewModel internal constructor(
             if (after.selectedDestination == PhoneShellDestination.Libraries) after = after.copy(browseVisit = java.util.UUID.randomUUID().toString())
             if (after.selectedDestination == PhoneShellDestination.Collections) after = after.copy(collectionDirectoryVisit = java.util.UUID.randomUUID().toString())
         }
-        publish(after)
+        publish(after, scrollFrame)
     }
 
     internal fun layoutMode(view: LayoutView, key: String): LayoutChoice {
@@ -290,7 +314,10 @@ class PhoneShellViewModel internal constructor(
     internal fun recordViewport(anchor: PhoneViewport) {
         if (hasPendingRestore || collectionsPending && anchor.key.startsWith("collection:") || anchor.index < 0 || anchor.offset < 0 || anchor.key.length !in 1..8192 ||
             (anchor.itemId != null && anchor.itemId.length !in 1..2048) || viewport(anchor.key) == anchor) return
-        change { it.copy(viewports = it.viewports.filterNot { old -> old.key == anchor.key } + anchor) }
+        // A new key is a discrete change; moving a recorded one is a scroll frame.
+        applyChange(scrollFrame = viewport(anchor.key) != null) {
+            it.copy(viewports = it.viewports.filterNot { old -> old.key == anchor.key } + anchor)
+        }
     }
 
     override fun onCleared() {
@@ -303,6 +330,8 @@ class PhoneShellViewModel internal constructor(
     }
 
     internal companion object {
+        private const val SCROLL_FLUSH_KEY = PhoneShellRestoreEnvelope.KEY + ".scroll"
+
         /** Only existing authorized library reads; no operation replay or playback preparation. */
         fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = resolve@{ binding, candidate ->
             val scope = ServerCacheScope.from(binding.identity.serverUrl, binding.identity.accountId)

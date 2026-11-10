@@ -19,6 +19,17 @@ import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
 import com.ferrex.android.core.watch.WatchParentResumePhase
+import com.ferrex.android.core.playback.toProgressFact
+import com.ferrex.presentation.core.DetailKind
+import com.ferrex.presentation.core.DetailPageView
+import com.ferrex.presentation.core.EpisodeProgress
+import com.ferrex.presentation.core.PlaySubject
+import com.ferrex.presentation.core.PlaybackFacts
+import com.ferrex.presentation.core.ProgressFact
+import com.ferrex.presentation.core.StartRequest
+import com.ferrex.presentation.core.WatchFacts
+import com.ferrex.presentation.core.WatchKnowledge
+import com.ferrex.presentation.ffi.progressRowFromSeconds
 
 /**
  * Repository-free, shared model for Android phone and TV detail surfaces.
@@ -397,7 +408,6 @@ object DetailPageMapper {
         val pageKey = "season:${season.id}"
         val images = seasonHeroImages(series, season)
         val hero = heroFor(pageKey, season.title, images, imageResolutions)
-        val playback = seasonPlayback(route, episodes, seasonStatus, watchState, networkActionsEnabled, networkActionMessage)
         // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
         val rails = listOf(
             episodesRail(
@@ -415,24 +425,7 @@ object DetailPageMapper {
                 imageResolutions = imageResolutions,
             ),
         )
-        val actions = buildList {
-            addAll(playback.actions)
-            if (playback.offersRetryWatch) add(retryWatchAction(networkActionsEnabled, networkActionMessage))
-            seasonStatus?.let { status ->
-                add(
-                    watchToggleAction(
-                        watched = status.isCompleted,
-                        pending = seriesStatus?.pendingMutation == true,
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                        targetId = series?.tmdbId?.toString() ?: season.id,
-                    ),
-                )
-            }
-            if (series?.tmdbId != null && seasonStatus == null && none { it.kind == DetailPageActionKind.RetryWatch }) {
-                add(retryWatchAction(networkActionsEnabled, networkActionMessage))
-            }
-        }
+        val plan = seasonPlan(route, series, season, episodes, watchState, networkActionsEnabled, networkActionMessage, rails)
         return page(
             stableKey = pageKey,
             kind = DetailPageKind.Season,
@@ -444,9 +437,9 @@ object DetailPageMapper {
             metadata = seasonMetadata(season, seasonStatus),
             facts = seasonFacts(season),
             watchState = seasonWatchState(season, seasonStatus, series?.tmdbId, watchState.lastError),
-            actions = actions,
-            recovery = recoveryState(route, libraryFreshness),
-            rails = rails,
+            actions = plan.actions,
+            recovery = plan.recovery(libraryFreshness),
+            rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
         )
     }
@@ -507,19 +500,13 @@ object DetailPageMapper {
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
     ): List<DetailPageAction> = when (result) {
-        is DetailLoadResult.Movie -> moviePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
-        is DetailLoadResult.Series -> seriesPlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
-        is DetailLoadResult.Season -> seasonPlayback(
-            route = result.route,
-            episodes = result.episodes,
-            seasonStatus = watchState.seriesStatus(result.series?.tmdbId)?.seasons?.get(result.season.seasonNumber),
-            watchState = watchState,
-            networkActionsEnabled = networkActionsEnabled,
-            networkActionMessage = networkActionMessage,
-        ).actions
-        is DetailLoadResult.Episode -> episodePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage)
-        is DetailLoadResult.Missing -> emptyList()
-    }
+        is DetailLoadResult.Movie -> moviePlan(result, watchState, networkActionsEnabled, networkActionMessage, emptyList())
+        is DetailLoadResult.Series -> seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, emptyList())
+        is DetailLoadResult.Season -> seasonPlan(result.route, result.series, result.season, result.episodes, watchState,
+            networkActionsEnabled, networkActionMessage, emptyList())
+        is DetailLoadResult.Episode -> episodePlan(result, watchState, networkActionsEnabled, networkActionMessage, emptyList())
+        is DetailLoadResult.Missing -> null
+    }?.actions.orEmpty().filter { it.kind in PLAYBACK_KINDS }
 
     /** Mirrors [prefetchPlan]: hero keys first, then rail items in page order, deduped and capped. */
     private class PrefetchKeys(private val policy: DetailImagePrefetchPolicy) {
@@ -580,93 +567,165 @@ object DetailPageMapper {
     private fun guestStars(episodes: List<EpisodeDetail>): Sequence<Pair<EpisodeDetail, DetailCastCredit>> =
         episodes.asSequence().flatMap { episode -> episode.guestStars.asSequence().map { credit -> episode to credit } }
 
-    private fun moviePlaybackActions(
+    private val PLAYBACK_KINDS = setOf(DetailPageActionKind.Resume, DetailPageActionKind.Play, DetailPageActionKind.StartOver)
+
+    /** One Rust view per page, with the host contracts its starts map onto (D10-D13). */
+    private class Plan(
+        val view: DetailPageView,
+        val contracts: DetailPageActions.Contracts,
+        val watchTarget: String?,
+        val libraryId: String?,
+    ) {
+        val actions: List<DetailPageAction> get() = DetailPageActions.actions(view, contracts, watchTarget)
+        /** Rails in Rust section order (D13), each with Rust's activation. */
+        fun rails(rails: List<DetailRail>): List<DetailRail> = rails
+            .map { it.copy(activationPolicy = DetailPageActions.railPolicy(view, it.kind, it.activationPolicy)) }
+            .sortedBy { DetailPageActions.sectionIndex(view, it.kind) }
+    }
+
+    private fun Plan.recovery(libraryFreshness: LibraryFreshness?) = DetailRecoveryState(
+        freshness = libraryFreshness?.toDetailFreshnessNotice(),
+        actions = DetailPageActions.recovery(view, libraryId),
+    )
+
+    /** Movie and episode watch facts from the progress record (D11). */
+    private fun mediaWatch(progress: WatchMediaProgress?, watched: Boolean?): WatchFacts = WatchFacts(
+        knowledge = when {
+            progress != null -> WatchKnowledge.Known(watched ?: progress.isCompleted, progress.hasServerState)
+            watched != null -> WatchKnowledge.Known(watched, false)
+            else -> WatchKnowledge.Unavailable
+        },
+        pending = progress?.pendingMutation == true,
+        manual = true,
+        clear = true,
+        undo = false,
+        failedWrite = false,
+    )
+
+    /** Series and season watch facts from the aggregate status, when the series has a TMDB id. */
+    private fun aggregateWatch(tmdbId: Long?, watched: Boolean?, pending: Boolean): WatchFacts? = tmdbId?.let {
+        WatchFacts(
+            knowledge = watched?.let { WatchKnowledge.Known(it, false) } ?: WatchKnowledge.Unavailable,
+            pending = pending,
+            manual = watched != null,
+            clear = false,
+            undo = false,
+            failedWrite = false,
+        )
+    }
+
+    private fun moviePlan(
         result: DetailLoadResult.Movie,
         watchState: WatchRepositoryState,
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
-    ): List<DetailPageAction> {
+        rails: List<DetailRail>,
+    ): Plan {
         val movie = result.detail
         val progress = watchState.mediaProgress(movie.id)
-        return playbackActionsFor(
-            resumeContract = DetailRouteContracts.movieResume(movie, progress, result.route),
-            startOverContract = DetailRouteContracts.movieStartOver(movie, result.route),
-            watched = progress?.isCompleted == true,
-            playLabel = if (progress?.isCompleted == true) "Play again" else "Play",
-            unavailableCopy = "Playback is unavailable because this movie does not have a playable file in the cache.",
+        val resume = DetailRouteContracts.movieResume(movie, progress, result.route)
+        val startOver = DetailRouteContracts.movieStartOver(movie, result.route)
+        val view = DetailPageActions.view(
+            kind = DetailKind.MOVIE,
+            playback = PlaybackFacts.Item(progress.toProgressFact(), playable = startOver != null),
+            watch = mediaWatch(progress, progress?.isCompleted),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
+            recovery = DetailPageActions.recoveryKinds(result.route),
+            rails = rails,
         )
+        // Resume plays the resume route; every other start replays from the beginning.
+        return Plan(view, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, movie.id, result.route.libraryId)
     }
 
-    private fun seriesPlaybackActions(
+    private fun seriesPlan(
         result: DetailLoadResult.Series,
         watchState: WatchRepositoryState,
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
-    ): List<DetailPageAction> {
+        rails: List<DetailRail>,
+    ): Plan {
         val detail = result.detail
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
         val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }
         val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route, seriesStatus)
-        val startOverContract = DetailRouteContracts.seriesStartOver(detail, result.route)
+        val startOver = DetailRouteContracts.seriesStartOver(detail, result.route)
+        // The server's next-up says whether it resumes; the label needs the local position.
         val resumeNext = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
-        return playbackActionsFor(
-            resumeContract = nextContract.takeIf { resumeNext },
-            startOverContract = if (resumeNext) startOverContract else nextContract ?: startOverContract,
-            watched = seriesStatus?.isCompleted == true,
-            playLabel = when {
-                resumeNext -> "Resume next"
-                nextEpisode != null -> "Play next"
-                else -> "Play series"
-            },
-            unavailableCopy = "Playback is unavailable because this series cache does not include a playable episode file.",
+        val nextFact = nextContract?.let { contract ->
+            val local = watchState.mediaProgress(contract.logicalMediaId)
+            when {
+                !resumeNext -> ProgressFact.Absent
+                local?.hasResumePosition == true -> local.toProgressFact()
+                else -> ProgressFact.Unread
+            }
+        }
+        val view = DetailPageActions.view(
+            kind = DetailKind.SERIES,
+            playback = PlaybackFacts.Episodes(
+                next = nextFact,
+                nextIsFirst = nextContract != null && nextContract.logicalMediaId == detail.firstPlayableEpisode?.id,
+                hasFirst = startOver != null,
+                serverResume = resumeNext,
+                completed = seriesStatus?.isCompleted == true,
+                progress = EpisodeProgress.Ready,
+            ),
+            watch = aggregateWatch(series.tmdbId, seriesStatus?.isCompleted, seriesStatus?.pendingMutation == true),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
+            recovery = DetailPageActions.recoveryKinds(result.route),
+            rails = rails,
         )
+        return Plan(view, { subject, _ -> if (subject == PlaySubject.NEXT) nextContract ?: startOver else startOver },
+            series.tmdbId?.toString(), result.route.libraryId)
     }
 
-    /** Season playback plus whether the unconfirmed-resume branch also offers Retry watch state. */
-    private class SeasonPlayback(val actions: List<DetailPageAction>, val offersRetryWatch: Boolean)
-
-    private fun seasonPlayback(
+    private fun seasonPlan(
         route: MediaRouteArgs,
+        series: SeriesDetail?,
+        season: SeasonDetail,
         episodes: List<EpisodeDetail>,
-        seasonStatus: WatchSeasonStatus?,
         watchState: WatchRepositoryState,
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
-    ): SeasonPlayback {
-        val resumeRead = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
-        val resumeReady = resumeRead?.complete == true
-        val firstPlayableEpisode = episodes.firstOrNull { it.playbackTargetId != null }
-        if (firstPlayableEpisode != null && !resumeReady) {
-            val unavailable = resumeRead?.phase == WatchParentResumePhase.Unavailable
-            val play = DetailPageAction(kind = DetailPageActionKind.Play,
-                label = if (unavailable) "Season playback unavailable" else "Checking watch progress…",
-                role = DetailActionRole.Primary, enabled = false,
-                disabledReason = resumeRead?.message ?: "Season progress has not been confirmed yet.")
-            return SeasonPlayback(listOf(play), offersRetryWatch = resumeRead?.phase != WatchParentResumePhase.Loading)
+        rails: List<DetailRail>,
+    ): Plan {
+        val seriesStatus = watchState.seriesStatus(series?.tmdbId)
+        val seasonStatus = seriesStatus?.seasons?.get(season.seasonNumber)
+        val read = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
+        val first = episodes.firstOrNull { it.playbackTargetId != null }
+        val choice = DetailRouteContracts.seasonChoice(route, episodes, watchState)
+        val progress = when {
+            read?.complete == true -> EpisodeProgress.Ready
+            read?.phase == WatchParentResumePhase.Unavailable -> EpisodeProgress.Unavailable(read.message)
+            else -> EpisodeProgress.Loading
         }
-        val resumeEpisode = resumeRead?.resume?.takeIf { resumeReady }?.let { progress -> episodes.firstOrNull { it.id == progress.mediaId } }
-        val resumeContract = resumeEpisode?.let { episode ->
-            DetailRouteContracts.episodeResume(episode, resumeRead?.resume, route)
-        }
-        val startOverContract = firstPlayableEpisode?.let { DetailRouteContracts.episodeStartOver(it, route) }
-        val actions = playbackActionsFor(
-            resumeContract = resumeContract,
-            // Start over replays the season; with nothing resumable, Play starts the next
-            // unwatched episode by the shared Rust rule (D7).
-            startOverContract = if (resumeContract != null) startOverContract
-                else DetailRouteContracts.seasonPlayback(route, episodes, watchState) ?: startOverContract,
-            watched = seasonStatus?.isCompleted == true,
-            playLabel = "Play season",
-            unavailableCopy = "Playback is unavailable because this season cache does not include a playable episode file.",
+        val view = DetailPageActions.view(
+            kind = DetailKind.SEASON,
+            playback = PlaybackFacts.Episodes(
+                next = choice?.let { (_, chosen) -> chosen.toProgressFact() },
+                nextIsFirst = choice != null && choice.first.id == first?.id,
+                hasFirst = first != null,
+                serverResume = false,
+                completed = seasonStatus?.isCompleted == true,
+                progress = progress,
+            ),
+            watch = aggregateWatch(series?.tmdbId, seasonStatus?.isCompleted, seriesStatus?.pendingMutation == true),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
+            recovery = DetailPageActions.recoveryKinds(route),
+            rails = rails,
         )
-        return SeasonPlayback(actions, offersRetryWatch = false)
+        val startFirst = first?.let { DetailRouteContracts.episodeStartOver(it, route) }
+        return Plan(view, { subject, start ->
+            when {
+                subject != PlaySubject.NEXT || choice == null -> startFirst
+                start is StartRequest.At -> DetailRouteContracts.episodeResume(choice.first, choice.second, route)
+                    ?: DetailRouteContracts.episodeStartOver(choice.first, route)
+                else -> DetailRouteContracts.episodeStartOver(choice.first, route)
+            }
+        }, series?.tmdbId?.toString() ?: season.id, route.libraryId)
     }
 
     private fun episodeSeriesStatus(result: DetailLoadResult.Episode, watchState: WatchRepositoryState): WatchSeriesStatus? =
@@ -675,27 +734,35 @@ object DetailPageMapper {
         } ?: result.parentSeries?.tmdbId?.let(watchState::seriesStatus)
 
     /** Episode watched flag: direct progress wins, then the series aggregate's episode state. */
-    private fun episodeWatched(progress: WatchMediaProgress?, episodeStatus: WatchEpisodeStatus?): Boolean =
-        progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed)
+    private fun episodeWatched(progress: WatchMediaProgress?, episodeStatus: WatchEpisodeStatus?): Boolean? =
+        progress?.isCompleted ?: episodeStatus?.let { it.state == WatchEpisodeState.Completed }
 
-    private fun episodePlaybackActions(
+    private fun episodePlan(
         result: DetailLoadResult.Episode,
         watchState: WatchRepositoryState,
         networkActionsEnabled: Boolean,
         networkActionMessage: String?,
-    ): List<DetailPageAction> {
+        rails: List<DetailRail>,
+    ): Plan {
         val episode = result.detail
         val progress = watchState.mediaProgress(episode.id)
         val episodeStatus = episodeSeriesStatus(result, watchState)?.episodeStatus(episode.seasonNumber, episode.episodeNumber)
-        return playbackActionsFor(
-            resumeContract = DetailRouteContracts.episodeResume(episode, progress, result.route),
-            startOverContract = DetailRouteContracts.episodeStartOver(episode, result.route),
-            watched = episodeWatched(progress, episodeStatus),
-            playLabel = "Play episode",
-            unavailableCopy = "Playback is unavailable because this episode does not have a playable file in the cache.",
+        val resume = DetailRouteContracts.episodeResume(episode, progress, result.route)
+        val startOver = DetailRouteContracts.episodeStartOver(episode, result.route)
+        val watched = episodeWatched(progress, episodeStatus)
+        val fact = progress?.toProgressFact() ?: if (watched == true) {
+            ProgressFact.Recorded(progressRowFromSeconds(0.0, 0.0, true, false))
+        } else ProgressFact.Absent
+        val view = DetailPageActions.view(
+            kind = DetailKind.EPISODE,
+            playback = PlaybackFacts.Item(fact, playable = startOver != null),
+            watch = mediaWatch(progress, watched),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
+            recovery = DetailPageActions.recoveryKinds(result.route),
+            rails = rails,
         )
+        return Plan(view, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, episode.id, result.route.libraryId)
     }
 
     private fun moviePage(
@@ -710,6 +777,14 @@ object DetailPageMapper {
         val movie = result.detail
         val progress = watchState.mediaProgress(movie.id)
         val hero = heroFor("movie:${movie.id}", movie.title, movie.images, imageResolutions)
+        // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
+        val rails = listOf(
+            castRail("movie:${movie.id}:cast", "Cast", DetailRailKind.Cast, movie.cast, imageResolutions),
+            crewRail("movie:${movie.id}:crew", movie.crew, imageResolutions),
+            relatedRail("movie:${movie.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, movie.recommendations, imageResolutions),
+            relatedRail("movie:${movie.id}:similar", "Similar", DetailRailKind.Similar, movie.similar, imageResolutions),
+        )
+        val plan = moviePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
         return page(
             stableKey = "movie:${movie.id}",
             kind = DetailPageKind.Movie,
@@ -721,27 +796,9 @@ object DetailPageMapper {
             metadata = movieMetadata(movie, progress),
             facts = movieFacts(movie),
             watchState = mediaWatchState(movie.id, "Movie watch state", progress, watchState.lastError),
-            actions = buildList {
-                addAll(moviePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
-                addAll(
-                    mediaWatchActions(
-                        mediaId = movie.id,
-                        progress = progress,
-                        watched = progress?.isCompleted == true,
-                        pending = progress?.pendingMutation == true,
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                    ),
-                )
-            },
-            recovery = recoveryState(result.route, libraryFreshness),
-            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
-            rails = listOf(
-                castRail("movie:${movie.id}:cast", "Cast", DetailRailKind.Cast, movie.cast, imageResolutions),
-                crewRail("movie:${movie.id}:crew", movie.crew, imageResolutions),
-                relatedRail("movie:${movie.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, movie.recommendations, imageResolutions),
-                relatedRail("movie:${movie.id}:similar", "Similar", DetailRailKind.Similar, movie.similar, imageResolutions),
-            ),
+            actions = plan.actions,
+            recovery = plan.recovery(libraryFreshness),
+            rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
         )
     }
@@ -759,6 +816,26 @@ object DetailPageMapper {
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
         val hero = heroFor("series:${series.id}", series.title, series.images, imageResolutions)
+        // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
+        val rails = listOf(
+            seasonsRail("series:${series.id}:seasons", result.route, detail.seasons, seriesStatus, imageResolutions),
+            episodesRail(
+                stableKey = "series:${series.id}:episodes",
+                title = "Episodes",
+                route = result.route,
+                episodes = detail.episodes,
+                availability = detail.episodesAvailability,
+                watchState = watchState,
+                seriesStatus = seriesStatus,
+                imageResolutions = imageResolutions,
+            ),
+            castRail("series:${series.id}:cast", "Cast", DetailRailKind.Cast, series.cast, imageResolutions),
+            guestCastRail("series:${series.id}:guest-cast", guestStars(detail.episodes).toList(), imageResolutions),
+            crewRail("series:${series.id}:crew", series.crew, imageResolutions),
+            relatedRail("series:${series.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, series.recommendations, imageResolutions),
+            relatedRail("series:${series.id}:similar", "Similar", DetailRailKind.Similar, series.similar, imageResolutions),
+        )
+        val plan = seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
         return page(
             stableKey = "series:${series.id}",
             kind = DetailPageKind.Series,
@@ -770,42 +847,9 @@ object DetailPageMapper {
             metadata = seriesMetadata(series, seriesStatus),
             facts = seriesFacts(series),
             watchState = seriesWatchState(series, seriesStatus, watchState.lastError),
-            actions = buildList {
-                addAll(seriesPlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
-                if (series.tmdbId != null) {
-                    seriesStatus?.let { status ->
-                        add(
-                            watchToggleAction(
-                                watched = status.isCompleted,
-                                pending = status.pendingMutation,
-                                networkActionsEnabled = networkActionsEnabled,
-                                networkActionMessage = networkActionMessage,
-                                targetId = series.tmdbId.toString(),
-                            ),
-                        )
-                    } ?: add(retryWatchAction(networkActionsEnabled, networkActionMessage))
-                }
-            },
-            recovery = recoveryState(result.route, libraryFreshness),
-            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
-            rails = listOf(
-                seasonsRail("series:${series.id}:seasons", result.route, detail.seasons, seriesStatus, imageResolutions),
-                episodesRail(
-                    stableKey = "series:${series.id}:episodes",
-                    title = "Episodes",
-                    route = result.route,
-                    episodes = detail.episodes,
-                    availability = detail.episodesAvailability,
-                    watchState = watchState,
-                    seriesStatus = seriesStatus,
-                    imageResolutions = imageResolutions,
-                ),
-                castRail("series:${series.id}:cast", "Cast", DetailRailKind.Cast, series.cast, imageResolutions),
-                guestCastRail("series:${series.id}:guest-cast", guestStars(detail.episodes).toList(), imageResolutions),
-                crewRail("series:${series.id}:crew", series.crew, imageResolutions),
-                relatedRail("series:${series.id}:recommendations", "Recommendations", DetailRailKind.Recommendations, series.recommendations, imageResolutions),
-                relatedRail("series:${series.id}:similar", "Similar", DetailRailKind.Similar, series.similar, imageResolutions),
-            ),
+            actions = plan.actions,
+            recovery = plan.recovery(libraryFreshness),
+            rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
         )
     }
@@ -830,6 +874,22 @@ object DetailPageMapper {
             episodeImages = episode.images,
             imageResolutions = imageResolutions,
         )
+        // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
+        val rails = listOf(
+            siblingEpisodesRail(
+                stableKey = "episode:${episode.id}:siblings",
+                currentEpisode = episode,
+                route = result.route,
+                siblings = result.siblingEpisodes,
+                watchState = watchState,
+                seriesStatus = seriesStatus,
+                imageResolutions = imageResolutions,
+            ),
+            castRail("episode:${episode.id}:series-cast", "Series cast", DetailRailKind.Cast, result.parentSeries?.cast.orEmpty(), imageResolutions),
+            castRail("episode:${episode.id}:guest-stars", "Guest stars", DetailRailKind.GuestCast, episode.guestStars, imageResolutions),
+            crewRail("episode:${episode.id}:crew", episode.crew, imageResolutions),
+        )
+        val plan = episodePlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
         return page(
             stableKey = "episode:${episode.id}",
             kind = DetailPageKind.Episode,
@@ -842,35 +902,9 @@ object DetailPageMapper {
             metadata = episodeMetadata(episode, progress, episodeStatus),
             facts = episodeFacts(episode),
             watchState = episodeWatchState(episode, progress, episodeStatus, watchState.lastError),
-            actions = buildList {
-                addAll(episodePlaybackActions(result, watchState, networkActionsEnabled, networkActionMessage))
-                addAll(
-                    mediaWatchActions(
-                        mediaId = episode.id,
-                        progress = progress,
-                        watched = episodeWatched(progress, episodeStatus),
-                        pending = progress?.pendingMutation == true,
-                        networkActionsEnabled = networkActionsEnabled,
-                        networkActionMessage = networkActionMessage,
-                    ),
-                )
-            },
-            recovery = recoveryState(result.route, libraryFreshness),
-            // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
-            rails = listOf(
-                siblingEpisodesRail(
-                    stableKey = "episode:${episode.id}:siblings",
-                    currentEpisode = episode,
-                    route = result.route,
-                    siblings = result.siblingEpisodes,
-                    watchState = watchState,
-                    seriesStatus = seriesStatus,
-                    imageResolutions = imageResolutions,
-                ),
-                castRail("episode:${episode.id}:series-cast", "Series cast", DetailRailKind.Cast, result.parentSeries?.cast.orEmpty(), imageResolutions),
-                castRail("episode:${episode.id}:guest-stars", "Guest stars", DetailRailKind.GuestCast, episode.guestStars, imageResolutions),
-                crewRail("episode:${episode.id}:crew", episode.crew, imageResolutions),
-            ),
+            actions = plan.actions,
+            recovery = plan.recovery(libraryFreshness),
+            rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
         )
     }
@@ -881,7 +915,15 @@ object DetailPageMapper {
         prefetchPolicy: DetailImagePrefetchPolicy,
     ): DetailPageModel {
         val noArt = noArt("No detail artwork", "Detail artwork is unavailable because the detail record is missing.")
-        val recovery = recoveryState(result.route, libraryFreshness)
+        val view = DetailPageActions.view(
+            kind = DetailKind.MISSING,
+            playback = PlaybackFacts.NoPlayback,
+            watch = null,
+            networkActionsEnabled = true,
+            networkActionMessage = null,
+            recovery = DetailPageActions.recoveryKinds(result.route),
+            rails = emptyList(),
+        )
         return page(
             stableKey = "missing:${result.route.stableKey}",
             kind = DetailPageKind.MissingDetail,
@@ -897,10 +939,9 @@ object DetailPageMapper {
             facts = emptyList(),
             watchState = null,
             actions = emptyList(),
-            recovery = recovery.copy(
-                actions = recovery.actions.filter {
-                    it.kind in setOf(DetailPageActionKind.Back, DetailPageActionKind.RetryCache)
-                }.map { if (it.kind == DetailPageActionKind.RetryCache) it.copy(label = "Retry details") else it },
+            recovery = DetailRecoveryState(
+                freshness = libraryFreshness?.toDetailFreshnessNotice(),
+                actions = DetailPageActions.recovery(view, result.route.libraryId),
             ),
             rails = emptyList(),
             emptyState = DetailEmptyState(result.title, "This item is unavailable. Retry details or go back."),
@@ -964,40 +1005,6 @@ object DetailPageMapper {
         )
     }
 
-    private fun recoveryState(
-        route: MediaRouteArgs,
-        libraryFreshness: LibraryFreshness?,
-    ): DetailRecoveryState {
-        val visibility = DetailCache.recoveryActions(route)
-        return DetailRecoveryState(
-            freshness = libraryFreshness?.toDetailFreshnessNotice(),
-            actions = buildList {
-                add(DetailPageAction(DetailPageActionKind.Back, "Back", DetailActionRole.Back))
-                if (visibility.retryCacheSync) {
-                    add(DetailPageAction(DetailPageActionKind.RetryCache, "Retry cache sync", DetailActionRole.Retry))
-                }
-                if (visibility.clearSelectedCache) {
-                    add(
-                        DetailPageAction(
-                            kind = DetailPageActionKind.ClearSelectedCache,
-                            label = "Clear selected cache",
-                            role = DetailActionRole.Cache,
-                            targetId = route.libraryId,
-                        ),
-                    )
-                }
-                add(DetailPageAction(DetailPageActionKind.ClearAllCache, "Clear all cache", DetailActionRole.DestructiveReset))
-                if (visibility.changeServer) {
-                    add(DetailPageAction(DetailPageActionKind.ChangeServer, "Change server", DetailActionRole.Secondary))
-                }
-                if (visibility.resetConnection) {
-                    add(DetailPageAction(DetailPageActionKind.ResetConnection, "Reset connection", DetailActionRole.DestructiveReset))
-                }
-                add(DetailPageAction(DetailPageActionKind.Diagnostics, "Diagnostics / Export diagnostics", DetailActionRole.Diagnostics))
-            },
-        )
-    }
-
     private fun LibraryFreshness.toDetailFreshnessNotice(): DetailFreshnessNotice = when (this) {
         LibraryFreshness.Empty -> DetailFreshnessNotice(
             kind = DetailFreshnessKind.Empty,
@@ -1034,151 +1041,6 @@ object DetailPageMapper {
             title = "Library sync failed",
             message = "${cacheHealthSummary()} $message",
         )
-    }
-
-    private fun playbackActionsFor(
-        resumeContract: PlaybackRouteContract?,
-        startOverContract: PlaybackRouteContract?,
-        watched: Boolean,
-        playLabel: String,
-        unavailableCopy: String,
-        networkActionsEnabled: Boolean,
-        networkActionMessage: String?,
-    ): List<DetailPageAction> = buildList {
-        val disabledReason = networkActionMessage ?: "Reconnect before starting playback."
-        when {
-            resumeContract != null -> {
-                add(
-                    playbackAction(
-                        kind = DetailPageActionKind.Resume,
-                        label = "Resume",
-                        contract = resumeContract,
-                        networkActionsEnabled = networkActionsEnabled,
-                        disabledReason = disabledReason,
-                    ),
-                )
-                startOverContract?.let { contract ->
-                    add(
-                        playbackAction(
-                            kind = DetailPageActionKind.StartOver,
-                            label = "Start over",
-                            contract = contract,
-                            networkActionsEnabled = networkActionsEnabled,
-                            disabledReason = disabledReason,
-                            role = DetailActionRole.Secondary,
-                        ),
-                    )
-                }
-            }
-            startOverContract != null -> add(
-                playbackAction(
-                    kind = DetailPageActionKind.Play,
-                    label = if (watched) "Play again" else playLabel,
-                    contract = startOverContract,
-                    networkActionsEnabled = networkActionsEnabled,
-                    disabledReason = disabledReason,
-                ),
-            )
-            else -> add(
-                DetailPageAction(
-                    kind = DetailPageActionKind.Play,
-                    label = playLabel,
-                    role = DetailActionRole.Primary,
-                    enabled = false,
-                    disabledReason = unavailableCopy,
-                ),
-            )
-        }
-    }
-
-    private fun playbackAction(
-        kind: DetailPageActionKind,
-        label: String,
-        contract: PlaybackRouteContract,
-        networkActionsEnabled: Boolean,
-        disabledReason: String,
-        role: DetailActionRole = DetailActionRole.Primary,
-    ): DetailPageAction = DetailPageAction(
-        kind = kind,
-        label = label,
-        role = role,
-        enabled = networkActionsEnabled,
-        disabledReason = if (networkActionsEnabled) null else disabledReason,
-        playbackContract = contract,
-        targetId = contract.logicalMediaId,
-    )
-
-    private fun mediaWatchActions(
-        mediaId: String,
-        progress: WatchMediaProgress?,
-        watched: Boolean,
-        pending: Boolean,
-        networkActionsEnabled: Boolean,
-        networkActionMessage: String?,
-    ): List<DetailPageAction> = buildList {
-        if (progress == null) add(retryWatchAction(networkActionsEnabled, networkActionMessage))
-        if (progress?.hasServerState == true) {
-            add(
-                DetailPageAction(
-                    kind = DetailPageActionKind.ClearProgress,
-                    label = "Clear progress",
-                    role = DetailActionRole.Cache,
-                    enabled = networkActionsEnabled && !pending,
-                    disabledReason = disabledReason(networkActionsEnabled, pending, networkActionMessage),
-                    targetId = mediaId,
-                ),
-            )
-        }
-        add(
-            watchToggleAction(
-                watched = watched,
-                pending = pending,
-                networkActionsEnabled = networkActionsEnabled,
-                networkActionMessage = networkActionMessage,
-                targetId = mediaId,
-            ),
-        )
-    }
-
-    private fun watchToggleAction(
-        watched: Boolean,
-        pending: Boolean,
-        networkActionsEnabled: Boolean,
-        networkActionMessage: String?,
-        targetId: String,
-    ): DetailPageAction = DetailPageAction(
-        kind = if (watched) DetailPageActionKind.MarkUnwatched else DetailPageActionKind.MarkWatched,
-        label = when {
-            pending -> "Updating…"
-            watched -> "Mark unwatched"
-            else -> "Mark watched"
-        },
-        role = if (watched) DetailActionRole.Secondary else DetailActionRole.Primary,
-        enabled = networkActionsEnabled && !pending,
-        disabledReason = disabledReason(networkActionsEnabled, pending, networkActionMessage),
-        targetId = targetId,
-        targetWatched = !watched,
-    )
-
-    private fun retryWatchAction(
-        networkActionsEnabled: Boolean,
-        networkActionMessage: String?,
-    ): DetailPageAction = DetailPageAction(
-        kind = DetailPageActionKind.RetryWatch,
-        label = "Retry watch state",
-        role = DetailActionRole.Retry,
-        enabled = networkActionsEnabled,
-        disabledReason = if (networkActionsEnabled) null else networkActionMessage ?: "Reconnect before retrying watch state.",
-    )
-
-    private fun disabledReason(
-        networkActionsEnabled: Boolean,
-        pending: Boolean,
-        networkActionMessage: String?,
-    ): String? = when {
-        !networkActionsEnabled -> networkActionMessage ?: "Reconnect before updating watch state."
-        pending -> "Watch-state update is already in progress."
-        else -> null
     }
 
     private fun heroFor(

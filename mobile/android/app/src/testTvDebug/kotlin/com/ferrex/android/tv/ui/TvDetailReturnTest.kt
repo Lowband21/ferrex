@@ -37,6 +37,42 @@ class TvDetailReturnTest {
         org.junit.Assert.assertNull(TvDetailVisitRetention.saver("another-account").restore(saved))
         assertEquals("season-visit", (episode.returnTo as TvReturnTarget.Detail).parent.focusScope)
     }
+    /**
+     * S10 on TV: from a focused library grid open a title, play it, stop, then Back. The Back
+     * decisions are the shared policy's (D14), stop keeps the same Details visit, Back returns to
+     * the grid child, and the grid's retained focus is the card it was left on, also after the
+     * Bundle round trip a recreated Activity makes.
+     */
+    @Test fun s10BrowseDetailPlayStopBackReturnsToTheSameCardAndViewport() {
+        fun back(playing: Boolean, depth: UInt, destination: com.ferrex.presentation.core.NavDestination) =
+            com.ferrex.presentation.ffi.backAction(com.ferrex.presentation.core.FormFactor.TV, com.ferrex.presentation.core.BackSource.SYSTEM,
+                com.ferrex.presentation.core.BackContext(false, false), playing, depth, destination)
+        val scope = androidx.compose.runtime.saveable.SaverScope { true }
+        val query = com.ferrex.android.tv.ui.foundation.TvBrowseQuery("Movies", "library", "TitleAsc", "All")
+        val gridIndex = TvBrowseGridIndex(emptyList())
+        val browse = com.ferrex.android.tv.ui.foundation.TvBrowseLayoutRetention()
+        browse.layout(query, com.ferrex.android.core.browse.BrowseViewMode.Posters, gridIndex).focus.record("cards", "movie:7")
+        val grid = TvReturnTarget.Grid(HomeLibraryTab.Movies)
+        val detail = TvHomeChild.Detail(MediaRouteArgs(BrowseMediaType.Movie, "movie-7", "library", BrowseSourceSurface.LibraryGrid), grid, "detail-visit")
+        val libraries = com.ferrex.presentation.core.NavDestination.LIBRARIES
+
+        assertEquals(com.ferrex.presentation.core.BackAction.CLOSE_PLAYBACK, back(true, 2u, libraries))
+        // Stop: playback returns to the Details child it was started from, the same visit.
+        val stopped = decodeTvChild(encodeTvChild(detail)) as TvHomeChild.Detail
+        assertEquals(detail, stopped)
+        assertEquals("detail-visit", stopped.focusScope)
+        assertEquals(grid, stopped.returnTo.rootTarget())
+        assertEquals(com.ferrex.presentation.core.BackAction.POP_FRAME, back(false, 2u, libraries))
+        assertEquals(TvHomeChild.Grid(HomeLibraryTab.Movies), stopped.returnTo.toChild(com.ferrex.android.core.auth.AuthConnectionHealth.Offline))
+        val saver = com.ferrex.android.tv.ui.foundation.TvBrowseLayoutRetention.saver("viewer")
+        val saved = with(saver) { scope.save(browse) }!!
+        val restored = saver.restore(saved)!!.layout(query, com.ferrex.android.core.browse.BrowseViewMode.Posters, gridIndex)
+        assertEquals("movie:7", restored.focus.state.lastTarget(restored.focus.screen)?.item)
+        // D14: at the grid root Back goes Home, and at Home it leaves the app.
+        assertEquals(com.ferrex.presentation.core.BackAction.RETURN_HOME, back(false, 1u, libraries))
+        assertEquals(com.ferrex.presentation.core.BackAction.EXIT_APP, back(false, 1u, com.ferrex.presentation.core.NavDestination.HOME))
+    }
+
     @Test fun recreatedRootViewportsKeepCardIdentityAndRejectAnotherAuthority() {
         val scope = androidx.compose.runtime.saveable.SaverScope { true }
         val home = TvHomeVisitRetention()

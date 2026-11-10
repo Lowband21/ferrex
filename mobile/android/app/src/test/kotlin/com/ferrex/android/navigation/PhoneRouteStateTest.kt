@@ -39,28 +39,68 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class PhoneRouteStateTest {
-    @Test fun explicitPlayEntryRetainsAuthorizationAndExpiresWithItsExactDetailVisit() {
+    /**
+     * S10 on the phone: from a scrolled library grid open a title, play it, stop, then Back. Every
+     * Back decision comes from the shared policy, and the grid's anchor (item, index and offset)
+     * is the one it was left at, also after the envelope goes through the Rust bytes (I5).
+     */
+    @Test fun s10BrowseDetailPlayStopBackReturnsToTheSameItemAndViewport() {
+        val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
+        val playback = mutableStateOf<PlaybackRouteContract?>(null)
+        val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value).bounded() }, playback)
+        val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie-7", "library", BrowseSourceSurface.LibraryGrid)
+        routes.selectDestination(PhoneShellDestination.Libraries)
+        val anchor = PhoneViewport("library:Movies:library:Posters:query:all", itemId = "movie-7", index = 42, offset = 18)
+        envelope.value = envelope.value.copy(movieLibraryId = "library", viewports = listOf(anchor))
+        fun systemBack() = AuthenticatedHomeBackPolicy.phoneSystemBackAction(
+            hasActivePlayback = routes.activePlaybackContract != null,
+            hasSelectedDetail = routes.selectedDetailRoute != null,
+            currentDestination = routes.selectedDestination,
+        )
+
+        routes.selectDetail(detail)
+        val visit = routes.selectedDetailVisit
+        routes.selectPlayback(PlaybackRouteContract("file", detail.mediaId, BrowseMediaType.Movie, 0.0, false, detail.toRouteString()))
+        assertEquals(PhoneSystemBackAction.ClosePlayback, systemBack())
+        routes.selectPlayback(null) // Stop.
+        assertEquals(detail, routes.selectedDetailRoute)
+        assertSame("stop returns to the same Details visit", visit, routes.selectedDetailVisit)
+        assertEquals(PhoneSystemBackAction.CloseDetail, systemBack())
+        routes.backFromDetail()
+        assertNull(routes.selectedDetailRoute)
+        assertEquals(PhoneShellDestination.Libraries, routes.selectedDestination)
+        assertEquals(listOf(anchor), envelope.value.viewports)
+        val restored = requireNotNull(PhoneShellRestoreEnvelope.decode(PhoneShellRestoreEnvelope.encode(envelope.value)))
+        assertEquals(listOf(anchor), restored.viewports)
+        assertEquals(PhoneShellDestination.Libraries, restored.selectedDestination)
+        // D14: at the Libraries root Back goes Home, and at Home it exits.
+        assertEquals(PhoneSystemBackAction.ReturnHome, systemBack())
+        routes.selectDestination(PhoneShellDestination.Home)
+        assertEquals(PhoneSystemBackAction.ExitApp, systemBack())
+    }
+
+    /** D15: Play from a card keeps the grid as its caller: it opens no Details visit, and it
+     * expires when that surface changes or its authorization does. */
+    @Test fun cardPlayKeepsItsSurfaceAndExpiresWhenTheSurfaceChanges() {
         val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
         val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
         val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie", "library", BrowseSourceSurface.LibraryGrid)
-        var originalDestinationCurrent = true
+        routes.selectDestination(PhoneShellDestination.Libraries)
         var authorized = true
-        val displayed = PhoneDetailPlayEntry.capture(routes) { originalDestinationCurrent && authorized }
-        val entered = requireNotNull(displayed.enter(detail))
-        assertTrue(entered.current())
-        assertFalse(displayed.current()) // The explicit successor alone can continue after navigation.
-        originalDestinationCurrent = false
-        assertFalse(entered.current())
-        originalDestinationCurrent = true
+        val grid = PhoneDetailPlayEntry.capture(routes) { authorized }
+        assertTrue(grid.current())
+        assertNull(routes.selectedDetailRoute) // Play from the card opened nothing.
         authorized = false
-        assertFalse(entered.current())
+        assertFalse(grid.current())
         authorized = true
-        routes.selectDetail(null)
+        assertTrue(grid.current())
         routes.selectDetail(detail)
-        assertFalse(entered.current()) // Reopening the equal route never revives an old callback.
+        assertFalse(grid.current()) // Opening a Details visit leaves the grid caller behind.
+        routes.selectDetail(null)
+        assertFalse(grid.current()) // Returning is a new visit; an old Play cannot revive.
         val interrupted = PhoneDetailPlayEntry.capture(routes) { true }
         routes.selectDestination(PhoneShellDestination.Channels)
-        assertNull(interrupted.enter(detail))
+        assertFalse(interrupted.current())
     }
 
     @Test fun lateBeginAfterBackAndEqualDetailReopenCannotInstallWithoutANewPlay() = runTest {

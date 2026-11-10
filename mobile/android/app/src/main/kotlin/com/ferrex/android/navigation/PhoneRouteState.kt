@@ -109,22 +109,16 @@ internal class PhoneRouteState(
     }
 }
 
-/** An explicit Play may enter its own Details visit, without admitting an unrelated navigation.
- * The original authorization/destination predicate is retained across the handoff. */
+/** The surface where Play was pressed, with its authorization. D15: Play from a card or a Home
+ * row keeps that surface as the caller, so stopping playback returns there, not to a Details visit. */
 internal class PhoneDetailPlayEntry private constructor(
-    private val routes: PhoneRouteState, private val caller: () -> Boolean,
+    private val caller: () -> Boolean,
     private val authorized: () -> Boolean,
 ) {
     fun current() = caller() && authorized()
-    fun enter(route: MediaRouteArgs): PhoneDetailPlayEntry? {
-        if (!current()) return null
-        routes.selectDetail(route)
-        if (routes.selectedDetailRoute != route) return null
-        return PhoneDetailPlayEntry(routes, routes.captureDetailCaller(), authorized)
-    }
     companion object {
         fun capture(routes: PhoneRouteState, authorized: () -> Boolean) =
-            PhoneDetailPlayEntry(routes, routes.captureDetailCaller(), authorized)
+            PhoneDetailPlayEntry(routes.captureDetailCaller(), authorized)
     }
 }
 

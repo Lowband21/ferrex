@@ -227,7 +227,7 @@ class PhoneShellRestoreTest {
         runCurrent()
         assertNull(owner.state?.detail)
         assertEquals("new-login", owner.state?.identity?.loginGeneration)
-        assertFalse(saved.get<String>(PhoneShellRestoreEnvelope.KEY).orEmpty().contains("movie"))
+        assertNull(PhoneShellRestoreEnvelope.decode(saved.get<String>(PhoneShellRestoreEnvelope.KEY))?.detail)
     }
 
     @Test fun revokedOrExpiredGrantRejectsActionsBeforeCollectorRuns() = runTest(dispatcher) {
@@ -695,7 +695,10 @@ class PhoneShellRestoreTest {
     @Test fun corruptAndOversizeStateCannotBecomeExecutableOrUnboundedState() {
         assertNull(PhoneShellRestoreEnvelope.decode("{}"))
         assertNull(PhoneShellRestoreEnvelope.decode("x".repeat(PhoneShellRestoreEnvelope.MAX_BYTES + 1)))
-        assertNull(PhoneShellRestoreEnvelope.decode(PhoneShellRestoreEnvelope.encode(candidate().copy(version = 2))))
+        // I5: Rust refuses another format version; the stored text is Base64 of its bytes.
+        val bytes = java.util.Base64.getDecoder().decode(PhoneShellRestoreEnvelope.encode(candidate()))
+        bytes[4] = 2
+        assertNull(PhoneShellRestoreEnvelope.decode(java.util.Base64.getEncoder().encodeToString(bytes)))
         val bounded = candidate().copy(viewports = (0..100).map { PhoneViewport("key-$it", index = it) },
             libraries = (0..30).map { PhoneLibraryView("library-$it", "Movies") })
         val restored = PhoneShellRestoreEnvelope.decode(PhoneShellRestoreEnvelope.encode(bounded))!!

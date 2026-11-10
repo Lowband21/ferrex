@@ -17,7 +17,7 @@ class SeasonResumeHydrationTest {
             facts["e2"] = ApiResult.Success(progress("e2", 0.1))
         }
         val repository = repository(transport)
-        assertFalse(primary(parent, repository).enabled)
+        assertNoResume(primary(parent, repository))
         repository.refreshDetailProgress(parent)
         val before = primary(parent, repository)
         assertEquals(DetailPageActionKind.Resume, before.kind)
@@ -70,10 +70,10 @@ class SeasonResumeHydrationTest {
         transport.facts["e1"] = ApiResult.NetworkError("offline")
         transport.facts["e2"] = ApiResult.Success(progress("e2", 60.0))
         repository.refreshDetailProgress(parent)
+        // D12: an unreadable earlier fact never resumes; the explicit restart starts at zero.
         val failed = primary(parent, repository)
-        assertFalse(failed.enabled)
-        assertNull(failed.playbackContract)
-        assertEquals("Season playback unavailable", failed.label)
+        assertNoResume(failed)
+        assertEquals("Play from beginning", failed.label)
         assertNull(DetailRouteContracts.continuePlayback(parent, repository.state.value))
         assertEquals(25.0, repository.state.value.media["e1"]!!.positionSeconds, 0.0)
         assertTrue(DetailPageMapper.toPage(parent, repository.state.value).actions.any { it.kind == DetailPageActionKind.RetryWatch })
@@ -96,7 +96,7 @@ class SeasonResumeHydrationTest {
         runCurrent()
         assertEquals(listOf("e1", "e2", "e3", "e4"), transport.mediaReads)
         assertEquals(4, transport.maximumConcurrent)
-        assertFalse(primary(parent, repository).enabled)
+        assertNoResume(primary(parent, repository))
         assertEquals("Checking watch progress…", primary(parent, repository).label)
         gate.complete(Unit); job.join()
         assertEquals(listOf("e1", "e2", "e3", "e4"), transport.mediaReads)
@@ -148,7 +148,7 @@ class SeasonResumeHydrationTest {
             assertEquals(admitted, repository.state.value)
             assertEquals("new-e1", primary(next, repository).targetId)
             assertFalse(repository.state.value.media.containsKey("e1"))
-            assertFalse(primary(old, repository).enabled)
+            assertNoResume(primary(old, repository))
         }
     }
 
@@ -163,7 +163,7 @@ class SeasonResumeHydrationTest {
         repository.refreshMediaProgress("e1")
         gate.complete(Unit); old.join()
         assertEquals(60.0, repository.state.value.media["e1"]!!.positionSeconds, 0.0)
-        assertFalse(primary(parent, repository).enabled)
+        assertNoResume(primary(parent, repository))
         repository.refreshDetailProgress(parent)
         assertEquals(60.0, primary(parent, repository).playbackContract!!.startPositionSeconds!!, 0.0)
     }
@@ -180,7 +180,7 @@ class SeasonResumeHydrationTest {
         repository.refreshDetailProgress(parent)
         assertTrue(primary(parent, repository).enabled)
         val replaced = parent.copy(episodes = parent.episodes.map { it.copy(fileId = "replacement-file") })
-        assertFalse(primary(replaced, repository).enabled)
+        assertNoResume(primary(replaced, repository))
         assertNull(DetailRouteContracts.continuePlayback(replaced, repository.state.value))
         repository.refreshDetailProgress(replaced)
         assertEquals("replacement-file", primary(replaced, repository).playbackContract!!.targetMediaId)
@@ -194,12 +194,12 @@ class SeasonResumeHydrationTest {
         assertTrue(primary(parent, repository).enabled)
         transport.facts["e1"] = ApiResult.Success(null)
         repository.refreshDetailProgress(child(parent, 0))
-        assertFalse(primary(parent, repository).enabled)
+        assertNoResume(primary(parent, repository))
         repository.refreshDetailProgress(parent)
         assertEquals(DetailPageActionKind.Play, primary(parent, repository).kind)
         transport.facts["e1"] = ApiResult.Success(progress("wrong-id", 20.0))
         repository.refreshDetailProgress(parent)
-        assertFalse(primary(parent, repository).enabled)
+        assertNoResume(primary(parent, repository))
         assertNull(DetailRouteContracts.continuePlayback(parent, repository.state.value))
         assertEquals(0, transport.commands)
     }
@@ -221,6 +221,16 @@ class SeasonResumeHydrationTest {
     }
 
     private fun TestScope.repository(transport: Transport) = WatchRepository(transport, WatchStateInvalidationBus(), StandardTestDispatcher(testScheduler))
+    /** D12: without confirmed progress no Season start resumes. While the read is pending Play is
+     * disabled; once it is unavailable the explicit Play from beginning starts at zero. */
+    private fun assertNoResume(action: DetailPageAction) {
+        assertNotEquals(DetailPageActionKind.Resume, action.kind)
+        if (action.enabled) {
+            assertTrue(action.playbackContract!!.startOver)
+            assertNull(action.playbackContract!!.startPositionSeconds)
+        }
+    }
+
     private fun primary(parent: DetailLoadResult.Season, repository: WatchRepository) =
         DetailPageMapper.toPage(parent, repository.state.value).actions.first { it.role == DetailActionRole.Primary }
 

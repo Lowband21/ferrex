@@ -545,10 +545,11 @@ class DetailPageModelsTest {
         assertTrue(DetailPageMapper.toPage(orphan, loading).actions.none { it.kind == DetailPageActionKind.RetryWatch })
         val unavailable = WatchRepositoryState(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Unavailable,
             message = "Season resume could not be checked."))
+        // D12: once progress is unavailable, an explicit Play from beginning plus Retry watch state.
         val failed = DetailPageMapper.playbackActions(orphan, unavailable, true, null).single()
-        assertEquals("Season playback unavailable", failed.label)
-        assertFalse(failed.enabled)
-        assertEquals("Season resume could not be checked.", failed.disabledReason)
+        assertEquals("Play from beginning", failed.label)
+        assertTrue(failed.enabled)
+        assertTrue(failed.playbackContract!!.startOver)
         assertTrue(DetailPageMapper.toPage(orphan, unavailable).actions.any { it.kind == DetailPageActionKind.RetryWatch })
     }
 

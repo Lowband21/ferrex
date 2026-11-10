@@ -112,22 +112,4 @@ class AuthenticatedHomeBackPolicyTest {
             assertTrue(documentation.contains(surface))
         }
     }
-
-    @Test
-    fun offlineDetailBackStaysInsideAuthenticatedReturnTarget() {
-        assertEquals(
-            AuthenticatedDetailBackDestination.Home,
-            AuthenticatedHomeBackPolicy.detailBackDestination(
-                AuthConnectionHealth.Offline,
-                AuthenticatedDetailBackDestination.Home,
-            ),
-        )
-        assertEquals(
-            AuthenticatedDetailBackDestination.MovieGrid,
-            AuthenticatedHomeBackPolicy.detailBackDestination(
-                AuthConnectionHealth.Probing,
-                AuthenticatedDetailBackDestination.MovieGrid,
-            ),
-        )
-    }
 }

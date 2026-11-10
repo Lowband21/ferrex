@@ -2,14 +2,14 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.browse.AuthenticatedDetailBackDestination
-import com.ferrex.android.core.browse.AuthenticatedHomeBackPolicy
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
 
 internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this is TvReturnTarget.Detail) parent else if (this == TvReturnTarget.Channels) TvHomeChild.Channels else if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
-    AuthenticatedHomeBackPolicy.detailBackDestination(connectionHealth, toDetailBackDestination())
+    // Detail Back returns to its caller in every connection state.
+    toDetailBackDestination()
 ) {
     AuthenticatedDetailBackDestination.Home -> null
     AuthenticatedDetailBackDestination.Search -> TvHomeChild.Search

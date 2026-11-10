@@ -5,7 +5,21 @@ import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.core.search.PhoneSearchResultTab
+import com.ferrex.presentation.core.NavDestination
+import com.ferrex.presentation.core.ShellCollectionFrame
+import com.ferrex.presentation.core.ShellEnvelope
+import com.ferrex.presentation.core.ShellIdentity
+import com.ferrex.presentation.core.ShellLayout
+import com.ferrex.presentation.core.ShellLayoutVisit
+import com.ferrex.presentation.core.ShellLibraryView
+import com.ferrex.presentation.core.ShellTab
+import com.ferrex.presentation.core.ShellViewport
+import com.ferrex.presentation.ffi.shellEnvelopeBounded
+import com.ferrex.presentation.ffi.shellEnvelopeDecode
+import com.ferrex.presentation.ffi.shellEnvelopeEncode
+import java.util.Base64
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -47,7 +61,6 @@ internal data class PhoneLayoutVisit(val key: String, val view: LayoutView, val 
 @Serializable
 internal data class PhoneShellRestoreEnvelope(
     val identity: RouteRestoreIdentity,
-    val version: Int = 1,
     val destination: String = PhoneShellDestination.Home.name,
     val tab: String = HomeLibraryTab.Movies.name,
     val movieLibraryId: String? = null,
@@ -98,68 +111,117 @@ internal data class PhoneShellRestoreEnvelope(
         return copy(tab = active.name, movieLibraryId = movie, seriesLibraryId = series)
     }
 
-    fun bounded(): PhoneShellRestoreEnvelope = copy(
-        detailCallers = if (detailRoute == null) emptyList() else detailCallers.filter { it.length <= 8192 && MediaRoutePersistence.decode(it) != null }.takeLast(8),
-        libraries = libraries.distinctBy { it.tab to it.libraryId }.takeLast(16),
-        viewports = viewports.distinctBy { it.key }.takeLast((32 - collections.size.coerceAtMost(32)).coerceAtLeast(0)),
-        collections = collections.takeLast(32),
-        layoutVisits = layoutVisits.distinctBy { it.key to it.view }.takeLast(32),
-        searchQuery = searchQuery.take(MAX_SEARCH_QUERY_LENGTH),
-    )
+    /** Within every bound (I3), by the shared envelope rules; host routes that no longer decode drop. */
+    fun bounded(): PhoneShellRestoreEnvelope =
+        runCatching { shellEnvelopeBounded(toShell()).toPhone(strict = false) }.getOrNull() ?: this
 
     companion object {
-        const val KEY = "ferrex.phone.shell.v1"
+        const val KEY = "ferrex.phone.shell.v2"
         const val MAX_BYTES = 64 * 1024
         // Keep invalid overlong drafts reviewable too; the server enforces its own query limit.
         const val MAX_SEARCH_QUERY_LENGTH = 4096
-        private val json = Json { ignoreUnknownKeys = false }
+        private val browseJson = Json { ignoreUnknownKeys = false }
 
-        fun encode(value: PhoneShellRestoreEnvelope): String? {
-            var bounded = value.bounded()
-            while (true) {
-                val encoded = json.encodeToString(bounded)
-                if (encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) return encoded
-                bounded = when {
-                    bounded.detailCallers.isNotEmpty() -> bounded.copy(detailCallers = bounded.detailCallers.drop(1))
-                    bounded.viewports.isNotEmpty() -> bounded.copy(viewports = bounded.viewports.drop(1))
-                    bounded.libraries.isNotEmpty() -> bounded.copy(libraries = bounded.libraries.drop(1))
-                    bounded.collections.isNotEmpty() -> bounded.copy(collections = bounded.collections.drop(1))
-                    bounded.layoutVisits.isNotEmpty() -> bounded.copy(layoutVisits = bounded.layoutVisits.drop(1))
-                    else -> return null
-                }
-            }
+        /**
+         * The envelope as the bytes Rust encodes and validates (I5), stored as Base64 text in the
+         * saved state. `null` when even the smallest form exceeds 64 KiB.
+         */
+        fun encode(value: PhoneShellRestoreEnvelope): String? = runCatching { shellEnvelopeEncode(value.toShell()) }
+            .getOrNull()?.let { Base64.getEncoder().encodeToString(it) }
+
+        /** Stored text back to an envelope: Rust validates the bytes, the host its own routes and enums. */
+        fun decode(encoded: String?): PhoneShellRestoreEnvelope? = runCatching {
+            if (encoded == null || encoded.length > (MAX_BYTES / 3 + 1) * 4) return null
+            shellEnvelopeDecode(Base64.getDecoder().decode(encoded))?.toPhone(strict = true)
+        }.getOrNull()
+
+        private fun PhoneShellRestoreEnvelope.toShell() = ShellEnvelope(
+            identity = ShellIdentity(identity.serverUrl, identity.accountId, identity.loginGeneration, identity.serverId),
+            destination = PhoneShellDestination.valueOf(destination).nav,
+            tab = HomeLibraryTab.valueOf(tab).shell,
+            movieLibraryId = movieLibraryId,
+            seriesLibraryId = seriesLibraryId,
+            detail = detail,
+            detailCallers = detailCallers,
+            browseLayout = layout(browseLayout),
+            collectionLayout = layout(collectionLayout),
+            libraries = libraries.map { view ->
+                ShellLibraryView(view.libraryId, HomeLibraryTab.valueOf(view.tab).shell, view.sort, view.filter,
+                    view.layout?.let(::layout), view.browse?.let { browseJson.encodeToString(it) })
+            },
+            viewports = viewports.map { ShellViewport(it.key, it.itemId, it.index.coerceAtLeast(0).toUInt(), it.offset.coerceAtLeast(0).toUInt()) },
+            collections = collections.map {
+                ShellCollectionFrame(it.collectionId, it.navigationId, it.callerDetail, PhoneShellDestination.valueOf(it.callerDestination).nav)
+            },
+            browseVisit = browseVisit,
+            collectionDirectoryVisit = collectionDirectoryVisit,
+            layoutVisits = layoutVisits.map { ShellLayoutVisit(it.key, it.view.name, it.mode.name) },
+            searchQuery = searchQuery,
+            searchResultTab = searchResultTab,
+        )
+
+        /** The host half of validation: routes, sort/filter/browse names and layout enums it owns. */
+        private fun ShellEnvelope.toPhone(strict: Boolean): PhoneShellRestoreEnvelope? {
+            val identity = RouteRestoreIdentity(identity.serverUrl, identity.accountId, identity.loginGeneration, identity.serverId)
+            if (strict && (!identity.valid() || PhoneSearchResultTab.entries.none { it.name == searchResultTab })) return null
+            fun route(value: String?) = value?.takeIf { MediaRoutePersistence.decode(it) != null }
+            return PhoneShellRestoreEnvelope(
+                identity = identity,
+                destination = destination.phone.name,
+                tab = tab.phone.name,
+                movieLibraryId = movieLibraryId,
+                seriesLibraryId = seriesLibraryId,
+                detail = route(detail),
+                detailCallers = if (route(detail) == null) emptyList() else detailCallers.mapNotNull(::route),
+                browseLayout = browseLayout.phone,
+                collectionLayout = collectionLayout.phone,
+                libraries = libraries.mapNotNull { entry ->
+                    val tab = entry.tab.phone
+                    val known = if (tab == HomeLibraryTab.Movies)
+                        MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
+                    else SeriesSortMode.entries.any { it.name == entry.sort } && SeriesFilterMode.entries.any { it.name == entry.filter }
+                    val browse = entry.browse?.let { runCatching { browseJson.decodeFromString<LibraryBrowseSelection>(it).canonical() }.getOrNull() ?: return@mapNotNull null }
+                    if (!known) null else PhoneLibraryView(entry.libraryId, tab.name, entry.sort, entry.filter, entry.layout?.phone, browse)
+                },
+                viewports = viewports.map { PhoneViewport(it.key, it.itemId, it.index.toInt(), it.offset.toInt()) },
+                collections = collections.filter { it.callerDetail == null || route(it.callerDetail) != null }.map {
+                    PhoneCollectionFrame(it.collectionId, it.navigationId, it.callerDetail, it.callerDestination.phone.name)
+                },
+                browseVisit = browseVisit,
+                collectionDirectoryVisit = collectionDirectoryVisit,
+                layoutVisits = layoutVisits.mapNotNull {
+                    runCatching { PhoneLayoutVisit(it.key, LayoutView.valueOf(it.view), LayoutChoice.valueOf(it.mode)) }.getOrNull()
+                },
+                searchQuery = searchQuery,
+                searchResultTab = searchResultTab,
+            )
         }
 
-        fun decode(encoded: String?): PhoneShellRestoreEnvelope? = runCatching {
-            if (encoded == null || encoded.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return null
-            val value = json.decodeFromString<PhoneShellRestoreEnvelope>(encoded)
-            if (value.version != 1 || !value.identity.valid() ||
-                PhoneShellDestination.entries.none { it.name == value.destination } ||
-                HomeLibraryTab.entries.none { it.name == value.tab } ||
-                PhoneSearchResultTab.entries.none { it.name == value.searchResultTab } ||
-                value.browseLayout !in setOf("Wide", "Posters") || value.collectionLayout !in setOf("Wide", "Posters") ||
-                listOf(value.browseVisit, value.collectionDirectoryVisit).any { it.length !in 1..128 } ||
-                listOfNotNull(value.movieLibraryId, value.seriesLibraryId).any { it.isBlank() || it.length > 2048 }) return null
-            value.copy(
-                detail = value.detail?.takeIf { it.length <= 8192 && MediaRoutePersistence.decode(it) != null },
-                collections = value.collections.takeLast(32).filter { frame ->
-                    frame.collectionId.length in 1..2048 && frame.navigationId.length in 1..2048 &&
-                        (frame.callerDetail == null || frame.callerDetail.length <= 8192 && MediaRoutePersistence.decode(frame.callerDetail) != null) &&
-                        PhoneShellDestination.entries.any { it.name == frame.callerDestination }
-                },
-                libraries = value.libraries.filter { entry ->
-                    entry.libraryId.isNotBlank() && entry.libraryId.length <= 2048 &&
-                        HomeLibraryTab.entries.any { it.name == entry.tab } &&
-                        (if (entry.tab == HomeLibraryTab.Movies.name)
-                            MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
-                        else SeriesSortMode.entries.any { it.name == entry.sort } && SeriesFilterMode.entries.any { it.name == entry.filter }) &&
-                        (entry.browse == null || runCatching { entry.browse.canonical() }.isSuccess) &&
-                        (entry.layout == null || entry.layout in setOf("Wide", "Posters"))
-                }.map { it.copy(browse = it.browse?.canonical()) },
-                viewports = value.viewports.filter { it.key.length in 1..8192 &&
-                    (it.itemId == null || it.itemId.length in 1..2048) && it.index >= 0 && it.offset >= 0 },
-                layoutVisits = value.layoutVisits.filter { it.key.length in 1..8192 && it.view != LayoutView.Channels },
-            ).bounded()
-        }.getOrNull()
+        private val PhoneShellDestination.nav: NavDestination get() = when (this) {
+            PhoneShellDestination.Home -> NavDestination.HOME
+            PhoneShellDestination.Libraries -> NavDestination.LIBRARIES
+            PhoneShellDestination.Search -> NavDestination.SEARCH
+            PhoneShellDestination.Collections -> NavDestination.COLLECTIONS
+            PhoneShellDestination.Channels -> NavDestination.CHANNELS
+            PhoneShellDestination.AccountServer -> NavDestination.ACCOUNT
+        }
+
+        private val NavDestination.phone: PhoneShellDestination get() = when (this) {
+            NavDestination.HOME -> PhoneShellDestination.Home
+            NavDestination.LIBRARIES -> PhoneShellDestination.Libraries
+            NavDestination.SEARCH -> PhoneShellDestination.Search
+            NavDestination.COLLECTIONS -> PhoneShellDestination.Collections
+            NavDestination.CHANNELS -> PhoneShellDestination.Channels
+            NavDestination.ACCOUNT -> PhoneShellDestination.AccountServer
+        }
+
+        private val HomeLibraryTab.shell: ShellTab get() = if (this == HomeLibraryTab.Movies) ShellTab.MOVIES else ShellTab.SERIES
+        private val ShellTab.phone: HomeLibraryTab get() = if (this == ShellTab.MOVIES) HomeLibraryTab.Movies else HomeLibraryTab.Series
+        private fun layout(value: String): ShellLayout = when (value) {
+            "Wide" -> ShellLayout.WIDE
+            "Posters" -> ShellLayout.POSTERS
+            else -> error("unknown layout $value")
+        }
+        private val ShellLayout.phone: String get() = if (this == ShellLayout.WIDE) "Wide" else "Posters"
     }
 }

@@ -337,6 +337,13 @@ object DetailRouteContracts {
      * (D7), and with everything watched the first does.
      */
     fun seasonPlayback(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): PlaybackRouteContract? {
+        val (chosen, chosenProgress) = seasonChoice(route, episodes, watchState) ?: return null
+        return if (chosenProgress?.hasResumePosition == true) episodeResume(chosen, chosenProgress, route)
+        else episodeStartOver(chosen, route)
+    }
+
+    /** The episode season Play starts and its progress, by the shared rule over the completed parent read. */
+    fun seasonChoice(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): Pair<EpisodeDetail, WatchMediaProgress?>? {
         val read = seasonResumeRead(route, episodes, watchState)?.takeIf { it.complete } ?: return null
         val playable = episodes.filter { it.playbackTargetId != null }
         fun progress(episode: EpisodeDetail) =
@@ -345,9 +352,7 @@ object DetailRouteContracts {
             EpisodeRow(episodeRowKey(index), progress(episode)?.episodeWatch ?: PlayIntentPolicy.unreadWatch)
         }
         val chosen = episodeRowIndex(sharedNextEpisode(rows, null))?.let(playable::getOrNull) ?: return null
-        val chosenProgress = progress(chosen)
-        return if (chosenProgress?.hasResumePosition == true) episodeResume(chosen, chosenProgress, route)
-        else episodeStartOver(chosen, route)
+        return chosen to progress(chosen)
     }
 
     private fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->

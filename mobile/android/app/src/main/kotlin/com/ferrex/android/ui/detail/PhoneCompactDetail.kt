@@ -292,7 +292,8 @@ private fun PhoneDetailRail(
                             color = ModernBrowseTheme.Muted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showBadgeSlot) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
                             color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (rail.isAvailable && item.route != null && item.playbackContract != null) {
+                        if (rail.isAvailable && item.route != null && item.playbackContract != null &&
+                            rail.activationPolicy == DetailRailActivationPolicy.Play) {
                             TextButton(onClick = { callbacks.onOpenDetail(item.route) }, modifier = Modifier.heightIn(min = 48.dp)
                                 .semantics { contentDescription = "Details for ${item.title}" }) { Text("Details") }
                         }

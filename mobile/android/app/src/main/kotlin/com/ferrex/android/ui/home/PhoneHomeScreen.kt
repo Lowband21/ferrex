@@ -1046,14 +1046,16 @@ internal fun PhoneHomeScreen(
     }
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
-        val entered = companionPlayEntry.enter(card.route) ?: return
+        // D15: the card's surface stays the caller; stopping playback returns to it.
+        val entered = companionPlayEntry.takeIf { it.current() } ?: return
+        val callerRoute = routes.selectedDetailRoute
         val detailVisit = routes.selectedDetailVisit
         val detailCallerCurrent = routes.captureDetailCaller()
-        fun current() = entered.current() && detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route &&
+        fun current() = entered.current() && detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == callerRoute &&
             routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             refreshVisibleWatchState(detail, ::current)
-            if (current() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail, entered)
+            if (current()) playResolved(detail, entered)
         }
     }
     fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {
@@ -1092,7 +1094,7 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                if (play) companionPlayEntry.enter(detail.route)?.let { playResolved(detail, it) }
+                if (play) companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
                 else routes.selectDetail(detail.route)
             } else {
                 collectionActionBusy = false
@@ -1118,7 +1120,7 @@ internal fun PhoneHomeScreen(
             refreshVisibleWatchState(detail, ::current)
             if (!current()) return@launch
             homePlayRequest = null
-            companionPlayEntry.enter(capture.route)?.let { playResolved(detail, it) }
+            companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
         }
     }
     fun resolveCollectionMember(member: CollectionMember, play: Boolean, sourceCurrent: () -> Boolean = { true }) {
@@ -1150,7 +1152,7 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                if (play) companionPlayEntry.enter(detail.route)?.let { playResolved(detail, it) }
+                if (play) companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
                 else routes.selectDetail(detail.route)
             } else {
                 collectionActionBusy = false
@@ -1478,11 +1480,16 @@ internal fun PhoneHomeScreen(
         }
     }
 
-    val phoneBackAction = AuthenticatedHomeBackPolicy.phoneSystemBackAction(
-        hasActivePlayback = activePlaybackContract != null,
-        hasSelectedDetail = selectedDetailRoute != null,
-        currentDestination = selectedDestination,
-    )
+    // The shared Back policy crosses the bridge once per change of its inputs, not per recomposition.
+    val playing = activePlaybackContract != null
+    val inDetail = selectedDetailRoute != null
+    val phoneBackAction = remember(playing, inDetail, selectedDestination) {
+        AuthenticatedHomeBackPolicy.phoneSystemBackAction(
+            hasActivePlayback = playing,
+            hasSelectedDetail = inDetail,
+            currentDestination = selectedDestination,
+        )
+    }
     BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp || collectionState.inspection != null) {
         if (collectionState.inspection != null && activePlaybackContract == null) {
             if (selectedDetailRoute != null) routes.backFromDetail() else closeCollection()
