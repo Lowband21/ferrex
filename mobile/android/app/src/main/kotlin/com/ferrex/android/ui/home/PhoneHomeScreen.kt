@@ -418,7 +418,7 @@ internal fun PhoneHomeScreen(
             shell?.admissionGeneration != collectionAdmissionGeneration ||
             live.inspection?.navigationId != collectionState.inspection?.navigationId ||
             (shell?.layoutMode(LayoutView.Collections, collectionModeVisit)?.name ?: fallbackCollectionMode) != collectionMode.name ||
-            routes.selectedDetailRoute != null || routes.activePlaybackContract != null || live.chooser != null || live.visibleOperation != null) return
+            routes.selectedDetailRoute != null || routes.activePlaybackContract != null || live.layer != null) return
         val firstVisible = collectionGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == collectionGridState.firstVisibleItemIndex }
         val current = PhoneViewport(collectionLayoutKey, firstVisible?.key?.toString(), collectionGridState.firstVisibleItemIndex, collectionGridState.firstVisibleItemScrollOffset)
         if (shell != null) shell.recordViewport(current)
@@ -1103,8 +1103,7 @@ internal fun PhoneHomeScreen(
     fun homeActionAllowed(): Boolean {
         val collections = collectionSaveController?.state?.value
         return routes.selectedDestination == PhoneShellDestination.Home && routes.selectedDetailRoute == null &&
-            routes.activePlaybackContract == null && collections?.inspection == null && collections?.chooser == null &&
-            collections?.visibleOperation == null && collectionActionId == null
+            routes.activePlaybackContract == null && collections?.inspection == null && collections?.layer == null && collectionActionId == null
     }
     fun playHome(rowKey: String, itemKey: String) {
         if (!homeActionAllowed()) return
@@ -1163,8 +1162,7 @@ internal fun PhoneHomeScreen(
     fun homeActionAllowedForRequest(requestId: String): Boolean {
         val collections = collectionSaveController?.state?.value
         return routes.selectedDestination == PhoneShellDestination.Home && routes.selectedDetailRoute == null &&
-            routes.activePlaybackContract == null && collections?.inspection == null && collections?.chooser == null &&
-            collections?.visibleOperation == null && collectionActionId == requestId
+            routes.activePlaybackContract == null && collections?.inspection == null && collections?.layer == null && collectionActionId == requestId
     }
     fun openHomeDetails(row: String, item: String) {
         if (!homeActionAllowed()) return
@@ -1465,7 +1463,7 @@ internal fun PhoneHomeScreen(
     }
     fun handleExplicitBack() {
         homePlayRequest = null
-        if (collectionState.chooser != null || collectionState.visibleOperation != null) {
+        if (collectionState.layer != null) {
             collectionSaveController?.dismiss(); return
         }
         if (activePlaybackContract == null && collectionState.inspection != null) {
@@ -1627,7 +1625,7 @@ internal fun PhoneHomeScreen(
                 libraryScopeLabel = (if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo)?.name ?: "Choose library",
                 onOpenLibraryChooser = { libraryChooserRequested = true },
                 connectionLabel = state.connectionHealth.name,
-                modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null || companionRoot.modalVisible,
+                modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null || collectionActionId != null || companionRoot.modalVisible,
                 onOpenNowPlaying = companionRoot.openNowPlaying,
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },
                 onManageHome = homeController?.let { { approvedAuthoring.openHome(false) } },
@@ -1910,8 +1908,8 @@ internal fun PhoneHomeScreen(
             }
         }
         if (collectionSaveController != null) {
-            CollectionSaveDialog(collectionState, collectionSaveController) { operation ->
-                inspectCollection(operation.destination.identity.id, operation.destination.title)
+            CollectionSaveDialog(collectionState, collectionSaveController) { request ->
+                inspectCollection(request.collectionId, request.title)
             }
         }
         }

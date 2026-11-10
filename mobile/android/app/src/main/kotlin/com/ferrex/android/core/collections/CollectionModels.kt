@@ -72,6 +72,40 @@ class CollectionCredentials(val authority: CollectionAuthority, val accessToken:
     val identity: CollectionIdentity, val title: String, val kind: String,
     val owner: CollectionOwner, val version: CollectionVersion,
     val artwork: CollectionArtwork? = null,
+    /** The facts Save eligibility needs (decided in Rust): source, scope, visibility, media scope, archival. */
+    val source: String = "manual",
+    val scope: String = "user",
+    val visibility: String = "private",
+    @SerialName("media_scope") val mediaScope: CollectionMediaScope = CollectionMediaScope(),
+    val timestamps: CollectionTimestamps? = null,
+)
+/** The server's internally tagged media scope (`type`: all, types, library, explicit_items). */
+@Serializable data class CollectionMediaScope(
+    val type: String = "all",
+    @SerialName("media_types") val mediaTypes: List<String> = emptyList(),
+    @SerialName("library_id") val libraryId: String? = null,
+    @SerialName("item_keys") val itemKeys: List<String> = emptyList(),
+)
+@Serializable data class CollectionTimestamps(@SerialName("archived_at") val archivedAt: String? = null)
+/** Create-once: a retried request with the same key never creates a second collection. */
+@Serializable data class CollectionCreateRequest(
+    @SerialName("request_id") val requestId: String,
+    val collection: CollectionCreateBody,
+)
+@Serializable data class CollectionCreateBody(
+    val title: String,
+    val owner: CollectionOwner,
+    val kind: String = "manual",
+    val source: String = "manual",
+    val scope: String = "user",
+    val visibility: String = "private",
+    @SerialName("media_scope") val mediaScope: CollectionMediaScope = CollectionMediaScope("types", listOf("movie", "series")),
+    @SerialName("duplicate_policy") val duplicatePolicy: String = "deduplicate_media",
+)
+@Serializable data class CollectionCreatedDetail(val summary: CollectionSummary)
+@Serializable data class CollectionCreateResponse(
+    @SerialName("request_id") val requestId: String,
+    val collection: CollectionCreatedDetail,
 )
 @Serializable data class CollectionAvailability(val status: String = "available")
 @Serializable data class CollectionMember(

@@ -26,13 +26,14 @@ class TvCollectionSaveQaActivity : ComponentActivity() {
                 put("add_attempts",fixture.memberships.adds.size);put("remove_attempts",fixture.memberships.removes.size)
                 put("revision",fixture.memberships.revision)
                 put("members",JsonArray(fixture.memberships.members.map{JsonPrimitive(it.mediaId.itemKey)}))
-                put("operations",JsonArray(state.operations.map{op->buildJsonObject {
-                    put("id",op.id);put("media_id",op.target.mediaId.itemKey);put("phase",op.phase.name);put("can_undo",op.canUndo)
-                    put("caller",op.target.caller.surfaceKey);put("destination",op.destination.identity.id)
+                put("operations",JsonArray(state.save.recent.asReversed().map{op->buildJsonObject {
+                    put("id",op.op.toString());put("title",op.title);put("phase",collectionSaveQaPhase(op.state));put("status",op.status.short)
+                    put("can_undo",state.layer?.takeIf{it.id==op.op}?.actions?.any{it.kind==com.ferrex.presentation.core.SaveActionKind.UNDO}==true)
+                    put("destination",op.destination?.let(::JsonPrimitive) ?: JsonNull)
                 }}))
                 put("inspection",state.inspection?.navigationId?.let(::JsonPrimitive) ?: JsonNull)
-                put("visible_operation",state.visibleOperationId?.let(::JsonPrimitive) ?: JsonNull)
-                put("chooser",state.chooser?.id?.let(::JsonPrimitive) ?: JsonNull)
+                put("visible_operation",state.layer?.takeIf{it.operation}?.id?.toString()?.let(::JsonPrimitive) ?: JsonNull)
+                put("chooser",state.layer?.takeIf{!it.operation}?.id?.toString()?.let(::JsonPrimitive) ?: JsonNull)
             }
             File(filesDir,"tv-collection-save-001-journal.json").writeText(data.toString())
         }

@@ -20,6 +20,8 @@ interface CollectionTransport {
     suspend fun snapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot>
     suspend fun add(authority: CollectionAuthority, collectionId: String, request: CollectionAddRequest): ApiResult<CollectionAddResponse>
     suspend fun remove(authority: CollectionAuthority, collectionId: String, request: CollectionRemoveRequest): ApiResult<CollectionRemoveResponse>
+    suspend fun create(authority: CollectionAuthority, request: CollectionCreateRequest): ApiResult<CollectionCreateResponse> =
+        ApiResult.HttpError(404, "Collection creation unavailable")
 }
 
 class OkHttpCollectionTransport(
@@ -46,7 +48,8 @@ class OkHttpCollectionTransport(
             }
         } while (cursor != null)
         if (all.map { it.identity.id }.distinct().size != all.size) return ApiResult.ParseError("Collection list changed; reload")
-        return ApiResult.Success(if(manualOnly) all.filter { it.kind == "manual" && it.owner.type == "user" && it.owner.userId == authority.userId } else all)
+        // Save eligibility (owner, source, scope, archival) is decided by the shared controller.
+        return ApiResult.Success(all)
     }
 
     /** mode=edit is essential: normal reads hide unavailable members and cannot establish absence. */
@@ -84,6 +87,8 @@ class OkHttpCollectionTransport(
         execute<CollectionAddResponse>(authority, "/api/v1/collections/${encode(collectionId)}/items:manual-add", json.encodeToString(request))
     override suspend fun remove(authority: CollectionAuthority, collectionId: String, request: CollectionRemoveRequest) =
         execute<CollectionRemoveResponse>(authority, "/api/v1/collections/${encode(collectionId)}/items:manual-remove", json.encodeToString(request))
+    override suspend fun create(authority: CollectionAuthority, request: CollectionCreateRequest) =
+        execute<CollectionCreateResponse>(authority, "/api/v1/collections/manual:create-once", json.encodeToString(request))
 
     private suspend inline fun <reified T> execute(authority: CollectionAuthority, path: String, body: String? = null): ApiResult<T> = withContext(dispatcher) {
         val captured = credentials()?.takeIf { it.authority == authority }

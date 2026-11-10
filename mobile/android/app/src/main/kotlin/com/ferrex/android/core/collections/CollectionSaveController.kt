@@ -1,39 +1,38 @@
 package com.ferrex.android.core.collections
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.presentation.core.AddReceipt
+import com.ferrex.presentation.core.AddStatus
+import com.ferrex.presentation.core.AddedItem
+import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.CollectionSaveEffect
+import com.ferrex.presentation.core.CollectionSaveEvent
+import com.ferrex.presentation.core.CollectionSaveView
+import com.ferrex.presentation.core.Destination
+import com.ferrex.presentation.core.MediaScope
+import com.ferrex.presentation.core.Now
+import com.ferrex.presentation.core.RemoveReceipt
+import com.ferrex.presentation.core.SaveActionKind
+import com.ferrex.presentation.core.SaveBinding
+import com.ferrex.presentation.core.SaveFailure
+import com.ferrex.presentation.core.SaveLayer
+import com.ferrex.presentation.core.SaveMedia
+import com.ferrex.presentation.core.SaveMediaKind
+import com.ferrex.presentation.core.SaveResult
+import com.ferrex.presentation.ffi.CollectionSaveHandle
+import com.ferrex.presentation.ffi.collectionSaveSlot
+import java.io.File
+import java.util.UUID
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-enum class CollectionSavePhase {
-    ReadingBeforeSave, Submitting, Added, AlreadyPresent, Unavailable, Rejected, Conflict,
-    Unknown, ReadingSave, PresentAfterRead, AbsentAfterRead,
-    Undoing, UndoUnknown, ReadingUndo, Removed, PresentAfterUndoRead,
-}
-data class CollectionSaveOperation(
-    val id: String,
-    val target: CollectionSaveTarget,
-    val destination: CollectionSummary,
-    val phase: CollectionSavePhase,
-    val requestGeneration: Long = 0,
-    val expectedRevision: Long? = null,
-    val undoRevision: Long? = null,
-    val message: String? = null,
-    val undoAttempted: Boolean = false,
-) {
-    val busy get() = phase in setOf(CollectionSavePhase.ReadingBeforeSave, CollectionSavePhase.Submitting, CollectionSavePhase.Undoing, CollectionSavePhase.ReadingSave, CollectionSavePhase.ReadingUndo)
-    val canRead get() = phase in setOf(CollectionSavePhase.Unknown, CollectionSavePhase.UndoUnknown, CollectionSavePhase.Conflict, CollectionSavePhase.PresentAfterUndoRead)
-    val canRetrySave get() = phase == CollectionSavePhase.AbsentAfterRead
-    val canUndo get() = phase == CollectionSavePhase.Added && undoRevision != null
-}
-data class CollectionChooser(
-    val id: String, val target: CollectionSaveTarget,
-    val loading: Boolean = true, val destinations: List<CollectionSummary> = emptyList(),
-    val error: String? = null,
-)
 data class CollectionInspection(
     val id: String, val collectionId: String, val title: String, val caller: CollectionCaller,
     val loading: Boolean = true, val snapshot: CollectionSnapshot? = null, val error: String? = null,
@@ -49,178 +48,142 @@ data class CollectionPreview(
     val snapshot: CollectionSnapshot? = null,
     val error: String? = null,
 )
+
+/** Where View collection goes; navigation stays with the host (I6). */
+data class CollectionOpenRequest(val collectionId: String, val title: String, val target: CollectionSaveTarget?)
+
+/** Host storage for the bytes the shared controller persists (I5); Rust validates them. */
+interface CollectionSaveStore {
+    fun load(): ByteArray?
+    /** Empty bytes mean nothing is pending. */
+    fun save(bytes: ByteArray)
+}
+
+class InMemoryCollectionSaveStore : CollectionSaveStore {
+    @Volatile var bytes: ByteArray? = null
+    override fun load(): ByteArray? = bytes
+    override fun save(bytes: ByteArray) { this.bytes = bytes.takeIf { it.isNotEmpty() } }
+}
+
+/** One small file, replaced atomically; it survives process death. */
+class FileCollectionSaveStore(private val file: File) : CollectionSaveStore {
+    override fun load(): ByteArray? = runCatching {
+        file.takeIf { it.isFile && it.length() in 1..MAX_STORED_BYTES }?.readBytes()
+    }.getOrNull()
+    override fun save(bytes: ByteArray) {
+        runCatching {
+            if (bytes.isEmpty()) { file.delete(); return }
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            temporary.writeBytes(bytes)
+            if (!temporary.renameTo(file)) { file.delete(); temporary.renameTo(file) }
+        }
+    }
+    private companion object { const val MAX_STORED_BYTES = 64L * 1024L }
+}
+
 data class CollectionSaveState(
     val authority: CollectionAuthority? = null,
-    val chooser: CollectionChooser? = null,
-    val operations: List<CollectionSaveOperation> = emptyList(),
-    val visibleOperationId: String? = null,
+    /** The shared controller's view: the visible Save layer, recent operations, observed revisions. */
+    val save: CollectionSaveView = EMPTY_SAVE_VIEW,
     val inspection: CollectionInspection? = null,
     val destinations: List<CollectionSummary> = emptyList(),
     val directoryGeneration: Long = 0,
     val directoryLoading: Boolean = false,
     val directoryError: String? = null,
-    val observedRevisions: Map<String, Long> = emptyMap(),
     val inspectionParents: List<CollectionInspection> = emptyList(),
     val preview: CollectionPreview? = null,
 ) {
-    val visibleOperation get() = operations.firstOrNull { it.id == visibleOperationId }
+    /** The visible Save layer, a chooser or one operation. */
+    val layer: SaveLayer? get() = save.layer
+    /** Highest observed revision per collection, monotonic, from the shared controller. */
+    val observedRevisions: Map<String, Long> get() = save.observed.associate { it.collection to it.revision.toLong() }
 }
 
-/** Phone/TV shared membership authority. Navigation dismissal never cancels a submitted write. */
-class CollectionSaveController(private val transport: CollectionTransport, private val scope: CoroutineScope, private val authorityStillCurrent: (CollectionAuthority) -> Boolean = { true }) {
+val EMPTY_SAVE_VIEW = CollectionSaveView(layer = null, recent = emptyList(), observed = emptyList())
+
+/**
+ * Phone/TV host for the shared collection-save controller (D1). Rust owns every phase, gate,
+ * late-result fence and line of status copy; this host runs its effects over [CollectionTransport],
+ * stores its pending bytes and keeps the collection directory, preview and inspection, which stay
+ * native. Navigation dismissal never cancels a submitted write.
+ */
+class CollectionSaveController(
+    private val transport: CollectionTransport,
+    private val scope: CoroutineScope,
+    private val authorityStillCurrent: (CollectionAuthority) -> Boolean = { true },
+    private val store: CollectionSaveStore = InMemoryCollectionSaveStore(),
+    private val clock: () -> Now = { Now((System.nanoTime() / 1_000L).toULong(), System.currentTimeMillis()) },
+    /** Where store writes run; production keeps file I/O off the main thread. */
+    private val storeContext: CoroutineContext = EmptyCoroutineContext,
+) {
     private val lock = Any()
+    private val handle = CollectionSaveHandle(PAGE_SIZE)
     private val mutable = MutableStateFlow(CollectionSaveState())
     val state: StateFlow<CollectionSaveState> = mutable.asStateFlow()
+    private var bound: CollectionAuthority? = null
+    private var epoch = 0uL
+    private val targets = mutableMapOf<String, CollectionSaveTarget>()
+    private var opened: CollectionOpenRequest? = null
+    /** Destinations Rust offered for writing; their inspection reads in edit mode. */
+    private val writable = mutableSetOf<String>()
+    @Volatile private var persistGeneration = 0L
+    private val persistLock = Mutex()
+
     fun bind(authority: CollectionAuthority?) = synchronized(lock) {
-        if (mutable.value.authority != authority) mutable.value = CollectionSaveState(authority = authority)
+        if (mutable.value.authority == authority && bound == authority) return@synchronized
+        if (mutable.value.authority != authority) mutable.value = CollectionSaveState(authority = authority, save = mutable.value.save)
+        targets.clear()
+        writable.clear()
+        bindSave(authority)
     }
+
+    /** Report the session to Rust; any change drops every operation (S9). Restores once per binding (S8). */
+    private fun bindSave(authority: CollectionAuthority?) {
+        bound = authority
+        val binding = authority?.let {
+            epoch += 1u
+            SaveBinding(Authority(account = it.userId, server = it.serverUrl, epoch = epoch, corpusRevision = 0uL), admin = false)
+        }
+        step(CollectionSaveEvent.Bind(binding))
+        if (binding != null) store.load()?.takeIf { it.isNotEmpty() }?.let { step(CollectionSaveEvent.Restored(collectionSaveSlot(), it)) }
+    }
+
     fun open(target: CollectionSaveTarget) = synchronized(lock) {
-        val authority = mutable.value.authority ?: return@synchronized
-        // Do not mint another write for the same unresolved intent. Recovery is independent of modal/caller.
-        val pending = mutable.value.operations.lastOrNull {
-            it.target.mediaId == target.mediaId && (it.busy || it.canRead)
-        }
-        if (pending != null) {
-            mutable.value = mutable.value.copy(chooser = null, visibleOperationId = pending.id)
-            return@synchronized
-        }
-        val chooser = CollectionChooser(UUID.randomUUID().toString(), target)
-        mutable.value = mutable.value.copy(chooser = chooser, visibleOperationId = null)
-        scope.launch {
-            val result = transport.destinations(authority)
-            synchronized(lock) {
-                if (!authorityStillCurrent(authority) || mutable.value.authority != authority || mutable.value.chooser?.id != chooser.id) return@synchronized
-                mutable.value = mutable.value.copy(chooser = when (result) {
-                    is ApiResult.Success -> chooser.copy(loading = false, destinations = result.data)
-                    else -> chooser.copy(loading = false, error = "Couldn't load collections")
-                })
-            }
+        if (bound == null) return@synchronized
+        val media = target.mediaId.saveMedia() ?: return@synchronized
+        targets[media.id] = target
+        val library = target.caller.route?.libraryId?.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
+        step(CollectionSaveEvent.Open(media, target.title.takeIf { it.isNotBlank() }, library))
+    }
+    /** Close the visible layer, or only [layer] if it is still the visible one. */
+    fun dismiss(layer: ULong? = null) = synchronized(lock) {
+        val id = layer ?: mutable.value.layer?.id ?: return@synchronized
+        step(CollectionSaveEvent.Dismiss(id))
+    }
+    fun reopen(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.Reopen(op)); Unit }
+    /** One tap: select the destination and save to it. */
+    fun choose(layer: ULong, destinationId: String) = synchronized(lock) {
+        step(CollectionSaveEvent.Choose(layer, destinationId))
+        val live = mutable.value.layer
+        if (live?.id == layer && !live.operation && live.destinations.any { it.key == destinationId && it.selected }) {
+            step(CollectionSaveEvent.Activate(layer, SaveActionKind.SUBMIT))
         }
     }
-    fun dismiss(expectedLayerId: String? = null) = synchronized(lock) {
-        if (expectedLayerId != null && expectedLayerId != mutable.value.chooser?.id && expectedLayerId != mutable.value.visibleOperationId) return@synchronized
-        mutable.value = mutable.value.copy(chooser = null, visibleOperationId = null)
+    fun nameChanged(layer: ULong, name: String) = synchronized(lock) { step(CollectionSaveEvent.NameChanged(layer, name)); Unit }
+    /** Create the named collection with a fresh create-once key; Continue resends that key. */
+    fun createAndSave(layer: ULong) = synchronized(lock) {
+        step(CollectionSaveEvent.CreateAndSave(layer, UUID.randomUUID().toString())); Unit
     }
-    fun reopen(id: String) = synchronized(lock) {
-        if (mutable.value.operations.any { it.id == id }) mutable.value = mutable.value.copy(chooser = null, visibleOperationId = id)
+    /** Take one of a layer's actions. View collection returns where to navigate. */
+    fun activate(layer: ULong, action: SaveActionKind): CollectionOpenRequest? = synchronized(lock) {
+        if (action == SaveActionKind.CREATE_AND_SAVE) return@synchronized createAndSave(layer).let { null }
+        opened = null
+        val media = mutable.value.layer?.takeIf { it.id == layer }?.media?.id
+        step(CollectionSaveEvent.Activate(layer, action))
+        opened?.copy(target = media?.let(targets::get)).also { opened = null }
     }
-    fun choose(chooserId: String, destinationId: String) = synchronized(lock) {
-        val s = mutable.value
-        val chooser = s.chooser?.takeIf { it.id == chooserId && !it.loading } ?: return@synchronized
-        val destination = chooser.destinations.firstOrNull { it.identity.id == destinationId } ?: return@synchronized
-        val authority = s.authority ?: return@synchronized
-        if (destination.kind != "manual" || destination.owner.type != "user" || destination.owner.userId != authority.userId) return@synchronized
-        val op = CollectionSaveOperation(UUID.randomUUID().toString(), chooser.target, destination, CollectionSavePhase.ReadingBeforeSave)
-        mutable.value = s.copy(chooser = null, operations = s.operations + op, visibleOperationId = op.id)
-        submitAfterRead(authority, op)
-    }
-    private fun submitAfterRead(authority: CollectionAuthority, op: CollectionSaveOperation) {
-        scope.launch {
-            val result = transport.snapshot(authority, op.destination.identity.id)
-            synchronized(lock) {
-                if (!current(authority, op)) return@synchronized
-                if (result !is ApiResult.Success) {
-                    replace(op.copy(phase = CollectionSavePhase.Rejected, message = "Couldn't read collection; no Save sent"))
-                    return@synchronized
-                }
-                val snapshot = result.data
-                if (snapshot.revision < (mutable.value.observedRevisions[snapshot.collectionId] ?: -1L)) {
-                    replace(op.copy(phase = CollectionSavePhase.Rejected, message = "Collection changed; open Save again"))
-                    return@synchronized
-                }
-                invalidateUndo(snapshot.collectionId, snapshot.revision)
-                if (snapshot.members.any { it.mediaId == op.target.mediaId }) {
-                    replace(op.copy(phase = CollectionSavePhase.AlreadyPresent))
-                } else {
-                    val submitting = op.copy(phase = CollectionSavePhase.Submitting, expectedRevision = snapshot.revision)
-                    replace(submitting)
-                    submit(authority, submitting)
-                }
-            }
-        }
-    }
-    private fun submit(authority: CollectionAuthority, op: CollectionSaveOperation) {
-        scope.launch {
-            val reply = transport.add(authority, op.destination.identity.id, CollectionAddRequest(
-                listOf(CollectionAddItem(op.target.mediaId)), expectedRevision = requireNotNull(op.expectedRevision),
-            ))
-            synchronized(lock) {
-                if (!current(authority, op)) return@synchronized
-                val result = (reply as? ApiResult.Success)?.data
-                if (result != null && result.collectionId == op.destination.identity.id && result.results.size == 1 &&
-                    result.results.single().itemKey == op.target.mediaId.itemKey && result.version.revision >= requireNotNull(op.expectedRevision)) {
-                    val phase = when (result.results.single().status) {
-                        "added" -> CollectionSavePhase.Added
-                        "already_present", "duplicate_skipped" -> CollectionSavePhase.AlreadyPresent
-                        "unavailable" -> CollectionSavePhase.Unavailable
-                        else -> CollectionSavePhase.Unknown
-                    }
-                    invalidateUndo(result.collectionId, result.version.revision)
-                    replace(op.copy(phase = phase, undoRevision = result.version.revision.takeIf { phase == CollectionSavePhase.Added && it > op.expectedRevision && it == mutable.value.observedRevisions[result.collectionId] }))
-                } else {
-                    replace(op.copy(phase = writeFailure(reply), message = if (reply is ApiResult.HttpError && reply.code == 409) "Collection changed; read membership" else null))
-                }
-            }
-        }
-    }
-    /** A new intentional Save is allowed only after a complete read establishes absence. */
-    fun retryAbsent(id: String) = synchronized(lock) {
-        val op = mutable.value.operations.firstOrNull { it.id == id && it.canRetrySave } ?: return@synchronized
-        val authority = mutable.value.authority ?: return@synchronized
-        val retry = op.copy(id = UUID.randomUUID().toString(), phase = CollectionSavePhase.ReadingBeforeSave, expectedRevision = null, undoRevision = null, requestGeneration = 0, message = null)
-        mutable.value = mutable.value.copy(operations = mutable.value.operations + retry, visibleOperationId = retry.id)
-        submitAfterRead(authority, retry)
-    }
-    fun undo(id: String) = synchronized(lock) {
-        val op = mutable.value.operations.firstOrNull { it.id == id && it.canUndo } ?: return@synchronized
-        val authority = mutable.value.authority ?: return@synchronized
-        val busy = op.copy(phase = CollectionSavePhase.Undoing, undoAttempted = true, requestGeneration = op.requestGeneration + 1)
-        replace(busy)
-        scope.launch {
-            val reply = transport.remove(authority, op.destination.identity.id, CollectionRemoveRequest(listOf(op.target.mediaId.itemKey), requireNotNull(op.undoRevision)))
-            synchronized(lock) {
-                if (!current(authority, busy)) return@synchronized
-                val data = (reply as? ApiResult.Success)?.data
-                val valid = data != null && data.collectionId == op.destination.identity.id &&
-                    (data.removedItemKeys + data.missingItemKeys) == listOf(op.target.mediaId.itemKey) && data.version.revision >= requireNotNull(op.undoRevision)
-                if (valid) {
-                    invalidateUndo(data!!.collectionId, data.version.revision)
-                    replace(busy.copy(phase = CollectionSavePhase.Removed, undoRevision = null))
-                } else {
-                    val phase = if (reply is ApiResult.HttpError && reply.code == 409) CollectionSavePhase.Conflict else if (knownRejection(reply)) CollectionSavePhase.Rejected else CollectionSavePhase.UndoUnknown
-                    replace(busy.copy(phase = phase, undoRevision = null))
-                }
-            }
-        }
-    }
-    fun readMembership(id: String) = synchronized(lock) {
-        val op = mutable.value.operations.firstOrNull { it.id == id && it.canRead } ?: return@synchronized
-        val authority = mutable.value.authority ?: return@synchronized
-        val undo = op.undoAttempted
-        val busy = op.copy(phase = if (undo) CollectionSavePhase.ReadingUndo else CollectionSavePhase.ReadingSave, requestGeneration = op.requestGeneration + 1)
-        replace(busy)
-        scope.launch {
-            val result = transport.snapshot(authority, op.destination.identity.id)
-            synchronized(lock) {
-                if (!current(authority, busy)) return@synchronized
-                if (result is ApiResult.Success) {
-                    val snapshot = result.data
-                    if (snapshot.revision < (mutable.value.observedRevisions[snapshot.collectionId] ?: -1L)) {
-                        replace(op.copy(requestGeneration = busy.requestGeneration, message = "Collection changed; read again"))
-                        return@synchronized
-                    }
-                    invalidateUndo(snapshot.collectionId, snapshot.revision)
-                    val present = snapshot.members.any { it.mediaId == op.target.mediaId }
-                    replace(busy.copy(phase = when {
-                        undo && !present -> CollectionSavePhase.Removed
-                        undo -> CollectionSavePhase.PresentAfterUndoRead
-                        present -> CollectionSavePhase.PresentAfterRead
-                        else -> CollectionSavePhase.AbsentAfterRead
-                    }, undoRevision = null, expectedRevision = snapshot.revision, message = null))
-                } else replace(op.copy(requestGeneration = busy.requestGeneration, message = "Read failed; outcome still unconfirmed"))
-            }
-        }
-    }
+
     fun loadDirectory() = synchronized(lock) {
         val authority = mutable.value.authority ?: return@synchronized
         val generation = mutable.value.directoryGeneration + 1
@@ -260,7 +223,7 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
                     snapshot.revision < (mutable.value.observedRevisions[collectionId] ?: -1L) ->
                         preview.copy(loading = false, error = "Collection changed; select again to refresh")
                     else -> {
-                        invalidateUndo(collectionId, snapshot.revision)
+                        observe(collectionId, snapshot.revision)
                         preview.copy(loading = false, snapshot = snapshot)
                     }
                 }
@@ -271,7 +234,9 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
     fun inspect(collectionId: String, title: String, caller: CollectionCaller) = synchronized(lock) {
         val authority = mutable.value.authority ?: return@synchronized
         val inspection = CollectionInspection(UUID.randomUUID().toString(), collectionId, title, caller)
-        mutable.value = mutable.value.copy(inspection = inspection, inspectionParents = mutable.value.inspectionParents + listOfNotNull(mutable.value.inspection), chooser = null, visibleOperationId = null)
+        val visible = mutable.value.layer?.id
+        mutable.value = mutable.value.copy(inspection = inspection, inspectionParents = mutable.value.inspectionParents + listOfNotNull(mutable.value.inspection))
+        visible?.let { step(CollectionSaveEvent.Dismiss(it)) }
         loadInspection(authority, inspection)
     }
     fun refreshInspection() = synchronized(lock) {
@@ -283,9 +248,9 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
     }
     private suspend fun gallerySnapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> {
         val ownedManual = synchronized(lock) {
-            (mutable.value.destinations + mutable.value.operations.map { it.destination }).any {
+            mutable.value.destinations.any {
                 it.identity.id == collectionId && it.kind == "manual" && it.owner.type == "user" && it.owner.userId == authority.userId
-            }
+            } || collectionId in writable
         }
         return if (ownedManual) transport.snapshot(authority, collectionId) else transport.browseSnapshot(authority, collectionId)
     }
@@ -299,7 +264,7 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
                         if (result.data.revision < (mutable.value.observedRevisions[result.data.collectionId] ?: -1L)) {
                             inspection.copy(loading = false, error = "Collection changed; refresh again")
                         } else {
-                            invalidateUndo(result.data.collectionId, result.data.revision)
+                            observe(result.data.collectionId, result.data.revision)
                             inspection.copy(loading = false, snapshot = result.data)
                         }
                     }
@@ -339,21 +304,138 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
         if (parent != null) refreshInspection()
         caller
     }
-    private fun current(authority: CollectionAuthority, op: CollectionSaveOperation): Boolean = authorityStillCurrent(authority) && mutable.value.authority == authority && mutable.value.operations.any { it.id == op.id && it.phase == op.phase && it.requestGeneration == op.requestGeneration }
-    private fun replace(op: CollectionSaveOperation) { mutable.value = mutable.value.copy(operations = mutable.value.operations.map { if (it.id == op.id) op else it }) }
-    private fun invalidateUndo(collectionId: String, revision: Long) {
-        val highest = maxOf(revision, mutable.value.observedRevisions[collectionId] ?: -1L)
-        mutable.value = mutable.value.copy(
-            observedRevisions = mutable.value.observedRevisions + (collectionId to highest),
-            operations = mutable.value.operations.map {
-                if (it.destination.identity.id == collectionId && it.undoRevision != null && it.undoRevision != highest) it.copy(undoRevision = null) else it
-            },
-        )
+
+    /** A collection view or preview read this revision; Rust revokes Undo it outdates. */
+    private fun observe(collectionId: String, revision: Long) {
+        if (revision >= 0 && isKey(collectionId)) step(CollectionSaveEvent.ObservedRevision(collectionId, revision.toULong()))
     }
-    private fun knownRejection(result: ApiResult<*>): Boolean = result is ApiResult.HttpError && result.code in setOf(400, 401, 403, 404, 409, 422)
-    private fun writeFailure(result: ApiResult<*>): CollectionSavePhase = when {
-        result is ApiResult.HttpError && result.code == 409 -> CollectionSavePhase.Conflict
-        knownRejection(result) -> CollectionSavePhase.Rejected
-        else -> CollectionSavePhase.Unknown
+
+    private fun step(event: CollectionSaveEvent) {
+        val step = handle.step(event, clock())
+        step.view?.let { view ->
+            view.layer?.destinations?.forEach { writable += it.key }
+            mutable.value = mutable.value.copy(save = view)
+        }
+        step.effects.forEach(::execute)
+    }
+
+    /** The effect executor: one transport call per effect; Rust decides whether its result counts. */
+    private fun execute(effect: CollectionSaveEffect) {
+        if (effect is CollectionSaveEffect.Persist) {
+            val generation = ++persistGeneration
+            val bytes = effect.bytes
+            scope.launch(storeContext) { persistLock.withLock { if (generation == persistGeneration) store.save(bytes) } }
+            return
+        }
+        val authority = bound ?: return
+        when (effect) {
+            is CollectionSaveEffect.ListDestinations -> run(effect.op) {
+                // Collection keys are UUIDs; a malformed listing entry can never be a destination.
+                transport.destinations(authority).map { list -> SaveResult.Destinations(list.filter { isKey(it.identity.id) }.map { it.toDestination() }) }
+            }
+            is CollectionSaveEffect.ReadMembership -> run(effect.op) {
+                val target = effect.media.collectionMediaId()
+                transport.snapshot(authority, effect.collection).map { snapshot ->
+                    if (!isKey(snapshot.collectionId) || snapshot.revision < 0) INVALID
+                    else SaveResult.Membership(snapshot.collectionId, snapshot.revision.toULong(), snapshot.members.any { it.mediaId == target })
+                }
+            }
+            is CollectionSaveEffect.Add -> run(effect.op) {
+                transport.add(authority, effect.collection, CollectionAddRequest(
+                    listOf(CollectionAddItem(effect.media.collectionMediaId())), expectedRevision = effect.expectedRevision.toLong(),
+                )).map { reply ->
+                    if (!isKey(reply.collectionId) || reply.version.revision < 0) INVALID
+                    else SaveResult.Added(AddReceipt(reply.collectionId, reply.results.map { AddedItem(it.itemKey, addStatus(it.status)) }, reply.version.revision.toULong()))
+                }
+            }
+            is CollectionSaveEffect.Remove -> run(effect.op) {
+                transport.remove(authority, effect.collection, CollectionRemoveRequest(
+                    listOf(effect.media.collectionMediaId().itemKey), effect.expectedRevision.toLong(),
+                )).map { reply ->
+                    if (!isKey(reply.collectionId) || reply.version.revision < 0) INVALID
+                    else SaveResult.Removed(RemoveReceipt(reply.collectionId, reply.removedItemKeys, reply.missingItemKeys, reply.version.revision.toULong()))
+                }
+            }
+            is CollectionSaveEffect.Create -> run(effect.op) {
+                transport.create(authority, CollectionCreateRequest(effect.request,
+                    CollectionCreateBody(effect.name, CollectionOwner("user", authority.userId)))).map { reply ->
+                    if (!isKey(reply.requestId) || !isKey(reply.collection.summary.identity.id)) INVALID
+                    else SaveResult.Created(reply.requestId, reply.collection.summary.toDestination())
+                }
+            }
+            is CollectionSaveEffect.OpenCollection -> opened = CollectionOpenRequest(effect.collection, effect.title, null)
+            is CollectionSaveEffect.Persist -> Unit
+        }
+    }
+
+    private fun run(op: ULong, call: suspend () -> SaveResult) {
+        scope.launch {
+            val result = runCatching { call() }.getOrElse { SaveResult.Failed(SaveFailure.Network) }
+            deliver(op, result)
+        }
+    }
+
+    /** Report a session that moved on before the result, so Rust drops it (I2); never filter here. */
+    private fun deliver(op: ULong, result: SaveResult) = synchronized(lock) {
+        bound?.let { if (!authorityStillCurrent(it)) bindSave(null) }
+        step(CollectionSaveEvent.Effect(op, result))
+    }
+
+    companion object {
+        /** Phone and TV list every destination on one page (I3 caps it at 256). */
+        const val PAGE_SIZE = 256u
     }
 }
+
+private inline fun <T> ApiResult<T>.map(success: (T) -> SaveResult): SaveResult = when (this) {
+    is ApiResult.Success -> success(data)
+    is ApiResult.HttpError -> SaveResult.Failed(SaveFailure.Http(code.coerceIn(0, 65_535).toUShort()))
+    is ApiResult.NetworkError -> SaveResult.Failed(SaveFailure.Network)
+    ApiResult.EmptyBody, is ApiResult.ParseError, is ApiResult.ServerError -> SaveResult.Failed(SaveFailure.Invalid)
+}
+
+private val INVALID = SaveResult.Failed(SaveFailure.Invalid)
+
+/** Collection and request keys cross the bridge as UUIDs. */
+private fun isKey(value: String): Boolean = runCatching { UUID.fromString(value).toString() == value.lowercase() }.getOrDefault(false)
+
+private fun addStatus(status: String): AddStatus = when (status) {
+    "added" -> AddStatus.ADDED
+    "already_present" -> AddStatus.ALREADY_PRESENT
+    "duplicate_skipped" -> AddStatus.DUPLICATE_SKIPPED
+    // Anything else is unavailable to add; the receipt check still applies.
+    else -> AddStatus.UNAVAILABLE
+}
+
+internal fun CollectionMediaId.saveMedia(): SaveMedia? = when (kind) {
+    "movie" -> SaveMedia(SaveMediaKind.MOVIE, id)
+    "series" -> SaveMedia(SaveMediaKind.SERIES, id)
+    else -> null
+}
+
+internal fun SaveMedia.collectionMediaId(): CollectionMediaId =
+    CollectionMediaId(if (kind == SaveMediaKind.MOVIE) "movie" else "series", id)
+
+/** The facts the shared eligibility rule needs; the rule itself runs in Rust. */
+internal fun CollectionSummary.toDestination(): Destination = Destination(
+    key = identity.id,
+    title = title,
+    kindManual = kind == "manual",
+    sourceManual = source == "manual",
+    archived = timestamps?.archivedAt != null,
+    ownerUser = owner.userId.takeIf { owner.type == "user" },
+    `private` = visibility == "private",
+    userScope = scope == "user",
+    mediaScope = when (mediaScope.type) {
+        "all" -> MediaScope.All
+        "types" -> MediaScope.Kinds("movie" in mediaScope.mediaTypes, "series" in mediaScope.mediaTypes)
+        "library" -> {
+            val any = mediaScope.mediaTypes.isEmpty()
+            mediaScope.libraryId?.let { MediaScope.Library(it, any || "movie" in mediaScope.mediaTypes, any || "series" in mediaScope.mediaTypes) }
+                ?: MediaScope.Kinds(false, false)
+        }
+        "explicit_items" -> MediaScope.Items(mediaScope.itemKeys)
+        else -> MediaScope.Kinds(false, false)
+    },
+    revision = version.revision.coerceAtLeast(0).toULong(),
+)

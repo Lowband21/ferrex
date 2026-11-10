@@ -105,12 +105,13 @@ internal class CollectionSaveQaFixture(private val activity: ComponentActivity, 
             put("add_attempts", memberships.adds.size); put("remove_attempts", memberships.removes.size)
             put("revision", memberships.revision)
             put("members", JsonArray(memberships.members.map { JsonPrimitive(it.mediaId.itemKey) }))
-            put("operations", JsonArray(state.operations.map { op -> buildJsonObject {
-                put("id", op.id); put("media_id", op.target.mediaId.itemKey); put("destination", op.destination.identity.id)
-                put("phase", op.phase.name); put("can_undo", op.canUndo); put("caller", op.target.caller.surfaceKey)
+            put("operations", JsonArray(state.save.recent.asReversed().map { op -> buildJsonObject {
+                put("id", op.op.toString()); put("title", op.title); put("destination", op.destination?.let(::JsonPrimitive) ?: JsonNull)
+                put("phase", collectionSaveQaPhase(op.state)); put("status", op.status.short)
+                put("can_undo", state.layer?.takeIf { it.id == op.op }?.actions?.any { it.kind == com.ferrex.presentation.core.SaveActionKind.UNDO } == true)
             } }))
             put("inspection", state.inspection?.collectionId?.let(::JsonPrimitive) ?: JsonNull)
-            put("visible_operation", state.visibleOperationId?.let(::JsonPrimitive) ?: JsonNull)
+            put("visible_operation", state.layer?.takeIf { it.operation }?.id?.toString()?.let(::JsonPrimitive) ?: JsonNull)
         }
         val file = File(activity.filesDir, "collection-save-001-journal.json")
         file.writeText(data.toString())
@@ -158,4 +159,10 @@ internal class CollectionSaveQaMemberships(private val authority: CollectionAuth
         if (removed.isNotEmpty()) revision++
         return ApiResult.Success(CollectionRemoveResponse(collectionId, removed, request.itemKeys - removed.toSet(), CollectionVersion(revision)))
     }
+}
+
+/** The shared controller's layer state as one QA journal word (Settled shows its outcome). */
+internal fun collectionSaveQaPhase(state: com.ferrex.presentation.core.LayerState): String = when (state) {
+    is com.ferrex.presentation.core.LayerState.Settled -> state.outcome.javaClass.simpleName
+    else -> state.javaClass.simpleName
 }

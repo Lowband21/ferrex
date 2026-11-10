@@ -36,13 +36,10 @@ internal data class TvCollectionAction(val id: String, val label: String, val en
 @Composable
 internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: CollectionSaveController,
     cards: List<LibraryMediaCard>, images: Map<ImageRequestKey,ImageResolution>, imageLoader: ImageLoader?, scope: ServerCacheScope,
-    onInspect: (CollectionSaveOperation) -> Unit, onDismissed: () -> Unit, onFocusObserved: (String)->Unit = {},
+    onInspect: (CollectionOpenRequest) -> Unit, onDismissed: () -> Unit, onFocusObserved: (String)->Unit = {},
     viewCurrent: () -> Boolean = { true }) {
-    val chooser = state.chooser
-    val operation = state.visibleOperation
-    if (chooser == null && operation == null) return
     val presentation = tvCollectionSavePresentation(state, controller, viewCurrent, onInspect, onDismissed) ?: return
-    val target = presentation.target
+    val layer = presentation.layer
     val restorer = rememberTvFocusRestorer("collection-modal:${presentation.layerId}")
     val focused = restorer.state.lastTarget(restorer.screen)?.item.orEmpty()
     SideEffect { onFocusObserved(focused) }
@@ -52,14 +49,13 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
             Surface(modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight),
                 color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvCompactText(target.title, TvCompactTextRole.Heading, maxLines = 2)
-                    TvCompactText(operation?.destination?.title ?: "Save to collection", TvCompactTextRole.Section, maxLines = 2)
-                    if (operation != null) TvCompactText(operation.tvStatus())
-                    if (chooser?.loading == true || operation?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth(),
+                    TvCompactText(layer.title, TvCompactTextRole.Heading, maxLines = 2)
+                    TvCompactText(layer.destination?.takeIf { layer.operation } ?: "Save to collection", TvCompactTextRole.Section, maxLines = 2)
+                    layer.status?.let { TvCompactText(it.short) }
+                    if (layer.busy) LinearProgressIndicator(Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceVariant)
-                    if (chooser?.error != null) TvCompactText("Couldn't load collections. Try again.")
-                    if (chooser != null && !chooser.loading && chooser.error == null && chooser.destinations.isEmpty())
-                        TvCompactText("No collections available. Create one from Browse on your phone or desktop.")
+                    // Remote text entry stays with the phone and desktop: the new collection takes the prefilled name.
+                    layer.name?.let { TvCompactText("New collection: ${it.value.trim()}") }
                     val destinations = presentation.actions.filter { it.id.startsWith("destination:") }
                     if (destinations.isNotEmpty()) {
                         val first = remember(presentation.layerId) { FocusRequester() }
@@ -159,7 +155,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             state.directoryError?.let { TvCompactText("Couldn't load collections · Refresh to retry") }
             if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) TvCompactText("No collections")
             val entries=state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
-                state.operations.asReversed().map { op -> TvCollectionAction("receipt:${op.id}","${op.target.title} · ${op.destination.title} · ${op.tvStatus()}") { if (controller.state.value.authority==state.authority) controller.reopen(op.id) } }
+                state.save.recent.map { op -> TvCollectionAction("receipt:${op.op}",listOfNotNull(op.title, op.destination, op.status.short).joinToString(" · ")) { if (controller.state.value.authority==state.authority) controller.reopen(op.op) } }
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
             val target=remember(directoryRestorer,keys) { derivedStateOf { keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) } } }.value
             val allowed=LocalTvFocusAllowed.current
@@ -227,19 +223,3 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     }
 }
 
-internal fun CollectionSaveOperation.tvStatus(): String = when(phase) {
-    CollectionSavePhase.ReadingBeforeSave -> "Reading collection…"
-    CollectionSavePhase.Submitting -> "Saving…"
-    CollectionSavePhase.Added -> "Added"
-    CollectionSavePhase.AlreadyPresent -> "Already in collection"
-    CollectionSavePhase.Unknown -> "Save unconfirmed"
-    CollectionSavePhase.ReadingSave,CollectionSavePhase.ReadingUndo -> "Checking collection…"
-    CollectionSavePhase.PresentAfterRead -> "In collection"
-    CollectionSavePhase.AbsentAfterRead,CollectionSavePhase.Removed -> "Not in collection"
-    CollectionSavePhase.Undoing -> "Undoing…"
-    CollectionSavePhase.UndoUnknown -> "Undo unconfirmed"
-    CollectionSavePhase.PresentAfterUndoRead -> "Still in collection"
-    CollectionSavePhase.Conflict -> "Collection changed"
-    CollectionSavePhase.Unavailable -> "Unavailable"
-    CollectionSavePhase.Rejected -> if (undoAttempted) "Undo rejected" else "Save rejected"
-}

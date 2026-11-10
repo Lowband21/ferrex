@@ -35,6 +35,9 @@ import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.BrowseMediaPresentation
 import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.collections.*
+import com.ferrex.presentation.core.Availability
+import com.ferrex.presentation.core.SaveAction
+import com.ferrex.presentation.core.SaveActionKind
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -46,49 +49,61 @@ import com.ferrex.android.ui.components.FerrexMobileMediaCard
 import com.ferrex.android.ui.components.MobileMediaCardLayout
 import com.ferrex.android.ui.components.MobileMediaCardState
 
+/** Renders the shared controller's Save layer; every label and status is Rust copy (D5). */
 @Composable
-fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveController, onInspect: (CollectionSaveOperation) -> Unit) {
-    val chooser = state.chooser
-    val operation = state.visibleOperation
-    if (chooser == null && operation == null) return
-    val dismiss = { controller.dismiss(chooser?.id ?: operation!!.id) }
+fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveController, onInspect: (CollectionOpenRequest) -> Unit) {
+    val layer = state.layer ?: return
+    val dismiss = { controller.dismiss(layer.id) }
+    val close = layer.actions.firstOrNull { it.kind == SaveActionKind.DISMISS }
+    fun take(action: SaveAction) {
+        when (action.kind) {
+            SaveActionKind.DISMISS -> dismiss()
+            SaveActionKind.CREATE_AND_SAVE -> controller.createAndSave(layer.id)
+            else -> controller.activate(layer.id, action.kind)?.let(onInspect)
+        }
+    }
     BackHandler(onBack = dismiss)
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(chooser?.target?.title ?: operation!!.target.title) },
+        title = { Text(layer.title) },
         text = {
-            if (chooser != null) {
-                // AlertDialog bounds this body after measuring its title and footer.
-                // Let measured rows determine its height, scrolling only when they exceed it.
-                LazyColumn(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Text("Save to collection") }
-                    if (chooser.loading) item { CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
-                    chooser.error?.let { error -> item {
-                        Text(error)
-                        TextButton(onClick = { controller.open(chooser.target) }) { Text("Retry") }
-                    } }
-                    if (!chooser.loading && chooser.error == null && chooser.destinations.isEmpty()) item { Text("No editable collections") }
-                    items(chooser.destinations, key = { it.identity.id }) { destination ->
-                        TextButton(onClick = { controller.choose(chooser.id, destination.identity.id) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("collection-destination-${destination.identity.id}")) {
-                            Text(destination.title, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
-                        }
+            // AlertDialog bounds this body after measuring its title and footer.
+            // Let measured rows determine its height, scrolling only when they exceed it.
+            LazyColumn(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (layer.operation) layer.destination?.let { item("destination") { Text(it) } }
+                layer.status?.let { status -> item("status") { Text(status.short) } }
+                if (layer.busy) item("busy") { CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
+                items(layer.destinations, key = { "destination:${it.key}" }) { row ->
+                    TextButton(onClick = { controller.choose(layer.id, row.key) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("collection-destination-${row.key}")) {
+                        Text(if (row.needsCheck) "${row.title} · Needs membership check" else row.title,
+                            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
                     }
                 }
-            } else if (operation != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(operation.destination.title)
-                    Text(operation.statusText())
-                    operation.message?.let { Text(it) }
-                    if (operation.busy) CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
-                    if (operation.canRead) TextButton(onClick = { controller.readMembership(operation.id) }) { Text("Check again") }
-                    if (operation.canRetrySave) TextButton(onClick = { controller.retryAbsent(operation.id) }) { Text("Retry save") }
-                    if (operation.canUndo) TextButton(onClick = { controller.undo(operation.id) }) { Text("Undo") }
-                    TextButton(onClick = { onInspect(operation) }) { Text("View collection") }
+                layer.name?.let { name ->
+                    item("name") {
+                        OutlinedTextField(value = name.value, onValueChange = { controller.nameChanged(layer.id, it) },
+                            label = { Text("Name") }, singleLine = true, isError = name.error != null,
+                            supportingText = name.error?.let { error -> { Text(error.en) } },
+                            modifier = Modifier.fillMaxWidth().testTag("collection-new-name"))
+                    }
+                }
+                items(layer.notes.size, key = { "note:$it" }) { index ->
+                    Text(layer.notes[index].en, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                }
+                items(layer.actions.filter { it.kind != SaveActionKind.DISMISS }, key = { "action:${it.kind}" }) { action ->
+                    val disabled = action.availability as? Availability.Disabled
+                    Column {
+                        TextButton(onClick = { take(action) }, enabled = disabled == null,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("collection-action-${action.kind.name.lowercase()}")) {
+                            Text(action.short.en)
+                        }
+                        disabled?.let { Text(it.reason.en, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary) }
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = dismiss) { Text(if (operation?.busy == true) "Continue browsing" else "Close") } },
+        confirmButton = { TextButton(onClick = dismiss) { Text(close?.short?.en ?: "Close") } },
     )
 }
 
@@ -176,12 +191,12 @@ fun PhoneCollectionsScreen(
                         }
                     }
                     if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item("collections-empty") { Text("No collections yet. Save a filtered library view or add titles while browsing.", modifier = Modifier.padding(vertical = 16.dp)) }
-                    if (state.operations.isNotEmpty()) item("recent-saves") { PhoneSectionHeading("Recent saves") }
-                    items(state.operations.asReversed(), key = { "save:${it.id}" }) { operation ->
-                        TextButton(onClick = { controller.reopen(operation.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    if (state.save.recent.isNotEmpty()) item("recent-saves") { PhoneSectionHeading("Recent saves") }
+                    items(state.save.recent, key = { "save:${it.op}" }) { recent ->
+                        TextButton(onClick = { controller.reopen(recent.op) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(operation.target.title, color = PhoneMediaColors.Primary)
-                                Text("${operation.destination.title} · ${operation.statusText()}", style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                                Text(recent.title, color = PhoneMediaColors.Primary)
+                                Text(listOfNotNull(recent.destination, recent.status.short).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
                             }
                         }
                     }
@@ -236,20 +251,3 @@ fun PhoneCollectionsScreen(
     }
 }
 
-private fun CollectionSaveOperation.statusText(): String = when (phase) {
-    CollectionSavePhase.ReadingBeforeSave -> "Reading collection…"
-    CollectionSavePhase.Submitting -> "Saving…"
-    CollectionSavePhase.Added -> "Added"
-    CollectionSavePhase.AlreadyPresent -> "Already in collection"
-    CollectionSavePhase.Unavailable -> "Unavailable; not added"
-    CollectionSavePhase.Rejected -> if (undoAttempted) "Undo rejected" else "Save rejected"
-    CollectionSavePhase.Conflict -> "Collection changed"
-    CollectionSavePhase.Unknown -> "Save unconfirmed"
-    CollectionSavePhase.ReadingSave, CollectionSavePhase.ReadingUndo -> "Reading membership…"
-    CollectionSavePhase.PresentAfterRead -> "In collection"
-    CollectionSavePhase.AbsentAfterRead -> "Not in collection"
-    CollectionSavePhase.Undoing -> "Undoing…"
-    CollectionSavePhase.UndoUnknown -> "Undo unconfirmed"
-    CollectionSavePhase.Removed -> "Not in collection"
-    CollectionSavePhase.PresentAfterUndoRead -> "Still in collection · Undo unconfirmed"
-}

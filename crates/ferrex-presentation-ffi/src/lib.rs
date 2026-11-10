@@ -10,7 +10,7 @@ pub use ferrex_presentation;
 
 use ferrex_presentation::collection_save::{
     CollectionSave, CollectionSaveEffect, CollectionSaveEvent,
-    CollectionSaveView, MAX_PAGE,
+    CollectionSaveView, MAX_PAGE, PERSIST_SLOT,
 };
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, EpisodeWatch, LaunchGate, MediaKey, PlayIntent,
@@ -106,6 +106,12 @@ impl CollectionSaveHandle {
             wake_at_us: step.wake_at_us,
         }
     }
+}
+
+/// The slot collection save persists its pending operations in (I5).
+#[uniffi::export]
+pub fn collection_save_slot() -> String {
+    PERSIST_SLOT.to_owned()
 }
 
 /// The shared resume rule (D2, D9, D16): see `play_intent::start_choice`.

@@ -335,7 +335,7 @@ internal fun TvHomeScreen(
             browseRestoreOpener = false
         }
     }
-    val modalVisible = collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null || browseEditorVisit != null
+    val modalVisible = collectionState.layer != null || collectionActionId != null || browseEditorVisit != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
@@ -384,7 +384,7 @@ internal fun TvHomeScreen(
             ?: live.preview?.let { "preview:$collectionDirectoryVisit:${it.collectionId}" } ?: "directory:$collectionDirectoryVisit"
         if (authority != collectionAuthority || live.authority != authority || liveVisit != collectionVisit || childScreen != TvHomeChild.Collections ||
             (if (savedLayoutAdmission == layoutAdmission) collectionVisitModes[collectionVisit] else null)?.let { it != collectionMode.name } == true || playbackSession?.activeRoute != null ||
-            live.chooser != null || live.visibleOperation != null || collectionActionId != null) return
+            live.layer != null || collectionActionId != null) return
         val nextKey = "$collectionVisit:${next.name}"
         val nextScreen = "collection:$nextKey"
         if (collectionLayouts.get(authority, collectionVisit, next) == null) {
@@ -473,8 +473,7 @@ internal fun TvHomeScreen(
         com.ferrex.android.tv.ui.channels.tvChannelPresentation(detailFeature) {
             childNavigation.visit === channelViewVisit && childScreen == TvHomeChild.Channels && playbackSession?.activeRoute == null && !modalVisible &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
-                collectionSaveController?.state?.value?.chooser == null &&
-                collectionSaveController?.state?.value?.visibleOperation == null && collectionActionId == null
+                collectionSaveController?.state?.value?.layer == null && collectionActionId == null
         }
     }
     val channelViews = curationViews.channels(admittedChannels.binding)
@@ -497,7 +496,7 @@ internal fun TvHomeScreen(
         if (next == browseMode || childScreen !is TvHomeChild.Grid || modalVisible || playbackSession?.activeRoute != null ||
             browseBinding == null || currentBrowseBinding() != browseBinding || browseLayouts.mode(browseFallback, browsePreference?.intentRevision) != browseMode) return
         val liveCollections = collectionSaveController?.state?.value
-        if (liveCollections?.chooser != null || liveCollections?.visibleOperation != null || collectionActionId != null) return
+        if (liveCollections?.layer != null || collectionActionId != null) return
         if (layoutPreferences != null && (layoutBinding != browseBinding ||
             !layoutPreferences.select(browseBinding, LayoutView.Browse, LayoutChoice.valueOf(next.name)))) return
         browsePlayRequest = null
@@ -513,7 +512,7 @@ internal fun TvHomeScreen(
         val collections = collectionSaveController?.state?.value
         return renderedBrowseVisit != null && browseEditorVisit == renderedBrowseVisit &&
             renderedBrowseVisit.matches(indexBinding, browseLibraryId, browseTab) && browseViewCurrent() &&
-            collections?.chooser == null && collections?.visibleOperation == null && collectionActionId == null
+            collections?.layer == null && collectionActionId == null
     }
     fun closeBrowseEditor() {
         if (!currentBrowseVisit()) return
@@ -632,7 +631,7 @@ internal fun TvHomeScreen(
         refresh = 0L,
         authorityCurrent = { childNavigation.visit === homeChannelVisit && childScreen == null && playbackSession?.activeRoute == null &&
             !modalVisible && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
-            collectionSaveController?.state?.value?.chooser == null && collectionSaveController?.state?.value?.visibleOperation == null },
+            collectionSaveController?.state?.value?.layer == null },
         onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } })
     // Posters mode draws grid cells as posters alone, and TV Home draws backdrops only on its
     // Continue Watching rows; keys for artwork that is never drawn are not requested.
@@ -980,7 +979,7 @@ internal fun TvHomeScreen(
                 latestBrowseQuery == query && latestBrowseMode == mode && latestBrowseCards === cards &&
                 currentAccessor === accessor && live.scope == capturedRepository.scope &&
                 indexBinding?.matchesCache(live.scope) == true && card.route.libraryId?.let { it in binding.permittedLibraries } == true &&
-                cards.any { it === card } && collections?.chooser == null && collections?.visibleOperation == null &&
+                cards.any { it === card } && collections?.layer == null &&
                 collectionActionId == null && playbackSession?.activeRoute == null && latestBrowseOnline
         }
         if (!browseCardCurrent(card) || mode != BrowseViewMode.Wide || !stillCurrent() || browsePlayAction(card) == null) return
@@ -998,7 +997,7 @@ internal fun TvHomeScreen(
     fun homeActionAllowed(): Boolean {
         val collections = collectionSaveController?.state?.value
         return childScreen == null && playbackSession?.activeRoute == null && collections?.inspection == null &&
-            collections?.chooser == null && collections?.visibleOperation == null && collectionActionId == null
+            collections?.layer == null && collectionActionId == null
     }
     fun playHome(rowKey: String, itemKey: String) {
         if (!homeActionAllowed()) return
@@ -1318,7 +1317,7 @@ internal fun TvHomeScreen(
         }
     }
     collectionSaveController?.let { controller ->
-        TvCollectionSaveOverlay(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,onInspect={inspectCollection(it.destination.identity.id,it.destination.title)},onDismissed={},onFocusObserved={modalFocus=it},
+        TvCollectionSaveOverlay(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,onInspect={inspectCollection(it.collectionId,it.title)},onDismissed={},onFocusObserved={modalFocus=it},
             viewCurrent={ playbackSession?.activeRoute == null &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
                 admittedCollectionAuthority() == collectionState.authority })

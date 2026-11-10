@@ -264,6 +264,12 @@ internal class AndroidAuthDependencies(
     val collectionSaveController = CollectionSaveController(
         collectionTransport, collectionScope,
         authorityStillCurrent = { collectionAuthority() == it },
+        // Pending saves survive process death and are read back on the next sign-in (S8).
+        store = com.ferrex.android.core.collections.FileCollectionSaveStore(
+            java.io.File(context.noBackupFilesDir, "collection-save/pending.bin"),
+        ),
+        clock = { com.ferrex.android.core.playback.elapsedNow() },
+        storeContext = Dispatchers.IO,
     )
 
     private fun collectionAuthoringBinding(): com.ferrex.android.core.collections.CollectionAuthoringBinding? {
