@@ -84,6 +84,8 @@ class CollectionSaveFixtureParityTest {
             "d24_lost_ack_resolved_on_resumed", "d24_uncertain_creation_continued_on_resumed",
             "d24_offline_check_fails_then_resolves_on_next_resumed", "d24_restored_save_settles_into_notice",
             "d24_refused_undo_couldnt_remove_and_save_opens_chooser", "d24_resumed_steps_each_unknown_once",
+            "d24_open_unknown_outcome_shows_it_and_checks", "d24_repeated_failure_notifies_once",
+            "d24_deleted_collection_settles_gone",
         )) assertTrue("D24 $trace", trace in names)
         for (port in listOf(
             "two_independent_saves_undo_only_second_delta", "cancel_before_submit_and_dismissed_reply_keeps_new_chooser",

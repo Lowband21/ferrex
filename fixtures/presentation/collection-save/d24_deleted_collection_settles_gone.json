@@ -1,0 +1,2717 @@
+{
+  "description": "D24: a membership read answered 404 means the collection no longer exists. The save is over: Couldn't save, The collection no longer exists, with no Try again; its persisted record is dropped, Resumed leaves it, and Save on the title opens a fresh chooser. A write answered 404 is read back first; an Undo whose read-back is answered 404 ends the same way.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                }
+              ],
+              "more": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "choose": {
+          "destination": "636f6c6c-7361-7000-8000-000000001001",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "submit",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": false,
+              "revision": 1
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 5,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2500000,
+        "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 6,
+          "result": {
+            "failed": {
+              "failure": {
+                "http": {
+                  "status": 404
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
+      }
+    },
+    {
+      "event": "resumed",
+      "now": {
+        "mono_us": 3000000,
+        "unix_ms": 1762700002000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "dismiss",
+          "layer": 3
+        }
+      },
+      "now": {
+        "mono_us": 3250000,
+        "unix_ms": 1762700002250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 3500000,
+        "unix_ms": 1762700002500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "library": "636f6c6c-7361-7000-8000-000000002000",
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "title": "Work 2"
+        }
+      },
+      "now": {
+        "mono_us": 3750000,
+        "unix_ms": 1762700002750
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 10,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001002",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "6f8b2a51-0000-4000-8000-0000000000aa",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Other",
+                  "user_scope": true
+                }
+              ],
+              "more": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4000000,
+        "unix_ms": 1762700003000
+      }
+    },
+    {
+      "event": {
+        "choose": {
+          "destination": "636f6c6c-7361-7000-8000-000000001002",
+          "layer": 9
+        }
+      },
+      "now": {
+        "mono_us": 4250000,
+        "unix_ms": 1762700003250
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "submit",
+          "layer": 9
+        }
+      },
+      "now": {
+        "mono_us": 4500000,
+        "unix_ms": 1762700003500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 12,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001002",
+              "present": false,
+              "revision": 1
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4750000,
+        "unix_ms": 1762700003750
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 13,
+          "result": {
+            "added": {
+              "receipt": {
+                "collection": "636f6c6c-7361-7000-8000-000000001002",
+                "items": [
+                  {
+                    "item_key": "movie:636f6c6c-7361-7000-8000-000000000002",
+                    "status": "added"
+                  }
+                ],
+                "revision": 2
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000000,
+        "unix_ms": 1762700004000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "undo",
+          "layer": 11
+        }
+      },
+      "now": {
+        "mono_us": 5250000,
+        "unix_ms": 1762700004250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 14,
+          "result": {
+            "failed": {
+              "failure": {
+                "http": {
+                  "status": 404
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5500000,
+        "unix_ms": 1762700004500
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 15,
+          "result": {
+            "failed": {
+              "failure": {
+                "http": {
+                  "status": 404
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5750000,
+        "unix_ms": 1762700004750
+      }
+    },
+    {
+      "event": "resumed",
+      "now": {
+        "mono_us": 6000000,
+        "unix_ms": 1762700005000
+      }
+    }
+  ],
+  "kind": "trace",
+  "page_size": 256,
+  "steps": [
+    {
+      "effects": [],
+      "revision": 0,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "item_key": "movie:636f6c6c-7361-7000-8000-000000000001",
+            "op": 2
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": null,
+          "phase": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "Keep",
+              "needs_check": false,
+              "selected": false,
+              "title": "Keep"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001001"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "phase": null,
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a collection",
+            "key": "collection_save.status.choose",
+            "short": "Choose a collection"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "submit",
+              "label": {
+                "en": "Save Work 1 → Keep",
+                "key": "collection_save.action.save_to"
+              },
+              "primary": true,
+              "short": {
+                "en": "Save",
+                "key": "collection_save.action.save"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001001",
+              "label": "Selected · Keep",
+              "needs_check": false,
+              "selected": true,
+              "title": "Keep"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001001"
+            }
+          },
+          "id": 1,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "phase": null,
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a collection",
+            "key": "collection_save.status.choose",
+            "short": "Choose a collection"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [],
+        "recent": []
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 4
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": "reading_before_save",
+          "status": {
+            "detail": "Saving to Keep…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Keep…"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "in_progress",
+            "state": "reading_before_save",
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "add": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "expected_revision": 1,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 5
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              0,
+              0,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              49,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              1,
+              4,
+              0,
+              0,
+              0,
+              75,
+              101,
+              101,
+              112,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": "saving",
+          "status": {
+            "detail": "Saving to Keep…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Keep…"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "in_progress",
+            "state": "saving",
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 6
+          }
+        }
+      ],
+      "revision": 6,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": {
+            "reading": {
+              "kind": "save"
+            }
+          },
+          "status": {
+            "detail": "Saving to Keep…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Keep…"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "in_progress",
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 7,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 3,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "The collection no longer exists.",
+              "key": "collection_save.reason.gone"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "phase": "failed",
+          "state": {
+            "settled": {
+              "outcome": {
+                "gone": {
+                  "kind": "save"
+                }
+              }
+            }
+          },
+          "status": {
+            "detail": "Couldn't save to Keep",
+            "key": "collection_save.status.save_failed",
+            "short": "Couldn't save to Keep"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 7,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 8,
+      "view": {
+        "layer": null,
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "item_key": "movie:636f6c6c-7361-7000-8000-000000000001",
+            "op": 8
+          }
+        }
+      ],
+      "revision": 9,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 7,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": null,
+          "phase": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 1"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "list_destinations": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "item_key": "movie:636f6c6c-7361-7000-8000-000000000002",
+            "op": 10
+          }
+        }
+      ],
+      "revision": 10,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 9,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": null,
+          "phase": null,
+          "state": "loading",
+          "status": {
+            "detail": "Loading collections…",
+            "key": "collection_save.status.loading",
+            "short": "Loading collections…"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 11,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": null,
+          "destination_key": null,
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001002",
+              "label": "Other",
+              "needs_check": false,
+              "selected": false,
+              "title": "Other"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001002"
+            }
+          },
+          "id": 9,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "phase": null,
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a collection",
+            "key": "collection_save.status.choose",
+            "short": "Choose a collection"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 12,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "submit",
+              "label": {
+                "en": "Save Work 2 → Other",
+                "key": "collection_save.action.save_to"
+              },
+              "primary": true,
+              "short": {
+                "en": "Save",
+                "key": "collection_save.action.save"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "new_collection",
+              "label": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              },
+              "primary": false,
+              "short": {
+                "en": "New collection",
+                "key": "collection_save.action.new_collection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [
+            {
+              "key": "636f6c6c-7361-7000-8000-000000001002",
+              "label": "Selected · Other",
+              "needs_check": false,
+              "selected": true,
+              "title": "Other"
+            }
+          ],
+          "focus": {
+            "destination": {
+              "key": "636f6c6c-7361-7000-8000-000000001002"
+            }
+          },
+          "id": 9,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": false,
+          "page": {
+            "count": 1,
+            "index": 0,
+            "total": 1
+          },
+          "phase": null,
+          "state": "choosing",
+          "status": {
+            "detail": "Choose a collection",
+            "key": "collection_save.status.choose",
+            "short": "Choose a collection"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 12
+          }
+        }
+      ],
+      "revision": 13,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": "reading_before_save",
+          "status": {
+            "detail": "Saving to Other…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Other…"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "in_progress",
+            "state": "reading_before_save",
+            "status": {
+              "detail": "Saving to Other…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Other…"
+            },
+            "title": "Work 2",
+            "undoable": false
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "add": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "expected_revision": 1,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 13
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              0,
+              0,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              50,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              2,
+              5,
+              0,
+              0,
+              0,
+              79,
+              116,
+              104,
+              101,
+              114,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 14,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": "saving",
+          "status": {
+            "detail": "Saving to Other…",
+            "key": "collection_save.status.saving",
+            "short": "Saving to Other…"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          },
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "revision": 1
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "in_progress",
+            "state": "saving",
+            "status": {
+              "detail": "Saving to Other…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Other…"
+            },
+            "title": "Work 2",
+            "undoable": false
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 15,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "undo",
+              "label": {
+                "en": "Undo saving Work 2",
+                "key": "collection_save.action.undo"
+              },
+              "primary": false,
+              "short": {
+                "en": "Undo",
+                "key": "collection_save.action.undo_short"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "view_collection",
+              "label": {
+                "en": "View Other",
+                "key": "collection_save.action.view"
+              },
+              "primary": false,
+              "short": {
+                "en": "View collection",
+                "key": "collection_save.action.view"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "change_destination",
+              "label": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              },
+              "primary": false,
+              "short": {
+                "en": "Choose another collection",
+                "key": "collection_save.action.change_destination"
+              }
+            },
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "done",
+          "state": {
+            "settled": {
+              "outcome": "added"
+            }
+          },
+          "status": {
+            "detail": "Saved to Other",
+            "key": "collection_save.status.saved",
+            "short": "Saved to Other"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          },
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "done",
+            "state": {
+              "settled": {
+                "outcome": "added"
+              }
+            },
+            "status": {
+              "detail": "Saved to Other",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Other"
+            },
+            "title": "Work 2",
+            "undoable": true
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "remove": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "expected_revision": 2,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 14
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              67,
+              83,
+              1,
+              36,
+              0,
+              0,
+              0,
+              54,
+              102,
+              56,
+              98,
+              50,
+              97,
+              53,
+              49,
+              45,
+              48,
+              48,
+              48,
+              48,
+              45,
+              52,
+              48,
+              48,
+              48,
+              45,
+              56,
+              48,
+              48,
+              48,
+              45,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              48,
+              97,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              1,
+              1,
+              0,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              6,
+              0,
+              0,
+              0,
+              87,
+              111,
+              114,
+              107,
+              32,
+              50,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              0,
+              1,
+              99,
+              111,
+              108,
+              108,
+              115,
+              97,
+              112,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              16,
+              2,
+              5,
+              0,
+              0,
+              0,
+              79,
+              116,
+              104,
+              101,
+              114,
+              0
+            ],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 16,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": "undoing",
+          "status": {
+            "detail": "Removing from Other…",
+            "key": "collection_save.status.removing",
+            "short": "Removing from Other…"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          },
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "in_progress",
+            "state": "undoing",
+            "status": {
+              "detail": "Removing from Other…",
+              "key": "collection_save.status.removing",
+              "short": "Removing from Other…"
+            },
+            "title": "Work 2",
+            "undoable": false
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "read_membership": {
+            "authority": {
+              "account": "6f8b2a51-0000-4000-8000-0000000000aa",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            },
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 15
+          }
+        }
+      ],
+      "revision": 17,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": true,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [],
+          "operation": true,
+          "page": null,
+          "phase": "in_progress",
+          "state": {
+            "reading": {
+              "kind": "undo"
+            }
+          },
+          "status": {
+            "detail": "Removing from Other…",
+            "key": "collection_save.status.removing",
+            "short": "Removing from Other…"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          },
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "in_progress",
+            "state": {
+              "reading": {
+                "kind": "undo"
+              }
+            },
+            "status": {
+              "detail": "Removing from Other…",
+              "key": "collection_save.status.removing",
+              "short": "Removing from Other…"
+            },
+            "title": "Work 2",
+            "undoable": false
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "persist": {
+            "bytes": [],
+            "slot": "collection_save.pending"
+          }
+        }
+      ],
+      "revision": 18,
+      "view": {
+        "layer": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "kind": "dismiss",
+              "label": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              },
+              "primary": false,
+              "short": {
+                "en": "Close",
+                "key": "collection_save.action.close"
+              }
+            }
+          ],
+          "busy": false,
+          "destination": "Other",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+          "destinations": [],
+          "focus": {
+            "action": {
+              "kind": "dismiss"
+            }
+          },
+          "id": 11,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000002",
+            "kind": "movie"
+          },
+          "name": null,
+          "notes": [
+            {
+              "en": "The collection no longer exists.",
+              "key": "collection_save.reason.gone"
+            }
+          ],
+          "operation": true,
+          "page": null,
+          "phase": "failed",
+          "state": {
+            "settled": {
+              "outcome": {
+                "gone": {
+                  "kind": "undo"
+                }
+              }
+            }
+          },
+          "status": {
+            "detail": "Couldn't remove from Other",
+            "key": "collection_save.status.remove_failed",
+            "short": "Couldn't remove from Other"
+          },
+          "title": "Work 2"
+        },
+        "notice": null,
+        "observed": [
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001001",
+            "revision": 1
+          },
+          {
+            "collection": "636f6c6c-7361-7000-8000-000000001002",
+            "revision": 2
+          }
+        ],
+        "recent": [
+          {
+            "destination": "Other",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001002",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000002",
+              "kind": "movie"
+            },
+            "op": 11,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "undo"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't remove from Other",
+              "key": "collection_save.status.remove_failed",
+              "short": "Couldn't remove from Other"
+            },
+            "title": "Work 2",
+            "undoable": false
+          },
+          {
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "op": 3,
+            "phase": "failed",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "gone": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1",
+            "undoable": false
+          }
+        ]
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 18,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

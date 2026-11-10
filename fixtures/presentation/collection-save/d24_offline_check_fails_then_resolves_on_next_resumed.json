@@ -1,5 +1,5 @@
 {
-  "description": "D24: a closed, unconfirmed save is checked on Resumed; the check fails offline, which sets a failed notice and schedules nothing. The next Resumed supersedes the notice, finds the title absent, adds it once at the revision it read, and the notice becomes Saved.",
+  "description": "D24: a closed, unconfirmed save is checked on Resumed; the check fails offline again, the outcome the user already saw, so it sets no notice and schedules nothing. The next Resumed finds the title absent, adds it once at the revision it read, and the notice is Saved.",
   "events": [
     {
       "event": {
@@ -1106,14 +1106,7 @@
       "revision": 10,
       "view": {
         "layer": null,
-        "notice": {
-          "failed": true,
-          "op": 3,
-          "text": {
-            "en": "Couldn't save Work 1 to Keep",
-            "key": "collection_save.notice.save_failed"
-          }
-        },
+        "notice": null,
         "observed": [
           {
             "collection": "636f6c6c-7361-7000-8000-000000001001",

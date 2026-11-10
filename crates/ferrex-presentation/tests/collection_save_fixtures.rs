@@ -1119,10 +1119,18 @@ fn desktop_ports(f: &mut Fixtures) {
     // inaccessible_uncertain_pair_allows_other_destination_but_requires_check_on_return
     let mut t = Trace::new(
         "unconfirmed_pair_allows_other_destination_and_checks_on_return",
-        "An unconfirmed save fails with Try again only; Save on the title opens a chooser where its destination is flagged, another destination can be saved, and a done save offers another collection. Choosing the flagged one shows the unconfirmed save and reads before it adds.",
+        "A save to Other is done; from it, Choose another collection saves the title to Keep, whose answer and check are lost. Save on the title shows the unconfirmed save and checks it. From the done save, the chooser flags Keep, and choosing it shows the unconfirmed save and reads before it adds.",
     );
     t.send(bind());
-    t.save(movie(1), "Work 1", keep());
+    t.save(movie(1), "Work 1", dest(2, "Other", 3));
+    t.send(membership(t.op(Fx::Read), key(2), 3, false));
+    t.send(added(t.op(Fx::Add), key(2), movie(1), AddStatus::Added, 4));
+    let other = t.layer_id();
+    t.send(activate(other, A::ChangeDestination));
+    t.send(listed(t.op(Fx::List), vec![keep(), dest(2, "Other", 4)]));
+    let chooser = t.layer_id();
+    t.send(choose(chooser, key(1)));
+    t.send(activate(chooser, A::Submit));
     t.send(membership(t.op(Fx::Read), key(1), 1, false));
     t.send(failed(t.op(Fx::Add), SaveFailure::Network));
     let op = t.layer_id();
@@ -1134,9 +1142,25 @@ fn desktop_ports(f: &mut Fixtures) {
         }
     );
     assert!(t.offers(A::TryAgain) && !t.offers(A::ChangeDestination));
+    t.send(activate(op, A::Dismiss));
     t.send(open(movie(1), "Work 1"));
-    assert_ne!(t.layer_id(), op, "a failed save gets a fresh chooser");
-    t.send(listed(t.op(Fx::List), vec![keep(), dest(2, "Other", 3)]));
+    assert_eq!(
+        t.layer_id(),
+        op,
+        "the unconfirmed save shows and is checked"
+    );
+    assert_eq!(
+        t.state(),
+        L::Reading {
+            kind: WriteKind::Save
+        }
+    );
+    t.send(failed(t.op(Fx::Read), SaveFailure::Network));
+    t.send(activate(op, A::Dismiss));
+    t.send(CollectionSaveEvent::Reopen { op: other });
+    assert!(t.offers(A::Undo) && t.offers(A::ChangeDestination));
+    t.send(activate(other, A::ChangeDestination));
+    t.send(listed(t.op(Fx::List), vec![keep(), dest(2, "Other", 4)]));
     let chooser = t.layer_id();
     let flags: Vec<bool> = t
         .layer()
@@ -1145,18 +1169,6 @@ fn desktop_ports(f: &mut Fixtures) {
         .map(|d| d.needs_check)
         .collect();
     assert_eq!(flags, vec![true, false], "Keep sorts before Other");
-    t.send(choose(chooser, key(2)));
-    t.send(activate(chooser, A::Submit));
-    t.send(membership(t.op(Fx::Read), key(2), 3, false));
-    t.send(added(t.op(Fx::Add), key(2), movie(1), AddStatus::Added, 4));
-    let other = t.layer_id();
-    t.send(activate(other, A::Dismiss));
-    t.send(open(movie(1), "Work 1"));
-    assert_eq!(t.layer_id(), other, "the undoable save shows again");
-    assert!(t.offers(A::Undo) && t.offers(A::ChangeDestination));
-    t.send(activate(other, A::ChangeDestination));
-    t.send(listed(t.op(Fx::List), vec![keep(), dest(2, "Other", 4)]));
-    let chooser = t.layer_id();
     t.send(choose(chooser, key(1)));
     assert_eq!(t.layer_id(), op);
     assert_eq!(
@@ -1431,7 +1443,7 @@ fn matrix_rows(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "s5_create_new_uncertain_continues_same_request",
-        "S5: creating a collection with an uncertain answer keeps its request key. Save on the title then opens a fresh chooser; the operation is reopened from the recent list, Try again resends that same key, and the confirmed collection is read, then saved to.",
+        "S5: creating a collection with an uncertain answer keeps its request key. Save on the title shows the same operation and resends that key, never a chooser whose New collection could create a second one; the confirmed collection is read, then saved to.",
     );
     t.send(bind());
     t.send(open(series(3), "Work 3"));
@@ -1453,12 +1465,9 @@ fn matrix_rows(f: &mut Fixtures) {
     assert!(t.offers(A::TryAgain));
     t.send(activate(op, A::Dismiss));
     t.send(open(series(3), "Work 3"));
-    assert_ne!(t.layer_id(), op, "a failed creation gets a fresh chooser");
-    let chooser = t.layer_id();
-    t.send(activate(chooser, A::Dismiss));
-    assert_eq!(t.view.recent[0].op, op);
-    t.send(CollectionSaveEvent::Reopen { op });
-    t.send(activate(op, A::TryAgain));
+    assert_eq!(t.layer_id(), op, "the uncertain creation shows again");
+    assert_eq!((t.state(), t.status()), (L::Creating, "Saving to Weekend…"));
+    assert_eq!(t.last_effects(), vec![Fx::Create]);
     t.send(effect(
         t.op(Fx::Create),
         SaveResult::Created {
@@ -1469,8 +1478,8 @@ fn matrix_rows(f: &mut Fixtures) {
     t.send(membership(t.op(Fx::Read), key(5), 0, false));
     t.send(added(t.op(Fx::Add), key(5), series(3), AddStatus::Added, 1));
     assert_eq!(t.state(), settled(SaveOutcome::Added));
-    assert_eq!(t.count(Fx::Create), 2);
     assert_eq!(creates(&t), vec![request(7), request(7)]);
+    assert_eq!(t.count(Fx::List), 1, "no second chooser");
     t.finish(f);
 
     // S8: the bytes a pending save persists, then a fresh controller restoring them.
@@ -2032,7 +2041,7 @@ fn d24_outcomes(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "d24_offline_check_fails_then_resolves_on_next_resumed",
-        "D24: a closed, unconfirmed save is checked on Resumed; the check fails offline, which sets a failed notice and schedules nothing. The next Resumed supersedes the notice, finds the title absent, adds it once at the revision it read, and the notice becomes Saved.",
+        "D24: a closed, unconfirmed save is checked on Resumed; the check fails offline again, the outcome the user already saw, so it sets no notice and schedules nothing. The next Resumed finds the title absent, adds it once at the revision it read, and the notice is Saved.",
     );
     t.send(bind());
     t.save(movie(1), "Work 1", keep());
@@ -2044,13 +2053,10 @@ fn d24_outcomes(f: &mut Fixtures) {
     t.resumed();
     let step = t.send(failed(t.op(Fx::Read), SaveFailure::Network)).clone();
     assert!(step.effects.is_empty(), "a failed check schedules nothing");
-    assert_eq!(
-        t.notice(),
-        Some((op, true, "Couldn't save Work 1 to Keep".into()))
-    );
+    assert_eq!(t.notice(), None, "the failure the user saw is not repeated");
+    assert_eq!(t.recent_phase(op), SavePhase::Failed);
     t.resumed();
     assert_eq!(t.last_effects(), vec![Fx::Read]);
-    assert_eq!(t.notice(), None, "the new check supersedes the notice");
     t.send(membership(t.op(Fx::Read), key(1), 1, false));
     assert!(matches!(
         t.steps.last().unwrap().effects[..],
@@ -2386,5 +2392,159 @@ fn d24_outcomes(f: &mut Fixtures) {
     t.save(movie(1), "Work 1", keep());
     assert_ne!(t.layer_id(), op);
     assert_eq!(t.notice(), None);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "d24_open_unknown_outcome_shows_it_and_checks",
+        "D24: Save on a title whose outcome is unknown shows that operation and takes its safe step once, as Resumed would: an unconfirmed save reads, a save whose read failed reads again. Save again while the check is in flight sends nothing, and the check settles in sight with no notice.",
+    );
+    t.send(bind());
+    t.save(movie(1), "Work 1", keep());
+    t.send(membership(t.op(Fx::Read), key(1), 1, false));
+    t.send(failed(t.op(Fx::Add), SaveFailure::Network));
+    t.send(failed(t.op(Fx::Read), SaveFailure::Network));
+    let op = t.layer_id();
+    t.send(activate(op, A::Dismiss));
+    t.send(open(movie(1), "Work 1"));
+    assert_eq!(t.layer_id(), op);
+    assert_eq!(t.status(), "Saving to Keep…");
+    assert_eq!(t.last_effects(), vec![Fx::Read]);
+    t.send(activate(op, A::Dismiss));
+    let again = t.send(open(movie(1), "Work 1")).clone();
+    assert_eq!(t.layer_id(), op);
+    assert!(
+        again.effects.is_empty(),
+        "the check in flight is not repeated"
+    );
+    t.send(membership(t.op(Fx::Read), key(1), 2, true));
+    assert_eq!(t.status(), "Saved to Keep");
+    assert_eq!(t.notice(), None);
+    t.save(movie(2), "Work 2", dest(1, "Keep", 2));
+    t.send(failed(t.op(Fx::Read), SaveFailure::Network));
+    let unread = t.layer_id();
+    assert_eq!(
+        t.state(),
+        L::NotSent {
+            reason: NotSentReason::ReadFailed
+        }
+    );
+    t.send(activate(unread, A::Dismiss));
+    t.send(open(movie(2), "Work 2"));
+    assert_eq!((t.layer_id(), t.state()), (unread, L::ReadingBeforeSave));
+    assert_eq!(t.last_effects(), vec![Fx::Read]);
+    t.send(membership(t.op(Fx::Read), key(1), 2, false));
+    assert!(matches!(
+        t.steps.last().unwrap().effects[0],
+        CollectionSaveEffect::Add {
+            expected_revision: 2,
+            ..
+        }
+    ));
+    assert_eq!((t.count(Fx::List), t.count(Fx::Add)), (2, 2));
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "d24_repeated_failure_notifies_once",
+        "D24: a restored save whose check fails out of sight sets a failed notice. Once it is shown, a Resumed check that fails the same way sets none, and one that fails for another reason sets a new one; a notice cleared by a new check before it was shown is set again by the same failure.",
+    );
+    t.send(bind());
+    t.send(CollectionSaveEvent::Restored {
+        slot: PERSIST_SLOT.into(),
+        bytes: pending_save_bytes(),
+    });
+    let op = t.view.recent[0].op;
+    t.send(failed(t.op(Fx::Read), SaveFailure::Network));
+    let failed_notice = Some((op, true, "Couldn't save Work 1 to Keep".into()));
+    assert_eq!(t.notice(), failed_notice);
+    t.send(CollectionSaveEvent::NoticeShown { op });
+    t.resumed();
+    t.send(failed(t.op(Fx::Read), SaveFailure::Network));
+    assert_eq!(t.notice(), None, "the same failure, already seen");
+    t.resumed();
+    t.send(failed(t.op(Fx::Read), SaveFailure::Http { status: 503 }));
+    assert_eq!(t.notice(), failed_notice, "a new reason");
+    t.resumed();
+    assert_eq!(t.notice(), None, "the new check clears it, unshown");
+    t.send(failed(t.op(Fx::Read), SaveFailure::Http { status: 503 }));
+    assert_eq!(t.notice(), failed_notice, "never shown, so set again");
+    assert_eq!(t.count(Fx::Add), 0);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "d24_deleted_collection_settles_gone",
+        "D24: a membership read answered 404 means the collection no longer exists. The save is over: Couldn't save, The collection no longer exists, with no Try again; its persisted record is dropped, Resumed leaves it, and Save on the title opens a fresh chooser. A write answered 404 is read back first; an Undo whose read-back is answered 404 ends the same way.",
+    );
+    t.send(bind());
+    t.save(movie(1), "Work 1", keep());
+    t.send(membership(t.op(Fx::Read), key(1), 1, false));
+    t.send(failed(t.op(Fx::Add), SaveFailure::Network));
+    let op = t.layer_id();
+    let gone = t
+        .send(failed(t.op(Fx::Read), SaveFailure::Http { status: 404 }))
+        .clone();
+    assert_eq!(
+        t.state(),
+        settled(SaveOutcome::Gone {
+            kind: WriteKind::Save
+        })
+    );
+    assert_eq!(
+        (t.status(), t.reason()),
+        ("Couldn't save to Keep", "The collection no longer exists.")
+    );
+    assert!(!t.offers(A::TryAgain));
+    assert_eq!(persisted(&gone), Some(vec![]), "the record is dropped");
+    assert!(t.resumed().effects.is_empty());
+    t.send(activate(op, A::Dismiss));
+    t.send(open(movie(1), "Work 1"));
+    assert_ne!(t.layer_id(), op);
+    assert_eq!(t.state(), L::Loading);
+    t.save(movie(2), "Work 2", dest(2, "Other", 1));
+    t.send(membership(t.op(Fx::Read), key(2), 1, false));
+    t.send(added(t.op(Fx::Add), key(2), movie(2), AddStatus::Added, 2));
+    let undo = t.layer_id();
+    t.send(activate(undo, A::Undo));
+    t.send(failed(t.op(Fx::Remove), SaveFailure::Http { status: 404 }));
+    assert_eq!(t.last_effects(), vec![Fx::Read], "D18: read back first");
+    t.send(failed(t.op(Fx::Read), SaveFailure::Http { status: 404 }));
+    assert_eq!(
+        (t.status(), t.reason()),
+        (
+            "Couldn't remove from Other",
+            "The collection no longer exists."
+        )
+    );
+    assert!(!t.offers(A::TryAgain));
+    assert!(t.resumed().effects.is_empty());
+    assert_eq!(t.count(Fx::Remove), 1);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "d24_restored_save_to_deleted_collection_is_dropped",
+        "D24 and S8: a restored save whose check is answered 404 ends as Couldn't save, The collection no longer exists, out of sight, so it is the notice; its record is dropped, and neither Resumed nor a second restore checks it again.",
+    );
+    t.send(bind());
+    t.send(CollectionSaveEvent::Restored {
+        slot: PERSIST_SLOT.into(),
+        bytes: pending_save_bytes(),
+    });
+    let op = t.view.recent[0].op;
+    let gone = t
+        .send(failed(t.op(Fx::Read), SaveFailure::Http { status: 404 }))
+        .clone();
+    assert_eq!(persisted(&gone), Some(vec![]));
+    assert_eq!(
+        t.notice(),
+        Some((op, true, "Couldn't save Work 1 to Keep".into()))
+    );
+    assert!(t.resumed().effects.is_empty());
+    let again = t
+        .send(CollectionSaveEvent::Restored {
+            slot: PERSIST_SLOT.into(),
+            bytes: pending_save_bytes(),
+        })
+        .clone();
+    assert!(again.effects.is_empty(), "restored once per binding");
+    assert_eq!(t.count(Fx::Read), 1);
     t.finish(f);
 }
