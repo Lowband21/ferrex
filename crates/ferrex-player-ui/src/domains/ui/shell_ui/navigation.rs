@@ -313,11 +313,20 @@ fn surface_of(state: &State, view: &ViewState) -> Surface {
             ItemKind::Season,
             season_id.to_uuid(),
             Some(series_id.to_uuid()),
-            None,
+            accessor
+                .get_season_yoke(&MediaID::Season(*season_id))
+                .ok()
+                .map(|s| s.get().library_id.as_uuid()),
         ),
-        ViewState::EpisodeDetail { episode_id } => {
-            item(ItemKind::Episode, episode_id.to_uuid(), None, None)
-        }
+        ViewState::EpisodeDetail { episode_id } => item(
+            ItemKind::Episode,
+            episode_id.to_uuid(),
+            None,
+            accessor
+                .get_episode_yoke(&MediaID::Episode(*episode_id))
+                .ok()
+                .map(|e| e.get().library_id.as_uuid()),
+        ),
         ViewState::CollectionDetail { collection_id } => {
             Surface::CollectionMembers {
                 collection: CollectionKey(collection_id.0),
