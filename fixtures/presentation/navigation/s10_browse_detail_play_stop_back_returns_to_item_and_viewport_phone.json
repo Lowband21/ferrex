@@ -1,0 +1,333 @@
+{
+  "description": "S10: from a scrolled library grid open a title, play it, stop, then Back. Stop returns to the same detail visit with its viewport; Back returns to the grid frame with the anchor item and offset it was left at.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "select_destination": {
+          "destination": "libraries"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": {
+            "index": 42,
+            "item": "movie:7",
+            "offset": 18
+          },
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "play_started": {
+          "anchor": {
+            "index": 0,
+            "item": "action:resume",
+            "offset": 120
+          },
+          "caller": {
+            "epoch": 1,
+            "frame": 7,
+            "visit": 8
+          },
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "playback_ended": {
+          "op": 9
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    }
+  ],
+  "form": "phone",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 1,
+        "destination": "libraries",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "return_home",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 7
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 2,
+        "destination": "libraries",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 7,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          },
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 2,
+        "destination": "libraries",
+        "explicit_back": "close_playback",
+        "playback": 9,
+        "system_back": "close_playback",
+        "top": {
+          "anchor": {
+            "index": 0,
+            "item": "action:resume",
+            "offset": 120
+          },
+          "focus": null,
+          "id": 7,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          },
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 0,
+              "item": "action:resume",
+              "offset": 120
+            },
+            "focus": null,
+            "frame": 7
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 2,
+        "destination": "libraries",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": {
+            "index": 0,
+            "item": "action:resume",
+            "offset": 120
+          },
+          "focus": null,
+          "id": 7,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          },
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 42,
+              "item": "movie:7",
+              "offset": 18
+            },
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 6,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 1,
+        "destination": "libraries",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "return_home",
+        "top": {
+          "anchor": {
+            "index": 42,
+            "item": "movie:7",
+            "offset": 18
+          },
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

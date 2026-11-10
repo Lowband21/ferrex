@@ -7,7 +7,10 @@
 
 pub mod collection_save;
 pub mod core;
+pub mod detail_page;
+pub mod navigation;
 pub mod play_intent;
+pub mod shell_envelope;
 
 pub use crate::core::{
     AccountKey, Authority, Availability, Controller, CopyText, Now, OpId,

@@ -1,0 +1,211 @@
+{
+  "description": "Save to collection hands the title to collection save.",
+  "events": [
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "movie",
+            "mpv": false,
+            "playback": {
+              "item": {
+                "playable": true,
+                "progress": "absent"
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "cast",
+                "state": {
+                  "available": {
+                    "count": 12
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              },
+              {
+                "kind": "facts",
+                "state": {
+                  "available": {
+                    "count": 4
+                  }
+                }
+              }
+            ],
+            "watch": {
+              "clear": true,
+              "failed_write": false,
+              "knowledge": {
+                "known": {
+                  "server_progress": false,
+                  "watched": false
+                }
+              },
+              "manual": true,
+              "pending": false,
+              "undo": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "save_to_collection",
+          "revision": 1
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "saved",
+                "subject": "item"
+              }
+            },
+            "group": "playback",
+            "kind": "play",
+            "label": {
+              "en": "Play",
+              "key": "detail.action.play"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "mark_watched"
+              }
+            },
+            "group": "watch",
+            "kind": "mark_watched",
+            "label": {
+              "en": "Mark watched",
+              "key": "detail.action.mark_watched"
+            },
+            "role": "primary"
+          }
+        ],
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "facts",
+            "state": {
+              "available": {
+                "count": 4
+              }
+            }
+          },
+          {
+            "activation": "inert",
+            "kind": "cast",
+            "state": {
+              "available": {
+                "count": 12
+              }
+            }
+          }
+        ],
+        "status": {
+          "en": "No saved position",
+          "key": "detail.status.no_position"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        "open_save"
+      ],
+      "revision": 1,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

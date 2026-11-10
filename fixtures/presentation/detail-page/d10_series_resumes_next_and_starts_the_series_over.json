@@ -1,0 +1,251 @@
+{
+  "description": "D10: a series whose next episode is resumable shows Resume with the position (next episode, saved start) and Start over (first episode, from the beginning).",
+  "events": [
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "series",
+            "mpv": false,
+            "playback": {
+              "episodes": {
+                "completed": false,
+                "has_first": true,
+                "next": {
+                  "recorded": {
+                    "row": {
+                      "completed": false,
+                      "duration_ms": 2400000,
+                      "pending_mutation": false,
+                      "position_ms": 600000
+                    }
+                  }
+                },
+                "next_is_first": false,
+                "progress": "ready",
+                "server_resume": false
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": {
+              "network_gated": false
+            },
+            "sections": [
+              {
+                "kind": "episodes",
+                "state": {
+                  "available": {
+                    "count": 10
+                  }
+                }
+              },
+              {
+                "kind": "seasons",
+                "state": {
+                  "available": {
+                    "count": 2
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              }
+            ],
+            "watch": null
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "resume",
+          "revision": 1
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "start_over",
+          "revision": 1
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": {
+                  "at": {
+                    "seconds": 600.0
+                  }
+                },
+                "subject": "next"
+              }
+            },
+            "group": "playback",
+            "kind": "resume",
+            "label": {
+              "en": "Resume · 10:00",
+              "key": "detail.action.resume"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "from_beginning",
+                "subject": "first"
+              }
+            },
+            "group": "playback",
+            "kind": "start_over",
+            "label": {
+              "en": "Start over",
+              "key": "detail.action.start_over"
+            },
+            "role": "secondary"
+          },
+          {
+            "availability": "enabled",
+            "effect": "open_save",
+            "group": "save",
+            "kind": "save_to_collection",
+            "label": {
+              "en": "Save to collection",
+              "key": "detail.action.save"
+            },
+            "role": "secondary"
+          }
+        ],
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "open_detail",
+            "kind": "seasons",
+            "state": {
+              "available": {
+                "count": 2
+              }
+            }
+          },
+          {
+            "activation": "open_detail",
+            "kind": "episodes",
+            "state": {
+              "available": {
+                "count": 10
+              }
+            }
+          }
+        ],
+        "status": null
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "play": {
+            "mpv": false,
+            "start": {
+              "at": {
+                "seconds": 600.0
+              }
+            },
+            "subject": "next"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "play": {
+            "mpv": false,
+            "start": "from_beginning",
+            "subject": "first"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

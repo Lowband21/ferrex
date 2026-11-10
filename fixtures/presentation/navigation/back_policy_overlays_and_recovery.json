@@ -1,0 +1,163 @@
+{
+  "description": "Back closes diagnostics first; on a recovery surface the phone exits and TV keeps the surface.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000001"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": true,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": true
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    }
+  ],
+  "form": "phone",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000001"
+              }
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        "close_diagnostics"
+      ],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        "exit_app"
+      ],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

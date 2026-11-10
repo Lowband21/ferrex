@@ -1,0 +1,281 @@
+{
+  "description": "S9 for navigation: a new epoch of the same account keeps the frames and drops the playback layer, so its late end restores nothing; another account starts over at Home.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": {
+            "index": 1,
+            "item": "series:6",
+            "offset": 0
+          },
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "series",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "play_started": {
+          "anchor": null,
+          "caller": {
+            "epoch": 1,
+            "frame": 5,
+            "visit": 6
+          },
+          "focus": null
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 2,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "playback_ended": {
+          "op": 7
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-b",
+            "corpus_revision": 7,
+            "epoch": 3,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    }
+  ],
+  "form": "tv",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "series",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "close_playback",
+        "playback": 7,
+        "system_back": "close_playback",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "series",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": {
+        "caller": {
+          "epoch": 2,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "series",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 8
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "caller": {
+          "epoch": 3,
+          "frame": 8,
+          "visit": 9
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 8,
+          "surface": "root",
+          "visit": 9
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

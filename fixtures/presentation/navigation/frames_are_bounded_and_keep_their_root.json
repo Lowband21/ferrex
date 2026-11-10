@@ -1,0 +1,7609 @@
+{
+  "description": "I3: the live stack holds at most 64 frames; the oldest frame above the root goes first, and an equal surface on top is not pushed twice.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000000"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000001"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000002"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000003"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000004"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000005"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2500000,
+        "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3000000,
+        "unix_ms": 1762700002000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000008"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3250000,
+        "unix_ms": 1762700002250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000009"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3500000,
+        "unix_ms": 1762700002500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000a"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 3750000,
+        "unix_ms": 1762700002750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000b"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4000000,
+        "unix_ms": 1762700003000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000c"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4250000,
+        "unix_ms": 1762700003250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000d"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4500000,
+        "unix_ms": 1762700003500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000e"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 4750000,
+        "unix_ms": 1762700003750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000f"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000000,
+        "unix_ms": 1762700004000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000010"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5250000,
+        "unix_ms": 1762700004250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000011"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5500000,
+        "unix_ms": 1762700004500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000012"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5750000,
+        "unix_ms": 1762700004750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000013"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 6000000,
+        "unix_ms": 1762700005000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000014"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 6250000,
+        "unix_ms": 1762700005250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000015"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 6500000,
+        "unix_ms": 1762700005500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000016"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 6750000,
+        "unix_ms": 1762700005750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000017"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 7000000,
+        "unix_ms": 1762700006000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000018"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 7250000,
+        "unix_ms": 1762700006250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000019"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 7500000,
+        "unix_ms": 1762700006500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001a"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 7750000,
+        "unix_ms": 1762700006750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001b"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 8000000,
+        "unix_ms": 1762700007000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001c"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 8250000,
+        "unix_ms": 1762700007250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001d"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 8500000,
+        "unix_ms": 1762700007500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001e"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 8750000,
+        "unix_ms": 1762700007750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001f"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 9000000,
+        "unix_ms": 1762700008000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000020"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 9250000,
+        "unix_ms": 1762700008250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000021"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 9500000,
+        "unix_ms": 1762700008500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000022"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 9750000,
+        "unix_ms": 1762700008750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000023"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 10000000,
+        "unix_ms": 1762700009000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000024"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 10250000,
+        "unix_ms": 1762700009250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000025"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 10500000,
+        "unix_ms": 1762700009500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000026"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 10750000,
+        "unix_ms": 1762700009750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000027"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 11000000,
+        "unix_ms": 1762700010000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000028"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 11250000,
+        "unix_ms": 1762700010250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000029"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 11500000,
+        "unix_ms": 1762700010500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002a"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 11750000,
+        "unix_ms": 1762700010750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002b"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 12000000,
+        "unix_ms": 1762700011000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002c"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 12250000,
+        "unix_ms": 1762700011250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002d"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 12500000,
+        "unix_ms": 1762700011500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002e"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 12750000,
+        "unix_ms": 1762700011750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002f"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 13000000,
+        "unix_ms": 1762700012000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000030"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 13250000,
+        "unix_ms": 1762700012250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000031"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 13500000,
+        "unix_ms": 1762700012500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000032"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 13750000,
+        "unix_ms": 1762700012750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000033"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 14000000,
+        "unix_ms": 1762700013000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000034"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 14250000,
+        "unix_ms": 1762700013250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000035"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 14500000,
+        "unix_ms": 1762700013500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000036"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 14750000,
+        "unix_ms": 1762700013750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000037"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 15000000,
+        "unix_ms": 1762700014000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000038"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 15250000,
+        "unix_ms": 1762700014250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000039"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 15500000,
+        "unix_ms": 1762700014500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003a"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 15750000,
+        "unix_ms": 1762700014750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003b"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 16000000,
+        "unix_ms": 1762700015000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003c"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 16250000,
+        "unix_ms": 1762700015250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003d"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 16500000,
+        "unix_ms": 1762700015500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003e"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 16750000,
+        "unix_ms": 1762700015750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003f"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 17000000,
+        "unix_ms": 1762700016000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000040"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 17250000,
+        "unix_ms": 1762700016250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000041"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 17500000,
+        "unix_ms": 1762700016500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000042"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 17750000,
+        "unix_ms": 1762700016750
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000043"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 18000000,
+        "unix_ms": 1762700017000
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000044"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 18250000,
+        "unix_ms": 1762700017250
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000045"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 18500000,
+        "unix_ms": 1762700017500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "focus": null,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000045"
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 18750000,
+        "unix_ms": 1762700017750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 19000000,
+        "unix_ms": 1762700018000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 19250000,
+        "unix_ms": 1762700018250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 19500000,
+        "unix_ms": 1762700018500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 19750000,
+        "unix_ms": 1762700018750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 20000000,
+        "unix_ms": 1762700019000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 20250000,
+        "unix_ms": 1762700019250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 20500000,
+        "unix_ms": 1762700019500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 20750000,
+        "unix_ms": 1762700019750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 21000000,
+        "unix_ms": 1762700020000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 21250000,
+        "unix_ms": 1762700020250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 21500000,
+        "unix_ms": 1762700020500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 21750000,
+        "unix_ms": 1762700020750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 22000000,
+        "unix_ms": 1762700021000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 22250000,
+        "unix_ms": 1762700021250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 22500000,
+        "unix_ms": 1762700021500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 22750000,
+        "unix_ms": 1762700021750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 23000000,
+        "unix_ms": 1762700022000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 23250000,
+        "unix_ms": 1762700022250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 23500000,
+        "unix_ms": 1762700022500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 23750000,
+        "unix_ms": 1762700022750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 24000000,
+        "unix_ms": 1762700023000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 24250000,
+        "unix_ms": 1762700023250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 24500000,
+        "unix_ms": 1762700023500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 24750000,
+        "unix_ms": 1762700023750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 25000000,
+        "unix_ms": 1762700024000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 25250000,
+        "unix_ms": 1762700024250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 25500000,
+        "unix_ms": 1762700024500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 25750000,
+        "unix_ms": 1762700024750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 26000000,
+        "unix_ms": 1762700025000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 26250000,
+        "unix_ms": 1762700025250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 26500000,
+        "unix_ms": 1762700025500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 26750000,
+        "unix_ms": 1762700025750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 27000000,
+        "unix_ms": 1762700026000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 27250000,
+        "unix_ms": 1762700026250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 27500000,
+        "unix_ms": 1762700026500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 27750000,
+        "unix_ms": 1762700026750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 28000000,
+        "unix_ms": 1762700027000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 28250000,
+        "unix_ms": 1762700027250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 28500000,
+        "unix_ms": 1762700027500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 28750000,
+        "unix_ms": 1762700027750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 29000000,
+        "unix_ms": 1762700028000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 29250000,
+        "unix_ms": 1762700028250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 29500000,
+        "unix_ms": 1762700028500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 29750000,
+        "unix_ms": 1762700028750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 30000000,
+        "unix_ms": 1762700029000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 30250000,
+        "unix_ms": 1762700029250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 30500000,
+        "unix_ms": 1762700029500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 30750000,
+        "unix_ms": 1762700029750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 31000000,
+        "unix_ms": 1762700030000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 31250000,
+        "unix_ms": 1762700030250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 31500000,
+        "unix_ms": 1762700030500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 31750000,
+        "unix_ms": 1762700030750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 32000000,
+        "unix_ms": 1762700031000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 32250000,
+        "unix_ms": 1762700031250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 32500000,
+        "unix_ms": 1762700031500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 32750000,
+        "unix_ms": 1762700031750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 33000000,
+        "unix_ms": 1762700032000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 33250000,
+        "unix_ms": 1762700032250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 33500000,
+        "unix_ms": 1762700032500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 33750000,
+        "unix_ms": 1762700032750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 34000000,
+        "unix_ms": 1762700033000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 34250000,
+        "unix_ms": 1762700033250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 34500000,
+        "unix_ms": 1762700033500
+      }
+    }
+  ],
+  "form": "desktop_ten_foot",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000000"
+              }
+            }
+          },
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 7
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 3,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 7,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000001"
+              }
+            }
+          },
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 9
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 9,
+          "visit": 10
+        },
+        "depth": 4,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 9,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000002"
+              }
+            }
+          },
+          "visit": 10
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 11
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 11,
+          "visit": 12
+        },
+        "depth": 5,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 11,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000003"
+              }
+            }
+          },
+          "visit": 12
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 13
+          }
+        }
+      ],
+      "revision": 6,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 13,
+          "visit": 14
+        },
+        "depth": 6,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 13,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000004"
+              }
+            }
+          },
+          "visit": 14
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 15
+          }
+        }
+      ],
+      "revision": 7,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 15,
+          "visit": 16
+        },
+        "depth": 7,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 15,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000005"
+              }
+            }
+          },
+          "visit": 16
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 17
+          }
+        }
+      ],
+      "revision": 8,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 17,
+          "visit": 18
+        },
+        "depth": 8,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 17,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000006"
+              }
+            }
+          },
+          "visit": 18
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 19
+          }
+        }
+      ],
+      "revision": 9,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 19,
+          "visit": 20
+        },
+        "depth": 9,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 19,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          },
+          "visit": 20
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 21
+          }
+        }
+      ],
+      "revision": 10,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 21,
+          "visit": 22
+        },
+        "depth": 10,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 21,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000008"
+              }
+            }
+          },
+          "visit": 22
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 23
+          }
+        }
+      ],
+      "revision": 11,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 23,
+          "visit": 24
+        },
+        "depth": 11,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 23,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000009"
+              }
+            }
+          },
+          "visit": 24
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 25
+          }
+        }
+      ],
+      "revision": 12,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 25,
+          "visit": 26
+        },
+        "depth": 12,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 25,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000a"
+              }
+            }
+          },
+          "visit": 26
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 27
+          }
+        }
+      ],
+      "revision": 13,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 27,
+          "visit": 28
+        },
+        "depth": 13,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 27,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000b"
+              }
+            }
+          },
+          "visit": 28
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 29
+          }
+        }
+      ],
+      "revision": 14,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 29,
+          "visit": 30
+        },
+        "depth": 14,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 29,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000c"
+              }
+            }
+          },
+          "visit": 30
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 31
+          }
+        }
+      ],
+      "revision": 15,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 31,
+          "visit": 32
+        },
+        "depth": 15,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 31,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000d"
+              }
+            }
+          },
+          "visit": 32
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 33
+          }
+        }
+      ],
+      "revision": 16,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 33,
+          "visit": 34
+        },
+        "depth": 16,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 33,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000e"
+              }
+            }
+          },
+          "visit": 34
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 35
+          }
+        }
+      ],
+      "revision": 17,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 35,
+          "visit": 36
+        },
+        "depth": 17,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 35,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000f"
+              }
+            }
+          },
+          "visit": 36
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 37
+          }
+        }
+      ],
+      "revision": 18,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 37,
+          "visit": 38
+        },
+        "depth": 18,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 37,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000010"
+              }
+            }
+          },
+          "visit": 38
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 39
+          }
+        }
+      ],
+      "revision": 19,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 39,
+          "visit": 40
+        },
+        "depth": 19,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 39,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000011"
+              }
+            }
+          },
+          "visit": 40
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 41
+          }
+        }
+      ],
+      "revision": 20,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 41,
+          "visit": 42
+        },
+        "depth": 20,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 41,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000012"
+              }
+            }
+          },
+          "visit": 42
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 43
+          }
+        }
+      ],
+      "revision": 21,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 43,
+          "visit": 44
+        },
+        "depth": 21,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 43,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000013"
+              }
+            }
+          },
+          "visit": 44
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 45
+          }
+        }
+      ],
+      "revision": 22,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 45,
+          "visit": 46
+        },
+        "depth": 22,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 45,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000014"
+              }
+            }
+          },
+          "visit": 46
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 47
+          }
+        }
+      ],
+      "revision": 23,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 47,
+          "visit": 48
+        },
+        "depth": 23,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 47,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000015"
+              }
+            }
+          },
+          "visit": 48
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 49
+          }
+        }
+      ],
+      "revision": 24,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 49,
+          "visit": 50
+        },
+        "depth": 24,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 49,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000016"
+              }
+            }
+          },
+          "visit": 50
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 51
+          }
+        }
+      ],
+      "revision": 25,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 51,
+          "visit": 52
+        },
+        "depth": 25,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 51,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000017"
+              }
+            }
+          },
+          "visit": 52
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 53
+          }
+        }
+      ],
+      "revision": 26,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 53,
+          "visit": 54
+        },
+        "depth": 26,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 53,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000018"
+              }
+            }
+          },
+          "visit": 54
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 55
+          }
+        }
+      ],
+      "revision": 27,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 55,
+          "visit": 56
+        },
+        "depth": 27,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 55,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000019"
+              }
+            }
+          },
+          "visit": 56
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 57
+          }
+        }
+      ],
+      "revision": 28,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 57,
+          "visit": 58
+        },
+        "depth": 28,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 57,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001a"
+              }
+            }
+          },
+          "visit": 58
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 59
+          }
+        }
+      ],
+      "revision": 29,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 59,
+          "visit": 60
+        },
+        "depth": 29,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 59,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001b"
+              }
+            }
+          },
+          "visit": 60
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 61
+          }
+        }
+      ],
+      "revision": 30,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 61,
+          "visit": 62
+        },
+        "depth": 30,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 61,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001c"
+              }
+            }
+          },
+          "visit": 62
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 63
+          }
+        }
+      ],
+      "revision": 31,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 63,
+          "visit": 64
+        },
+        "depth": 31,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 63,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001d"
+              }
+            }
+          },
+          "visit": 64
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 65
+          }
+        }
+      ],
+      "revision": 32,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 65,
+          "visit": 66
+        },
+        "depth": 32,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 65,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001e"
+              }
+            }
+          },
+          "visit": 66
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 67
+          }
+        }
+      ],
+      "revision": 33,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 67,
+          "visit": 68
+        },
+        "depth": 33,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 67,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001f"
+              }
+            }
+          },
+          "visit": 68
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 69
+          }
+        }
+      ],
+      "revision": 34,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 69,
+          "visit": 70
+        },
+        "depth": 34,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 69,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000020"
+              }
+            }
+          },
+          "visit": 70
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 71
+          }
+        }
+      ],
+      "revision": 35,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 71,
+          "visit": 72
+        },
+        "depth": 35,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 71,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000021"
+              }
+            }
+          },
+          "visit": 72
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 73
+          }
+        }
+      ],
+      "revision": 36,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 73,
+          "visit": 74
+        },
+        "depth": 36,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 73,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000022"
+              }
+            }
+          },
+          "visit": 74
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 75
+          }
+        }
+      ],
+      "revision": 37,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 75,
+          "visit": 76
+        },
+        "depth": 37,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 75,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000023"
+              }
+            }
+          },
+          "visit": 76
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 77
+          }
+        }
+      ],
+      "revision": 38,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 77,
+          "visit": 78
+        },
+        "depth": 38,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 77,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000024"
+              }
+            }
+          },
+          "visit": 78
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 79
+          }
+        }
+      ],
+      "revision": 39,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 79,
+          "visit": 80
+        },
+        "depth": 39,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 79,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000025"
+              }
+            }
+          },
+          "visit": 80
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 81
+          }
+        }
+      ],
+      "revision": 40,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 81,
+          "visit": 82
+        },
+        "depth": 40,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 81,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000026"
+              }
+            }
+          },
+          "visit": 82
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 83
+          }
+        }
+      ],
+      "revision": 41,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 83,
+          "visit": 84
+        },
+        "depth": 41,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 83,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000027"
+              }
+            }
+          },
+          "visit": 84
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 85
+          }
+        }
+      ],
+      "revision": 42,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 85,
+          "visit": 86
+        },
+        "depth": 42,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 85,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000028"
+              }
+            }
+          },
+          "visit": 86
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 87
+          }
+        }
+      ],
+      "revision": 43,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 87,
+          "visit": 88
+        },
+        "depth": 43,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 87,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000029"
+              }
+            }
+          },
+          "visit": 88
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 89
+          }
+        }
+      ],
+      "revision": 44,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 89,
+          "visit": 90
+        },
+        "depth": 44,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 89,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002a"
+              }
+            }
+          },
+          "visit": 90
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 91
+          }
+        }
+      ],
+      "revision": 45,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 91,
+          "visit": 92
+        },
+        "depth": 45,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 91,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002b"
+              }
+            }
+          },
+          "visit": 92
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 93
+          }
+        }
+      ],
+      "revision": 46,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 93,
+          "visit": 94
+        },
+        "depth": 46,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 93,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002c"
+              }
+            }
+          },
+          "visit": 94
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 95
+          }
+        }
+      ],
+      "revision": 47,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 95,
+          "visit": 96
+        },
+        "depth": 47,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 95,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002d"
+              }
+            }
+          },
+          "visit": 96
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 97
+          }
+        }
+      ],
+      "revision": 48,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 97,
+          "visit": 98
+        },
+        "depth": 48,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 97,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002e"
+              }
+            }
+          },
+          "visit": 98
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 99
+          }
+        }
+      ],
+      "revision": 49,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 99,
+          "visit": 100
+        },
+        "depth": 49,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 99,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002f"
+              }
+            }
+          },
+          "visit": 100
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 101
+          }
+        }
+      ],
+      "revision": 50,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 101,
+          "visit": 102
+        },
+        "depth": 50,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 101,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000030"
+              }
+            }
+          },
+          "visit": 102
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 103
+          }
+        }
+      ],
+      "revision": 51,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 103,
+          "visit": 104
+        },
+        "depth": 51,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 103,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000031"
+              }
+            }
+          },
+          "visit": 104
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 105
+          }
+        }
+      ],
+      "revision": 52,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 105,
+          "visit": 106
+        },
+        "depth": 52,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 105,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000032"
+              }
+            }
+          },
+          "visit": 106
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 107
+          }
+        }
+      ],
+      "revision": 53,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 107,
+          "visit": 108
+        },
+        "depth": 53,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 107,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000033"
+              }
+            }
+          },
+          "visit": 108
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 109
+          }
+        }
+      ],
+      "revision": 54,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 109,
+          "visit": 110
+        },
+        "depth": 54,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 109,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000034"
+              }
+            }
+          },
+          "visit": 110
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 111
+          }
+        }
+      ],
+      "revision": 55,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 111,
+          "visit": 112
+        },
+        "depth": 55,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 111,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000035"
+              }
+            }
+          },
+          "visit": 112
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 113
+          }
+        }
+      ],
+      "revision": 56,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 113,
+          "visit": 114
+        },
+        "depth": 56,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 113,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000036"
+              }
+            }
+          },
+          "visit": 114
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 115
+          }
+        }
+      ],
+      "revision": 57,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 115,
+          "visit": 116
+        },
+        "depth": 57,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 115,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000037"
+              }
+            }
+          },
+          "visit": 116
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 117
+          }
+        }
+      ],
+      "revision": 58,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 117,
+          "visit": 118
+        },
+        "depth": 58,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 117,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000038"
+              }
+            }
+          },
+          "visit": 118
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 119
+          }
+        }
+      ],
+      "revision": 59,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 119,
+          "visit": 120
+        },
+        "depth": 59,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 119,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000039"
+              }
+            }
+          },
+          "visit": 120
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 121
+          }
+        }
+      ],
+      "revision": 60,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 121,
+          "visit": 122
+        },
+        "depth": 60,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 121,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003a"
+              }
+            }
+          },
+          "visit": 122
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 123
+          }
+        }
+      ],
+      "revision": 61,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 123,
+          "visit": 124
+        },
+        "depth": 61,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 123,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003b"
+              }
+            }
+          },
+          "visit": 124
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 125
+          }
+        }
+      ],
+      "revision": 62,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 125,
+          "visit": 126
+        },
+        "depth": 62,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 125,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003c"
+              }
+            }
+          },
+          "visit": 126
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 127
+          }
+        }
+      ],
+      "revision": 63,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 127,
+          "visit": 128
+        },
+        "depth": 63,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 127,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003d"
+              }
+            }
+          },
+          "visit": 128
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 129
+          }
+        }
+      ],
+      "revision": 64,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 129,
+          "visit": 130
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 129,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003e"
+              }
+            }
+          },
+          "visit": 130
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 131
+          }
+        }
+      ],
+      "revision": 65,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 131,
+          "visit": 132
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 131,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003f"
+              }
+            }
+          },
+          "visit": 132
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 133
+          }
+        }
+      ],
+      "revision": 66,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 133,
+          "visit": 134
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 133,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000040"
+              }
+            }
+          },
+          "visit": 134
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 135
+          }
+        }
+      ],
+      "revision": 67,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 135,
+          "visit": 136
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 135,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000041"
+              }
+            }
+          },
+          "visit": 136
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 137
+          }
+        }
+      ],
+      "revision": 68,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 137,
+          "visit": 138
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 137,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000042"
+              }
+            }
+          },
+          "visit": 138
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 139
+          }
+        }
+      ],
+      "revision": 69,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 139,
+          "visit": 140
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 139,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000043"
+              }
+            }
+          },
+          "visit": 140
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 141
+          }
+        }
+      ],
+      "revision": 70,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 141,
+          "visit": 142
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 141,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000044"
+              }
+            }
+          },
+          "visit": 142
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 143
+          }
+        }
+      ],
+      "revision": 71,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 143,
+          "visit": 144
+        },
+        "depth": 64,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 143,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000045"
+              }
+            }
+          },
+          "visit": 144
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 71,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 141
+          }
+        }
+      ],
+      "revision": 72,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 141,
+          "visit": 142
+        },
+        "depth": 63,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 141,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000044"
+              }
+            }
+          },
+          "visit": 142
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 139
+          }
+        }
+      ],
+      "revision": 73,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 139,
+          "visit": 140
+        },
+        "depth": 62,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 139,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000043"
+              }
+            }
+          },
+          "visit": 140
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 137
+          }
+        }
+      ],
+      "revision": 74,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 137,
+          "visit": 138
+        },
+        "depth": 61,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 137,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000042"
+              }
+            }
+          },
+          "visit": 138
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 135
+          }
+        }
+      ],
+      "revision": 75,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 135,
+          "visit": 136
+        },
+        "depth": 60,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 135,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000041"
+              }
+            }
+          },
+          "visit": 136
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 133
+          }
+        }
+      ],
+      "revision": 76,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 133,
+          "visit": 134
+        },
+        "depth": 59,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 133,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000040"
+              }
+            }
+          },
+          "visit": 134
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 131
+          }
+        }
+      ],
+      "revision": 77,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 131,
+          "visit": 132
+        },
+        "depth": 58,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 131,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003f"
+              }
+            }
+          },
+          "visit": 132
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 129
+          }
+        }
+      ],
+      "revision": 78,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 129,
+          "visit": 130
+        },
+        "depth": 57,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 129,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003e"
+              }
+            }
+          },
+          "visit": 130
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 127
+          }
+        }
+      ],
+      "revision": 79,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 127,
+          "visit": 128
+        },
+        "depth": 56,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 127,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003d"
+              }
+            }
+          },
+          "visit": 128
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 125
+          }
+        }
+      ],
+      "revision": 80,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 125,
+          "visit": 126
+        },
+        "depth": 55,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 125,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003c"
+              }
+            }
+          },
+          "visit": 126
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 123
+          }
+        }
+      ],
+      "revision": 81,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 123,
+          "visit": 124
+        },
+        "depth": 54,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 123,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003b"
+              }
+            }
+          },
+          "visit": 124
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 121
+          }
+        }
+      ],
+      "revision": 82,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 121,
+          "visit": 122
+        },
+        "depth": 53,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 121,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000003a"
+              }
+            }
+          },
+          "visit": 122
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 119
+          }
+        }
+      ],
+      "revision": 83,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 119,
+          "visit": 120
+        },
+        "depth": 52,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 119,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000039"
+              }
+            }
+          },
+          "visit": 120
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 117
+          }
+        }
+      ],
+      "revision": 84,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 117,
+          "visit": 118
+        },
+        "depth": 51,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 117,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000038"
+              }
+            }
+          },
+          "visit": 118
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 115
+          }
+        }
+      ],
+      "revision": 85,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 115,
+          "visit": 116
+        },
+        "depth": 50,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 115,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000037"
+              }
+            }
+          },
+          "visit": 116
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 113
+          }
+        }
+      ],
+      "revision": 86,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 113,
+          "visit": 114
+        },
+        "depth": 49,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 113,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000036"
+              }
+            }
+          },
+          "visit": 114
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 111
+          }
+        }
+      ],
+      "revision": 87,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 111,
+          "visit": 112
+        },
+        "depth": 48,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 111,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000035"
+              }
+            }
+          },
+          "visit": 112
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 109
+          }
+        }
+      ],
+      "revision": 88,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 109,
+          "visit": 110
+        },
+        "depth": 47,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 109,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000034"
+              }
+            }
+          },
+          "visit": 110
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 107
+          }
+        }
+      ],
+      "revision": 89,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 107,
+          "visit": 108
+        },
+        "depth": 46,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 107,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000033"
+              }
+            }
+          },
+          "visit": 108
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 105
+          }
+        }
+      ],
+      "revision": 90,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 105,
+          "visit": 106
+        },
+        "depth": 45,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 105,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000032"
+              }
+            }
+          },
+          "visit": 106
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 103
+          }
+        }
+      ],
+      "revision": 91,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 103,
+          "visit": 104
+        },
+        "depth": 44,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 103,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000031"
+              }
+            }
+          },
+          "visit": 104
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 101
+          }
+        }
+      ],
+      "revision": 92,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 101,
+          "visit": 102
+        },
+        "depth": 43,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 101,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000030"
+              }
+            }
+          },
+          "visit": 102
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 99
+          }
+        }
+      ],
+      "revision": 93,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 99,
+          "visit": 100
+        },
+        "depth": 42,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 99,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002f"
+              }
+            }
+          },
+          "visit": 100
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 97
+          }
+        }
+      ],
+      "revision": 94,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 97,
+          "visit": 98
+        },
+        "depth": 41,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 97,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002e"
+              }
+            }
+          },
+          "visit": 98
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 95
+          }
+        }
+      ],
+      "revision": 95,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 95,
+          "visit": 96
+        },
+        "depth": 40,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 95,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002d"
+              }
+            }
+          },
+          "visit": 96
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 93
+          }
+        }
+      ],
+      "revision": 96,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 93,
+          "visit": 94
+        },
+        "depth": 39,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 93,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002c"
+              }
+            }
+          },
+          "visit": 94
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 91
+          }
+        }
+      ],
+      "revision": 97,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 91,
+          "visit": 92
+        },
+        "depth": 38,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 91,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002b"
+              }
+            }
+          },
+          "visit": 92
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 89
+          }
+        }
+      ],
+      "revision": 98,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 89,
+          "visit": 90
+        },
+        "depth": 37,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 89,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000002a"
+              }
+            }
+          },
+          "visit": 90
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 87
+          }
+        }
+      ],
+      "revision": 99,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 87,
+          "visit": 88
+        },
+        "depth": 36,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 87,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000029"
+              }
+            }
+          },
+          "visit": 88
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 85
+          }
+        }
+      ],
+      "revision": 100,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 85,
+          "visit": 86
+        },
+        "depth": 35,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 85,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000028"
+              }
+            }
+          },
+          "visit": 86
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 83
+          }
+        }
+      ],
+      "revision": 101,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 83,
+          "visit": 84
+        },
+        "depth": 34,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 83,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000027"
+              }
+            }
+          },
+          "visit": 84
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 81
+          }
+        }
+      ],
+      "revision": 102,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 81,
+          "visit": 82
+        },
+        "depth": 33,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 81,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000026"
+              }
+            }
+          },
+          "visit": 82
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 79
+          }
+        }
+      ],
+      "revision": 103,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 79,
+          "visit": 80
+        },
+        "depth": 32,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 79,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000025"
+              }
+            }
+          },
+          "visit": 80
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 77
+          }
+        }
+      ],
+      "revision": 104,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 77,
+          "visit": 78
+        },
+        "depth": 31,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 77,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000024"
+              }
+            }
+          },
+          "visit": 78
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 75
+          }
+        }
+      ],
+      "revision": 105,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 75,
+          "visit": 76
+        },
+        "depth": 30,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 75,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000023"
+              }
+            }
+          },
+          "visit": 76
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 73
+          }
+        }
+      ],
+      "revision": 106,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 73,
+          "visit": 74
+        },
+        "depth": 29,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 73,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000022"
+              }
+            }
+          },
+          "visit": 74
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 71
+          }
+        }
+      ],
+      "revision": 107,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 71,
+          "visit": 72
+        },
+        "depth": 28,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 71,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000021"
+              }
+            }
+          },
+          "visit": 72
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 69
+          }
+        }
+      ],
+      "revision": 108,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 69,
+          "visit": 70
+        },
+        "depth": 27,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 69,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000020"
+              }
+            }
+          },
+          "visit": 70
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 67
+          }
+        }
+      ],
+      "revision": 109,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 67,
+          "visit": 68
+        },
+        "depth": 26,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 67,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001f"
+              }
+            }
+          },
+          "visit": 68
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 65
+          }
+        }
+      ],
+      "revision": 110,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 65,
+          "visit": 66
+        },
+        "depth": 25,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 65,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001e"
+              }
+            }
+          },
+          "visit": 66
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 63
+          }
+        }
+      ],
+      "revision": 111,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 63,
+          "visit": 64
+        },
+        "depth": 24,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 63,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001d"
+              }
+            }
+          },
+          "visit": 64
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 61
+          }
+        }
+      ],
+      "revision": 112,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 61,
+          "visit": 62
+        },
+        "depth": 23,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 61,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001c"
+              }
+            }
+          },
+          "visit": 62
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 59
+          }
+        }
+      ],
+      "revision": 113,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 59,
+          "visit": 60
+        },
+        "depth": 22,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 59,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001b"
+              }
+            }
+          },
+          "visit": 60
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 57
+          }
+        }
+      ],
+      "revision": 114,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 57,
+          "visit": 58
+        },
+        "depth": 21,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 57,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000001a"
+              }
+            }
+          },
+          "visit": 58
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 55
+          }
+        }
+      ],
+      "revision": 115,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 55,
+          "visit": 56
+        },
+        "depth": 20,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 55,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000019"
+              }
+            }
+          },
+          "visit": 56
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 53
+          }
+        }
+      ],
+      "revision": 116,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 53,
+          "visit": 54
+        },
+        "depth": 19,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 53,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000018"
+              }
+            }
+          },
+          "visit": 54
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 51
+          }
+        }
+      ],
+      "revision": 117,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 51,
+          "visit": 52
+        },
+        "depth": 18,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 51,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000017"
+              }
+            }
+          },
+          "visit": 52
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 49
+          }
+        }
+      ],
+      "revision": 118,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 49,
+          "visit": 50
+        },
+        "depth": 17,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 49,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000016"
+              }
+            }
+          },
+          "visit": 50
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 47
+          }
+        }
+      ],
+      "revision": 119,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 47,
+          "visit": 48
+        },
+        "depth": 16,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 47,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000015"
+              }
+            }
+          },
+          "visit": 48
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 45
+          }
+        }
+      ],
+      "revision": 120,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 45,
+          "visit": 46
+        },
+        "depth": 15,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 45,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000014"
+              }
+            }
+          },
+          "visit": 46
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 43
+          }
+        }
+      ],
+      "revision": 121,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 43,
+          "visit": 44
+        },
+        "depth": 14,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 43,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000013"
+              }
+            }
+          },
+          "visit": 44
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 41
+          }
+        }
+      ],
+      "revision": 122,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 41,
+          "visit": 42
+        },
+        "depth": 13,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 41,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000012"
+              }
+            }
+          },
+          "visit": 42
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 39
+          }
+        }
+      ],
+      "revision": 123,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 39,
+          "visit": 40
+        },
+        "depth": 12,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 39,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000011"
+              }
+            }
+          },
+          "visit": 40
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 37
+          }
+        }
+      ],
+      "revision": 124,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 37,
+          "visit": 38
+        },
+        "depth": 11,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 37,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000010"
+              }
+            }
+          },
+          "visit": 38
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 35
+          }
+        }
+      ],
+      "revision": 125,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 35,
+          "visit": 36
+        },
+        "depth": 10,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 35,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000f"
+              }
+            }
+          },
+          "visit": 36
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 33
+          }
+        }
+      ],
+      "revision": 126,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 33,
+          "visit": 34
+        },
+        "depth": 9,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 33,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000e"
+              }
+            }
+          },
+          "visit": 34
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 31
+          }
+        }
+      ],
+      "revision": 127,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 31,
+          "visit": 32
+        },
+        "depth": 8,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 31,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000d"
+              }
+            }
+          },
+          "visit": 32
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 29
+          }
+        }
+      ],
+      "revision": 128,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 29,
+          "visit": 30
+        },
+        "depth": 7,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 29,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000c"
+              }
+            }
+          },
+          "visit": 30
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 27
+          }
+        }
+      ],
+      "revision": 129,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 27,
+          "visit": 28
+        },
+        "depth": 6,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 27,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000b"
+              }
+            }
+          },
+          "visit": 28
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 25
+          }
+        }
+      ],
+      "revision": 130,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 25,
+          "visit": 26
+        },
+        "depth": 5,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 25,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-00000000000a"
+              }
+            }
+          },
+          "visit": 26
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 23
+          }
+        }
+      ],
+      "revision": 131,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 23,
+          "visit": 24
+        },
+        "depth": 4,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 23,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000009"
+              }
+            }
+          },
+          "visit": 24
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 21
+          }
+        }
+      ],
+      "revision": 132,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 21,
+          "visit": 22
+        },
+        "depth": 3,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 21,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000008"
+              }
+            }
+          },
+          "visit": 22
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 19
+          }
+        }
+      ],
+      "revision": 133,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 19,
+          "visit": 20
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 19,
+          "surface": {
+            "detail": {
+              "item": {
+                "kind": "movie",
+                "media": "6e617669-0000-4000-8000-000000000007"
+              }
+            }
+          },
+          "visit": 20
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 134,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "stay_on_surface",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

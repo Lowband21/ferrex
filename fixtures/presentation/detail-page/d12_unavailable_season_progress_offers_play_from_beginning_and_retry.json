@@ -1,0 +1,224 @@
+{
+  "description": "D12: once season progress is unavailable, an explicit Play from beginning (first episode) with the status note, plus Retry watch state.",
+  "events": [
+    {
+      "event": {
+        "show": {
+          "facts": {
+            "kind": "season",
+            "mpv": false,
+            "playback": {
+              "episodes": {
+                "completed": false,
+                "has_first": true,
+                "next": "unread",
+                "next_is_first": true,
+                "progress": {
+                  "unavailable": {
+                    "message": "Watch progress could not be loaded."
+                  }
+                },
+                "server_resume": false
+              }
+            },
+            "policy": {
+              "completion_bp": 9500,
+              "min_position_ms": 30000,
+              "min_progress_bp": 200,
+              "min_remaining_ms": 60000
+            },
+            "readiness": {
+              "network_actions": true,
+              "network_message": null,
+              "substrate": true
+            },
+            "recovery": [
+              "back"
+            ],
+            "save": null,
+            "sections": [
+              {
+                "kind": "episodes",
+                "state": {
+                  "available": {
+                    "count": 10
+                  }
+                }
+              },
+              {
+                "kind": "seasons",
+                "state": {
+                  "available": {
+                    "count": 2
+                  }
+                }
+              },
+              {
+                "kind": "overview",
+                "state": {
+                  "available": {
+                    "count": 1
+                  }
+                }
+              }
+            ],
+            "watch": null
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "play_from_beginning",
+          "revision": 1
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "retry_watch",
+          "revision": 1
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [],
+      "revision": 1,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "play": {
+                "mpv": false,
+                "start": "from_beginning",
+                "subject": "first"
+              }
+            },
+            "group": "playback",
+            "kind": "play_from_beginning",
+            "label": {
+              "en": "Play from beginning",
+              "key": "detail.action.play_from_beginning"
+            },
+            "role": "primary"
+          },
+          {
+            "availability": "enabled",
+            "effect": {
+              "watch": {
+                "command": "reload"
+              }
+            },
+            "group": "watch",
+            "kind": "retry_watch",
+            "label": {
+              "en": "Retry watch state",
+              "key": "detail.action.retry_watch"
+            },
+            "role": "retry"
+          }
+        ],
+        "recovery": [
+          {
+            "availability": "enabled",
+            "effect": {
+              "recover": {
+                "kind": "back"
+              }
+            },
+            "group": "recovery",
+            "kind": {
+              "recovery": {
+                "kind": "back"
+              }
+            },
+            "label": {
+              "en": "Back",
+              "key": "detail.recovery.back"
+            },
+            "role": "back"
+          }
+        ],
+        "sections": [
+          {
+            "activation": "inert",
+            "kind": "overview",
+            "state": {
+              "available": {
+                "count": 1
+              }
+            }
+          },
+          {
+            "activation": "open_detail",
+            "kind": "seasons",
+            "state": {
+              "available": {
+                "count": 2
+              }
+            }
+          },
+          {
+            "activation": "open_detail",
+            "kind": "episodes",
+            "state": {
+              "available": {
+                "count": 10
+              }
+            }
+          }
+        ],
+        "status": {
+          "en": "Watch progress could not be loaded.",
+          "key": "detail.status.position_unavailable"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "play": {
+            "mpv": false,
+            "start": "from_beginning",
+            "subject": "first"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "watch": {
+            "command": "reload"
+          }
+        }
+      ],
+      "revision": 1,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

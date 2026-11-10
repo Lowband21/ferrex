@@ -1,0 +1,1288 @@
+//! Detail page: the ordered actions and sections of a movie, series, season or
+//! episode detail (user plan, Phase 1; D10, D11, D12, D13).
+//!
+//! Hosts describe what they know as [`DetailFacts`]: no rail items, titles or
+//! artwork cross the boundary (I3), only kinds, counts and progress. Rust
+//! orders the actions and sections, decides their [`Availability`] with Rust
+//! copy (I4, D5), and names the effect each action has. The effects hand off
+//! to the play-intent controller (a [`StartRequest`] for one of the page's
+//! subjects) and to collection save; the host keeps the widgets, the targets'
+//! identities and where watch actions sit (a menu or the top level).
+
+use crate::core::{Availability, Controller, CopyText, Now, Step};
+use crate::play_intent::{
+    self, LaunchGate, ProgressFact, Readiness, ResumePolicy, StartChoice,
+    StartRequest,
+};
+use serde::{Deserialize, Serialize};
+
+/// What the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DetailKind {
+    /// A movie.
+    Movie,
+    /// A series.
+    Series,
+    /// One season of a series.
+    Season,
+    /// One episode.
+    Episode,
+    /// The detail record is missing; only recovery is offered.
+    Missing,
+}
+
+/// Whether the episodes' watch progress is known (D12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum EpisodeProgress {
+    /// Read and usable.
+    Ready,
+    /// Still being read.
+    Loading,
+    /// The read failed or returned nothing usable.
+    Unavailable {
+        /// The host's explanation, shown as the status note.
+        message: Option<String>,
+    },
+}
+
+/// What the page can play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PlaybackFacts {
+    /// Nothing on this page plays.
+    NoPlayback,
+    /// A movie or an episode: the page's own item.
+    Item {
+        /// Its saved progress.
+        progress: ProgressFact,
+        /// The host has a playable file for it.
+        playable: bool,
+    },
+    /// A series or season: its next episode and its first.
+    Episodes {
+        /// The next episode's progress, when there is one (the server's
+        /// next-up, or `play_intent::next_episode` over the host's rows).
+        next: Option<ProgressFact>,
+        /// The next episode is the first one.
+        next_is_first: bool,
+        /// A first playable episode exists, for Start over and Play again.
+        has_first: bool,
+        /// The server's next-up says the next episode resumes, though the
+        /// host has no position for it yet; the start reads it at launch.
+        server_resume: bool,
+        /// Every episode counts as watched.
+        completed: bool,
+        /// Whether the episodes' progress is known yet.
+        progress: EpisodeProgress,
+    },
+}
+
+/// What the host knows about the page's watch state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchKnowledge {
+    /// Being read.
+    Loading,
+    /// The read failed or found no record.
+    Unavailable,
+    /// Read.
+    Known {
+        /// The page's item counts as watched.
+        watched: bool,
+        /// The server holds progress that Clear progress would remove.
+        server_progress: bool,
+    },
+}
+
+/// The page's watch actions, as the host can carry them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct WatchFacts {
+    /// What the host knows.
+    pub knowledge: WatchKnowledge,
+    /// A watch write is in flight.
+    pub pending: bool,
+    /// The server accepts Mark watched and Mark unwatched here.
+    pub manual: bool,
+    /// The host can clear saved progress.
+    pub clear: bool,
+    /// The server supports Undo and the last write can be undone.
+    pub undo: bool,
+    /// The last write failed and can be retried.
+    pub failed_write: bool,
+}
+
+/// Save to collection, when the page's title can be saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SaveFacts {
+    /// The host disables Save while network actions are off.
+    pub network_gated: bool,
+}
+
+/// Recovery a host can carry out from a detail page.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RecoveryKind {
+    /// Leave the page.
+    Back,
+    /// Retry the cache sync, or the details on a missing page.
+    RetryCache,
+    /// Clear the page's library cache.
+    ClearSelectedCache,
+    /// Clear every cache.
+    ClearAllCache,
+    /// Pick another server.
+    ChangeServer,
+    /// Reset the connection.
+    ResetConnection,
+    /// Open diagnostics.
+    Diagnostics,
+    /// Go Home.
+    Home,
+}
+
+/// A content section the host can render.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SectionKind {
+    /// Synopsis.
+    Overview,
+    /// Release, genre and production facts.
+    Facts,
+    /// File and stream details.
+    Technical,
+    /// A series' seasons.
+    Seasons,
+    /// A series' or season's episodes.
+    Episodes,
+    /// The other episodes of an episode's season.
+    SiblingEpisodes,
+    /// Cast.
+    Cast,
+    /// Guest cast.
+    GuestCast,
+    /// Crew.
+    Crew,
+    /// Recommended titles.
+    Recommendations,
+    /// Similar titles.
+    Similar,
+}
+
+/// What a section holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SectionState {
+    /// Items to show; the host keeps them and renders a window (I3).
+    Available {
+        /// How many.
+        count: u32,
+    },
+    /// Read, and empty.
+    Empty,
+    /// Could not be read.
+    Unavailable,
+}
+
+/// One section the host has content for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SectionFact {
+    /// Which section.
+    pub kind: SectionKind,
+    /// What it holds.
+    pub state: SectionState,
+}
+
+/// Everything the page needs, from the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailFacts {
+    /// What the page shows.
+    pub kind: DetailKind,
+    /// What it can play.
+    pub playback: PlaybackFacts,
+    /// Its watch state, when the host offers watch actions here.
+    pub watch: Option<WatchFacts>,
+    /// Save to collection, when the title can be saved.
+    pub save: Option<SaveFacts>,
+    /// Launch gate inputs (D8), also used for network-gated actions.
+    pub readiness: Readiness,
+    /// Resume thresholds (D9).
+    pub policy: ResumePolicy,
+    /// The host can play in MPV.
+    pub mpv: bool,
+    /// The recovery the host can carry out, in any order.
+    pub recovery: Vec<RecoveryKind>,
+    /// The sections the host has content for, in any order.
+    pub sections: Vec<SectionFact>,
+}
+
+/// Which of the page's subjects a playback action plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PlaySubject {
+    /// The page's movie or episode.
+    Item,
+    /// The series' or season's next episode.
+    Next,
+    /// The series' or season's first episode.
+    First,
+}
+
+/// A watch command; the host targets its own watch record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchCommand {
+    /// Mark watched.
+    MarkWatched,
+    /// Mark unwatched.
+    MarkUnwatched,
+    /// Clear saved progress.
+    ClearProgress,
+    /// Undo the last watch write.
+    Undo,
+    /// Read the watch state again.
+    Reload,
+    /// Retry the failed watch write.
+    RetryWrite,
+}
+
+/// What an action does; the host carries it out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DetailEffect {
+    /// Hand this start to the play-intent controller.
+    Play {
+        /// What plays.
+        subject: PlaySubject,
+        /// How it starts.
+        start: StartRequest,
+        /// In MPV rather than the built-in player.
+        mpv: bool,
+    },
+    /// Open collection save for the page's title.
+    OpenSave,
+    /// Carry out a watch command.
+    Watch {
+        /// Which.
+        command: WatchCommand,
+    },
+    /// Carry out a recovery.
+    Recover {
+        /// Which.
+        kind: RecoveryKind,
+    },
+}
+
+/// An action's identity on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DetailActionKind {
+    /// Resume at the saved position.
+    Resume,
+    /// Start the resumable subject over.
+    StartOver,
+    /// Play.
+    Play,
+    /// Play a watched subject again from the beginning.
+    PlayAgain,
+    /// Play the next episode.
+    PlayNext,
+    /// Play from the beginning while progress is unavailable (D12).
+    PlayFromBeginning,
+    /// The primary start, in MPV.
+    PlayInMpv,
+    /// Save to collection.
+    SaveToCollection,
+    /// Mark watched.
+    MarkWatched,
+    /// Mark unwatched.
+    MarkUnwatched,
+    /// Clear saved progress.
+    ClearProgress,
+    /// Undo the last watch write.
+    UndoWatch,
+    /// Read the watch state again.
+    RetryWatch,
+    /// Retry the failed watch write.
+    RetryWatchWrite,
+    /// A recovery action.
+    Recovery {
+        /// Which.
+        kind: RecoveryKind,
+    },
+}
+
+/// How prominent an action is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ActionRole {
+    /// The page's main action.
+    Primary,
+    /// A secondary action.
+    Secondary,
+    /// A retry.
+    Retry,
+    /// A cache action.
+    Cache,
+    /// A destructive reset.
+    Destructive,
+    /// Diagnostics.
+    Diagnostics,
+    /// Leaving the page.
+    Back,
+}
+
+/// Which family an action belongs to; hosts place each family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ActionGroup {
+    /// Playback.
+    Playback,
+    /// Save to collection.
+    Save,
+    /// Watch state.
+    Watch,
+    /// Recovery.
+    Recovery,
+}
+
+/// One action, in Rust order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailAction {
+    /// Identity.
+    pub kind: DetailActionKind,
+    /// Label (D5).
+    pub label: CopyText,
+    /// Prominence.
+    pub role: ActionRole,
+    /// Family.
+    pub group: ActionGroup,
+    /// Whether it can be taken, and why not (I4).
+    pub availability: Availability,
+    /// What it does when taken.
+    pub effect: DetailEffect,
+}
+
+/// How a rail's items respond to activation (D13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RailActivation {
+    /// Not activatable.
+    Inert,
+    /// Opens the item's detail.
+    OpenDetail,
+}
+
+/// One section, in Rust order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailSection {
+    /// Which.
+    pub kind: SectionKind,
+    /// What it holds.
+    pub state: SectionState,
+    /// How its items respond.
+    pub activation: RailActivation,
+}
+
+/// What the host renders.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailPageView {
+    /// Playback, save and watch actions, in order.
+    pub actions: Vec<DetailAction>,
+    /// Recovery actions, in order.
+    pub recovery: Vec<DetailAction>,
+    /// The playback subject's status note (D12, D5).
+    pub status: Option<CopyText>,
+    /// Sections, in order.
+    pub sections: Vec<DetailSection>,
+}
+
+impl DetailPageView {
+    /// The action of `kind`, among actions and recovery.
+    pub fn action(&self, kind: DetailActionKind) -> Option<&DetailAction> {
+        self.actions
+            .iter()
+            .chain(&self.recovery)
+            .find(|action| action.kind == kind)
+    }
+}
+
+/// Copy owned by this area (D5): stable keys and English text.
+pub mod copy {
+    /// Resume label key; the text names the position.
+    pub const RESUME: &str = "detail.action.resume";
+    /// Resume where the server's next-up says, before its position is read.
+    pub const RESUME_NEXT: (&str, &str) =
+        ("detail.action.resume_next", "Resume");
+    /// Start over.
+    pub const START_OVER: (&str, &str) =
+        ("detail.action.start_over", "Start over");
+    /// Play.
+    pub const PLAY: (&str, &str) = ("detail.action.play", "Play");
+    /// Play again.
+    pub const PLAY_AGAIN: (&str, &str) =
+        ("detail.action.play_again", "Play again");
+    /// Play next.
+    pub const PLAY_NEXT: (&str, &str) =
+        ("detail.action.play_next", "Play next");
+    /// Play from beginning (D12).
+    pub const PLAY_FROM_BEGINNING: (&str, &str) =
+        ("detail.action.play_from_beginning", "Play from beginning");
+    /// Play in MPV.
+    pub const PLAY_IN_MPV: (&str, &str) =
+        ("detail.action.play_in_mpv", "Play in MPV");
+    /// While season progress is read (D12).
+    pub const CHECKING_PROGRESS: (&str, &str) = (
+        "detail.action.checking_progress",
+        "Checking watch progress…",
+    );
+    /// Why Play waits for season progress (D12).
+    pub const PROGRESS_UNCONFIRMED: (&str, &str) = (
+        "detail.reason.progress_unconfirmed",
+        "Season progress has not been confirmed yet.",
+    );
+    /// Save to collection.
+    pub const SAVE: (&str, &str) = ("detail.action.save", "Save to collection");
+    /// Why Save is off.
+    pub const SAVE_OFFLINE: (&str, &str) = (
+        "detail.reason.save_offline",
+        "Reconnect before saving to a collection.",
+    );
+    /// Mark watched.
+    pub const MARK_WATCHED: (&str, &str) =
+        ("detail.action.mark_watched", "Mark watched");
+    /// Mark unwatched.
+    pub const MARK_UNWATCHED: (&str, &str) =
+        ("detail.action.mark_unwatched", "Mark unwatched");
+    /// A watch write is in flight.
+    pub const UPDATING: (&str, &str) = ("detail.action.updating", "Updating…");
+    /// Clear progress.
+    pub const CLEAR_PROGRESS: (&str, &str) =
+        ("detail.action.clear_progress", "Clear progress");
+    /// Undo the last watch write.
+    pub const UNDO_WATCH: (&str, &str) =
+        ("detail.action.undo_watch", "Undo last watch action");
+    /// Read the watch state again.
+    pub const RETRY_WATCH: (&str, &str) =
+        ("detail.action.retry_watch", "Retry watch state");
+    /// Retry the failed watch write.
+    pub const RETRY_WATCH_WRITE: (&str, &str) =
+        ("detail.action.retry_watch_write", "Retry watch action");
+    /// Why watch writes are off.
+    pub const WATCH_OFFLINE: (&str, &str) = (
+        "detail.reason.watch_offline",
+        "Reconnect before updating watch state.",
+    );
+    /// Why a retry read is off.
+    pub const RETRY_OFFLINE: (&str, &str) = (
+        "detail.reason.retry_offline",
+        "Reconnect before retrying watch state.",
+    );
+    /// Why watch writes wait.
+    pub const WATCH_PENDING: (&str, &str) = (
+        "detail.reason.watch_pending",
+        "Watch-state update is already in progress.",
+    );
+    /// Nothing to play: a movie.
+    pub const UNPLAYABLE_MOVIE: (&str, &str) = (
+        "detail.reason.unplayable_movie",
+        "Playback is unavailable because this movie does not have a playable file in the cache.",
+    );
+    /// Nothing to play: a series.
+    pub const UNPLAYABLE_SERIES: (&str, &str) = (
+        "detail.reason.unplayable_series",
+        "Playback is unavailable because this series cache has no playable episode file.",
+    );
+    /// Nothing to play: a season.
+    pub const UNPLAYABLE_SEASON: (&str, &str) = (
+        "detail.reason.unplayable_season",
+        "Playback is unavailable because this season cache has no playable episode file.",
+    );
+    /// Nothing to play: an episode.
+    pub const UNPLAYABLE_EPISODE: (&str, &str) = (
+        "detail.reason.unplayable_episode",
+        "Playback is unavailable because this episode does not have a playable file in the cache.",
+    );
+    /// Status: the subject counts as watched.
+    pub const STATUS_WATCHED: (&str, &str) =
+        ("detail.status.watched", "Watched");
+    /// Status: no saved position.
+    pub const STATUS_NO_POSITION: (&str, &str) =
+        ("detail.status.no_position", "No saved position");
+    /// Status: a saved position exists but is not usable, or progress
+    /// could not be read.
+    pub const STATUS_POSITION_UNAVAILABLE: (&str, &str) = (
+        "detail.status.position_unavailable",
+        "Saved position unavailable",
+    );
+    /// Back.
+    pub const BACK: (&str, &str) = ("detail.recovery.back", "Back");
+    /// Home.
+    pub const HOME: (&str, &str) = ("detail.recovery.home", "Home");
+    /// Retry the cache sync.
+    pub const RETRY_CACHE: (&str, &str) =
+        ("detail.recovery.retry_cache", "Retry cache sync");
+    /// Retry the details of a missing page.
+    pub const RETRY_DETAILS: (&str, &str) =
+        ("detail.recovery.retry_details", "Retry details");
+    /// Clear the selected library cache.
+    pub const CLEAR_SELECTED_CACHE: (&str, &str) = (
+        "detail.recovery.clear_selected_cache",
+        "Clear selected cache",
+    );
+    /// Clear every cache.
+    pub const CLEAR_ALL_CACHE: (&str, &str) =
+        ("detail.recovery.clear_all_cache", "Clear all cache");
+    /// Change server.
+    pub const CHANGE_SERVER: (&str, &str) =
+        ("detail.recovery.change_server", "Change server");
+    /// Reset connection.
+    pub const RESET_CONNECTION: (&str, &str) =
+        ("detail.recovery.reset_connection", "Reset connection");
+    /// Diagnostics.
+    pub const DIAGNOSTICS: (&str, &str) = (
+        "detail.recovery.diagnostics",
+        "Diagnostics / Export diagnostics",
+    );
+}
+
+fn text((key, en): (&str, &str)) -> CopyText {
+    CopyText::new(key, en)
+}
+
+/// A position as a clock, `12:34` or `1:02:03`, truncated to whole seconds.
+pub fn clock_label(ms: play_intent::Ms) -> String {
+    let seconds = ms / 1000;
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+/// The Resume label for a position (D10): `Resume · 12:34`.
+pub fn resume_label(position_ms: play_intent::Ms) -> CopyText {
+    CopyText::new(
+        copy::RESUME,
+        format!("Resume · {}", clock_label(position_ms)),
+    )
+}
+
+/// The status note for a playback subject's progress (D5).
+pub fn progress_status(
+    fact: &ProgressFact,
+    policy: &ResumePolicy,
+) -> Option<CopyText> {
+    match fact {
+        ProgressFact::Unread => Some(text(copy::STATUS_POSITION_UNAVAILABLE)),
+        ProgressFact::Absent => Some(text(copy::STATUS_NO_POSITION)),
+        ProgressFact::Recorded { row } => {
+            match play_intent::start_choice(fact, policy) {
+                StartChoice::Resume { .. } => None,
+                StartChoice::Beginning
+                    if play_intent::counts_as_watched(row, policy) =>
+                {
+                    Some(text(copy::STATUS_WATCHED))
+                }
+                StartChoice::Beginning => {
+                    Some(text(copy::STATUS_POSITION_UNAVAILABLE))
+                }
+            }
+        }
+    }
+}
+
+/// Resume starts exactly where its label says.
+fn at(position_ms: play_intent::Ms) -> StartRequest {
+    StartRequest::At {
+        seconds: play_intent::seconds_from_ms(position_ms),
+    }
+}
+
+fn unplayable(kind: DetailKind) -> CopyText {
+    text(match kind {
+        DetailKind::Movie | DetailKind::Missing => copy::UNPLAYABLE_MOVIE,
+        DetailKind::Series => copy::UNPLAYABLE_SERIES,
+        DetailKind::Season => copy::UNPLAYABLE_SEASON,
+        DetailKind::Episode => copy::UNPLAYABLE_EPISODE,
+    })
+}
+
+fn playback(
+    kind: DetailActionKind,
+    label: CopyText,
+    role: ActionRole,
+    subject: PlaySubject,
+    start: StartRequest,
+) -> DetailAction {
+    DetailAction {
+        kind,
+        label,
+        role,
+        group: ActionGroup::Playback,
+        availability: Availability::Enabled,
+        effect: DetailEffect::Play {
+            subject,
+            start,
+            mpv: false,
+        },
+    }
+}
+
+fn disabled(mut action: DetailAction, reason: CopyText) -> DetailAction {
+    action.availability = Availability::Disabled { reason };
+    action
+}
+
+/// The playback actions and the status note (D10, D12).
+fn playback_actions(
+    facts: &DetailFacts,
+) -> (Vec<DetailAction>, Option<CopyText>) {
+    use DetailActionKind as K;
+    use PlaySubject as S;
+    use StartRequest as R;
+    let policy = &facts.policy;
+    let primary = ActionRole::Primary;
+    let secondary = ActionRole::Secondary;
+    let (mut actions, status) = match &facts.playback {
+        PlaybackFacts::NoPlayback => return (Vec::new(), None),
+        PlaybackFacts::Item {
+            playable: false, ..
+        } => (
+            vec![disabled(
+                playback(K::Play, text(copy::PLAY), primary, S::Item, R::Saved),
+                unplayable(facts.kind),
+            )],
+            None,
+        ),
+        PlaybackFacts::Item { progress, .. } => {
+            let status = progress_status(progress, policy);
+            let actions =
+                match (progress, play_intent::start_choice(progress, policy)) {
+                    (_, StartChoice::Resume { position_ms }) => vec![
+                        playback(
+                            K::Resume,
+                            resume_label(position_ms),
+                            primary,
+                            S::Item,
+                            at(position_ms),
+                        ),
+                        playback(
+                            K::StartOver,
+                            text(copy::START_OVER),
+                            secondary,
+                            S::Item,
+                            R::FromBeginning,
+                        ),
+                    ],
+                    (ProgressFact::Recorded { row }, _)
+                        if play_intent::counts_as_watched(row, policy) =>
+                    {
+                        vec![playback(
+                            K::PlayAgain,
+                            text(copy::PLAY_AGAIN),
+                            primary,
+                            S::Item,
+                            R::FromBeginning,
+                        )]
+                    }
+                    _ => vec![playback(
+                        K::Play,
+                        text(copy::PLAY),
+                        primary,
+                        S::Item,
+                        R::Saved,
+                    )],
+                };
+            (actions, status)
+        }
+        PlaybackFacts::Episodes {
+            next: None,
+            has_first: false,
+            ..
+        } => (
+            vec![disabled(
+                playback(K::Play, text(copy::PLAY), primary, S::Next, R::Saved),
+                unplayable(facts.kind),
+            )],
+            None,
+        ),
+        PlaybackFacts::Episodes {
+            progress: EpisodeProgress::Loading,
+            ..
+        } => (
+            vec![disabled(
+                playback(
+                    K::Play,
+                    text(copy::CHECKING_PROGRESS),
+                    primary,
+                    S::Next,
+                    R::Saved,
+                ),
+                text(copy::PROGRESS_UNCONFIRMED),
+            )],
+            None,
+        ),
+        PlaybackFacts::Episodes {
+            progress: EpisodeProgress::Unavailable { message },
+            has_first,
+            ..
+        } => {
+            let subject = if *has_first { S::First } else { S::Next };
+            let note = match message.as_deref().map(str::trim) {
+                Some(message) if !message.is_empty() => {
+                    CopyText::new(copy::STATUS_POSITION_UNAVAILABLE.0, message)
+                }
+                _ => text(copy::STATUS_POSITION_UNAVAILABLE),
+            };
+            (
+                vec![playback(
+                    K::PlayFromBeginning,
+                    text(copy::PLAY_FROM_BEGINNING),
+                    primary,
+                    subject,
+                    R::FromBeginning,
+                )],
+                Some(note),
+            )
+        }
+        PlaybackFacts::Episodes {
+            next,
+            next_is_first,
+            has_first,
+            server_resume,
+            completed,
+            progress: EpisodeProgress::Ready,
+        } => {
+            let resume =
+                next.as_ref()
+                    .and_then(|fact| {
+                        match play_intent::start_choice(fact, policy) {
+                            StartChoice::Resume { position_ms } => {
+                                Some(position_ms)
+                            }
+                            StartChoice::Beginning => None,
+                        }
+                    });
+            let status =
+                next.as_ref().and_then(|fact| progress_status(fact, policy));
+            // A server resume without a local position resumes at launch.
+            let server_resume = *server_resume
+                && resume.is_none()
+                && next.is_some_and(|fact| fact == ProgressFact::Unread);
+            let actions = match (resume, next) {
+                (None, Some(_)) if server_resume => {
+                    let mut actions = vec![playback(
+                        K::Resume,
+                        text(copy::RESUME_NEXT),
+                        primary,
+                        S::Next,
+                        R::Saved,
+                    )];
+                    if *has_first {
+                        actions.push(playback(
+                            K::StartOver,
+                            text(copy::START_OVER),
+                            secondary,
+                            S::First,
+                            R::FromBeginning,
+                        ));
+                    }
+                    actions
+                }
+                (Some(position_ms), _) => {
+                    let mut actions = vec![playback(
+                        K::Resume,
+                        resume_label(position_ms),
+                        primary,
+                        S::Next,
+                        at(position_ms),
+                    )];
+                    if *has_first {
+                        actions.push(playback(
+                            K::StartOver,
+                            text(copy::START_OVER),
+                            secondary,
+                            S::First,
+                            R::FromBeginning,
+                        ));
+                    }
+                    actions
+                }
+                _ if *completed && *has_first => vec![playback(
+                    K::PlayAgain,
+                    text(copy::PLAY_AGAIN),
+                    primary,
+                    S::First,
+                    R::FromBeginning,
+                )],
+                (None, Some(_)) if !next_is_first => vec![playback(
+                    K::PlayNext,
+                    text(copy::PLAY_NEXT),
+                    primary,
+                    S::Next,
+                    R::Saved,
+                )],
+                (None, Some(_)) => vec![playback(
+                    K::Play,
+                    text(copy::PLAY),
+                    primary,
+                    S::Next,
+                    R::Saved,
+                )],
+                (None, None) => vec![playback(
+                    K::Play,
+                    text(copy::PLAY),
+                    primary,
+                    S::First,
+                    R::Saved,
+                )],
+            };
+            (actions, status)
+        }
+    };
+    // D8: every start passes the launch gate.
+    if let LaunchGate::Blocked { copy, .. } =
+        play_intent::launch_gate(&facts.readiness)
+    {
+        for action in &mut actions {
+            if action.availability == Availability::Enabled {
+                action.availability = Availability::Disabled {
+                    reason: copy.clone(),
+                };
+            }
+        }
+    }
+    // D10: Play in MPV only on hosts with mpv, starting as the primary does.
+    if facts.mpv
+        && let Some(main) = actions.first().cloned()
+        && let DetailEffect::Play { subject, start, .. } = main.effect
+    {
+        actions.push(DetailAction {
+            kind: DetailActionKind::PlayInMpv,
+            label: text(copy::PLAY_IN_MPV),
+            role: secondary,
+            group: ActionGroup::Playback,
+            availability: main.availability,
+            effect: DetailEffect::Play {
+                subject,
+                start,
+                mpv: true,
+            },
+        });
+    }
+    (actions, status)
+}
+
+fn network_reason(readiness: &Readiness, fallback: (&str, &str)) -> CopyText {
+    let mut reason = text(fallback);
+    if let Some(message) = readiness
+        .network_message
+        .as_deref()
+        .filter(|message| !message.trim().is_empty())
+    {
+        reason.en = message.to_owned();
+    }
+    reason
+}
+
+fn watch_action(
+    kind: DetailActionKind,
+    label: CopyText,
+    role: ActionRole,
+    command: WatchCommand,
+) -> DetailAction {
+    DetailAction {
+        kind,
+        label,
+        role,
+        group: ActionGroup::Watch,
+        availability: Availability::Enabled,
+        effect: DetailEffect::Watch { command },
+    }
+}
+
+/// The watch actions (D11): the union of both hosts, each with Availability.
+fn watch_actions(facts: &DetailFacts) -> Vec<DetailAction> {
+    use DetailActionKind as K;
+    let Some(watch) = facts.watch else {
+        return Vec::new();
+    };
+    let online = facts.readiness.network_actions;
+    // Writes wait for the network and for any write in flight.
+    let write_gate = if !online {
+        Some(network_reason(&facts.readiness, copy::WATCH_OFFLINE))
+    } else if watch.pending {
+        Some(text(copy::WATCH_PENDING))
+    } else {
+        None
+    };
+    let gated = |action: DetailAction| match &write_gate {
+        Some(reason) => disabled(action, reason.clone()),
+        None => action,
+    };
+    let mut actions = Vec::new();
+    if watch.knowledge == WatchKnowledge::Unavailable {
+        let retry = watch_action(
+            K::RetryWatch,
+            text(copy::RETRY_WATCH),
+            ActionRole::Retry,
+            WatchCommand::Reload,
+        );
+        actions.push(if online {
+            retry
+        } else {
+            disabled(
+                retry,
+                network_reason(&facts.readiness, copy::RETRY_OFFLINE),
+            )
+        });
+    }
+    if watch.failed_write && !watch.pending {
+        let retry = watch_action(
+            K::RetryWatchWrite,
+            text(copy::RETRY_WATCH_WRITE),
+            ActionRole::Retry,
+            WatchCommand::RetryWrite,
+        );
+        actions.push(if online {
+            retry
+        } else {
+            disabled(
+                retry,
+                network_reason(&facts.readiness, copy::WATCH_OFFLINE),
+            )
+        });
+    }
+    if watch.clear
+        && let WatchKnowledge::Known {
+            server_progress: true,
+            ..
+        } = watch.knowledge
+    {
+        actions.push(gated(watch_action(
+            K::ClearProgress,
+            text(copy::CLEAR_PROGRESS),
+            ActionRole::Cache,
+            WatchCommand::ClearProgress,
+        )));
+    }
+    if watch.manual {
+        let watched = matches!(
+            watch.knowledge,
+            WatchKnowledge::Known { watched: true, .. }
+        );
+        let label = text(if watch.pending {
+            copy::UPDATING
+        } else if watched {
+            copy::MARK_UNWATCHED
+        } else {
+            copy::MARK_WATCHED
+        });
+        actions.push(gated(if watched {
+            watch_action(
+                K::MarkUnwatched,
+                label,
+                ActionRole::Secondary,
+                WatchCommand::MarkUnwatched,
+            )
+        } else {
+            watch_action(
+                K::MarkWatched,
+                label,
+                ActionRole::Primary,
+                WatchCommand::MarkWatched,
+            )
+        }));
+    }
+    if watch.undo {
+        actions.push(gated(watch_action(
+            K::UndoWatch,
+            text(copy::UNDO_WATCH),
+            ActionRole::Secondary,
+            WatchCommand::Undo,
+        )));
+    }
+    actions
+}
+
+fn save_action(facts: &DetailFacts) -> Option<DetailAction> {
+    let save = facts.save?;
+    let action = DetailAction {
+        kind: DetailActionKind::SaveToCollection,
+        label: text(copy::SAVE),
+        role: ActionRole::Secondary,
+        group: ActionGroup::Save,
+        availability: Availability::Enabled,
+        effect: DetailEffect::OpenSave,
+    };
+    Some(if save.network_gated && !facts.readiness.network_actions {
+        disabled(action, network_reason(&facts.readiness, copy::SAVE_OFFLINE))
+    } else {
+        action
+    })
+}
+
+fn recovery_actions(facts: &DetailFacts) -> Vec<DetailAction> {
+    let mut kinds = facts.recovery.clone();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+        .into_iter()
+        .map(|kind| {
+            let (label, role) = match kind {
+                RecoveryKind::Back => (copy::BACK, ActionRole::Back),
+                RecoveryKind::Home => (copy::HOME, ActionRole::Back),
+                RecoveryKind::RetryCache
+                    if facts.kind == DetailKind::Missing =>
+                {
+                    (copy::RETRY_DETAILS, ActionRole::Retry)
+                }
+                RecoveryKind::RetryCache => {
+                    (copy::RETRY_CACHE, ActionRole::Retry)
+                }
+                RecoveryKind::ClearSelectedCache => {
+                    (copy::CLEAR_SELECTED_CACHE, ActionRole::Cache)
+                }
+                RecoveryKind::ClearAllCache => {
+                    (copy::CLEAR_ALL_CACHE, ActionRole::Destructive)
+                }
+                RecoveryKind::ChangeServer => {
+                    (copy::CHANGE_SERVER, ActionRole::Secondary)
+                }
+                RecoveryKind::ResetConnection => {
+                    (copy::RESET_CONNECTION, ActionRole::Destructive)
+                }
+                RecoveryKind::Diagnostics => {
+                    (copy::DIAGNOSTICS, ActionRole::Diagnostics)
+                }
+            };
+            DetailAction {
+                kind: DetailActionKind::Recovery { kind },
+                label: text(label),
+                role,
+                group: ActionGroup::Recovery,
+                availability: Availability::Enabled,
+                effect: DetailEffect::Recover { kind },
+            }
+        })
+        .filter(|action| {
+            // A missing page offers only Back, Home and Retry details.
+            facts.kind != DetailKind::Missing
+                || matches!(
+                    action.effect,
+                    DetailEffect::Recover {
+                        kind: RecoveryKind::Back
+                            | RecoveryKind::Home
+                            | RecoveryKind::RetryCache
+                    }
+                )
+        })
+        .collect()
+}
+
+/// D13: relationship rails open the item's detail on every host.
+pub fn rail_activation(kind: SectionKind) -> RailActivation {
+    match kind {
+        SectionKind::Seasons
+        | SectionKind::Episodes
+        | SectionKind::SiblingEpisodes => RailActivation::OpenDetail,
+        _ => RailActivation::Inert,
+    }
+}
+
+fn sections(facts: &DetailFacts) -> Vec<DetailSection> {
+    if facts.kind == DetailKind::Missing {
+        return Vec::new();
+    }
+    let mut facts = facts.sections.clone();
+    facts.sort_by_key(|section| section.kind);
+    facts.dedup_by_key(|section| section.kind);
+    facts
+        .into_iter()
+        .map(|section| DetailSection {
+            kind: section.kind,
+            state: section.state,
+            activation: rail_activation(section.kind),
+        })
+        .collect()
+}
+
+/// Recovery actions alone, in Rust order with Rust labels, for a host
+/// surface that adds recovery outside a page projection.
+pub fn recovery(
+    kind: DetailKind,
+    kinds: Vec<RecoveryKind>,
+) -> Vec<DetailAction> {
+    recovery_actions(&DetailFacts {
+        kind,
+        playback: PlaybackFacts::NoPlayback,
+        watch: None,
+        save: None,
+        readiness: Readiness {
+            network_actions: true,
+            network_message: None,
+            substrate: true,
+        },
+        policy: ResumePolicy::SERVER_DEFAULT,
+        mpv: false,
+        recovery: kinds,
+        sections: Vec::new(),
+    })
+}
+
+/// The page for `facts`: the one projection every host renders.
+pub fn project(facts: &DetailFacts) -> DetailPageView {
+    let (mut actions, status) = if facts.kind == DetailKind::Missing {
+        (Vec::new(), None)
+    } else {
+        playback_actions(facts)
+    };
+    actions.extend(save_action(facts));
+    let watch = watch_actions(facts);
+    // D12: an unavailable season read offers Retry watch state once.
+    if matches!(
+        facts.playback,
+        PlaybackFacts::Episodes {
+            progress: EpisodeProgress::Unavailable { .. },
+            ..
+        }
+    ) && !watch
+        .iter()
+        .any(|action| action.kind == DetailActionKind::RetryWatch)
+    {
+        let retry = watch_action(
+            DetailActionKind::RetryWatch,
+            text(copy::RETRY_WATCH),
+            ActionRole::Retry,
+            WatchCommand::Reload,
+        );
+        actions.push(if facts.readiness.network_actions {
+            retry
+        } else {
+            disabled(
+                retry,
+                network_reason(&facts.readiness, copy::RETRY_OFFLINE),
+            )
+        });
+    }
+    actions.extend(watch);
+    DetailPageView {
+        actions,
+        recovery: recovery_actions(facts),
+        status,
+        sections: sections(facts),
+    }
+}
+
+/// Events the detail page accepts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DetailPageEvent {
+    /// What the host knows changed: a new page, progress, watch or network.
+    Show {
+        /// The facts.
+        facts: DetailFacts,
+    },
+    /// The user took an action shown in the view at `revision`.
+    Activate {
+        /// The view revision the action was shown in.
+        revision: u64,
+        /// The action.
+        action: DetailActionKind,
+    },
+}
+
+/// The detail-page controller: the projection, plus one rule for taps.
+///
+/// An activation yields its action's effect only when the action is enabled
+/// in the current view and the tap was made on that view's revision; a tap on
+/// an older view, a disabled action or an absent one does nothing (I4).
+#[derive(Debug, Default)]
+pub struct DetailPage {
+    view: Option<DetailPageView>,
+    revision: u64,
+}
+
+impl DetailPage {
+    /// A page with nothing shown.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Controller for DetailPage {
+    type Event = DetailPageEvent;
+    type Effect = DetailEffect;
+    type View = DetailPageView;
+
+    fn step(
+        &mut self,
+        event: DetailPageEvent,
+        _now: Now,
+    ) -> Step<DetailPageView, DetailEffect> {
+        let mut effects = Vec::new();
+        let mut changed = None;
+        match event {
+            DetailPageEvent::Show { facts } => {
+                let view = project(&facts);
+                if self.view.as_ref() != Some(&view) {
+                    self.revision += 1;
+                    self.view = Some(view.clone());
+                    changed = Some(view);
+                }
+            }
+            DetailPageEvent::Activate { revision, action } => {
+                if revision == self.revision
+                    && let Some(found) = self
+                        .view
+                        .as_ref()
+                        .and_then(|view| view.action(action))
+                        .filter(|found| {
+                            found.availability == Availability::Enabled
+                        })
+                {
+                    effects.push(found.effect);
+                }
+            }
+        }
+        Step {
+            revision: self.revision,
+            view: changed,
+            effects,
+            wake_at_us: None,
+        }
+    }
+}

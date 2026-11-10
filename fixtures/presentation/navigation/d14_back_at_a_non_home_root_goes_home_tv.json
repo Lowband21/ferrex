@@ -1,0 +1,414 @@
+{
+  "description": "D14: system Back at the Collections, Libraries or Channels root goes Home; at Home it exits on Android and does nothing on desktop. An on-screen Back at a root stays.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 1,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "select_destination": {
+          "destination": "collections"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "explicit"
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    },
+    {
+      "event": {
+        "select_destination": {
+          "destination": "libraries"
+        }
+      },
+      "now": {
+        "mono_us": 2000000,
+        "unix_ms": 1762700001000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "explicit"
+        }
+      },
+      "now": {
+        "mono_us": 2250000,
+        "unix_ms": 1762700001250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 2500000,
+        "unix_ms": 1762700001500
+      }
+    },
+    {
+      "event": {
+        "select_destination": {
+          "destination": "channels"
+        }
+      },
+      "now": {
+        "mono_us": 2750000,
+        "unix_ms": 1762700001750
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "explicit"
+        }
+      },
+      "now": {
+        "mono_us": 3000000,
+        "unix_ms": 1762700002000
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 3250000,
+        "unix_ms": 1762700002250
+      }
+    },
+    {
+      "event": {
+        "back": {
+          "context": {
+            "diagnostics": false,
+            "recovery": false
+          },
+          "source": "system"
+        }
+      },
+      "now": {
+        "mono_us": 3500000,
+        "unix_ms": 1762700002500
+      }
+    }
+  ],
+  "form": "tv",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 5
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 5,
+          "visit": 6
+        },
+        "depth": 1,
+        "destination": "collections",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "return_home",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 5,
+          "surface": "root",
+          "visit": 6
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 7
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 7,
+          "visit": 8
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 7,
+          "surface": "root",
+          "visit": 8
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 9
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 9,
+          "visit": 10
+        },
+        "depth": 1,
+        "destination": "libraries",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "return_home",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 9,
+          "surface": "root",
+          "visit": 10
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 4,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 11
+          }
+        }
+      ],
+      "revision": 5,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 11,
+          "visit": 12
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 11,
+          "surface": "root",
+          "visit": 12
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 13
+          }
+        }
+      ],
+      "revision": 6,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 13,
+          "visit": 14
+        },
+        "depth": 1,
+        "destination": "channels",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "return_home",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 13,
+          "surface": "root",
+          "visit": 14
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 6,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 15
+          }
+        }
+      ],
+      "revision": 7,
+      "view": {
+        "caller": {
+          "epoch": 1,
+          "frame": 15,
+          "visit": 16
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "focus": null,
+          "id": 15,
+          "surface": "root",
+          "visit": 16
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        "exit_app"
+      ],
+      "revision": 7,
+      "view": null,
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

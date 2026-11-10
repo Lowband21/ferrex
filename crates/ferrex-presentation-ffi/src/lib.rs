@@ -12,11 +12,20 @@ use ferrex_presentation::collection_save::{
     CollectionSave, CollectionSaveEffect, CollectionSaveEvent,
     CollectionSaveView, MAX_PAGE, PERSIST_SLOT,
 };
+use ferrex_presentation::detail_page::{
+    self, DetailEffect, DetailFacts, DetailPage, DetailPageEvent,
+    DetailPageView,
+};
+use ferrex_presentation::navigation::{
+    self, BackAction, BackContext, BackSource, FormFactor, NavDestination,
+    NavEffect, NavEvent, NavView, Navigation,
+};
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, EpisodeWatch, LaunchGate, MediaKey, PlayIntent,
     PlayIntentEffect, PlayIntentEvent, PlayIntentView, ProgressFact,
     ProgressRow, Readiness, ResumePolicy, StartChoice, StartRequest,
 };
+use ferrex_presentation::shell_envelope::{self, ShellEnvelope};
 use ferrex_presentation::{Controller, CopyText, Now};
 use std::sync::Mutex;
 
@@ -188,6 +197,132 @@ pub fn next_episode(
     server_playable: Option<MediaKey>,
 ) -> Option<MediaKey> {
     play_intent::next_episode(&rows, server_playable)
+}
+
+/// One detail-page step, as the host receives it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DetailPageStep {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Present only when the view changed.
+    pub view: Option<DetailPageView>,
+    /// Work for the host.
+    pub effects: Vec<DetailEffect>,
+    /// Deliver a tick at this monotonic time; always absent for the detail page.
+    pub wake_at_us: Option<u64>,
+}
+
+/// A detail-page controller owned by one detail surface.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct DetailPageHandle(Mutex<DetailPage>);
+
+#[uniffi::export]
+impl DetailPageHandle {
+    /// A page with nothing shown.
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apply one event at host time `now`.
+    pub fn step(&self, event: DetailPageEvent, now: Now) -> DetailPageStep {
+        let step = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .step(event, now);
+        DetailPageStep {
+            revision: step.revision,
+            view: step.view,
+            effects: step.effects,
+            wake_at_us: step.wake_at_us,
+        }
+    }
+}
+
+/// The detail page for `facts` (D10-D13): one call per change of facts.
+#[uniffi::export]
+pub fn detail_page_view(facts: DetailFacts) -> DetailPageView {
+    detail_page::project(&facts)
+}
+
+/// One navigation step, as the host receives it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NavStep {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Present only when the view changed.
+    pub view: Option<NavView>,
+    /// Work for the host.
+    pub effects: Vec<NavEffect>,
+    /// Deliver a tick at this monotonic time; always absent for navigation.
+    pub wake_at_us: Option<u64>,
+}
+
+/// A navigation controller owned by one shell.
+#[derive(Debug, uniffi::Object)]
+pub struct NavigationHandle(Mutex<Navigation>);
+
+#[uniffi::export]
+impl NavigationHandle {
+    /// A controller at Home for `form`.
+    #[uniffi::constructor]
+    pub fn new(form: FormFactor) -> Self {
+        Self(Mutex::new(Navigation::new(form)))
+    }
+
+    /// Apply one event at host time `now`.
+    pub fn step(&self, event: NavEvent, now: Now) -> NavStep {
+        let step = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .step(event, now);
+        NavStep {
+            revision: step.revision,
+            view: step.view,
+            effects: step.effects,
+            wake_at_us: step.wake_at_us,
+        }
+    }
+}
+
+/// The Back policy (D14): see `navigation::back_action`.
+#[uniffi::export]
+pub fn back_action(
+    form: FormFactor,
+    source: BackSource,
+    context: BackContext,
+    playback: bool,
+    depth: u32,
+    destination: NavDestination,
+) -> BackAction {
+    navigation::back_action(
+        form,
+        source,
+        context,
+        playback,
+        depth as usize,
+        destination,
+    )
+}
+
+/// The phone shell envelope as stored bytes, bounded to 64 KiB (I5).
+#[uniffi::export]
+pub fn shell_envelope_encode(envelope: ShellEnvelope) -> Option<Vec<u8>> {
+    shell_envelope::encode(&envelope)
+}
+
+/// Stored bytes back to a validated phone shell envelope (I5).
+#[uniffi::export]
+pub fn shell_envelope_decode(bytes: Vec<u8>) -> Option<ShellEnvelope> {
+    shell_envelope::decode(&bytes)
+}
+
+/// The phone shell envelope within its bounds, without encoding it.
+#[uniffi::export]
+pub fn shell_envelope_bounded(envelope: ShellEnvelope) -> ShellEnvelope {
+    shell_envelope::bounded(envelope)
 }
 
 uniffi::setup_scaffolding!();
