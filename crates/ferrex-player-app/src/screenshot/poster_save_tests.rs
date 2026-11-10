@@ -3,7 +3,7 @@ use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::{
     domains::ui::{
-        collection_save::{LayerState, SaveOutcome},
+        collection_save::{LayerState, SavePhase},
         tabs::TabId,
         types::ViewState,
     },
@@ -110,7 +110,7 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);

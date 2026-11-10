@@ -3,8 +3,9 @@ use std::time::Duration;
 use iced::Task;
 
 use crate::{
-    common::messages::DomainUpdateResult,
-    domains::ui::feedback_ui::FeedbackMessage, state::State,
+    common::messages::{DomainMessage, DomainUpdateResult},
+    domains::ui::feedback_ui::FeedbackMessage,
+    state::State,
 };
 
 /// Default timeout for toast notifications
@@ -32,6 +33,19 @@ pub fn update_feedback_ui(
         FeedbackMessage::DismissToast(id) => {
             state.domains.ui.state.toast_manager.dismiss(id);
             DomainUpdateResult::task(Task::none())
+        }
+        FeedbackMessage::ActivateToast(id) => {
+            let toasts = &mut state.domains.ui.state.toast_manager;
+            let action = toasts
+                .toasts
+                .iter()
+                .find(|toast| toast.id == id)
+                .and_then(|toast| toast.action.clone());
+            toasts.dismiss(id);
+            DomainUpdateResult::task(match action {
+                Some(action) => Task::done(DomainMessage::Ui(action)),
+                None => Task::none(),
+            })
         }
         FeedbackMessage::ToastTick => {
             state.domains.ui.state.toast_manager.cleanup_expired();

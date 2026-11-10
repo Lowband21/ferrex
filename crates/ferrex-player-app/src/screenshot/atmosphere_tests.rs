@@ -3,7 +3,7 @@ use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::{
     design_preview::{DesignPreviewConfig, boot},
-    domains::ui::{collection_save::SaveOutcome, types::ViewState},
+    domains::ui::{collection_save::SavePhase, types::ViewState},
     infra::design_preview::{DesignPreviewMessage, atmosphere::Action},
 };
 #[test]
@@ -122,7 +122,7 @@ fn native_atmosphere_curated_art_flip_detail_save_return() {
     );
     assert_eq!(
         s.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert!(
         s.design_preview

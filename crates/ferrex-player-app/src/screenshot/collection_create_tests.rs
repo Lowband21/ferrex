@@ -4,8 +4,7 @@ use super::*;
 use crate::{
     domains::ui::{
         collection_save::{
-            CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome,
-            WriteKind,
+            CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
         },
         tabs::TabId,
         types::ViewState,
@@ -133,7 +132,7 @@ fn native_inline_collection_create_and_same_request_recovery() {
     let collection = state.domains.ui.state.collection_save.selected().unwrap();
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert_eq!(
         state.domains.ui.state.collection_save.selected(),
@@ -151,7 +150,7 @@ fn native_inline_collection_create_and_same_request_recovery() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Removed)
+        Some(SavePhase::Done)
     );
     let detail = executor::block_on(api.get_collection_detail_for_edit(
         collection,
@@ -263,15 +262,17 @@ fn native_inline_collection_create_and_same_request_recovery() {
         recovery,
         &[
             I("click \"Close\""),
+            // D24: Save on the title shows its unresolved creation, already
+            // continuing the same request.
             I("click \"Save to collection\""),
-            I("click \"Continue creating this collection\""),
+            Step::Frames(20),
         ],
         &evidence.join("09-same-request-recovered.png"),
         size,
     );
     assert_eq!(
         recovery.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert_eq!(
         recovery

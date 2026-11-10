@@ -30,6 +30,25 @@ pub fn handle_event(
     state: &mut State,
     event: CrossDomainEvent,
 ) -> Task<DomainMessage> {
+    let unreachable = state.content_access_unreachable;
+    let task = handle(state, event);
+    // The server answered again with a current grant: the connection is
+    // usable, so the save controller checks what is unresolved (D24).
+    if unreachable
+        && !state.content_access_unreachable
+        && state.content_access.is_some()
+    {
+        return Task::batch([
+            task,
+            Task::done(DomainMessage::Ui(
+                ui::collection_save::CollectionSaveMessage::Resumed.into(),
+            )),
+        ]);
+    }
+    task
+}
+
+fn handle(state: &mut State, event: CrossDomainEvent) -> Task<DomainMessage> {
     log::debug!("[CrossDomain] Processing event: {:?}", event);
 
     match event {

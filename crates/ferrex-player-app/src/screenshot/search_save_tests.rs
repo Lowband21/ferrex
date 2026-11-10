@@ -7,7 +7,7 @@ use crate::{
             SearchMessage, SearchPresentation, SearchResponse, SearchService,
         },
         ui::{
-            collection_save::{CollectionSaveFocus, SaveOutcome},
+            collection_save::{CollectionSaveFocus, SavePhase},
             tabs::TabId,
             types::ViewState,
         },
@@ -459,7 +459,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);

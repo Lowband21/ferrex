@@ -3,7 +3,7 @@ use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::{
     app::presets::collection_continuation as fixture,
-    domains::ui::collection_save::{CollectionSaveFocus, SaveOutcome},
+    domains::ui::collection_save::{CollectionSaveFocus, SavePhase},
     infra::{
         design_preview::collection_continuation::*, services::api::ApiService,
     },
@@ -130,7 +130,7 @@ fn save(
     );
     assert_eq!(
         s.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert!(session(&s).is_member(fixture::media_id(reference)));
     stage(

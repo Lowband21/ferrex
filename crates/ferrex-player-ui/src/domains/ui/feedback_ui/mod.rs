@@ -32,6 +32,8 @@ pub enum ToastLevel {
 pub struct ToastNotification {
     pub message: String,
     pub level: ToastLevel,
+    /// Selecting the toast sends this and closes it.
+    pub action: Option<Box<UiMessage>>,
 }
 
 impl ToastNotification {
@@ -39,6 +41,7 @@ impl ToastNotification {
         Self {
             message: message.into(),
             level: ToastLevel::Info,
+            action: None,
         }
     }
 
@@ -46,6 +49,7 @@ impl ToastNotification {
         Self {
             message: message.into(),
             level: ToastLevel::Success,
+            action: None,
         }
     }
 
@@ -54,14 +58,21 @@ impl ToastNotification {
         Self {
             message: message.into(),
             level: ToastLevel::Warning,
+            action: None,
         }
     }
 
-    #[allow(dead_code)]
+    /// Make the toast selectable: selecting it sends `action`.
+    pub fn on_press(mut self, action: UiMessage) -> Self {
+        self.action = Some(Box::new(action));
+        self
+    }
+
     pub fn error(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             level: ToastLevel::Error,
+            action: None,
         }
     }
 }
@@ -72,6 +83,7 @@ pub struct ActiveToast {
     pub id: ToastId,
     pub message: String,
     pub level: ToastLevel,
+    pub action: Option<UiMessage>,
     pub expires_at: Instant,
 }
 
@@ -97,6 +109,7 @@ impl ToastManager {
             id,
             message: notification.message,
             level: notification.level,
+            action: notification.action.map(|action| *action),
             expires_at: Instant::now() + duration,
         };
         self.toasts.push(toast);
@@ -129,6 +142,8 @@ pub enum FeedbackMessage {
     ShowToast(ToastNotification),
     /// Dismiss a specific toast by ID
     DismissToast(ToastId),
+    /// Select a toast: it closes and sends its action
+    ActivateToast(ToastId),
     /// Tick to check for expired toasts
     ToastTick,
 }
@@ -145,6 +160,7 @@ impl FeedbackMessage {
             Self::ClearError => "UI::ClearError",
             Self::ShowToast(_) => "UI::ShowToast",
             Self::DismissToast(_) => "UI::DismissToast",
+            Self::ActivateToast(_) => "UI::ActivateToast",
             Self::ToastTick => "UI::ToastTick",
         }
     }
@@ -156,6 +172,9 @@ impl std::fmt::Debug for FeedbackMessage {
             Self::ClearError => write!(f, "UI::ClearError"),
             Self::ShowToast(toast) => write!(f, "UI::ShowToast({:?})", toast),
             Self::DismissToast(id) => write!(f, "UI::DismissToast({:?})", id),
+            Self::ActivateToast(id) => {
+                write!(f, "UI::ActivateToast({:?})", id)
+            }
             Self::ToastTick => write!(f, "UI::ToastTick"),
         }
     }

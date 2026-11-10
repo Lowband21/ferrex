@@ -155,8 +155,12 @@ fn update_shell_ui_inner(
             init_all_tab_view(state);
             emit_initial_all_tab_snapshots_combined(state);
             bump_keep_alive(state);
+            // The app came back: unresolved saves are checked again (D24).
             // Iced retains the focused field and selection across activation.
-            DomainUpdateResult::task(Task::none())
+            crate::domains::ui::collection_save::update(
+                state,
+                crate::domains::ui::collection_save::CollectionSaveMessage::Resumed,
+            )
         }
         UiShellMessage::MainWindowUnfocused => {
             // No special handling currently; keep behavior simple

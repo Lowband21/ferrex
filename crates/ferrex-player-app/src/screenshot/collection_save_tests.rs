@@ -3,8 +3,7 @@ use super::*;
 use crate::{
     domains::ui::{
         collection_save::{
-            CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome,
-            WriteKind,
+            CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
         },
         types::ViewState,
     },
@@ -286,7 +285,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
@@ -304,7 +303,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Removed)
+        Some(SavePhase::Done)
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
     let page = executor::block_on(api.list_collection_items(
@@ -322,7 +321,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     state = stage(
         state,
@@ -381,9 +380,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::PresentAfterRead {
-            kind: WriteKind::Save
-        })
+        Some(SavePhase::Done)
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
     assert!(
@@ -496,7 +493,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     ));
     assert_eq!(
         series_state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::Added)
+        Some(SavePhase::Done)
     );
     assert_eq!(
         series_state

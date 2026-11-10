@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     app::presets::pair::{collection_id, media_id},
     domains::ui::{
-        collection_save::{SaveActionKind, SaveOutcome, WriteKind},
+        collection_save::{SaveActionKind, SavePhase},
         tabs::{TabId, TabState},
         types::ViewState,
     },
@@ -227,18 +227,17 @@ fn native_pair_repeated_correction_detail_return_and_independent_save() {
         &evidence.join("14-review-independent-save.png"),
         size,
     );
-    // Opening a receipt restores the production uncertainty rather than inventing a new save.
+    // Opening a receipt shows the unresolved save and checks it (D24); it
+    // never invents a new save.
     state = stage(
         state,
-        &[I("click \"Check membership\"")],
+        &[Step::Frames(20)],
         &evidence.join("15-membership-confirmed.png"),
         size,
     );
     assert_eq!(
         state.domains.ui.state.collection_save.outcome(),
-        Some(SaveOutcome::PresentAfterRead {
-            kind: WriteKind::Save
-        })
+        Some(SavePhase::Done)
     );
     assert!(!state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);

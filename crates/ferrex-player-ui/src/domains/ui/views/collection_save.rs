@@ -18,7 +18,7 @@ use crate::{
 use ferrex_core::api::types::collections::CollectionId;
 use ferrex_presentation::{
     Availability,
-    collection_save::{LayerState, SaveActionKind},
+    collection_save::{LayerState, SaveActionKind, SavePhase},
 };
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
@@ -58,24 +58,15 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     ]
     .spacing(gap);
     let mut body = column![].spacing(gap);
-    let naming = layer.state == LayerState::Naming;
-
-    if let Some(destination) = layer.destination.as_deref().filter(|_| !naming)
-    {
-        body = body.push(
-            text(format!("Destination: {destination}"))
-                .size(fonts.body)
-                .color(secondary),
-        );
-    }
+    // One status line (D24); an operation's names its collection.
     let choosing = layer.state == LayerState::Choosing;
     if let Some(status) = &layer.status {
         body = body.push(if choosing {
-            text(status.detail.as_str())
+            text(status.short.as_str())
                 .size(fonts.caption)
                 .color(secondary)
         } else {
-            text(status.detail.as_str()).size(fonts.body).color(primary)
+            text(status.short.as_str()).size(fonts.body).color(primary)
         });
     }
     if choosing && !layer.destinations.is_empty() {
@@ -151,9 +142,15 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             );
         }
     }
-    for note in &layer.notes {
-        body = body
-            .push(text(note.en.as_str()).size(fonts.caption).color(secondary));
+    // At most one line: a failure's reason, or a chooser's hint.
+    if let Some(note) = layer.notes.first() {
+        body = body.push(text(note.en.as_str()).size(fonts.caption).color(
+            if layer.phase == Some(SavePhase::Failed) {
+                theme::MediaServerTheme::ERROR
+            } else {
+                secondary
+            },
+        ));
     }
     if save.stale_origin {
         body = body.push(

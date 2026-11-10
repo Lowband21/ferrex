@@ -30,7 +30,7 @@ use ferrex_presentation::{
         CollectionSaveEffect, CollectionSaveEvent, CollectionSaveView,
         Destination, LibraryKey, MediaScope, PERSIST_SLOT, RemoveReceipt,
         RequestKey, SaveBinding, SaveFailure, SaveFocus, SaveLayer, SaveMedia,
-        SaveMediaKind, SaveResult,
+        SaveMediaKind, SaveNotice, SaveResult,
     },
     navigation::CallerToken,
     play_intent::MediaKey,
@@ -62,7 +62,7 @@ use crate::{
 
 /// The controller's types other desktop surfaces send, match or read.
 pub use ferrex_presentation::collection_save::{
-    LayerState, SaveActionKind, SaveOutcome, WriteKind,
+    LayerState, SaveActionKind, SaveOutcome, SavePhase, WriteKind,
 };
 
 /// Destinations per chooser page on the desktop.
@@ -71,6 +71,8 @@ const MAX_READ_PAGES: usize = 1024;
 const MAX_STORED_BYTES: u64 = 64 * 1024;
 const STALE_ORIGIN: &str =
     "Close and reopen Save from this title before viewing the collection.";
+/// How long a save notice stays up; selecting it reopens the operation.
+const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// The host's navigation note when View can no longer return to its caller.
 pub(crate) fn stale_origin_copy() -> &'static str {
@@ -302,15 +304,12 @@ impl CollectionSaveState {
         .map(|key| CollectionId(key.0))
     }
 
-    /// How the visible operation, else the newest one, ended.
-    pub fn outcome(&self) -> Option<SaveOutcome> {
-        let state = match self.layer() {
-            Some(layer) => layer.state,
-            None => self.view.recent.first()?.state,
-        };
-        match state {
-            LayerState::Settled { outcome } => Some(outcome),
-            _ => None,
+    /// Which of the three outcomes (D24) the visible operation, else the
+    /// newest one, shows; none for a chooser.
+    pub fn outcome(&self) -> Option<SavePhase> {
+        match self.layer() {
+            Some(layer) => layer.phase,
+            None => self.view.recent.first().map(|recent| recent.phase),
         }
     }
 
@@ -348,23 +347,25 @@ impl CollectionSaveState {
         })
     }
 
-    /// The visible layer's title, destination and what it established
-    /// about membership, for hosts that mirror it (design previews).
+    /// The visible layer's title, destination and what its outcome (D24)
+    /// says about membership, for hosts that mirror it (design previews).
     pub fn projection(&self) -> Option<SaveProjection> {
         let layer = self.layer()?;
-        let presence = match layer.state {
-            LayerState::Unconfirmed { .. } => Some(SavePresence::Unconfirmed),
-            LayerState::Settled {
-                outcome:
-                    SaveOutcome::Added
-                    | SaveOutcome::AlreadyPresent
-                    | SaveOutcome::PresentAfterRead { .. },
-            } => Some(SavePresence::Present),
-            LayerState::Settled {
-                outcome: SaveOutcome::Removed | SaveOutcome::AbsentAfterRead,
-            } => Some(SavePresence::Absent),
-            _ => None,
-        };
+        let presence = layer.phase.map(|phase| match phase {
+            // Done is saved, or removed after Undo.
+            SavePhase::Done
+                if layer.state
+                    == (LayerState::Settled {
+                        outcome: SaveOutcome::Removed,
+                    }) =>
+            {
+                SavePresence::Absent
+            }
+            SavePhase::Done => SavePresence::Present,
+            SavePhase::InProgress | SavePhase::Failed => {
+                SavePresence::Unconfirmed
+            }
+        });
         Some(SaveProjection {
             media: media_id(layer.media),
             destination: layer.destination_key.map(|key| CollectionId(key.0)),
@@ -393,11 +394,12 @@ impl CollectionSaveState {
     }
 }
 
-/// What a Save layer established about the title's membership.
+/// What a Save operation's outcome says about the title's membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SavePresence {
     Present,
     Absent,
+    /// Still saving or checking, or it could not save (D24).
     Unconfirmed,
 }
 
@@ -431,6 +433,11 @@ pub enum CollectionSaveMessage {
         backward: bool,
     },
     ActivateFocused,
+    /// The connection is usable again or the window regained focus; the
+    /// controller checks whatever is unresolved (D24).
+    Resumed,
+    /// Show an operation again: its notice was selected (D24).
+    Reopen(ferrex_presentation::OpId),
     /// A controller effect finished.
     Effect {
         op: ferrex_presentation::OpId,
@@ -594,7 +601,27 @@ fn step(state: &mut State, event: CollectionSaveEvent) -> DomainUpdateResult {
     {
         save.focus = Some(CollectionSaveFocus::Action(SaveActionKind::Dismiss));
     }
-    execute(state, step.effects)
+    let result = execute(state, step.effects);
+    match state.domains.ui.state.collection_save.view.notice.clone() {
+        Some(notice) => join(result, show_notice(state, notice)),
+        None => result,
+    }
+}
+
+/// An outcome reached out of sight (D24), shown once as a toast; selecting
+/// it reopens the operation. NoticeShown marks it seen and clears it.
+fn show_notice(state: &mut State, notice: SaveNotice) -> DomainUpdateResult {
+    use super::feedback_ui::ToastNotification;
+    let toast = if notice.failed {
+        ToastNotification::error(notice.text.en)
+    } else {
+        ToastNotification::success(notice.text.en)
+    };
+    state.domains.ui.state.toast_manager.push(
+        toast.on_press(CollectionSaveMessage::Reopen(notice.op).into()),
+        NOTICE_DURATION,
+    );
+    step(state, CollectionSaveEvent::NoticeShown { op: notice.op })
 }
 
 fn layer_id(state: &State) -> Option<ferrex_presentation::OpId> {
@@ -740,6 +767,8 @@ fn dispatch(
             };
             dispatch(state, message)
         }
+        M::Resumed => step(state, CollectionSaveEvent::Resumed),
+        M::Reopen(op) => reopen(state, op),
         M::Effect { op, result } => {
             step(state, CollectionSaveEvent::Effect { op, result })
         }
@@ -1282,6 +1311,27 @@ fn open(
         && s.origin.as_ref().is_some_and(|(m, _)| *m == save);
     if !keep {
         s.origin = origin.map(|origin| (save, origin));
+    }
+    result
+}
+
+/// Show an operation from its notice over the current frame, which Close
+/// then restores.
+fn reopen(
+    state: &mut State,
+    op: ferrex_presentation::OpId,
+) -> DomainUpdateResult {
+    if account(state).is_none() {
+        return none();
+    }
+    stop_browse_motion(state);
+    let origin = capture_origin(state, None);
+    clear_pointer_state(state, None);
+    let result = step(state, CollectionSaveEvent::Reopen { op });
+    let s = &mut state.domains.ui.state.collection_save;
+    if let Some(media) = s.layer().filter(|l| l.id == op).map(|l| l.media) {
+        s.stale_origin = false;
+        s.origin = origin.map(|origin| (media, origin));
     }
     result
 }
@@ -3288,7 +3338,129 @@ mod tests {
         );
         assert_eq!(api.collection_add_attempts(), 1, "restore never re-adds");
         assert!(std::fs::metadata(&path).is_err(), "nothing is pending");
+        // D24: the outcome shows once as a toast without reopening the
+        // dialog, and NoticeShown clears the notice.
+        let op = recent[0].op;
+        let save = &restarted.domains.ui.state.collection_save;
+        assert!(save.view.notice.is_none() && !save.visible);
+        let toasts = &restarted.domains.ui.state.toast_manager.toasts;
+        assert_eq!(toasts.len(), 1);
+        assert!(toasts[0].message.starts_with("Saved "));
+        let toast = toasts[0].id;
+        let reopened = super::super::update::update_ui(
+            &mut restarted,
+            super::super::feedback_ui::FeedbackMessage::ActivateToast(toast)
+                .into(),
+        );
+        settle(&mut restarted, reopened.task).await;
+        assert!(restarted.domains.ui.state.toast_manager.toasts.is_empty());
+        assert!(restarted.domains.ui.state.collection_save.visible);
+        assert_eq!(layer(&restarted).id, op);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// D24: window focus and a recovered connection reach the controller as
+    /// Resumed, which checks an unresolved save again; a deleted collection
+    /// reads 404 and settles without Try again.
+    #[tokio::test]
+    async fn d24_focus_and_reconnect_resume_unresolved_saves() {
+        use crate::common::messages::CrossDomainEvent;
+        use ferrex_core::domain::content_access::ContentAccessSnapshot;
+        /// A save whose reply is lost and whose read-back fails offline.
+        async fn unresolved(
+            state: &mut State,
+            api: &TestApiService,
+            summary: &CollectionSummary,
+            media: MediaID,
+        ) {
+            api.lose_next_collection_add_response();
+            choose(state, media, summary.identity.id).await;
+            let read = ui(
+                state,
+                CollectionSaveMessage::Activate(SaveActionKind::Submit),
+            )
+            .task;
+            let add = run_once(state, read).await;
+            api.fail_next_collection_query("offline");
+            settle_all(state, add).await;
+        }
+        let (mut state, api, summary, media) = fixture().await;
+        unresolved(&mut state, &api, &summary, media).await;
+        let save = &state.domains.ui.state.collection_save;
+        assert_eq!(save.outcome(), Some(SavePhase::Failed));
+        assert_eq!(layer(&state).notes[0].en, "No connection.");
+        let task = super::super::update::update_ui(
+            &mut state,
+            super::super::shell_ui::UiShellMessage::MainWindowFocused.into(),
+        )
+        .task;
+        settle(&mut state, task).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::PresentAfterRead {
+                    kind: WriteKind::Save
+                }
+            }
+        );
+        assert_eq!(api.collection_add_attempts(), 1);
+
+        // A second save whose check fails, then the collection is deleted.
+        let (mut state, api, summary, media) = fixture().await;
+        let now = Utc::now();
+        state.content_access = Some(ContentAccessSnapshot {
+            account_id: account(&state).unwrap().user,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: Vec::new(),
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        unresolved(&mut state, &api, &summary, media).await;
+        drop(
+            api.delete_collection(summary.identity.id, Default::default())
+                .await,
+        );
+        // The connection health source of the D8 launch gate recovers.
+        state.content_access_unreachable = true;
+        let session =
+            crate::domains::library::startup::SessionScope::capture(&state)
+                .unwrap();
+        let snapshot = state.content_access.clone();
+        let checked = crate::common::messages::cross_domain::handle_event(
+            &mut state,
+            CrossDomainEvent::ContentAccessChecked {
+                session,
+                snapshot,
+                unreachable: false,
+            },
+        );
+        let mut resumed = None;
+        if let Some(mut actions) = iced_runtime::task::into_stream(checked) {
+            while let Some(action) = actions.next().await {
+                if let iced_runtime::Action::Output(DomainMessage::Ui(
+                    UiMessage::CollectionSave(CollectionSaveMessage::Resumed),
+                )) = action
+                {
+                    resumed = Some(CollectionSaveMessage::Resumed);
+                }
+            }
+        }
+        send(&mut state, resumed.expect("reconnect sends Resumed")).await;
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Settled {
+                outcome: SaveOutcome::Gone {
+                    kind: WriteKind::Save
+                }
+            }
+        );
+        assert_eq!(
+            layer(&state).notes[0].en,
+            "The collection no longer exists."
+        );
+        assert!(!offers(&state, SaveActionKind::TryAgain));
     }
 
     #[tokio::test]

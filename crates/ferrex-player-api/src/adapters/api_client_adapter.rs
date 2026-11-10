@@ -107,6 +107,24 @@ fn map_collection_update_error(error: anyhow::Error) -> RepositoryError {
     }
 }
 
+/// The collection-save paths (listing, edit-mode membership read, add,
+/// remove, create-once) keep the server's HTTP status: the shared save
+/// controller settles a deleted collection on a 404 read and words each
+/// failure's reason by status (D18, D24). Anything else maps as `fallback`.
+fn map_collection_save_error(
+    fallback: fn(anyhow::Error) -> RepositoryError,
+) -> impl Fn(anyhow::Error) -> RepositoryError {
+    move |error| match error
+        .downcast_ref::<crate::api_client::HttpStatusError>()
+    {
+        Some(response) => RepositoryError::HttpStatus {
+            status: response.status.as_u16(),
+            detail: response.detail.clone(),
+        },
+        None => fallback(error),
+    }
+}
+
 /// Adapter that implements ApiService using the existing ApiClient
 #[derive(Debug, Clone)]
 pub struct ApiClientAdapter {
@@ -279,6 +297,112 @@ mod discovery_error_tests {
                 response(reqwest::StatusCode::GONE).into()
             ),
             RepositoryError::CreateFailed(_)
+        ));
+    }
+
+    /// One canned HTTP response per accepted connection, in order; returns
+    /// each request line.
+    async fn serve(
+        replies: Vec<&'static str>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            for reply in replies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let mut chunk = [0; 1024];
+                    let count = stream.read(&mut chunk).await.unwrap();
+                    assert!(count > 0 && request.len() + count < 16384);
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                lines.push(text.lines().next().unwrap().to_owned());
+                let body = r#"{"error":"fixture"}"#;
+                stream.write_all(format!("HTTP/1.1 {reply}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+            lines
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn collection_save_routes_keep_the_server_http_status() {
+        use crate::services::api::ApiService;
+        let (url, server) = serve(vec![
+            "404 Not Found",
+            "409 Conflict",
+            "403 Forbidden",
+            "422 Unprocessable Entity",
+        ])
+        .await;
+        let client = Arc::new(ApiClient::new(url));
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "isolated-fixture-access".into(),
+                refresh_token: "isolated-fixture-refresh".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        let adapter = ApiClientAdapter::new(client);
+        let id = CollectionId(Uuid::new_v4());
+        // A deleted collection answers the membership read 404 (D24 Gone).
+        let read = adapter
+            .list_collection_items_for_edit(id, Default::default())
+            .await;
+        assert!(matches!(
+            read,
+            Err(RepositoryError::HttpStatus { status: 404, .. })
+        ));
+        let add = adapter
+            .manual_add_collection_items(
+                id,
+                ManualAddCollectionItemsRequest {
+                    items: Vec::new(),
+                    duplicate_policy: None,
+                    expected_revision: Some(1),
+                },
+            )
+            .await;
+        assert!(matches!(
+            add,
+            Err(RepositoryError::HttpStatus { status: 409, .. })
+        ));
+        let remove = adapter
+            .manual_remove_collection_items(
+                id,
+                ManualRemoveCollectionItemsRequest {
+                    item_keys: Vec::new(),
+                    expected_revision: Some(1),
+                },
+            )
+            .await;
+        assert!(matches!(
+            remove,
+            Err(RepositoryError::HttpStatus { status: 403, .. })
+        ));
+        let list = adapter.list_collections(Default::default()).await;
+        assert!(matches!(
+            list,
+            Err(RepositoryError::HttpStatus { status: 422, .. })
+        ));
+        let lines = server.await.unwrap();
+        assert!(lines[0].starts_with("GET ") && lines[0].contains("mode=edit"));
+        assert!(lines[1].starts_with("POST ") && lines[2].starts_with("POST "));
+        // Without a typed response the old mappings still apply.
+        assert!(matches!(
+            map_collection_save_error(map_collection_update_error)(
+                anyhow::anyhow!("409 untyped text")
+            ),
+            RepositoryError::UpdateFailed(_)
         ));
     }
 }
@@ -1155,7 +1279,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .list_collections(&request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_collection_save_error(map_collection_query_error))
     }
 
     async fn get_collection_detail(
@@ -1188,7 +1312,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .list_collection_items_for_edit(collection_id, &request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_collection_save_error(map_collection_query_error))
     }
 
     async fn get_collection_detail_for_edit(
@@ -1209,7 +1333,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .create_manual_collection_once(&request)
             .await
-            .map_err(map_collection_create_error)
+            .map_err(map_collection_save_error(map_collection_create_error))
     }
 
     async fn create_collection(
@@ -1263,7 +1387,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .manual_add_collection_items(collection_id, &request)
             .await
-            .map_err(map_collection_update_error)
+            .map_err(map_collection_save_error(map_collection_update_error))
     }
 
     async fn manual_remove_collection_items(
@@ -1274,7 +1398,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .manual_remove_collection_items(collection_id, &request)
             .await
-            .map_err(map_collection_update_error)
+            .map_err(map_collection_save_error(map_collection_update_error))
     }
 
     async fn manual_reorder_collection_items(

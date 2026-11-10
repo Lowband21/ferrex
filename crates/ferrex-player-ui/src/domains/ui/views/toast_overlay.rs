@@ -20,7 +20,14 @@ pub fn view_toast_overlay(state: &State) -> Element<'_, UiMessage> {
 
     let toast_elements: Vec<Element<'_, UiMessage>> = toasts
         .iter()
-        .map(|toast| view_single_toast(toast.id, &toast.message, toast.level))
+        .map(|toast| {
+            view_single_toast(
+                toast.id,
+                &toast.message,
+                toast.level,
+                toast.action.is_some(),
+            )
+        })
         .collect();
 
     let toast_column = column(toast_elements).spacing(8).width(Length::Shrink);
@@ -45,6 +52,7 @@ fn view_single_toast(
     id: ToastId,
     message: &str,
     level: ToastLevel,
+    selectable: bool,
 ) -> Element<'_, UiMessage> {
     let (bg_color, border_color, icon) = match level {
         ToastLevel::Info => (
@@ -82,13 +90,28 @@ fn view_single_toast(
     })
     .on_press(FeedbackMessage::DismissToast(id).into());
 
+    let message = text(message).size(13).color(MediaServerTheme::TEXT_PRIMARY);
+    // A selectable toast's text is its button: it closes and sends its action.
+    let message: Element<'_, UiMessage> = if selectable {
+        button(message)
+            .padding(0)
+            .style(|_theme, _status| button::Style {
+                background: None,
+                text_color: MediaServerTheme::TEXT_PRIMARY,
+                ..Default::default()
+            })
+            .on_press(FeedbackMessage::ActivateToast(id).into())
+            .into()
+    } else {
+        message.into()
+    };
     let content = row![
         text(icon)
             .font(crate::view::lucide_font())
             .size(16)
             .color(border_color),
         Space::new().width(8),
-        text(message).size(13).color(MediaServerTheme::TEXT_PRIMARY),
+        message,
         Space::new().width(12),
         dismiss_btn,
     ]

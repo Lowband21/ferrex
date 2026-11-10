@@ -2030,7 +2030,13 @@ impl ApiService for TestApiService {
             return Err(RepositoryError::QueryFailed(message));
         }
 
-        let record = guard.collection_record(collection_id)?;
+        // As the server and the real adapter answer a deleted collection.
+        let record = guard.collection_record(collection_id).map_err(|_| {
+            RepositoryError::HttpStatus {
+                status: 404,
+                detail: "Collection not found".into(),
+            }
+        })?;
         let items: Vec<_> = record
             .items
             .iter()

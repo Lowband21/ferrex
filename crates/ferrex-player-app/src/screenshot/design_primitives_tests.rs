@@ -580,7 +580,7 @@ fn save_journey(
     short: bool,
 ) -> State {
     use crate::domains::ui::collection_save::{
-        CollectionSaveFocus, LayerState, SaveActionKind, SaveOutcome, WriteKind,
+        CollectionSaveFocus, LayerState, SaveActionKind, SavePhase,
     };
     let target = match state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::MovieDetail {
@@ -690,10 +690,7 @@ fn save_journey(
         input!("type tab");
         shot!("01c-production-submit-focus.png");
         input!("type enter");
-        assert_eq!(
-            program.observed.borrow().outcome(),
-            Some(SaveOutcome::Added)
-        );
+        assert_eq!(program.observed.borrow().outcome(), Some(SavePhase::Done));
         assert_eq!(api.collection_add_attempts(), 1);
         shot!("02-production-saved.png");
         let undo = format!(
@@ -701,10 +698,7 @@ fn save_journey(
             program.observed.borrow().title().unwrap_or_default()
         );
         input!(&undo);
-        assert_eq!(
-            program.observed.borrow().outcome(),
-            Some(SaveOutcome::Removed)
-        );
+        assert_eq!(program.observed.borrow().outcome(), Some(SavePhase::Done));
         shot!("03-production-undo.png");
         input!("click \"Close\"");
         assert!(!program.observed.borrow().visible);
@@ -722,12 +716,7 @@ fn save_journey(
             )
         };
         input!(&submit);
-        assert_eq!(
-            program.observed.borrow().outcome(),
-            Some(SaveOutcome::PresentAfterRead {
-                kind: WriteKind::Save
-            })
-        );
+        assert_eq!(program.observed.borrow().outcome(), Some(SavePhase::Done));
         assert_eq!(
             api.collection_add_attempts(),
             2,
