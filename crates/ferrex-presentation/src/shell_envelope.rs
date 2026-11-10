@@ -114,7 +114,10 @@ pub struct ShellEnvelope {
     pub movie_library_id: Option<String>,
     /// Selected series library.
     pub series_library_id: Option<String>,
-    /// The host routes of the stored frames, oldest first.
+    /// The host routes of the stored frames, oldest first: the frames
+    /// [`crate::navigation::stored_frames`] names for the stored stack, so
+    /// no frame still stored loses its route to frames opened and closed
+    /// above it.
     pub frame_routes: Vec<ShellFrameRoute>,
     /// Browse layout.
     pub browse_layout: ShellLayout,

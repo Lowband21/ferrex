@@ -17,8 +17,8 @@ use ferrex_presentation::detail_page::{
     DetailPageView,
 };
 use ferrex_presentation::navigation::{
-    self, BackAction, BackContext, BackSource, FormFactor, NavDestination,
-    NavEffect, NavEvent, NavView, Navigation,
+    self, BackAction, BackContext, BackSource, FormFactor, FrameId,
+    NavDestination, NavEffect, NavEvent, NavView, Navigation,
 };
 use ferrex_presentation::play_intent::{
     self, EpisodeRow, EpisodeScan, EpisodeWatch, LaunchGate, MediaKey,
@@ -316,6 +316,13 @@ impl NavigationHandle {
 #[uniffi::export]
 pub fn navigation_slot() -> String {
     navigation::PERSIST_SLOT.to_owned()
+}
+
+/// The frames stored navigation bytes hold, root first (I5); empty for bytes
+/// that are malformed. Hosts keep per-frame state for these frames only.
+#[uniffi::export]
+pub fn navigation_stored_frames(bytes: Vec<u8>) -> Vec<FrameId> {
+    navigation::stored_frames(&bytes)
 }
 
 /// The Back policy (D14): see `navigation::back_action`.

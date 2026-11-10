@@ -412,9 +412,16 @@ fn d14(f: &mut Fixtures) {
             FormFactor::Phone | FormFactor::Tv => BackAction::ExitApp,
             _ => BackAction::StayOnSurface,
         };
+        // TV's on-screen Back at a destination root has always gone Home, as
+        // its remote's Back does there; elsewhere an on-screen Back at a
+        // root (the desktop header's) stays.
+        let explicit_back = match form {
+            FormFactor::Tv => BackAction::ReturnHome,
+            _ => BackAction::StayOnSurface,
+        };
         let mut t = Trace::new(
             &format!("d14_back_at_a_non_home_root_goes_home_{suffix}"),
-            "D14: system Back at the Collections, Libraries or Channels root goes Home; at Home it exits on Android and does nothing on desktop. An on-screen Back at a root stays.",
+            "D14: system Back at the Collections, Libraries or Channels root goes Home; at Home it exits on Android and does nothing on desktop. An on-screen Back at a root goes Home on TV and stays elsewhere.",
             form,
         );
         for destination in [
@@ -424,17 +431,22 @@ fn d14(f: &mut Fixtures) {
         ] {
             t.select(destination);
             assert_eq!(t.view().system_back, BackAction::ReturnHome);
-            assert_eq!(t.view().explicit_back, BackAction::StayOnSurface);
+            assert_eq!(t.view().explicit_back, explicit_back);
             t.send(NavEvent::Back {
                 source: BackSource::Explicit,
                 context: BackContext::default(),
                 anchor: None,
                 focus: None,
             });
+            if explicit_back == BackAction::ReturnHome {
+                assert_eq!(t.view().destination, NavDestination::Home);
+                t.select(destination);
+            }
             assert_eq!(t.view().destination, destination);
             t.back();
             assert_eq!(t.view().destination, NavDestination::Home);
         }
+        assert_eq!(t.view().explicit_back, BackAction::StayOnSurface);
         assert_eq!(t.view().system_back, home_back);
         t.back();
         let exits = t.effects.contains(&NavEffect::ExitApp);
@@ -1041,6 +1053,50 @@ fn restore(f: &mut Fixtures) {
     t.finish(f);
 }
 
+/// Identities minted after a restore start above every frame and visit the
+/// stored process minted, also for frames it closed, so host state kept per
+/// frame (a collection's layout, a TV rail) never passes to another frame.
+/// The stored frames' identities are what hosts keep frame routes for.
+fn identities(f: &mut Fixtures) {
+    let mut t = Trace::new(
+        "restored_identities_start_above_closed_frames_before",
+        "Before process death: a Play mints an operation, then a collection frame opens and closes; the stored stack holds only the root.",
+        FormFactor::Phone,
+    );
+    t.nothing_stored();
+    let op = t.play(None);
+    t.send(NavEvent::PlaybackEnded { op });
+    t.open(members(1), anchor("collection:1", 0, 0));
+    let closed = t.top().clone();
+    t.back();
+    let bytes = t.persisted.clone().expect("the stack is stored");
+    assert_eq!(stored_frames(&bytes), vec![t.top().id]);
+    t.finish(f);
+
+    let mut t = Trace::unbound(
+        "restored_identities_start_above_closed_frames",
+        "After process death the stored root is admitted, and the next frame opened gets an identity above every frame and visit minted before, the closed collection frame's included.",
+        FormFactor::Phone,
+    );
+    t.send(NavEvent::Bind {
+        authority: Some(authority("account-a", 2)),
+    });
+    t.send(NavEvent::Restored {
+        slot: PERSIST_SLOT.into(),
+        bytes,
+    });
+    let op = t.resolve_op();
+    t.resolved(op, Vec::new());
+    t.open(members(2), None);
+    assert!(
+        t.top().id > closed.id && t.top().visit > closed.visit,
+        "a closed frame's identity is never minted again: {:?} after {:?}",
+        t.top(),
+        closed,
+    );
+    t.finish(f);
+}
+
 fn identity() -> ShellIdentity {
     ShellIdentity {
         server_url: "https://ferrex.test".into(),
@@ -1211,6 +1267,7 @@ fn write_unchecked(value: &ShellEnvelope) -> Vec<u8> {
 
 fn build() -> BTreeMap<String, Value> {
     let mut f = Fixtures(BTreeMap::new());
+    identities(&mut f);
     s10(&mut f);
     d15(&mut f);
     d14(&mut f);
@@ -1357,6 +1414,11 @@ fn stored_stack_is_bounded_and_strict() {
         .unwrap();
     assert_eq!(view.depth as usize, MAX_PERSISTED_FRAMES);
     assert_eq!(view.top.focus, None, "an over-long focus key is dropped");
+    // The frames the bytes hold, root first: what hosts keep routes for.
+    let frames = stored_frames(&bytes);
+    assert_eq!(frames.len(), MAX_PERSISTED_FRAMES);
+    assert_eq!(frames.last(), Some(&view.top.id));
+    assert!(stored_frames(&bytes[..bytes.len() - 1]).is_empty());
     for cut in 0..bytes.len() {
         let mut nav = Navigation::new(FormFactor::Phone);
         nav.step(

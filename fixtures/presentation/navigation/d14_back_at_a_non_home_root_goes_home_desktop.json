@@ -1,5 +1,5 @@
 {
-  "description": "D14: system Back at the Collections, Libraries or Channels root goes Home; at Home it exits on Android and does nothing on desktop. An on-screen Back at a root stays.",
+  "description": "D14: system Back at the Collections, Libraries or Channels root goes Home; at Home it exits on Android and does nothing on desktop. An on-screen Back at a root goes Home on TV and stays elsewhere.",
   "events": [
     {
       "event": {

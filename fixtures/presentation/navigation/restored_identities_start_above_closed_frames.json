@@ -1,0 +1,557 @@
+{
+  "description": "After process death the stored root is admitted, and the next frame opened gets an identity above every frame and visit minted before, the closed collection frame's included.",
+  "events": [
+    {
+      "event": {
+        "bind": {
+          "authority": {
+            "account": "account-a",
+            "corpus_revision": 7,
+            "epoch": 2,
+            "server": "https://ferrex.test"
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1000000,
+        "unix_ms": 1762700000000
+      }
+    },
+    {
+      "event": {
+        "restored": {
+          "bytes": [
+            70,
+            88,
+            78,
+            86,
+            1,
+            9,
+            0,
+            0,
+            0,
+            97,
+            99,
+            99,
+            111,
+            117,
+            110,
+            116,
+            45,
+            97,
+            19,
+            0,
+            0,
+            0,
+            104,
+            116,
+            116,
+            112,
+            115,
+            58,
+            47,
+            47,
+            102,
+            101,
+            114,
+            114,
+            101,
+            120,
+            46,
+            116,
+            101,
+            115,
+            116,
+            7,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            12,
+            0,
+            0,
+            0,
+            99,
+            111,
+            108,
+            108,
+            101,
+            99,
+            116,
+            105,
+            111,
+            110,
+            58,
+            49,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slot": "navigation.frames"
+        }
+      },
+      "now": {
+        "mono_us": 1250000,
+        "unix_ms": 1762700000250
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 8,
+          "result": {
+            "resolved": {
+              "missing_collections": [],
+              "missing_items": []
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1500000,
+        "unix_ms": 1762700000500
+      }
+    },
+    {
+      "event": {
+        "open": {
+          "anchor": null,
+          "caller": {
+            "epoch": 2,
+            "frame": 3,
+            "visit": 4
+          },
+          "destination": null,
+          "focus": null,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002002"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 1750000,
+        "unix_ms": 1762700000750
+      }
+    }
+  ],
+  "form": "phone",
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 3
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 2,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "resolve_restore": {
+            "authority": {
+              "account": "account-a",
+              "corpus_revision": 7,
+              "epoch": 2,
+              "server": "https://ferrex.test"
+            },
+            "collections": [],
+            "items": [],
+            "op": 8
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 2,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "resolving",
+        "system_back": "exit_app",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": {
+              "index": 0,
+              "item": "collection:1",
+              "offset": 0
+            },
+            "focus": null,
+            "frame": 3
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              78,
+              86,
+              1,
+              9,
+              0,
+              0,
+              0,
+              97,
+              99,
+              99,
+              111,
+              117,
+              110,
+              116,
+              45,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              7,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              3,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              1,
+              12,
+              0,
+              0,
+              0,
+              99,
+              111,
+              108,
+              108,
+              101,
+              99,
+              116,
+              105,
+              111,
+              110,
+              58,
+              49,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "slot": "navigation.frames"
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "below": null,
+        "caller": {
+          "epoch": 2,
+          "frame": 3,
+          "visit": 4
+        },
+        "depth": 1,
+        "destination": "home",
+        "explicit_back": "stay_on_surface",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "exit_app",
+        "top": {
+          "anchor": {
+            "index": 0,
+            "item": "collection:1",
+            "offset": 0
+          },
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "restore": {
+            "anchor": null,
+            "focus": null,
+            "frame": 9
+          }
+        },
+        {
+          "persist": {
+            "bytes": [
+              70,
+              88,
+              78,
+              86,
+              1,
+              9,
+              0,
+              0,
+              0,
+              97,
+              99,
+              99,
+              111,
+              117,
+              110,
+              116,
+              45,
+              97,
+              19,
+              0,
+              0,
+              0,
+              104,
+              116,
+              116,
+              112,
+              115,
+              58,
+              47,
+              47,
+              102,
+              101,
+              114,
+              114,
+              101,
+              120,
+              46,
+              116,
+              101,
+              115,
+              116,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              3,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              9,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              10,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              2,
+              110,
+              97,
+              118,
+              105,
+              0,
+              0,
+              64,
+              0,
+              128,
+              0,
+              0,
+              0,
+              0,
+              0,
+              32,
+              2,
+              0,
+              0
+            ],
+            "slot": "navigation.frames"
+          }
+        }
+      ],
+      "revision": 4,
+      "view": {
+        "below": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 3,
+          "surface": "root",
+          "visit": 4
+        },
+        "caller": {
+          "epoch": 2,
+          "frame": 9,
+          "visit": 10
+        },
+        "depth": 2,
+        "destination": "home",
+        "explicit_back": "pop_frame",
+        "playback": null,
+        "restore": "idle",
+        "system_back": "pop_frame",
+        "top": {
+          "anchor": null,
+          "destination": "home",
+          "focus": null,
+          "id": 9,
+          "surface": {
+            "collection_members": {
+              "collection": "6e617669-0000-4000-8000-000000002002"
+            }
+          },
+          "visit": 10
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

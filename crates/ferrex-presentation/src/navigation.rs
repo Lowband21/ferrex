@@ -270,9 +270,10 @@ pub enum BackAction {
 ///
 /// Diagnostics close first, then playback, then the top frame. At a root
 /// other than Home, system Back goes Home on every form factor; an on-screen
-/// Back stays. At Home, system Back exits on Android and does nothing on
-/// desktop. On a connection-recovery surface the phone exits and the other
-/// form factors keep the surface.
+/// Back goes Home on TV, as its remote's Back does there, and stays elsewhere
+/// (the desktop header's Back). At Home, system Back exits on Android and does
+/// nothing on desktop. On a connection-recovery surface the phone exits and
+/// the other form factors keep the surface.
 pub fn back_action(
     form: FormFactor,
     source: BackSource,
@@ -294,11 +295,11 @@ pub fn back_action(
         BackAction::ClosePlayback
     } else if depth > 1 {
         BackAction::PopFrame
-    } else if source == BackSource::Explicit {
+    } else if source == BackSource::Explicit && form != FormFactor::Tv {
         BackAction::StayOnSurface
     } else if destination != NavDestination::Home {
         BackAction::ReturnHome
-    } else if android {
+    } else if android && source == BackSource::System {
         BackAction::ExitApp
     } else {
         BackAction::StayOnSurface
@@ -555,8 +556,9 @@ struct RootMemory {
 /// A stored stack, decoded and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stored {
-    /// The highest identity among the stored frames; identities minted after
-    /// a restore start above it.
+    /// The highest frame or visit identity the storing process minted,
+    /// closed frames included; identities minted after a restore start above
+    /// it, so host state kept per frame never passes to another frame.
     high: u64,
     roots: Vec<RootMemory>,
     frames: Vec<NavFrame>,
@@ -583,6 +585,9 @@ pub struct Navigation {
     restored: bool,
     persisted: Vec<u8>,
     next_id: u64,
+    /// The highest frame or visit identity minted, here or by a stored
+    /// process; stored with the stack.
+    frame_high: u64,
     revision: u64,
     view: Option<NavView>,
 }
@@ -620,6 +625,7 @@ impl Navigation {
             restored: false,
             persisted: Vec::new(),
             next_id: 0,
+            frame_high: 0,
             revision: 0,
             view: None,
         };
@@ -637,14 +643,16 @@ impl Navigation {
         destination: NavDestination,
         surface: Surface,
     ) -> NavFrame {
-        NavFrame {
+        let frame = NavFrame {
             id: FrameId(self.mint()),
             visit: VisitId(self.mint()),
             destination,
             surface,
             anchor: None,
             focus: None,
-        }
+        };
+        self.frame_high = frame.visit.0;
+        frame
     }
 
     /// Remember the current root's anchor, then start `destination` at a new
@@ -864,6 +872,7 @@ impl Navigation {
             return;
         };
         self.next_id = self.next_id.max(stored.high);
+        self.frame_high = self.frame_high.max(stored.high);
         self.resolve = Some(Resolve::Candidate { stored, op: None });
         self.resolve_candidate(effects);
     }
@@ -1007,7 +1016,12 @@ impl Navigation {
             return None;
         }
         let authority = self.authority.as_ref()?;
-        Some(encode(authority, &self.roots, &self.frames))
+        Some(encode(
+            authority,
+            self.frame_high,
+            &self.roots,
+            &self.frames,
+        ))
     }
 }
 
@@ -1273,10 +1287,12 @@ impl Writer {
     }
 }
 
-/// The stored form of the stack: the root and the newest frames above it.
-/// Operation identities are not stored, so a Play or a read changes nothing.
+/// The stored form of the stack: the root and the newest frames above it,
+/// with `high`, the highest frame or visit identity ever minted. Operation
+/// identities are not stored, so a Play or a read changes nothing.
 fn encode(
     authority: &Authority,
+    high: u64,
     roots: &[RootMemory],
     frames: &[NavFrame],
 ) -> Vec<u8> {
@@ -1291,11 +1307,6 @@ fn encode(
         .take(1)
         .chain(frames.iter().skip(1 + skip))
         .collect();
-    let high = kept
-        .iter()
-        .map(|frame| frame.id.0.max(frame.visit.0))
-        .max()
-        .unwrap_or(0);
     w.number(high);
     w.0.push(roots.len() as u8);
     for root in roots {
@@ -1405,18 +1416,35 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The identities of the frames stored `bytes` hold, root first; empty for
+/// bytes that are malformed or break a bound (I5). Hosts keep what they store
+/// per frame (a frame's route, a TV rail) for these frames only.
+pub fn stored_frames(bytes: &[u8]) -> Vec<FrameId> {
+    decode_any(bytes)
+        .map(|(_, _, stored)| {
+            stored.frames.iter().map(|frame| frame.id).collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Stored bytes back to a stack for `authority`, or `None` for anything
 /// malformed, another account or server, or a stack that breaks a bound (I5).
 fn decode(bytes: &[u8], authority: &Authority) -> Option<Stored> {
+    decode_any(bytes)
+        .filter(|(account, server, _)| {
+            *account == authority.account.0 && *server == authority.server.0
+        })
+        .map(|(_, _, stored)| stored)
+}
+
+/// Stored bytes back to their account, server and stack.
+fn decode_any(bytes: &[u8]) -> Option<(String, String, Stored)> {
     let mut r = Reader { data: bytes };
     if r.take(4)? != MAGIC || r.byte()? != VERSION {
         return None;
     }
-    if r.text(MAX_KEY_BYTES)? != authority.account.0
-        || r.text(MAX_KEY_BYTES)? != authority.server.0
-    {
-        return None;
-    }
+    let account = r.text(MAX_KEY_BYTES)?;
+    let server = r.text(MAX_KEY_BYTES)?;
     let high = r.number()?;
     let mut roots: Vec<RootMemory> = Vec::new();
     for _ in 0..r.byte()? {
@@ -1483,9 +1511,13 @@ fn decode(bytes: &[u8], authority: &Authority) -> Option<Stored> {
     if !r.data.is_empty() {
         return None;
     }
-    Some(Stored {
-        high,
-        roots,
-        frames,
-    })
+    Some((
+        account,
+        server,
+        Stored {
+            high,
+            roots,
+            frames,
+        },
+    ))
 }
