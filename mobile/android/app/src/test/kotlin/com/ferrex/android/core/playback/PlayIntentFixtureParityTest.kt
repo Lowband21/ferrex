@@ -7,6 +7,7 @@ import com.ferrex.presentation.core.Authority
 import com.ferrex.presentation.core.BlockReason
 import com.ferrex.presentation.core.CopyText
 import com.ferrex.presentation.core.EffectResult
+import com.ferrex.presentation.core.EpisodeChoice
 import com.ferrex.presentation.core.EpisodeRow
 import com.ferrex.presentation.core.EpisodeWatch
 import com.ferrex.presentation.core.LaunchDecision
@@ -14,18 +15,26 @@ import com.ferrex.presentation.core.Now
 import com.ferrex.presentation.core.PlayIntentEffect
 import com.ferrex.presentation.core.PlayIntentEvent
 import com.ferrex.presentation.core.PlayIntentView
+import com.ferrex.presentation.core.PlayTarget
 import com.ferrex.presentation.core.ProgressFact
 import com.ferrex.presentation.core.ProgressRow
 import com.ferrex.presentation.core.ReadFailure
 import com.ferrex.presentation.core.Readiness
+import com.ferrex.presentation.core.ResumePolicy
 import com.ferrex.presentation.core.ServerIntent
+import com.ferrex.presentation.core.StartChoice
 import com.ferrex.presentation.core.StartRequest
 import com.ferrex.presentation.core.StartSource
 import com.ferrex.presentation.core.UnavailableReason
 import com.ferrex.presentation.ffi.PlayIntentHandle
 import com.ferrex.presentation.ffi.PlayIntentStep
+import com.ferrex.presentation.ffi.episodeWatch
 import com.ferrex.presentation.ffi.nextEpisode
+import com.ferrex.presentation.ffi.progressLabel
+import com.ferrex.presentation.ffi.startChoice
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -43,8 +52,9 @@ import org.junit.Test
 
 /**
  * Replays the Rust play-intent fixtures (fixtures/presentation/play-intent) through the generated
- * uniffi binding and the host cdylib, and checks that the Android resolver and launch policy,
- * which now delegate to Rust, agree with every fixture.
+ * uniffi binding and the host cdylib, and checks that the Android host paths that now delegate to
+ * Rust (the play-intent session, the route's start position, the watch record's resume and episode
+ * state, the resolver and the launch policy) decide exactly what every fixture decides (S7).
  */
 class PlayIntentFixtureParityTest {
     private val fixtures: Map<String, JsonObject> by lazy {
@@ -69,50 +79,96 @@ class PlayIntentFixtureParityTest {
         }
     }
 
+    /** S7, Android half: the production session and route decide each golden activation's start. */
     @Test
-    fun androidResolverAndLaunchPolicyAgreeWithEveryActivation() {
-        var resolved = 0
-        var blocked = 0
+    fun androidStartDecisionsMatchEveryActivation() {
+        var launched = 0
+        var refused = 0
         for ((name, fixture) in kind("trace")) {
             val first = fixture.getValue("events").jsonArray.first().jsonObject.getValue("event")
             val request = (event(first) as? PlayIntentEvent.Activate)?.request ?: continue
-            val view = step(fixture.getValue("steps").jsonArray.first().jsonObject).view
+            val target = request.target as? PlayTarget.Media ?: continue
+            if (request.start == StartRequest.Saved && target.progress == ProgressFact.Unread) continue
+            val firstStep = step(fixture.getValue("steps").jsonArray.first().jsonObject)
             val route = PlaybackRouteContract(
-                targetMediaId = "file-$name", logicalMediaId = request.media, mediaType = BrowseMediaType.Movie,
+                targetMediaId = "file-$name", logicalMediaId = target.media, mediaType = BrowseMediaType.Movie,
                 startPositionSeconds = (request.start as? StartRequest.At)?.seconds, startOver = request.start is StartRequest.FromBeginning,
-                sourceDetailRoute = "media/movie/${request.media}",
+                sourceDetailRoute = "media/movie/${target.media}",
             )
-            val decision = PlaybackLaunchPolicy.phone(
-                route = route,
-                networkActionsEnabled = request.readiness.networkActions,
-                networkActionMessage = request.readiness.networkMessage,
-                ticketTransportReady = request.readiness.substrate,
-                streamUrlFactoryReady = true,
-                streamingHttpClientReady = true,
+            val reads = mutableListOf<String>()
+            val outcomes = mutableListOf<Any>()
+            PlayIntentSession(CoroutineScope(Dispatchers.Unconfined), readProgress = { id ->
+                reads += id
+                EffectResult.Progress(target.progress)
+            }, clock = { Now(1_000_000uL, 1_762_700_000_000L) }).activate(
+                route, request.authority, request.readiness, launch = { outcomes += it }, refuse = { outcomes += it },
             )
-            if (view is PlayIntentView.Blocked) {
-                assertEquals(name, PlaybackLaunchDecision.Blocked(view.copy.en), decision)
-                blocked++
-                continue
+            // A Saved route has no position: unless the gate refuses first, the session reads it,
+            // as production reads the server.
+            val readsFirst = request.start == StartRequest.Saved && firstStep.view !is PlayIntentView.Blocked
+            assertEquals(name, if (readsFirst) listOf(target.media) else emptyList<String>(), reads)
+            val golden = firstStep.effects.filterIsInstance<PlayIntentEffect.Launch>().singleOrNull()?.decision
+            when (val outcome = outcomes.single()) {
+                is PlaybackRouteContract -> {
+                    assertEquals(name, golden!!.startMs.toLong(), outcome.initialStartPositionMs)
+                    assertEquals(name, golden.intent == ServerIntent.REPLAY_FROM_BEGINNING, outcome.startOver)
+                    launched++
+                }
+                is String -> {
+                    val copy = when (val view = firstStep.view) {
+                        is PlayIntentView.Blocked -> view.copy.en
+                        is PlayIntentView.Unavailable -> view.copy.en
+                        else -> error("$name: refused without a refusal view")
+                    }
+                    assertEquals(name, copy, outcome)
+                    if (firstStep.view is PlayIntentView.Blocked) {
+                        val decision = PlaybackLaunchPolicy.phone(
+                            route = route,
+                            networkActionsEnabled = request.readiness.networkActions,
+                            networkActionMessage = request.readiness.networkMessage,
+                            ticketTransportReady = request.readiness.substrate,
+                            streamUrlFactoryReady = true,
+                            streamingHttpClientReady = true,
+                        )
+                        assertEquals(name, PlaybackLaunchDecision.Blocked(copy), decision)
+                    }
+                    refused++
+                }
             }
-            assertEquals(name, PlaybackLaunchDecision.Launch(route), decision)
-            val fact = request.progress
-            if (request.start != StartRequest.Saved || fact is ProgressFact.Unread) continue
-            val progress = (fact as? ProgressFact.Recorded)?.row?.let { row ->
-                WatchMediaProgress(
-                    mediaId = request.media,
-                    positionSeconds = row.positionMs.toDouble() / 1000.0,
-                    durationSeconds = (row.durationMs?.toDouble() ?: 0.0) / 1000.0,
-                    isCompleted = row.completed,
-                    pendingMutation = row.pendingMutation,
-                )
-            }
-            val launch = (view as PlayIntentView.Launching).decision
-            assertEquals(name, launch.startMs.toLong(), PlaybackStartPositionResolver.fromServerProgress(progress))
-            resolved++
         }
-        assertTrue("resolver cases $resolved", resolved >= 6)
-        assertTrue("blocked cases $blocked", blocked >= 3)
+        assertTrue("launched cases $launched", launched >= 16)
+        assertTrue("refused cases $refused", refused >= 4)
+    }
+
+    /** One fact, three readings, through the binding and through the Android watch record. */
+    @Test
+    fun progressFixturesAgreeThroughTheBindingAndTheWatchRecord() {
+        var recorded = 0
+        for ((name, fixture) in kind("progress")) {
+            val fact = fact(fixture.getValue("fact"))
+            val policy = policy(fixture.obj("policy"))
+            val start = startChoiceOf(fixture.getValue("start_choice"))
+            val watch = EpisodeWatch.valueOf(fixture.text("episode_watch").uppercase())
+            val label = fixture["progress_label"]?.takeUnless { it is JsonNull }?.let { copy(it.jsonObject) }
+            assertEquals(name, start, startChoice(fact, policy))
+            assertEquals(name, watch, episodeWatch(fact, policy))
+            assertEquals(name, label, progressLabel(fact, policy))
+            val row = (fact as? ProgressFact.Recorded)?.row ?: continue
+            assertEquals("$name uses the shipped policy", PlayIntentPolicy.resume, policy)
+            val record = WatchMediaProgress(
+                mediaId = "media-$name",
+                positionSeconds = row.positionMs.toDouble() / 1000.0,
+                durationSeconds = (row.durationMs?.toDouble() ?: 0.0) / 1000.0,
+                isCompleted = row.completed,
+                pendingMutation = row.pendingMutation,
+            )
+            assertEquals(name, fact, record.toProgressFact())
+            assertEquals(name, watch, record.episodeWatch)
+            assertEquals(name, start is StartChoice.Resume, record.hasResumePosition)
+            assertEquals(name, (start as? StartChoice.Resume)?.positionMs?.toLong() ?: 0L, PlaybackStartPositionResolver.fromServerProgress(record))
+            recorded++
+        }
+        assertTrue("recorded cases $recorded", recorded >= 7)
     }
 
     @Test
@@ -130,6 +186,7 @@ class PlayIntentFixtureParityTest {
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
     private fun JsonObject.nullableText(key: String) = get(key)?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
     private fun JsonObject.ulong(key: String) = getValue(key).jsonPrimitive.content.toULong()
+    private fun JsonObject.uint(key: String) = getValue(key).jsonPrimitive.content.toUInt()
     private fun JsonObject.nullableULong(key: String) = nullableText(key)?.toULong()
     private fun JsonObject.bool(key: String) = getValue(key).jsonPrimitive.boolean
 
@@ -148,12 +205,24 @@ class PlayIntentFixtureParityTest {
         positionMs = json.ulong("position_ms"), durationMs = json.nullableULong("duration_ms"),
         completed = json.bool("completed"), pendingMutation = json.bool("pending_mutation"),
     )
+    private fun policy(json: JsonObject) = ResumePolicy(
+        completionBp = json.uint("completion_bp"), minPositionMs = json.ulong("min_position_ms"),
+        minProgressBp = json.uint("min_progress_bp"), minRemainingMs = json.ulong("min_remaining_ms"),
+    )
 
     private fun fact(json: JsonElement): ProgressFact = json.variant().let { (tag, body) ->
         when (tag) {
             "unread" -> ProgressFact.Unread
             "absent" -> ProgressFact.Absent
             "recorded" -> ProgressFact.Recorded(row(body.obj("row")))
+            else -> error(tag)
+        }
+    }
+
+    private fun startChoiceOf(json: JsonElement): StartChoice = json.variant().let { (tag, body) ->
+        when (tag) {
+            "resume" -> StartChoice.Resume(body.ulong("position_ms"))
+            "beginning" -> StartChoice.Beginning
             else -> error(tag)
         }
     }
@@ -167,28 +236,45 @@ class PlayIntentFixtureParityTest {
         }
     }
 
+    private fun target(json: JsonElement): PlayTarget = json.variant().let { (tag, body) ->
+        when (tag) {
+            "media" -> PlayTarget.Media(media = body.text("media"), progress = fact(body.getValue("progress")))
+            "series_next" -> PlayTarget.SeriesNext(
+                series = body.text("series"),
+                fallback = body["fallback"]?.takeUnless { it is JsonNull }?.jsonObject?.let {
+                    EpisodeChoice(media = it.text("media"), progress = fact(it.getValue("progress")))
+                },
+            )
+            else -> error(tag)
+        }
+    }
+
+    private fun result(json: JsonElement): EffectResult = json.variant().let { (tag, body) ->
+        when (tag) {
+            "progress" -> EffectResult.Progress(fact(body.getValue("fact")))
+            "progress_failed" -> EffectResult.ProgressFailed(ReadFailure.valueOf(body.text("failure").uppercase()))
+            "next_up" -> EffectResult.NextUp(body.nullableText("playable"))
+            "next_up_failed" -> EffectResult.NextUpFailed
+            else -> error(tag)
+        }
+    }
+
     private fun event(json: JsonElement): PlayIntentEvent = json.variant().let { (tag, body) ->
         when (tag) {
             "activate" -> body.obj("request").let { request ->
                 PlayIntentEvent.Activate(
                     Activation(
                         authority = authority(request.obj("authority")),
-                        media = request.text("media"),
+                        target = target(request.getValue("target")),
                         start = start(request.getValue("start")),
                         readiness = request.obj("readiness").let {
                             Readiness(networkActions = it.bool("network_actions"), networkMessage = it.nullableText("network_message"), substrate = it.bool("substrate"))
                         },
-                        progress = fact(request.getValue("progress")),
+                        policy = policy(request.obj("policy")),
                     ),
                 )
             }
-            "effect" -> PlayIntentEvent.Effect(op = body.ulong("op"), result = body.getValue("result").variant().let { (result, value) ->
-                when (result) {
-                    "progress" -> EffectResult.Progress(fact(value.getValue("fact")))
-                    "progress_failed" -> EffectResult.ProgressFailed(ReadFailure.valueOf(value.text("failure").uppercase()))
-                    else -> error(result)
-                }
-            })
+            "effect" -> PlayIntentEvent.Effect(op = body.ulong("op"), result = result(body.getValue("result")))
             "authority_changed" -> PlayIntentEvent.AuthorityChanged(authority(body.obj("authority")))
             "back" -> PlayIntentEvent.Back
             else -> error(tag)
@@ -214,6 +300,7 @@ class PlayIntentFixtureParityTest {
     private fun effect(json: JsonElement): PlayIntentEffect = json.variant().let { (tag, body) ->
         when (tag) {
             "read_progress" -> PlayIntentEffect.ReadProgress(body.ulong("op"), authority(body.obj("authority")), body.text("media"))
+            "read_next_up" -> PlayIntentEffect.ReadNextUp(body.ulong("op"), authority(body.obj("authority")), body.text("series"))
             "launch" -> PlayIntentEffect.Launch(body.ulong("op"), authority(body.obj("authority")), decision(body.obj("decision")))
             "invalidate_session" -> PlayIntentEffect.InvalidateSession(authority(body.obj("authority")))
             else -> error(tag)

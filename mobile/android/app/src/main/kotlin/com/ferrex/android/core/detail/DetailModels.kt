@@ -10,6 +10,7 @@ import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.SeriesBundleAccessor
 import com.ferrex.android.core.library.SeriesLibraryAccessor
 import com.ferrex.android.core.library.toUuidString
+import com.ferrex.android.core.playback.PlayIntentPolicy
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchNextEpisode
@@ -18,6 +19,13 @@ import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchParentResumeDemand
 import com.ferrex.android.core.watch.WatchParentResumeEpisode
 import com.ferrex.android.core.watch.WatchParentResumeRead
+import com.ferrex.android.core.watch.WatchEpisodeState
+import com.ferrex.android.core.watch.WatchSeriesStatus
+import com.ferrex.presentation.core.EpisodeRow
+import com.ferrex.presentation.core.EpisodeWatch
+import com.ferrex.android.core.playback.episodeRowIndex
+import com.ferrex.android.core.playback.episodeRowKey
+import com.ferrex.presentation.ffi.nextEpisode as sharedNextEpisode
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -323,25 +331,60 @@ object DetailRouteContracts {
     fun seasonResumeRead(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): WatchParentResumeRead? =
         watchState.parentResume?.takeIf { it.demand == seasonResumeDemand(route, episodes) }
 
+    /**
+     * Season Play, chosen by the shared Rust rule over the completed parent read: the first
+     * resumable episode resumes; with nothing resumable the next unwatched episode starts over
+     * (D7), and with everything watched the first does.
+     */
     fun seasonPlayback(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): PlaybackRouteContract? {
         val read = seasonResumeRead(route, episodes, watchState)?.takeIf { it.complete } ?: return null
-        val progress = read.resume
-        return if (progress == null) episodes.firstOrNull { it.playbackTargetId != null }?.let { episodeStartOver(it, route) }
-        else episodes.firstOrNull { it.id == progress.mediaId }?.let { episodeResume(it, progress, route) }
+        val playable = episodes.filter { it.playbackTargetId != null }
+        fun progress(episode: EpisodeDetail) =
+            read.resume?.takeIf { it.mediaId == episode.id } ?: watchState.mediaProgress(episode.id)?.takeIf { it.mediaId == episode.id }
+        val rows = playable.mapIndexed { index, episode ->
+            EpisodeRow(episodeRowKey(index), progress(episode)?.episodeWatch ?: PlayIntentPolicy.unreadWatch)
+        }
+        val chosen = episodeRowIndex(sharedNextEpisode(rows, null))?.let(playable::getOrNull) ?: return null
+        val chosenProgress = progress(chosen)
+        return if (chosenProgress?.hasResumePosition == true) episodeResume(chosen, chosenProgress, route)
+        else episodeStartOver(chosen, route)
     }
 
     private fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->
         playbackRoute(target, episode.id, BrowseMediaType.Episode, sourceRoute, episode.libraryId, null, false)
     }
 
-    fun seriesNext(series: SeriesBundleDetail, nextEpisode: WatchNextEpisode?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
-        val episode = nextEpisode?.playableMediaId?.let { playable ->
+    /**
+     * Series Play: the server's next-up (its playable identity, else its episode key) wins, else
+     * the shared Rust rule picks over the series' episodes in canonical order with the server's
+     * per-episode states, which already follow the resume thresholds (D7, D9).
+     */
+    fun seriesNext(
+        series: SeriesBundleDetail,
+        nextEpisode: WatchNextEpisode?,
+        sourceRoute: MediaRouteArgs,
+        status: WatchSeriesStatus? = null,
+    ): PlaybackRouteContract? {
+        val server = nextEpisode?.playableMediaId?.let { playable ->
             series.episodes.firstOrNull { it.id == playable || it.fileId == playable }
         } ?: nextEpisode?.key?.let { key ->
             series.episodes.firstOrNull {
                 it.seasonNumber == key.seasonNumber && it.episodeNumber == key.episodeNumber
             }
-        } ?: series.firstPlayableEpisode
+        }
+        // Rows are keyed by position in `series.episodes`. The server's pick needs no local
+        // rows; only the fallback reads them.
+        val rows = if (server != null) emptyList() else series.episodes.mapIndexedNotNull { index, episode ->
+            episode.takeIf { it.playbackTargetId != null }?.let {
+                EpisodeRow(episodeRowKey(index), when (status?.episodeStatus(it.seasonNumber, it.episodeNumber)?.state) {
+                    WatchEpisodeState.InProgress -> EpisodeWatch.IN_PROGRESS
+                    WatchEpisodeState.Completed -> EpisodeWatch.COMPLETED
+                    WatchEpisodeState.Unwatched, null -> EpisodeWatch.UNWATCHED
+                })
+            }
+        }
+        val serverKey = server?.let { series.episodes.indexOf(it) }?.let(::episodeRowKey)
+        val episode = episodeRowIndex(sharedNextEpisode(rows, serverKey))?.let(series.episodes::getOrNull)
         val shouldResumeServerProgress = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
         return if (shouldResumeServerProgress) {
             episode?.let { episodeServerResume(it, sourceRoute) }

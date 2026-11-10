@@ -1,5 +1,6 @@
 package com.ferrex.android.core.playback
 
+import com.ferrex.presentation.ffi.resolvingCopy
 import com.ferrex.android.core.api.ApiResult
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -140,7 +141,8 @@ class PlaybackController(
         }
 
         _state.value = PlaybackPlayerState.Loading(
-            message = "Checking resume position…",
+            // Rust-owned copy (D5), the same text the play-intent controller shows.
+            message = resolvingCopy().en,
             retryAttempt = autoRetryCount,
             maxRetryAttempts = retryPolicy.maxAutoRetries,
         )

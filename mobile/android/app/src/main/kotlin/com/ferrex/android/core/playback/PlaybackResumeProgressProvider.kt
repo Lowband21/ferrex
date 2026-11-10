@@ -3,9 +3,7 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchStateTransport
-import com.ferrex.presentation.core.ProgressFact
 import com.ferrex.presentation.core.StartChoice
-import com.ferrex.presentation.ffi.progressRowFromSeconds
 import com.ferrex.presentation.ffi.startChoice
 
 interface PlaybackResumeProgressProvider {
@@ -23,12 +21,9 @@ object PlaybackStartPositionResolver {
     fun requiresServerResume(route: PlaybackRouteContract): Boolean =
         !route.startOver && route.startPositionSeconds == null
 
-    /** The shared Rust resume rule (D2), in milliseconds; desktop applies the same rule. */
+    /** The shared Rust resume rule (D2, D9, D16), in milliseconds; desktop applies the same rule. */
     fun fromServerProgress(progress: WatchMediaProgress?): Long {
-        val fact = progress?.let {
-            ProgressFact.Recorded(progressRowFromSeconds(it.positionSeconds, it.durationSeconds, it.isCompleted, it.pendingMutation))
-        } ?: ProgressFact.Absent
-        return when (val choice = startChoice(fact)) {
+        return when (val choice = startChoice(progress.toProgressFact(), PlayIntentPolicy.resume)) {
             is StartChoice.Resume -> choice.positionMs.toLong()
             is StartChoice.Beginning -> 0L
         }

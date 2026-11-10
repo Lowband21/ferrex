@@ -48,6 +48,19 @@ object PlaybackLaunchPolicy {
         streamingHttpClientReady = streamingHttpClientReady,
     )
 
+    /** The launch gate's inputs, from the host facts phone and TV share (D8). */
+    fun readiness(
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+        ticketTransportReady: Boolean,
+        streamUrlFactoryReady: Boolean,
+        streamingHttpClientReady: Boolean,
+    ): Readiness = Readiness(
+        networkActions = networkActionsEnabled,
+        networkMessage = networkActionMessage,
+        substrate = ticketTransportReady && streamUrlFactoryReady && streamingHttpClientReady,
+    )
+
     private fun decide(
         route: PlaybackRouteContract,
         networkActionsEnabled: Boolean,
@@ -56,10 +69,8 @@ object PlaybackLaunchPolicy {
         streamUrlFactoryReady: Boolean,
         streamingHttpClientReady: Boolean,
     ): PlaybackLaunchDecision {
-        val readiness = Readiness(
-            networkActions = networkActionsEnabled,
-            networkMessage = networkActionMessage,
-            substrate = ticketTransportReady && streamUrlFactoryReady && streamingHttpClientReady,
+        val readiness = readiness(
+            networkActionsEnabled, networkActionMessage, ticketTransportReady, streamUrlFactoryReady, streamingHttpClientReady,
         )
         return when (val gate = launchGate(readiness)) {
             is LaunchGate.Open -> PlaybackLaunchDecision.Launch(route)

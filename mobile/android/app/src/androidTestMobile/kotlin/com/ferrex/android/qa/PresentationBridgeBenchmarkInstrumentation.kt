@@ -11,11 +11,13 @@ import com.ferrex.presentation.core.EffectResult
 import com.ferrex.presentation.core.Now
 import com.ferrex.presentation.core.PlayIntentEffect
 import com.ferrex.presentation.core.PlayIntentEvent
+import com.ferrex.presentation.core.PlayTarget
 import com.ferrex.presentation.core.ProgressFact
 import com.ferrex.presentation.core.ProgressRow
 import com.ferrex.presentation.core.Readiness
 import com.ferrex.presentation.core.StartRequest
 import com.ferrex.presentation.ffi.PlayIntentHandle
+import com.ferrex.presentation.ffi.serverResumePolicy
 import com.ferrex.presentation.ffi.startChoice
 import java.io.File
 import java.util.UUID
@@ -54,8 +56,9 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             val media = "00000000-0000-4000-8000-000000000001"
             val ready = Readiness(networkActions = true, networkMessage = null, substrate = true)
             val row = ProgressRow(positionMs = 522_000u, durationMs = 1_440_000u, completed = false, pendingMutation = false)
+            val policy = serverResumePolicy()
             fun activate(progress: ProgressFact) =
-                PlayIntentEvent.Activate(Activation(authority, media, StartRequest.Saved, ready, progress))
+                PlayIntentEvent.Activate(Activation(authority, PlayTarget.Media(media, progress), StartRequest.Saved, ready, policy))
             val timings = linkedMapOf(
                 "activate_recorded" to LongArray(samples), "activate_unread" to LongArray(samples),
                 "progress_result" to LongArray(samples), "back" to LongArray(samples),
@@ -85,7 +88,7 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 timed("back", index, PlayIntentEvent.Back)
                 val (_, free) = onMain {
                     val started = SystemClock.elapsedRealtimeNanos()
-                    val choice = startChoice(ProgressFact.Recorded(row))
+                    val choice = startChoice(ProgressFact.Recorded(row), policy)
                     choice to SystemClock.elapsedRealtimeNanos() - started
                 }
                 if (index >= 0) timings.getValue("free_call")[index] = free

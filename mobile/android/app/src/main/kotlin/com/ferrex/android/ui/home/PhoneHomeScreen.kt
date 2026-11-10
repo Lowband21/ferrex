@@ -117,8 +117,8 @@ import com.ferrex.android.core.mediaart.MediaArtRequest
 import com.ferrex.android.core.mediaart.MediaArtTargetIdentity
 import com.ferrex.android.core.mediaart.MediaRailItemIdentity
 import com.ferrex.android.core.playback.MediaRoutePersistence
-import com.ferrex.android.core.playback.PlaybackLaunchDecision
 import com.ferrex.android.core.playback.PlaybackLaunchPolicy
+import com.ferrex.android.core.playback.toProgressResult
 import com.ferrex.android.core.playback.PlaybackProgressReporter
 import com.ferrex.android.core.playback.PlaybackResumeProgressProvider
 import com.ferrex.android.core.playback.PlaybackRoutePersistence
@@ -448,6 +448,18 @@ internal fun PhoneHomeScreen(
         playbackNotice = message
         playbackNoticeVisit = message?.let { Any() }
     }
+    // Every Play activation steps the shared Rust controller (I2, D8, D9). The surface reports
+    // Back, visit and authority changes; a late progress read is dropped inside Rust.
+    val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
+    fun currentPlayAuthority() = playIntentAuthority.of(state.serverUrl, state.user.id, state.sessionKey)
+    val playIntent = remember(playbackResumeProgressProvider) {
+        com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
+            playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
+        })
+    }
+    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
+    LaunchedEffect(playIntent, routes.selectedDetailVisit, routes.selectedDetailRoute, routes.selectedDestination) { playIntent.back() }
+    DisposableEffect(playIntent) { onDispose { playIntent.back() } }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     val detailHydrations = remember(routePersistenceScope, scope) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
     var detailHydrationRetry by remember(routePersistenceScope, selectedDetailRoute, routes.selectedDetailVisit) { mutableStateOf(0) }
@@ -985,25 +997,23 @@ internal fun PhoneHomeScreen(
                 showPlaybackFailure("The selected device cannot play here right now.")
             return
         }
-        when (
-            val decision = PlaybackLaunchPolicy.phone(
-                route = contract,
+        playIntent.activate(
+            route = contract,
+            authority = currentPlayAuthority(),
+            readiness = PlaybackLaunchPolicy.readiness(
                 networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
                 networkActionMessage = detailConnectionUi.networkActionMessage,
                 ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
-            )
-        ) {
-            is PlaybackLaunchDecision.Launch -> {
+            ),
+            launch = { route ->
                 playbackNotice = null
                 playbackNoticeVisit = null
                 if (!companionRoot.playbackDestinationCurrent()) {
                     showPlaybackFailure("Playback destination changed")
-                    return
-                }
-                if (ordinaryPlayback == null) {
-                    routes.selectPlayback(decision.route)
+                } else if (ordinaryPlayback == null) {
+                    routes.selectPlayback(route)
                     if (routes.activePlaybackContract == null) showPlaybackFailure("Playback authorization changed")
                 } else {
                     val detailCurrent = routes.captureDetailCaller()
@@ -1011,18 +1021,19 @@ internal fun PhoneHomeScreen(
                     val current = { detailCurrent() && entered?.current() != false && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
                         companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
-                    if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { result ->
+                    if (!ordinaryPlayback.request(route, callerCurrent = current) { result ->
                             if (current()) {
                                 when (result) {
-                                    com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> routes.selectPlayback(decision.route)
+                                    com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> routes.selectPlayback(route)
                                     is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> showPlaybackFailure(result.message)
                                 }
                             }
                         }) showPlaybackFailure("Playback needs attention")
                 }
-            }
-            is PlaybackLaunchDecision.Blocked -> showPlaybackFailure(decision.message)
-        }
+            },
+            refuse = ::showPlaybackFailure,
+            invalidated = { showPlaybackFailure("Your session needs attention. Sign in again to play.") },
+        )
     }
 
     fun playResolved(detail: DetailLoadResult, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry) {

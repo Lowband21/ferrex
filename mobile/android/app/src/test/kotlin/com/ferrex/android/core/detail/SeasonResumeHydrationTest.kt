@@ -89,7 +89,8 @@ class SeasonResumeHydrationTest {
 
     @Test fun loadingDemandsOnlyOneBoundedBatchAndStopsAfterTheFirstProvenResume() = runTest {
         val parent = parent(count = 20); val transport = Transport(); val gate = CompletableDeferred<Unit>()
-        transport.fetch = { id -> gate.await(); ApiResult.Success(if (id == "e2") progress(id, 10.0) else null) }
+        // 600 of 2400 s clears the server's resume thresholds (D9).
+        transport.fetch = { id -> gate.await(); ApiResult.Success(if (id == "e2") progress(id, 600.0) else null) }
         val repository = repository(transport)
         val job = launch { repository.refreshDetailProgress(parent) }
         runCurrent()
@@ -103,6 +104,32 @@ class SeasonResumeHydrationTest {
         assertEquals("e2", primary(parent, repository).targetId)
         assertEquals(0, transport.wholeAccountReads)
         assertEquals(0, transport.commands)
+    }
+
+    /** D7: with nothing resumable, Play season starts the next unwatched episode, not E1. */
+    @Test fun nothingResumablePlaysTheNextUnwatchedEpisodeFromItsStart() = runTest {
+        val cases = listOf(
+            // E1 and E2 watched: E3 is the next unwatched.
+            mapOf("e1" to WatchMediaProgress.completed("e1"), "e2" to WatchMediaProgress.completed("e2")) to "e3",
+            // E1 watched and E2 at 10 s, under the 30 s floor (D9): E2 counts as unwatched.
+            mapOf("e1" to WatchMediaProgress.completed("e1"), "e2" to progress("e2", 10.0)) to "e2",
+            // E1 at its full duration counts as watched (D16).
+            mapOf("e1" to progress("e1", 2400.0)) to "e2",
+            // Everything watched: the season restarts at E1.
+            (1..3).associate { "e$it" to WatchMediaProgress.completed("e$it") } to "e1",
+        )
+        for ((facts, expected) in cases) {
+            val parent = parent(count = 3); val transport = Transport()
+            facts.forEach { (id, fact) -> transport.facts[id] = ApiResult.Success(fact) }
+            val repository = repository(transport)
+            repository.refreshDetailProgress(parent)
+            val play = primary(parent, repository)
+            assertEquals(facts.toString(), DetailPageActionKind.Play, play.kind)
+            assertEquals(facts.toString(), expected, play.targetId)
+            assertTrue(play.playbackContract!!.startOver)
+            assertEquals(play.playbackContract, DetailRouteContracts.continuePlayback(parent, repository.state.value))
+            assertEquals(3, repository.state.value.parentResume!!.checkedIds.size)
+        }
     }
 
     @Test fun supersededParentOrAuthorityCannotReplaceCurrentFacts() = runTest {

@@ -78,6 +78,7 @@ import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.PlaybackLaunchDecision
 import com.ferrex.android.core.playback.PlaybackLaunchPolicy
+import com.ferrex.android.core.playback.toProgressResult
 import com.ferrex.android.core.playback.PlaybackProgressReporter
 import com.ferrex.android.core.playback.PlaybackResumeProgressProvider
 import com.ferrex.android.core.playback.PlaybackRoutePersistence
@@ -755,6 +756,19 @@ internal fun TvHomeScreen(
         }
     }
 
+    // Every Play activation steps the shared Rust controller (I2, D8, D9). The surface reports
+    // Back, navigation and authority changes; a late progress read is dropped inside Rust.
+    val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
+    fun currentPlayAuthority() = playIntentAuthority.of(state.serverUrl, state.user.id, state.sessionKey)
+    val playIntent = remember(playbackResumeProgressProvider) {
+        com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
+            playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
+        })
+    }
+    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
+    LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId) { playIntent.back() }
+    DisposableEffect(playIntent) { onDispose { playIntent.back() } }
+
     fun launchPlayback(contract: PlaybackRouteContract) {
         val detailCaller = childScreen as? TvHomeChild.Detail
         if (detailCaller != null && detailCaller.route.libraryId == null &&
@@ -762,17 +776,17 @@ internal fun TvHomeScreen(
             // Fixed reason only: no media, account or server identifiers in device logs.
             android.util.Log.i("FerrexPlayback", "detail_owner_added_to_playback_route type=${contract.mediaType.routeValue}")
         }
-        when (
-            val decision = PlaybackLaunchPolicy.tv(
-                route = contract,
+        playIntent.activate(
+            route = contract,
+            authority = currentPlayAuthority(),
+            readiness = PlaybackLaunchPolicy.readiness(
                 networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
                 networkActionMessage = detailConnectionUi.networkActionMessage,
                 ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
-            )
-        ) {
-            is PlaybackLaunchDecision.Launch -> {
+            ),
+            launch = { resolved ->
                 playbackNotice = null
                 val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo?.rootTarget()
                     ?: (childScreen as? TvHomeChild.Grid)?.let { TvReturnTarget.Grid(it.tab) }) {
@@ -782,7 +796,7 @@ internal fun TvHomeScreen(
                     else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
                 }
                 if (ordinaryPlayback == null) {
-                    if (playbackSession?.launch(decision.route, caller, expectedSessionKey = state.sessionKey) != true)
+                    if (playbackSession?.launch(resolved, caller, expectedSessionKey = state.sessionKey) != true)
                         playbackNotice = "Playback authorization changed. Reopen the media and try again."
                 } else {
                     val originatingChild = childScreen
@@ -792,13 +806,14 @@ internal fun TvHomeScreen(
                     val current = { childScreen == originatingChild && selectedTab == originatingTab &&
                         selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
-                    if (!ordinaryPlayback.request(decision.route, caller, current) { result ->
+                    if (!ordinaryPlayback.request(resolved, caller, current) { result ->
                             if (current() && result is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable) playbackNotice = result.message
                         }) playbackNotice = "Playback is unavailable while another viewing request needs attention."
                 }
-            }
-            is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
-        }
+            },
+            refuse = { message -> playbackNotice = message },
+            invalidated = { playbackNotice = "Your session needs attention. Sign in again to play." },
+        )
     }
 
 

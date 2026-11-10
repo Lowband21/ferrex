@@ -1,7 +1,8 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.browse.BrowseMediaType
-import kotlin.math.roundToLong
+import com.ferrex.presentation.core.ProgressFact
+import com.ferrex.presentation.ffi.startPositionMs
 
 /**
  * Shared route contract used by detail surfaces to launch ticketed playback.
@@ -17,12 +18,13 @@ data class PlaybackRouteContract(
     val startOver: Boolean,
     val sourceDetailRoute: String,
 ) {
+    /**
+     * Where this route starts, by the shared Rust start rule. A route resolved by
+     * [PlayIntentSession] carries the controller's decision; one with no position starts at
+     * zero, and a refused explicit position (negative or not a number) also starts at zero.
+     */
     val initialStartPositionMs: Long
-        get() = if (startOver) {
-            0L
-        } else {
-            ((startPositionSeconds ?: 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
-        }
+        get() = startPositionMs(startRequest(), ProgressFact.Absent, PlayIntentPolicy.resume)?.toLong() ?: 0L
 
     fun toDisplayString(): String = buildString {
         append(mediaType.routeValue)

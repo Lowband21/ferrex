@@ -609,7 +609,7 @@ object DetailPageMapper {
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
         val nextEpisode = seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }
-        val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route)
+        val nextContract = DetailRouteContracts.seriesNext(detail, nextEpisode, result.route, seriesStatus)
         val startOverContract = DetailRouteContracts.seriesStartOver(detail, result.route)
         val resumeNext = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
         return playbackActionsFor(
@@ -656,7 +656,10 @@ object DetailPageMapper {
         val startOverContract = firstPlayableEpisode?.let { DetailRouteContracts.episodeStartOver(it, route) }
         val actions = playbackActionsFor(
             resumeContract = resumeContract,
-            startOverContract = startOverContract,
+            // Start over replays the season; with nothing resumable, Play starts the next
+            // unwatched episode by the shared Rust rule (D7).
+            startOverContract = if (resumeContract != null) startOverContract
+                else DetailRouteContracts.seasonPlayback(route, episodes, watchState) ?: startOverContract,
             watched = seasonStatus?.isCompleted == true,
             playLabel = "Play season",
             unavailableCopy = "Playback is unavailable because this season cache does not include a playable episode file.",

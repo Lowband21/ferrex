@@ -507,6 +507,8 @@ internal class AndroidConnectedPlaybackRoot(
                     if (!authority.http.current() || !authorizedOrdinaryRoute(issued.route)) null else
                         interceptor.contentAccessCredential().bearer?.let { bearer -> ChannelStreamCredentials(bearer) { authority.http.current() } }
                 }
+                // A re-prepare keeps the player's position; the first start is the shared Rust
+                // decision the play-intent controller resolved into the route (D2, D9, D16).
                 if (credentials == null) ApiResult.NetworkError("Viewing preparation authority changed") else
                     streams.prepare(authority.content.origin, issued.route,
                         position ?: issued.route.initialStartPositionMs, credentials)
