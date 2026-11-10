@@ -6,6 +6,8 @@ import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.presentation.core.Activation
 import com.ferrex.presentation.core.Authority
 import com.ferrex.presentation.core.EffectResult
+import com.ferrex.presentation.core.EpisodeRow
+import com.ferrex.presentation.core.EpisodeScan
 import com.ferrex.presentation.core.EpisodeWatch
 import com.ferrex.presentation.core.LaunchDecision
 import com.ferrex.presentation.core.LaunchGate
@@ -23,8 +25,9 @@ import com.ferrex.presentation.ffi.PlayIntentHandle
 import com.ferrex.presentation.ffi.PlayIntentStep
 import com.ferrex.presentation.ffi.episodeWatch
 import com.ferrex.presentation.ffi.launchGate
-import com.ferrex.presentation.ffi.progressRowFromSeconds
+import com.ferrex.presentation.ffi.nextEpisodeWindow
 import com.ferrex.presentation.ffi.serverResumePolicy
+import com.ferrex.presentation.ffi.windowMax
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -35,6 +38,26 @@ object PlayIntentPolicy {
 
     /** How the shared rule classifies an episode whose progress is not read yet. */
     val unreadWatch: EpisodeWatch by lazy { episodeWatch(ProgressFact.Unread, resume) }
+
+    /** The most rows one crossing carries (I3). */
+    val window: Int by lazy { windowMax().toInt() }
+}
+
+/**
+ * The shared next-episode rule (D7) over [rows] in canonical order: the server's playable
+ * next-up wins, else the first resumable row, else the first unwatched one, else the first.
+ * The rows cross in windows of at most [PlayIntentPolicy.window], and none cross once the pick
+ * is settled (I3).
+ */
+fun nextEpisodeOf(rows: List<EpisodeRow>, serverPlayable: String?): String? {
+    var scan = EpisodeScan(server = serverPlayable, inProgress = null, unwatched = null, first = null, read = 0u)
+    while (true) {
+        val start = scan.read.toInt()
+        val step = nextEpisodeWindow(scan, rows.subList(start, minOf(rows.size, start + PlayIntentPolicy.window)))
+        val read = step.scan.read.toInt()
+        if (step.settled || read >= rows.size || read == start) return step.next
+        scan = step.scan
+    }
 }
 
 /**
@@ -49,9 +72,7 @@ fun episodeRowIndex(key: String?): Int? = key?.let { runCatching { UUID.fromStri
     ?.leastSignificantBits?.toInt()
 
 /** A host progress record as the Rust fact; `null` is no saved progress. */
-fun WatchMediaProgress?.toProgressFact(): ProgressFact = this?.let {
-    ProgressFact.Recorded(progressRowFromSeconds(it.positionSeconds, it.durationSeconds, it.isCompleted, it.pendingMutation))
-} ?: ProgressFact.Absent
+fun WatchMediaProgress?.toProgressFact(): ProgressFact = this?.progressFact ?: ProgressFact.Absent
 
 /** A progress read's reply as the controller's effect result. */
 fun ApiResult<WatchMediaProgress?>?.toProgressResult(): EffectResult = when (this) {

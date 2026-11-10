@@ -176,9 +176,29 @@ impl Fixtures {
         server: Option<MediaKey>,
     ) -> Option<MediaKey> {
         let expected = next_episode(&rows, server);
+        // A bridged host's fold (I3): windows of at most MAX_WINDOW rows, in
+        // order, until the scan settles or the rows run out.
+        let mut scan = EpisodeScan::new(server);
+        let mut windows = Vec::new();
+        loop {
+            let start = scan.read as usize;
+            let end = rows.len().min(start + ferrex_presentation::MAX_WINDOW);
+            scan = scan.fold(&rows[start..end]);
+            assert!(
+                scan.read as usize - start <= ferrex_presentation::MAX_WINDOW
+            );
+            windows.push(json!({
+                "read": scan.read, "next": scan.pick(), "settled": scan.settled(),
+            }));
+            if scan.settled() || scan.read as usize >= rows.len() {
+                break;
+            }
+        }
+        assert_eq!(scan.pick(), expected, "{name}: the windowed fold");
         self.insert(name, json!({
             "version": 1, "kind": "next_episode", "description": description,
             "rows": rows, "server_playable": server, "expected": expected,
+            "windows": windows,
         }));
         expected
     }
@@ -633,6 +653,30 @@ fn build() -> BTreeMap<String, Value> {
             None
         ),
         None
+    );
+    // I3: a long season crosses in windows, and the pick is the same.
+    let mut long = vec![Completed; 300];
+    long[260] = Unwatched;
+    long[290] = InProgress;
+    assert_eq!(
+        f.next(
+            "next_episode_windows_resumable_past_the_first_window",
+            "300 episodes fold in two windows; the resumable one past the first window wins.",
+            rows(&long),
+            None
+        ),
+        Some(media(390))
+    );
+    let mut long = vec![Completed; 300];
+    long[280] = Unwatched;
+    assert_eq!(
+        f.next(
+            "next_episode_windows_unwatched_past_the_first_window",
+            "300 episodes fold in two windows; with nothing resumable the first unwatched wins (D7).",
+            rows(&long),
+            None
+        ),
+        Some(media(380))
     );
 
     // One fact, three readings: start, classification and label agree.

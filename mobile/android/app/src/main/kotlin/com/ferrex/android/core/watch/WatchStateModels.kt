@@ -1,8 +1,9 @@
 package com.ferrex.android.core.watch
 
 import com.ferrex.android.core.playback.PlayIntentPolicy
-import com.ferrex.android.core.playback.toProgressFact
 import com.ferrex.presentation.core.EpisodeWatch
+import com.ferrex.presentation.core.ProgressFact
+import com.ferrex.presentation.ffi.progressRowFromSeconds
 import com.ferrex.presentation.ffi.episodeWatch as classifyEpisode
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.messageOrFallback
@@ -49,8 +50,13 @@ data class WatchMediaProgress(
 
     val isStarted: Boolean = progressRatio > 0f && !isCompleted
     val hasServerState: Boolean = isStarted || isCompleted || positionSeconds > 0.0 || percentage > 0.0
+    /** This record as the Rust progress fact, lowered once per record. */
+    val progressFact: ProgressFact by lazy {
+        ProgressFact.Recorded(progressRowFromSeconds(positionSeconds, durationSeconds, isCompleted, pendingMutation))
+    }
+
     /** This record's watch state by the shared Rust rule (D7, D9, D16), computed once per record. */
-    val episodeWatch: EpisodeWatch by lazy { classifyEpisode(toProgressFact(), PlayIntentPolicy.resume) }
+    val episodeWatch: EpisodeWatch by lazy { classifyEpisode(progressFact, PlayIntentPolicy.resume) }
 
     /** The shared Rust resume rule (D2, D9, D16): exactly the records that classify as in progress. */
     val hasResumePosition: Boolean get() = episodeWatch == EpisodeWatch.IN_PROGRESS

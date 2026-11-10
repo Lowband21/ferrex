@@ -129,8 +129,9 @@ pub(crate) struct DesktopPlayIntent {
 }
 
 /// Host time for `step`. `mono_us` keeps counting through suspend: on Linux it
-/// is `CLOCK_BOOTTIME`, read here and never in `ferrex-presentation` (user
-/// plan, section 2.5).
+/// is `CLOCK_BOOTTIME` and on macOS `CLOCK_MONOTONIC` (which, unlike Linux's,
+/// counts sleep), read here and never in `ferrex-presentation` (user plan,
+/// section 2.5).
 pub(crate) fn now() -> Now {
     Now {
         mono_us: boot_clock_us(),
@@ -140,15 +141,21 @@ pub(crate) fn now() -> Now {
     }
 }
 
+/// The clock that keeps counting through suspend on this target.
 #[cfg(any(target_os = "linux", target_os = "android"))]
+const SUSPEND_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+/// Darwin's `CLOCK_MONOTONIC` is `mach_continuous_time`, which counts sleep.
+#[cfg(target_os = "macos")]
+const SUSPEND_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn boot_clock_us() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: `time` is a valid, writable timespec for the call.
-    let status =
-        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+    let status = unsafe { libc::clock_gettime(SUSPEND_CLOCK, &mut time) };
     if status != 0 {
         return process_clock_us();
     }
@@ -157,13 +164,17 @@ fn boot_clock_us() -> u64 {
         .saturating_add(time.tv_nsec as u64 / 1_000)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+)))]
 fn boot_clock_us() -> u64 {
     process_clock_us()
 }
 
 /// Monotonic microseconds since first use. This does not count suspend; it is
-/// the fallback where no boot clock exists.
+/// the fallback where no suspend-inclusive clock is wired (no shipped target).
 fn process_clock_us() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> =
         std::sync::OnceLock::new();

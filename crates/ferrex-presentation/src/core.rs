@@ -75,6 +75,10 @@ uniffi::custom_newtype!(ServerKey, String);
 #[cfg(feature = "uniffi")]
 uniffi::custom_newtype!(OpId, u64);
 
+/// The most items one crossing of the boundary carries (I3): hosts send longer
+/// collections as successive windows of at most this many.
+pub const MAX_WINDOW: usize = 256;
+
 /// Rust-owned, state-dependent copy (I4, D5): a stable key for later
 /// localization and the English text hosts display today.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

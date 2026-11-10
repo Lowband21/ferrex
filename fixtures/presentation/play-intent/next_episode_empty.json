@@ -4,5 +4,12 @@
   "kind": "next_episode",
   "rows": [],
   "server_playable": null,
-  "version": 1
+  "version": 1,
+  "windows": [
+    {
+      "next": null,
+      "read": 0,
+      "settled": false
+    }
+  ]
 }

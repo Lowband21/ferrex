@@ -21,6 +21,9 @@ import org.junit.Test
 import org.junit.Assert.*
 import java.time.Instant
 
+/** A fixed host clock; the save controller never reads time for a decision. */
+private val collectionSaveTestClock = { com.ferrex.presentation.core.Now(1_000_000uL, 1_762_700_000_000L) }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneShellRestoreTest {
     private val dispatcher = StandardTestDispatcher()
@@ -616,7 +619,7 @@ class PhoneShellRestoreTest {
             override suspend fun add(authority: CollectionAuthority, collectionId: String, request: CollectionAddRequest): ApiResult<CollectionAddResponse> = error("Restoration must not Save")
             override suspend fun remove(authority: CollectionAuthority, collectionId: String, request: CollectionRemoveRequest): ApiResult<CollectionRemoveResponse> = error("Restoration must not Undo")
         }
-        val controller = CollectionSaveController(transport, backgroundScope)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock)
         val binding = owner.actionBinding()!!
         controller.bind(CollectionAuthority("http://server", "user", "runtime", binding.grantKey, binding.epoch))
         assertFalse(owner.restoreCollections(controller))

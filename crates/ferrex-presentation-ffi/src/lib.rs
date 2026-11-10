@@ -21,9 +21,10 @@ use ferrex_presentation::navigation::{
     NavEffect, NavEvent, NavView, Navigation,
 };
 use ferrex_presentation::play_intent::{
-    self, EpisodeRow, EpisodeWatch, LaunchGate, MediaKey, PlayIntent,
-    PlayIntentEffect, PlayIntentEvent, PlayIntentView, ProgressFact,
-    ProgressRow, Readiness, ResumePolicy, StartChoice, StartRequest,
+    self, EpisodeRow, EpisodeScan, EpisodeWatch, LaunchGate, MediaKey,
+    PlayIntent, PlayIntentEffect, PlayIntentEvent, PlayIntentView,
+    ProgressFact, ProgressRow, Readiness, ResumePolicy, StartChoice,
+    StartRequest,
 };
 use ferrex_presentation::shell_envelope::{self, ShellEnvelope};
 use ferrex_presentation::{Controller, CopyText, Now};
@@ -190,13 +191,37 @@ pub fn launch_gate(readiness: Readiness) -> LaunchGate {
     play_intent::launch_gate(&readiness)
 }
 
-/// The episode a series or season Play starts.
+/// The most items one crossing carries (I3); hosts window longer collections.
 #[uniffi::export]
-pub fn next_episode(
+pub fn window_max() -> u32 {
+    ferrex_presentation::MAX_WINDOW as u32
+}
+
+/// One next-episode window folded into a scan, as the host receives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeScanStep {
+    /// The scan to pass with the next window.
+    pub scan: EpisodeScan,
+    /// The episode a series or season Play starts, by the rows read so far.
+    pub next: Option<MediaKey>,
+    /// No later row can change `next`; the host sends no more windows.
+    pub settled: bool,
+}
+
+/// The next window of a series' or season's rows, in canonical order, folded
+/// into `scan` (I3). At most `window_max()` rows are read per call; the
+/// scan's `read` says how many rows have been read in all.
+#[uniffi::export]
+pub fn next_episode_window(
+    scan: EpisodeScan,
     rows: Vec<EpisodeRow>,
-    server_playable: Option<MediaKey>,
-) -> Option<MediaKey> {
-    play_intent::next_episode(&rows, server_playable)
+) -> EpisodeScanStep {
+    let scan = scan.fold(&rows);
+    EpisodeScanStep {
+        scan,
+        next: scan.pick(),
+        settled: scan.settled(),
+    }
 }
 
 /// One detail-page step, as the host receives it.

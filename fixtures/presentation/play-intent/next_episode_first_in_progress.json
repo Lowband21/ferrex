@@ -17,5 +17,12 @@
     }
   ],
   "server_playable": null,
-  "version": 1
+  "version": 1,
+  "windows": [
+    {
+      "next": "00000000-0000-4000-8000-000000000066",
+      "read": 3,
+      "settled": true
+    }
+  ]
 }

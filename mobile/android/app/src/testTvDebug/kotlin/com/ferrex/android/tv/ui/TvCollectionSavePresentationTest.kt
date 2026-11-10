@@ -9,6 +9,9 @@ import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
 
+/** A fixed host clock; the save controller never reads time for a decision. */
+private val collectionSaveTestClock = { com.ferrex.presentation.core.Now(1_000_000uL, 1_762_700_000_000L) }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvCollectionSavePresentationTest {
     private val authority = CollectionAuthority("https://fixture.invalid", "viewer", "session")
@@ -27,7 +30,7 @@ class TvCollectionSavePresentationTest {
     }
 
     @Test fun oldChooserDismissCannotCloseAReplacementOrNavigateFromAHiddenView() = runTest {
-        val controller = CollectionSaveController(Transport(), backgroundScope); var visible = true; var dismissed = 0
+        val controller = CollectionSaveController(Transport(), backgroundScope, clock = collectionSaveTestClock); var visible = true; var dismissed = 0
         controller.bind(authority)
         controller.open(target("00000000-0000-0000-0000-000000000001")); runCurrent()
         val old = tvCollectionSavePresentation(controller.state.value, controller, { visible }, {}, { dismissed++ })!!
@@ -41,7 +44,7 @@ class TvCollectionSavePresentationTest {
     }
 
     @Test fun dismissalKeepsUncertainOperationAndRetiresOldReadCallback() = runTest {
-        val transport = Transport(); val controller = CollectionSaveController(transport, backgroundScope)
+        val transport = Transport(); val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock)
         controller.bind(authority); controller.open(target("00000000-0000-0000-0000-000000000001")); runCurrent()
         controller.choose(controller.state.value.layer!!.id, destination.identity.id); runCurrent()
         val original = controller.state.value.layer!!

@@ -25,7 +25,7 @@ import com.ferrex.presentation.core.EpisodeRow
 import com.ferrex.presentation.core.EpisodeWatch
 import com.ferrex.android.core.playback.episodeRowIndex
 import com.ferrex.android.core.playback.episodeRowKey
-import com.ferrex.presentation.ffi.nextEpisode as sharedNextEpisode
+import com.ferrex.android.core.playback.nextEpisodeOf
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -351,7 +351,7 @@ object DetailRouteContracts {
         val rows = playable.mapIndexed { index, episode ->
             EpisodeRow(episodeRowKey(index), progress(episode)?.episodeWatch ?: PlayIntentPolicy.unreadWatch)
         }
-        val chosen = episodeRowIndex(sharedNextEpisode(rows, null))?.let(playable::getOrNull) ?: return null
+        val chosen = episodeRowIndex(nextEpisodeOf(rows, null))?.let(playable::getOrNull) ?: return null
         return chosen to progress(chosen)
     }
 
@@ -389,7 +389,7 @@ object DetailRouteContracts {
             }
         }
         val serverKey = server?.let { series.episodes.indexOf(it) }?.let(::episodeRowKey)
-        val episode = episodeRowIndex(sharedNextEpisode(rows, serverKey))?.let(series.episodes::getOrNull)
+        val episode = episodeRowIndex(nextEpisodeOf(rows, serverKey))?.let(series.episodes::getOrNull)
         val shouldResumeServerProgress = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
         return if (shouldResumeServerProgress) {
             episode?.let { episodeServerResume(it, sourceRoute) }

@@ -13,6 +13,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
+/** A fixed host clock; the save controller never reads time for a decision. */
+private val collectionSaveTestClock = { com.ferrex.presentation.core.Now(1_000_000uL, 1_762_700_000_000L) }
+
 /**
  * The collection directory, preview and inspection stay native and are tested here. Every save
  * scenario this class used to hold now runs as a Rust trace and golden fixture in
@@ -65,7 +68,7 @@ class CollectionSaveControllerTest {
 
     @Test fun previewSelectionRaceDoesNotNavigateOrPublishPreviousSelection() = runTest {
         val transport = Transport().apply { directory = listOf(destination, destination.copy(identity = CollectionIdentity(SECOND))) }
-        val controller = CollectionSaveController(transport, backgroundScope)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock)
         controller.bind(authority); controller.loadDirectory(); runCurrent()
         controller.inspect(KEEP, "Keep", target(1).caller); runCurrent()
         val inspection = controller.state.value.inspection
@@ -84,7 +87,7 @@ class CollectionSaveControllerTest {
     @Test fun clearedOrRevokedPreviewCannotPublishAndWrongIdentityIsRejected() = runTest {
         val transport = Transport()
         var admitted = true
-        val controller = CollectionSaveController(transport, backgroundScope, { admitted })
+        val controller = CollectionSaveController(transport, backgroundScope, { admitted }, clock = collectionSaveTestClock)
         controller.bind(authority); controller.loadDirectory(); runCurrent()
         val gate = CompletableDeferred<ApiResult<CollectionSnapshot>>()
         transport.readGate = gate; controller.preview(KEEP); runCurrent()
@@ -111,7 +114,7 @@ class CollectionSaveControllerTest {
             members += CollectionMember(media(1).itemKey, media(1), "Cold movie", position = 0)
             members += CollectionMember(media(1, "series").itemKey, media(1, "series"), "Cold series", position = 1)
         }
-        val controller = CollectionSaveController(transport, backgroundScope)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock)
         controller.bind(authority); controller.loadDirectory(); runCurrent()
         controller.preview(KEEP); runCurrent()
         val movie = controller.occurrence(transport.members[0])!!
@@ -132,7 +135,7 @@ class CollectionSaveControllerTest {
 
     @Test fun staleInspectionCannotOverwriteNewCallerAndInvalidRefreshKeepsLastCompleteView() = runTest {
         val transport = Transport()
-        val controller = CollectionSaveController(transport, backgroundScope); controller.bind(authority)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock); controller.bind(authority)
         val oldRead = CompletableDeferred<ApiResult<CollectionSnapshot>>()
         transport.readGate = oldRead
         controller.inspect(OLD, "Old", target(2).caller); runCurrent()
@@ -152,7 +155,7 @@ class CollectionSaveControllerTest {
 
     @Test fun nestedInspectionRestoresEachDetailCallerAndItsParentGallery() = runTest {
         val transport = Transport()
-        val controller = CollectionSaveController(transport, backgroundScope); controller.bind(authority)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock); controller.bind(authority)
         val firstCaller = target(1).caller
         val nestedCaller = target(2, "series").caller
         controller.inspect(KEEP, "Keep", firstCaller); runCurrent()
@@ -171,7 +174,7 @@ class CollectionSaveControllerTest {
     @Test fun readOnlyDiscoveryDirectoryDoesNotBroadenSaveDestinations() = runTest {
         val discovery = destination.copy(identity = CollectionIdentity(DISCOVERY), kind = "discovery")
         val transport = Transport().apply { browseDirectory = listOf(destination, discovery); directory = listOf(destination, discovery) }
-        val controller = CollectionSaveController(transport, backgroundScope)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock)
         controller.bind(authority); controller.loadDirectory(); runCurrent()
         assertEquals(listOf(destination, discovery), controller.state.value.destinations)
         controller.preview(DISCOVERY); runCurrent()
@@ -185,7 +188,7 @@ class CollectionSaveControllerTest {
 
     @Test fun inspectionOfASavedDestinationReturnsExactCallerAndItsRefreshRevokesUndo() = runTest {
         val transport = Transport()
-        val controller = CollectionSaveController(transport, backgroundScope); controller.bind(authority)
+        val controller = CollectionSaveController(transport, backgroundScope, clock = collectionSaveTestClock); controller.bind(authority)
         controller.open(target(1)); runCurrent()
         controller.choose(controller.state.value.layer!!.id, KEEP); runCurrent()
         val op = controller.state.value.layer!!

@@ -1,5 +1,6 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.playback.elapsedNow
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.presentation.core.AddReceipt
 import com.ferrex.presentation.core.AddStatus
@@ -113,7 +114,8 @@ class CollectionSaveController(
     private val scope: CoroutineScope,
     private val authorityStillCurrent: (CollectionAuthority) -> Boolean = { true },
     private val store: CollectionSaveStore = InMemoryCollectionSaveStore(),
-    private val clock: () -> Now = { Now((System.nanoTime() / 1_000L).toULong(), System.currentTimeMillis()) },
+    /** Suspend-inclusive host time (user plan, section 2.5); `System.nanoTime` stops in deep sleep. */
+    private val clock: () -> Now = ::elapsedNow,
     /** Where store writes run; production keeps file I/O off the main thread. */
     private val storeContext: CoroutineContext = EmptyCoroutineContext,
 ) {

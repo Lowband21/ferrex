@@ -6,7 +6,9 @@
 //! D16). Positions cross the boundary in whole milliseconds; hosts convert once
 //! with [`ms_from_seconds`] (round half up).
 
-use crate::core::{Authority, Controller, CopyText, Now, OpId, Step};
+use crate::core::{
+    Authority, Controller, CopyText, MAX_WINDOW, Now, OpId, Step,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -401,27 +403,90 @@ pub struct EpisodeRow {
     pub watch: EpisodeWatch,
 }
 
+/// A next-episode scan carried across windows of rows (I3).
+///
+/// A host folds its rows in canonical order, at most [`MAX_WINDOW`] per call,
+/// until the scan is settled or the rows run out; [`EpisodeScan::pick`] is
+/// then [`next_episode`] over all of them.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
+)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EpisodeScan {
+    /// The server's playable next-up; it wins over every row.
+    pub server: Option<MediaKey>,
+    /// The first resumable row so far.
+    pub in_progress: Option<MediaKey>,
+    /// The first unwatched row so far.
+    pub unwatched: Option<MediaKey>,
+    /// The first row.
+    pub first: Option<MediaKey>,
+    /// How many rows have been folded in.
+    pub read: u32,
+}
+
+impl EpisodeScan {
+    /// A scan that has read no rows yet.
+    pub fn new(server_playable: Option<MediaKey>) -> Self {
+        Self {
+            server: server_playable,
+            ..Self::default()
+        }
+    }
+
+    /// No later row can change the pick.
+    pub fn settled(&self) -> bool {
+        self.server.is_some() || self.in_progress.is_some()
+    }
+
+    /// The episode the rows read so far pick: the server's next-up, else the
+    /// first resumable row, else the first unwatched one (D7), else the first.
+    pub fn pick(&self) -> Option<MediaKey> {
+        self.server
+            .or(self.in_progress)
+            .or(self.unwatched)
+            .or(self.first)
+    }
+
+    /// The scan with the next rows folded in. It reads at most
+    /// [`MAX_WINDOW`] of them, and none once settled; `read` counts them.
+    pub fn fold(mut self, rows: &[EpisodeRow]) -> Self {
+        for row in rows.iter().take(MAX_WINDOW) {
+            if self.settled() {
+                break;
+            }
+            self.read = self.read.saturating_add(1);
+            self.first.get_or_insert(row.media);
+            match row.watch {
+                EpisodeWatch::InProgress => self.in_progress = Some(row.media),
+                EpisodeWatch::Unwatched => {
+                    self.unwatched.get_or_insert(row.media);
+                }
+                EpisodeWatch::Completed => {}
+            }
+        }
+        self
+    }
+}
+
 /// The episode a series or season Play starts.
 ///
 /// The server's playable next-up wins. Otherwise, over `rows` in canonical
 /// order: the first resumable episode, else the first unwatched one (D7),
-/// else the first.
+/// else the first. In-process hosts pass every row; a bridged host folds
+/// windows through [`EpisodeScan`].
 pub fn next_episode(
     rows: &[EpisodeRow],
     server_playable: Option<MediaKey>,
 ) -> Option<MediaKey> {
-    server_playable
-        .or_else(|| {
-            rows.iter()
-                .find(|row| row.watch == EpisodeWatch::InProgress)
-                .map(|row| row.media)
-        })
-        .or_else(|| {
-            rows.iter()
-                .find(|row| row.watch == EpisodeWatch::Unwatched)
-                .map(|row| row.media)
-        })
-        .or_else(|| rows.first().map(|row| row.media))
+    let mut scan = EpisodeScan::new(server_playable);
+    for window in rows.chunks(MAX_WINDOW) {
+        if scan.settled() {
+            break;
+        }
+        scan = scan.fold(window);
+    }
+    scan.pick()
 }
 
 /// How the user asked playback to start.

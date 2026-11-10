@@ -13,8 +13,8 @@ pub mod play_intent;
 pub mod shell_envelope;
 
 pub use crate::core::{
-    AccountKey, Authority, Availability, Controller, CopyText, Now, OpId,
-    ServerKey, StatusText, Step,
+    AccountKey, Authority, Availability, Controller, CopyText, MAX_WINDOW, Now,
+    OpId, ServerKey, StatusText, Step,
 };
 
 #[cfg(feature = "uniffi")]

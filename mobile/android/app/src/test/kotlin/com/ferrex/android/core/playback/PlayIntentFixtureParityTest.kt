@@ -9,6 +9,7 @@ import com.ferrex.presentation.core.CopyText
 import com.ferrex.presentation.core.EffectResult
 import com.ferrex.presentation.core.EpisodeChoice
 import com.ferrex.presentation.core.EpisodeRow
+import com.ferrex.presentation.core.EpisodeScan
 import com.ferrex.presentation.core.EpisodeWatch
 import com.ferrex.presentation.core.LaunchDecision
 import com.ferrex.presentation.core.Now
@@ -29,7 +30,7 @@ import com.ferrex.presentation.core.UnavailableReason
 import com.ferrex.presentation.ffi.PlayIntentHandle
 import com.ferrex.presentation.ffi.PlayIntentStep
 import com.ferrex.presentation.ffi.episodeWatch
-import com.ferrex.presentation.ffi.nextEpisode
+import com.ferrex.presentation.ffi.nextEpisodeWindow
 import com.ferrex.presentation.ffi.progressLabel
 import com.ferrex.presentation.ffi.startChoice
 import java.io.File
@@ -171,15 +172,32 @@ class PlayIntentFixtureParityTest {
         assertTrue("recorded cases $recorded", recorded >= 7)
     }
 
+    /** Each fixture's windows replay through the binding, and the host's fold picks the same (I3). */
     @Test
     fun nextEpisodeFixturesReplayThroughTheBinding() {
+        var windowed = 0
         for ((name, fixture) in kind("next_episode")) {
             val rows = fixture.getValue("rows").jsonArray.map {
                 EpisodeRow(media = it.jsonObject.text("media"), watch = EpisodeWatch.valueOf(it.jsonObject.text("watch").uppercase()))
             }
             val server = fixture.nullableText("server_playable")
-            assertEquals(name, fixture.nullableText("expected"), nextEpisode(rows, server))
+            var scan = EpisodeScan(server, null, null, null, 0u)
+            val windows = fixture.getValue("windows").jsonArray
+            for ((index, window) in windows.withIndex()) {
+                val start = scan.read.toInt()
+                val sent = rows.subList(start, minOf(rows.size, start + PlayIntentPolicy.window))
+                assertTrue("$name window $index", sent.size <= 256)
+                val step = nextEpisodeWindow(scan, sent)
+                val expected = window.jsonObject
+                assertEquals("$name window $index", expected.uint("read"), step.scan.read)
+                assertEquals("$name window $index", expected.nullableText("next"), step.next)
+                assertEquals("$name window $index", expected.bool("settled"), step.settled)
+                scan = step.scan
+            }
+            if (windows.size > 1) windowed++
+            assertEquals(name, fixture.nullableText("expected"), nextEpisodeOf(rows, server))
         }
+        assertTrue("windowed cases $windowed", windowed >= 2)
     }
 
     private fun JsonElement.obj(key: String) = jsonObject.getValue(key).jsonObject

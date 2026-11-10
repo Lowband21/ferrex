@@ -26,6 +26,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** A fixed host clock; the save controller never reads time for a decision. */
+private val collectionSaveTestClock = { com.ferrex.presentation.core.Now(1_000_000uL, 1_762_700_000_000L) }
+
 /**
  * The Android host of the shared collection-save controller, driven through its real executor and
  * a fake transport whose replies are held by CompletableDeferred gates (Phase 1 rows S1–S5, S8, S9).
@@ -105,7 +108,7 @@ class CollectionSaveSessionTest {
         server: Server,
         store: CollectionSaveStore = InMemoryCollectionSaveStore(),
         current: (CollectionAuthority) -> Boolean = { true },
-    ) = CollectionSaveController(Transport(server), backgroundScope, current, store).also { it.bind(authority) }
+    ) = CollectionSaveController(Transport(server), backgroundScope, current, store, clock = collectionSaveTestClock).also { it.bind(authority) }
 
     private fun CollectionSaveController.layer(): SaveLayer = state.value.layer ?: error("no Save layer")
     private fun CollectionSaveController.offers(kind: SaveActionKind) =
@@ -214,7 +217,7 @@ class CollectionSaveSessionTest {
         val store = InMemoryCollectionSaveStore()
         val server = server().apply { addGate = CompletableDeferred() }
         val process = CoroutineScope(backgroundScope.coroutineContext + Job())
-        val dying = CollectionSaveController(Transport(server), process, { true }, store).also { it.bind(authority) }
+        val dying = CollectionSaveController(Transport(server), process, { true }, store, clock = collectionSaveTestClock).also { it.bind(authority) }
         save(dying, 1)
         assertEquals(LayerState.Saving, dying.layer().state)
         assertNotNull("the in-flight write is persisted", store.bytes)
@@ -226,7 +229,7 @@ class CollectionSaveSessionTest {
         val stored = store.bytes!!
         process.cancel()
 
-        val restarted = CollectionSaveController(Transport(server), backgroundScope, { true }, InMemoryCollectionSaveStore().apply { bytes = stored })
+        val restarted = CollectionSaveController(Transport(server), backgroundScope, { true }, InMemoryCollectionSaveStore().apply { bytes = stored }, clock = collectionSaveTestClock)
         restarted.bind(authority); runCurrent()
         val restored = restarted.state.value.save.recent.single()
         assertEquals(LayerState.Reading(WriteKind.SAVE), restored.state)
@@ -243,7 +246,7 @@ class CollectionSaveSessionTest {
         save(controller(server, store), 1)
         val stored = store.bytes!!
         val otherStore = InMemoryCollectionSaveStore().apply { bytes = stored }
-        val other = CollectionSaveController(Transport(server), backgroundScope, { true }, otherStore)
+        val other = CollectionSaveController(Transport(server), backgroundScope, { true }, otherStore, clock = collectionSaveTestClock)
         other.bind(authority.copy(userId = "someone-else")); runCurrent()
         assertTrue(other.state.value.save.recent.isEmpty())
         assertEquals("nothing was read back or written", 1, server.reads)
