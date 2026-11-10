@@ -217,6 +217,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -298,6 +299,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001001",
@@ -413,6 +415,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001005",
@@ -521,6 +524,7 @@
           ],
           "busy": false,
           "destination": "Collection 5",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001005",
@@ -629,6 +633,7 @@
           ],
           "busy": false,
           "destination": "Collection 5",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001001",

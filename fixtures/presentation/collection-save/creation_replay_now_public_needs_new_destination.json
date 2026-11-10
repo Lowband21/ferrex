@@ -166,6 +166,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -234,6 +235,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -314,6 +316,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -531,6 +534,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -567,6 +571,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -574,7 +583,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -788,6 +798,7 @@
           ],
           "busy": true,
           "destination": "Work 1",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -833,6 +844,11 @@
         "recent": [
           {
             "destination": "Work 1",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "reading": {
@@ -844,7 +860,8 @@
               "key": "collection_save.status.reading",
               "short": "Reading membership…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -905,6 +922,7 @@
           ],
           "busy": false,
           "destination": "Work 1",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -946,6 +964,11 @@
         "recent": [
           {
             "destination": "Work 1",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -957,7 +980,8 @@
               "key": "collection_save.status.absent_after_read",
               "short": "Not in collection"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },

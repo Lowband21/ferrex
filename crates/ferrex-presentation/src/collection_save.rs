@@ -419,6 +419,8 @@ pub struct SaveLayer {
     pub title: String,
     /// The selected or written destination's title.
     pub destination: Option<String>,
+    /// The selected or written destination.
+    pub destination_key: Option<CollectionKey>,
     /// Where the layer is.
     pub state: LayerState,
     /// Work is in flight; closing the layer does not cancel it.
@@ -445,10 +447,16 @@ pub struct SaveLayer {
 pub struct RecentSave {
     /// The operation; `Reopen` shows it.
     pub op: OpId,
-    /// The title.
+    /// The title being saved.
+    pub media: SaveMedia,
+    /// Its name.
     pub title: String,
     /// The destination's title, once known.
     pub destination: Option<String>,
+    /// The destination, once known.
+    pub destination_key: Option<CollectionKey>,
+    /// Undo is available for this operation.
+    pub undoable: bool,
     /// Where it is.
     pub state: LayerState,
     /// Its status.
@@ -951,7 +959,7 @@ struct Chooser {
 }
 
 /// The collection-save controller.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CollectionSave {
     page_size: u32,
     binding: Option<SaveBinding>,
@@ -2262,6 +2270,7 @@ impl CollectionSave {
             media: chooser.media,
             title: chooser.title.clone(),
             destination: None,
+            destination_key: None,
             state: LayerState::Choosing,
             busy: false,
             destinations: Vec::new(),
@@ -2326,6 +2335,7 @@ impl CollectionSave {
             }
             ChooserState::Choosing => {
                 layer.destination = selected_title.clone();
+                layer.destination_key = chooser.selected;
                 layer.page = Some(PageInfo {
                     index: chooser.page,
                     count,
@@ -2468,6 +2478,7 @@ impl CollectionSave {
             media: op.media,
             title: op.title.clone(),
             destination: destination.clone(),
+            destination_key: op.target.as_ref().map(|t| t.key),
             state: op.state,
             busy,
             destinations: Vec::new(),
@@ -2602,8 +2613,11 @@ impl CollectionSave {
             .rev()
             .map(|op| RecentSave {
                 op: op.id,
+                media: op.media,
                 title: op.title.clone(),
                 destination: op.target.as_ref().map(|t| t.title.clone()),
+                destination_key: op.target.as_ref().map(|t| t.key),
+                undoable: undo_live(op, &self.observed),
                 state: op.state,
                 status: op_status(op),
             })

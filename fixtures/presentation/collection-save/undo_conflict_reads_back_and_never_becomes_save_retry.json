@@ -226,6 +226,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -294,6 +295,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001001",
@@ -382,6 +384,7 @@
           ],
           "busy": false,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001001",
@@ -481,6 +484,7 @@
           ],
           "busy": true,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -513,6 +517,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "reading_before_save",
             "status": {
@@ -520,7 +529,8 @@
               "key": "collection_save.status.reading_before_save",
               "short": "Reading collection…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -733,6 +743,7 @@
           ],
           "busy": true,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -770,6 +781,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "saving",
             "status": {
@@ -777,7 +793,8 @@
               "key": "collection_save.status.saving",
               "short": "Saving…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -851,6 +868,7 @@
           ],
           "busy": false,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -887,6 +905,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -898,7 +921,8 @@
               "key": "collection_save.status.added",
               "short": "Added"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": true
           }
         ]
       },
@@ -1111,6 +1135,7 @@
           ],
           "busy": true,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -1148,6 +1173,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "undoing",
             "status": {
@@ -1155,7 +1185,8 @@
               "key": "collection_save.status.undoing",
               "short": "Undoing…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -1220,6 +1251,7 @@
           ],
           "busy": true,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -1265,6 +1297,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "reading": {
@@ -1276,7 +1313,8 @@
               "key": "collection_save.status.reading",
               "short": "Reading membership…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -1350,6 +1388,7 @@
           ],
           "busy": false,
           "destination": "Keep",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001001",
           "destinations": [],
           "focus": {
             "action": {
@@ -1390,6 +1429,11 @@
         "recent": [
           {
             "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -1405,7 +1449,8 @@
               "key": "collection_save.status.present_after_undo_read",
               "short": "Still in collection · Undo unconfirmed"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },

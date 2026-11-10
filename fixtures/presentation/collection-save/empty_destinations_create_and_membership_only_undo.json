@@ -226,6 +226,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -294,6 +295,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -374,6 +376,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -613,6 +616,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -649,6 +653,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -656,7 +665,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": false
           }
         ]
       },
@@ -727,6 +737,7 @@
           ],
           "busy": true,
           "destination": "A canonical title",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -768,6 +779,11 @@
         "recent": [
           {
             "destination": "A canonical title",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "reading_before_save",
             "status": {
@@ -775,7 +791,8 @@
               "key": "collection_save.status.reading_before_save",
               "short": "Reading collection…"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": false
           }
         ]
       },
@@ -1012,6 +1029,7 @@
           ],
           "busy": true,
           "destination": "A canonical title",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1053,6 +1071,11 @@
         "recent": [
           {
             "destination": "A canonical title",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "saving",
             "status": {
@@ -1060,7 +1083,8 @@
               "key": "collection_save.status.saving",
               "short": "Saving…"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": false
           }
         ]
       },
@@ -1134,6 +1158,7 @@
           ],
           "busy": false,
           "destination": "A canonical title",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1179,6 +1204,11 @@
         "recent": [
           {
             "destination": "A canonical title",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -1190,7 +1220,8 @@
               "key": "collection_save.status.added",
               "short": "Added"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": true
           }
         ]
       },
@@ -1427,6 +1458,7 @@
           ],
           "busy": true,
           "destination": "A canonical title",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1468,6 +1500,11 @@
         "recent": [
           {
             "destination": "A canonical title",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "undoing",
             "status": {
@@ -1475,7 +1512,8 @@
               "key": "collection_save.status.undoing",
               "short": "Undoing…"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": false
           }
         ]
       },
@@ -1549,6 +1587,7 @@
           ],
           "busy": false,
           "destination": "A canonical title",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1590,6 +1629,11 @@
         "recent": [
           {
             "destination": "A canonical title",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -1601,7 +1645,8 @@
               "key": "collection_save.status.removed",
               "short": "Not in collection"
             },
-            "title": "A canonical title"
+            "title": "A canonical title",
+            "undoable": false
           }
         ]
       },

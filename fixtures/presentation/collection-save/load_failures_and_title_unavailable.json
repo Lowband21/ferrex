@@ -165,6 +165,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -233,6 +234,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -300,6 +302,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -368,6 +371,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -423,6 +427,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {

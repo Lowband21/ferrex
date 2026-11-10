@@ -216,6 +216,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -284,6 +285,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -364,6 +366,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -581,6 +584,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -617,6 +621,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -624,7 +633,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -665,6 +675,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -705,6 +716,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creation_uncertain",
             "status": {
@@ -712,7 +728,8 @@
               "key": "collection_save.status.creation_uncertain",
               "short": "Creation unconfirmed"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -754,6 +771,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -790,6 +808,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -797,7 +820,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },
@@ -838,6 +862,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -878,6 +903,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
             "op": 3,
             "state": "creation_uncertain",
             "status": {
@@ -885,7 +915,8 @@
               "key": "collection_save.status.creation_uncertain",
               "short": "Creation unconfirmed"
             },
-            "title": "Work 1"
+            "title": "Work 1",
+            "undoable": false
           }
         ]
       },

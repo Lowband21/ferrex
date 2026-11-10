@@ -272,6 +272,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -340,6 +341,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [
             {
               "key": "636f6c6c-7361-7000-8000-000000001001",
@@ -428,6 +430,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -508,6 +511,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -726,6 +730,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -762,6 +767,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -769,7 +779,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -810,6 +821,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -850,6 +862,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "creation_uncertain",
             "status": {
@@ -857,7 +874,8 @@
               "key": "collection_save.status.creation_uncertain",
               "short": "Creation unconfirmed"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -872,6 +890,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "creation_uncertain",
             "status": {
@@ -879,7 +902,8 @@
               "key": "collection_save.status.creation_uncertain",
               "short": "Creation unconfirmed"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -920,6 +944,7 @@
           ],
           "busy": false,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -960,6 +985,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "creation_uncertain",
             "status": {
@@ -967,7 +997,8 @@
               "key": "collection_save.status.creation_uncertain",
               "short": "Creation unconfirmed"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -1009,6 +1040,7 @@
           ],
           "busy": true,
           "destination": null,
+          "destination_key": null,
           "destinations": [],
           "focus": {
             "action": {
@@ -1045,6 +1077,11 @@
         "recent": [
           {
             "destination": null,
+            "destination_key": null,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "creating",
             "status": {
@@ -1052,7 +1089,8 @@
               "key": "collection_save.status.creating",
               "short": "Creating collection…"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -1123,6 +1161,7 @@
           ],
           "busy": true,
           "destination": "Weekend",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1164,6 +1203,11 @@
         "recent": [
           {
             "destination": "Weekend",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "reading_before_save",
             "status": {
@@ -1171,7 +1215,8 @@
               "key": "collection_save.status.reading_before_save",
               "short": "Reading collection…"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -1387,6 +1432,7 @@
           ],
           "busy": true,
           "destination": "Weekend",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1428,6 +1474,11 @@
         "recent": [
           {
             "destination": "Weekend",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": "saving",
             "status": {
@@ -1435,7 +1486,8 @@
               "key": "collection_save.status.saving",
               "short": "Saving…"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": false
           }
         ]
       },
@@ -1509,6 +1561,7 @@
           ],
           "busy": false,
           "destination": "Weekend",
+          "destination_key": "636f6c6c-7361-7000-8000-000000001005",
           "destinations": [],
           "focus": {
             "action": {
@@ -1554,6 +1607,11 @@
         "recent": [
           {
             "destination": "Weekend",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001005",
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000003",
+              "kind": "series"
+            },
             "op": 3,
             "state": {
               "settled": {
@@ -1565,7 +1623,8 @@
               "key": "collection_save.status.added",
               "short": "Added"
             },
-            "title": "Work 3"
+            "title": "Work 3",
+            "undoable": true
           }
         ]
       },
