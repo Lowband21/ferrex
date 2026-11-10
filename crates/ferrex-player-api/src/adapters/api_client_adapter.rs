@@ -822,6 +822,13 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
     }
 
+    async fn clear_progress(&self, media_id: Uuid) -> RepositoryResult<()> {
+        self.client
+            .clear_progress(media_id)
+            .await
+            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
+    }
+
     async fn get_series_watch_state(
         &self,
         tmdb_series_id: u64,

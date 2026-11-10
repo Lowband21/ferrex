@@ -19,6 +19,7 @@ import com.ferrex.presentation.core.SectionFact
 import com.ferrex.presentation.core.SectionKind
 import com.ferrex.presentation.core.SectionState
 import com.ferrex.presentation.core.StartRequest
+import com.ferrex.presentation.core.WatchCommand
 import com.ferrex.presentation.core.WatchFacts
 import com.ferrex.presentation.ffi.detailPageView
 
@@ -50,6 +51,23 @@ internal object DetailPageActions {
             sections = rails.map { rail -> SectionFact(rail.kind.section, rail.state.section(rail.items.size)) },
         ),
     )
+
+    /**
+     * A watch record's actions alone (D11): [facts] through the shared projection, each with its
+     * Rust label, Availability and the command it carries out. One bridge call per change.
+     */
+    fun watchActions(
+        kind: DetailKind,
+        facts: WatchFacts,
+        networkActionsEnabled: Boolean,
+        networkActionMessage: String?,
+        target: String,
+    ): List<Pair<DetailPageAction, WatchCommand>> = view(kind, PlaybackFacts.NoPlayback, facts,
+        networkActionsEnabled, networkActionMessage, recovery = emptyList(), rails = emptyList())
+        .actions.mapNotNull { action ->
+            val command = (action.effect as? DetailEffect.Watch)?.command ?: return@mapNotNull null
+            action.toHost(Contracts { _, _ -> null }, target, null)?.let { it to command }
+        }
 
     /** The contract a Play effect starts, from the host's own route builders. */
     fun interface Contracts {
@@ -86,6 +104,7 @@ internal object DetailPageActions {
             DetailActionKind.MarkWatched -> DetailPageActionKind.MarkWatched
             DetailActionKind.MarkUnwatched -> DetailPageActionKind.MarkUnwatched
             DetailActionKind.ClearProgress -> DetailPageActionKind.ClearProgress
+            DetailActionKind.UndoWatch -> DetailPageActionKind.UndoWatch
             DetailActionKind.RetryWatch, DetailActionKind.RetryWatchWrite -> DetailPageActionKind.RetryWatch
             is DetailActionKind.Recovery -> when (kind.kind) {
                 RecoveryKind.BACK -> DetailPageActionKind.Back
@@ -97,8 +116,8 @@ internal object DetailPageActions {
                 RecoveryKind.DIAGNOSTICS -> DetailPageActionKind.Diagnostics
                 RecoveryKind.HOME -> return null
             }
-            // Android offers no MPV, Save in the model, or Undo from these facts.
-            DetailActionKind.PlayInMpv, DetailActionKind.SaveToCollection, DetailActionKind.UndoWatch -> return null
+            // Android offers no MPV, and Save stays outside the model.
+            DetailActionKind.PlayInMpv, DetailActionKind.SaveToCollection -> return null
         }
         val contract = (effect as? DetailEffect.Play)?.let { contracts.contract(it.subject, it.start) }
         val reason = (availability as? Availability.Disabled)?.reason?.en
@@ -112,7 +131,7 @@ internal object DetailPageActions {
             targetId = when (hostKind) {
                 DetailPageActionKind.Resume, DetailPageActionKind.Play, DetailPageActionKind.StartOver -> contract?.logicalMediaId
                 DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched,
-                DetailPageActionKind.ClearProgress -> watchTarget
+                DetailPageActionKind.ClearProgress, DetailPageActionKind.UndoWatch -> watchTarget
                 DetailPageActionKind.ClearSelectedCache -> libraryId
                 else -> null
             },

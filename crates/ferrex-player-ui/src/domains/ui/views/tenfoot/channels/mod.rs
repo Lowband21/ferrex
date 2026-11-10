@@ -53,7 +53,7 @@ pub fn view_with_editor<'a>(
     match state.presentation.route {
         Route::Directory => directory::view(state, c, editor),
         Route::Board(id) => board::view(state, c, id, editor),
-        Route::WatchRecord(id) => watch::view(state, c, id),
+        Route::WatchRecord(id) => watch::view(root, state, c, id),
         _ => container(scrollable(
             column![
                 c.label("Channel editor", 36.0),

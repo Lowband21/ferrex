@@ -129,10 +129,27 @@ fn capability_loss_cannot_turn_personal_play_into_ordinary_play() {
     );
 }
 
+/// D11 on the ten-foot watch record: the shared action set with Rust copy.
+/// Without manual support there is no toggle; with it, one toggle by the
+/// record's state; Undo needs the server's support and a receipt for the
+/// canonical action; a pending write keeps the toggle as a disabled
+/// "Updating…" with the Rust reason instead of hiding it.
 #[test]
-fn manual_watch_and_undo_require_current_status_capabilities_and_receipt() {
+fn manual_watch_and_undo_come_from_the_shared_action_set() {
+    let ready = ferrex_presentation::play_intent::Readiness {
+        network_actions: true,
+        network_message: None,
+        substrate: true,
+    };
+    let labels = |state: &PersonalState, id: MediaID| {
+        watch::actions(state, id, state.global.get(&id), ready.clone())
+            .into_iter()
+            .map(|action| (action.label, action.reason.is_none()))
+            .collect::<Vec<_>>()
+    };
     let mut state = state();
     let id = MediaID::Episode(EpisodeID(Uuid::new_v4()));
+    state.watch_context = Some(id);
     state.global.observe(GlobalItem {
         media_id: id,
         canonical_key: "episode:fixture".into(),
@@ -140,11 +157,15 @@ fn manual_watch_and_undo_require_current_status_capabilities_and_receipt() {
         completion_count: 3,
         revision: 4,
     });
-    assert!(watch::actions(&state, id).is_empty());
+    assert!(labels(&state, id).is_empty());
     state.limits.as_mut().unwrap().manual_watch = true;
-    assert_eq!(watch::actions(&state, id).len(), 2);
+    assert_eq!(labels(&state, id), [("Mark watched".to_string(), true)]);
+    assert!(matches!(
+        watch::actions(&state, id, state.global.get(&id), ready.clone())[0]
+            .message,
+        Message::Mark(media, true) if media == id
+    ));
     let alias = MediaID::Episode(EpisodeID(Uuid::new_v4()));
-    assert!(watch::actions(&state, alias).is_empty());
     state.global.observe(GlobalItem {
         media_id: alias,
         canonical_key: "episode:fixture".into(),
@@ -152,18 +173,23 @@ fn manual_watch_and_undo_require_current_status_capabilities_and_receipt() {
         completion_count: 3,
         revision: 4,
     });
-    let receipt = Uuid::new_v4();
-    state.manual_receipts.insert(id, receipt);
-    assert_eq!(state.manual_receipt(alias), Some((id, receipt)));
-    assert_eq!(watch::actions(&state, alias).len(), 2);
-    state.limits.as_mut().unwrap().undo = true;
-    assert!(
-        matches!(watch::actions(&state, alias).last(), Some((_, Message::Undo(media))) if *media == alias)
+    state.manual_receipts.insert(alias, Uuid::new_v4());
+    assert_eq!(
+        labels(&state, id).len(),
+        1,
+        "Undo needs the server's support"
     );
-    state.limits.as_mut().unwrap().manual_watch = false;
-    assert!(watch::actions(&state, id).is_empty());
-    assert!(watch::actions(&state, alias).is_empty());
-    state.limits.as_mut().unwrap().manual_watch = true;
+    state.limits.as_mut().unwrap().undo = true;
+    assert_eq!(
+        labels(&state, id).last(),
+        Some(&("Undo last watch action".to_string(), true))
+    );
+    assert!(matches!(
+        watch::actions(&state, id, state.global.get(&id), ready.clone())
+            .last()
+            .map(|action| &action.message),
+        Some(Message::Undo(media)) if *media == id
+    ));
     let attempt = WriteAttempt::new(
         state.authority.clone().unwrap(),
         Uuid::new_v4(),
@@ -175,8 +201,16 @@ fn manual_watch_and_undo_require_current_status_capabilities_and_receipt() {
         },
     );
     state.writes.insert(attempt.command_id, attempt);
-    assert!(watch::actions(&state, id).is_empty());
-    assert!(watch::actions(&state, alias).is_empty());
+    let pending =
+        watch::actions(&state, id, state.global.get(&id), ready.clone());
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].label, "Updating…");
+    assert_eq!(
+        pending[0].reason.as_deref(),
+        Some("Watch-state update is already in progress.")
+    );
+    state.limits.as_mut().unwrap().manual_watch = false;
+    assert!(labels(&state, alias).is_empty());
 }
 
 #[test]

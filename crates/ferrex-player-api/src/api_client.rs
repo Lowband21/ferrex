@@ -1686,6 +1686,25 @@ impl ApiClient {
         self.get(v1::watch::STATE).await
     }
 
+    /// Clear a media item's saved watch progress (204 No Content).
+    pub async fn clear_progress(&self, media_id: uuid::Uuid) -> Result<()> {
+        let path = replace_param(
+            v1::watch::CLEAR_PROGRESS,
+            "{media_id}",
+            media_id.to_string(),
+        );
+        let request = self.client.delete(self.build_url(&path));
+        let request = self.build_request(request).await;
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let response = self.send_authenticated(request).await?;
+        match response.status() {
+            StatusCode::OK | StatusCode::NO_CONTENT => {
+                self.ensure_session_generation(generation)
+            }
+            _ => Err(Self::response_error(response).await),
+        }
+    }
+
     /// Update watch progress for a media item
     pub async fn update_progress(
         &self,

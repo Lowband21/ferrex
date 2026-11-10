@@ -53,6 +53,8 @@ pub enum Message {
     Retry,
     /// Read the watch cache again after its read failed (D12).
     RefreshWatch,
+    /// Clear the item's saved progress, then read the watch cache again (D11).
+    ClearProgress(ferrex_model::MediaID),
 }
 
 #[derive(Debug, Clone)]
@@ -774,6 +776,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             Task::batch(tasks)
         }
         Message::RefreshWatch => refresh_projection(state),
+        Message::ClearProgress(media) => clear_progress(state, media),
         Message::Watch(id, value) => {
             let Some((expected, revision)) = state.ordinary_playback.watch_read
             else {
@@ -821,6 +824,28 @@ fn refresh_watch(state: &mut State) -> Task<DomainMessage> {
         move |watch| message(Message::Watch(id, watch)),
     )
 }
+/// D11's Clear progress: one delete under the current lineage, then the
+/// watch cache is read again whatever the outcome, so the page shows what the
+/// server holds. A write from an older lineage is never sent.
+fn clear_progress(
+    state: &mut State,
+    media: ferrex_model::MediaID,
+) -> Task<DomainMessage> {
+    let Ok(lineage) = capture_api(state) else {
+        return Task::none();
+    };
+    let api = state.api_service.clone();
+    let id = *media.as_uuid();
+    Task::perform(
+        async move {
+            if lineage.check_current().is_ok() {
+                let _ = api.clear_progress(id).await;
+            }
+        },
+        |()| message(Message::RefreshWatch),
+    )
+}
+
 pub(crate) fn refresh_projection(state: &mut State) -> Task<DomainMessage> {
     if capture_api(state).is_err() {
         return Task::none();

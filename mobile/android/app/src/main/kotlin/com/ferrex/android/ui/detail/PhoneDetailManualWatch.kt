@@ -6,9 +6,18 @@ import com.ferrex.android.core.companion.wire.MediaId
 import com.ferrex.android.core.companion.wire.WireUuid
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.watch.*
+import com.ferrex.presentation.core.DetailKind
+import com.ferrex.presentation.core.WatchCommand
+import com.ferrex.presentation.core.WatchFacts
+import com.ferrex.presentation.core.WatchKnowledge
 import kotlinx.coroutines.Deferred
 
-internal data class PhoneDetailManualWatch(val action: DetailPageAction, val dispatch: (() -> Deferred<ManualWatchOutcome>)?)
+/** The manual watch record's actions, each with the dispatch it runs (D11). */
+internal data class PhoneDetailManualWatch(val actions: List<Pair<DetailPageAction, (() -> Deferred<ManualWatchOutcome>)?>>) {
+    /** The dispatch for [action], when it is one of these and enabled. */
+    fun dispatch(action: DetailPageAction): (() -> Deferred<ManualWatchOutcome>)? =
+        actions.firstOrNull { it.first == action }?.second?.takeIf { action.enabled }
+}
 
 /** Only the currently resolved concrete logical media can become a manual watch subject. */
 internal fun phoneManualWatchTarget(detail: DetailLoadResult?): MediaId? {
@@ -36,9 +45,14 @@ internal fun rememberPhoneDetailGlobalWatch(port: GlobalWatchPresentationPort?, 
     }
 }
 
-/** Global facts choose the manual action; ordinary completion/Resume never supplies its revision. */
+/**
+ * D11 on the phone: the global watch record's facts go through the shared projection, so the
+ * toggle (with "Updating…" while a write is pending), Undo last and Retry watch action come from
+ * Rust with their Availability and copy. Global facts choose the toggle; ordinary
+ * completion/Resume never supplies its revision.
+ */
 internal fun phoneDetailManualWatch(page: DetailPageModel, presentation: GlobalWatchPresentation?,
-    networkEnabled: Boolean, dispatchAvailable: Boolean): PhoneDetailManualWatch? {
+    networkEnabled: Boolean, dispatchAvailable: Boolean, networkMessage: String? = null): PhoneDetailManualWatch? {
     val route = page.route ?: return null
     val kind = when {
         page.kind == DetailPageKind.Movie && route.mediaType == BrowseMediaType.Movie -> MediaId.Kind.Movie
@@ -48,18 +62,34 @@ internal fun phoneDetailManualWatch(page: DetailPageModel, presentation: GlobalW
     val target = runCatching { MediaId(kind, WireUuid(route.mediaId)) }.getOrNull() ?: return null
     val displayed = presentation?.takeIf { it.target == target && it.item?.mediaId == target }
     val known = displayed?.item
-    val clear = known?.isWatched == true
-    val callback = if (known == null) null else if (clear) displayed?.markUnwatched else displayed?.markWatched
-    val enabled = known != null && displayed?.loading == false && callback != null && dispatchAvailable && networkEnabled
-    val reason = when {
-        !networkEnabled -> "Watch changes unavailable while offline"
-        presentation?.target != target -> "Watch state unavailable"
-        known == null -> presentation?.error?.takeIf { it.isNotBlank() } ?: if (presentation?.loading == true) "Loading watch state" else "Watch state unavailable"
-        else -> displayed?.operation?.message?.takeIf { it.isNotBlank() } ?: displayed?.error?.takeIf { it.isNotBlank() } ?: "Watch changes unavailable"
+    val phase = displayed?.operation?.phase
+    val facts = WatchFacts(
+        knowledge = when {
+            known != null -> WatchKnowledge.Known(known.isWatched, serverProgress = false)
+            presentation?.loading == true -> WatchKnowledge.Loading
+            else -> WatchKnowledge.Unavailable
+        },
+        pending = phase == ManualWatchPhase.Sending,
+        // The toggle needs a settled record and its callback for the direction Rust picks.
+        manual = dispatchAvailable && known != null && displayed != null && !displayed.loading &&
+            (if (known.isWatched) displayed.markUnwatched else displayed.markWatched) != null,
+        clear = false,
+        undo = dispatchAvailable && displayed?.undo != null,
+        failedWrite = dispatchAvailable && phase == ManualWatchPhase.RecoveryRequired && displayed?.recover != null,
+    )
+    val actions = DetailPageActions.watchActions(
+        if (kind == MediaId.Kind.Movie) DetailKind.MOVIE else DetailKind.EPISODE,
+        facts, networkEnabled, networkMessage, target.id.value,
+    ).mapNotNull { (action, command) ->
+        val dispatch = when (command) {
+            WatchCommand.MARK_WATCHED -> displayed?.markWatched
+            WatchCommand.MARK_UNWATCHED -> displayed?.markUnwatched
+            WatchCommand.UNDO -> displayed?.undo
+            WatchCommand.RETRY_WRITE -> displayed?.recover
+            // The page's own watch actions carry Retry watch state and Clear progress.
+            WatchCommand.RELOAD, WatchCommand.CLEAR_PROGRESS -> return@mapNotNull null
+        }
+        action to dispatch
     }
-    return PhoneDetailManualWatch(DetailPageAction(
-        if (clear) DetailPageActionKind.MarkUnwatched else DetailPageActionKind.MarkWatched,
-        if (known == null) "Watch state unavailable" else if (clear) "Mark unwatched" else "Mark watched",
-        DetailActionRole.Secondary, enabled = enabled, disabledReason = reason.takeUnless { enabled },
-        targetId = target.id.value, targetWatched = known?.let { !it.isWatched }), callback.takeIf { enabled })
+    return PhoneDetailManualWatch(actions)
 }

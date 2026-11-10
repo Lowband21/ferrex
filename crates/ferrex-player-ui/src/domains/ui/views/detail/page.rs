@@ -101,15 +101,41 @@ pub(crate) struct PersonalWatch {
 }
 
 /// Watch facts from the personal-channel state, when this detail is its
-/// watch context. The desktop cannot clear progress, so Clear progress never
-/// appears here, and the toggle needs a verified record to know its
-/// direction.
+/// watch context. The toggle needs a verified record to know its direction;
+/// Clear progress (D11) is offered while the watch cache holds progress or a
+/// completion for the item.
 pub(crate) fn personal_watch(
     state: &State,
     media: MediaID,
 ) -> Option<PersonalWatch> {
+    let id = media.as_uuid();
+    let server_progress = state
+        .domains
+        .media
+        .state
+        .user_watch_state
+        .as_ref()
+        .is_some_and(|watch| {
+            watch.in_progress.contains_key(id) || watch.completed.contains(id)
+        });
+    personal_watch_facts(
+        &state.domains.ui.state.channels.personal,
+        media,
+        verified_watch_item(state, media),
+        server_progress,
+    )
+}
+
+/// [`personal_watch`] over the personal-channel state, given the verified
+/// record (if every fence holds) and whether the server holds progress that
+/// Clear progress would remove.
+pub(crate) fn personal_watch_facts(
+    p: &personal::PersonalState,
+    media: MediaID,
+    verified: Option<&personal::model::GlobalItem>,
+    server_progress: bool,
+) -> Option<PersonalWatch> {
     use personal::{Message, model::WritePhase};
-    let p = &state.domains.ui.state.channels.personal;
     if p.watch_context != Some(media) || p.authority.is_none() {
         return None;
     }
@@ -134,10 +160,10 @@ pub(crate) fn personal_watch(
             }),
         });
     }
-    let knowledge = match verified_watch_item(state, media) {
+    let knowledge = match verified {
         Some(item) => WatchKnowledge::Known {
             watched: item.watched,
-            server_progress: false,
+            server_progress,
         },
         None => WatchKnowledge::Unavailable,
     };
@@ -147,7 +173,7 @@ pub(crate) fn personal_watch(
             knowledge,
             pending: false,
             manual: manual && known,
-            clear: false,
+            clear: true,
             undo: known
                 && limits.is_some_and(|limits| limits.undo)
                 && p.manual_receipt(media).is_some(),
@@ -233,6 +259,12 @@ pub(crate) fn message(
             }
             (WatchCommand::Undo, Some(media)) => {
                 ChannelsMessage::Personal(Message::Undo(media)).into()
+            }
+            (WatchCommand::ClearProgress, Some(media)) => {
+                PlaybackMessage::Ordinary(ordinary::Message::ClearProgress(
+                    media,
+                ))
+                .into()
             }
             _ => return None,
         },
@@ -370,4 +402,77 @@ pub(crate) fn standard_actions(
         actions.push(button(action, action_id(ids, action.kind, 1), on_press));
     }
     (actions, playback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_model::MovieID;
+    use ferrex_presentation::detail_page::{
+        DetailFacts, DetailKind, PlaybackFacts,
+    };
+    use uuid::Uuid;
+
+    /// D11 on desktop: with saved progress on the server, Clear progress is in
+    /// the shared action set and sends the ordinary-playback clear; without
+    /// it there is nothing to clear.
+    #[test]
+    fn clear_progress_reaches_the_desktop_executor() {
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(0x77)));
+        let mut p = personal::PersonalState::default();
+        p.authority = Some(personal::model::Authority {
+            epoch: Uuid::new_v4(),
+            account_id: Uuid::new_v4(),
+            server: "http://fixture.invalid".into(),
+            api_identity: 1,
+        });
+        p.watch_context = Some(media);
+        let item = personal::model::GlobalItem {
+            media_id: media,
+            canonical_key: "movie:fixture".into(),
+            watched: false,
+            completion_count: 0,
+            revision: 1,
+        };
+        let project = |watch: &PersonalWatch| {
+            detail_page::project(&DetailFacts {
+                kind: DetailKind::Movie,
+                playback: PlaybackFacts::NoPlayback,
+                watch: Some(watch.facts),
+                save: None,
+                readiness: Readiness {
+                    network_actions: true,
+                    network_message: None,
+                    substrate: true,
+                },
+                policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+                mpv: false,
+                recovery: Vec::new(),
+                sections: Vec::new(),
+            })
+        };
+        let watch = personal_watch_facts(&p, media, Some(&item), true).unwrap();
+        let view = project(&watch);
+        let clear = view
+            .action(DetailActionKind::ClearProgress)
+            .expect("Clear progress is offered");
+        assert_eq!(clear.availability, Availability::Enabled);
+        let targets = Targets {
+            watch: Some(media),
+            ..Default::default()
+        };
+        assert!(matches!(
+            message(clear.effect, &targets, Some(&watch)),
+            Some(UiMessage::Playback(PlaybackMessage::Ordinary(
+                ordinary::Message::ClearProgress(cleared)
+            ))) if cleared == media
+        ));
+        let nothing =
+            personal_watch_facts(&p, media, Some(&item), false).unwrap();
+        assert!(
+            project(&nothing)
+                .action(DetailActionKind::ClearProgress)
+                .is_none()
+        );
+    }
 }

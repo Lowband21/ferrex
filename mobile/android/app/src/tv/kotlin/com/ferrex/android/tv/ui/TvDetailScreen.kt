@@ -885,6 +885,8 @@ private fun DetailPageAction.dispatchDetailAction(
         DetailPageActionKind.ChangeServer -> onChangeServer()
         DetailPageActionKind.ResetConnection -> onResetConnection()
         DetailPageActionKind.Diagnostics -> onOpenDiagnostics()
+        // TV's detail carries no manual watch record, so Rust offers no Undo here.
+        DetailPageActionKind.UndoWatch -> Unit
         DetailPageActionKind.RetryWatch -> onRetryWatch()
         DetailPageActionKind.ClearProgress -> targetId?.let(onClearProgress)
         DetailPageActionKind.MarkWatched,

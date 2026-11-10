@@ -117,18 +117,22 @@ internal fun PhoneDetailScreen(
             if(action.playbackContract==null) action else action.copy(enabled=remotePlaybackEnabled,disabledReason=if(remotePlaybackEnabled) null else "The selected device cannot play here right now.")
         }) }
     }
-    val manual = remember(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null) {
-        phoneDetailManualWatch(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null)
+    // D11: the manual record's toggle, Undo last and Retry watch action are Rust's. Keyed on what
+    // the projection reads (the page's route and kind, never its artwork), so an image emission
+    // crosses no bridge.
+    val manual = remember(ordinaryPage.route, ordinaryPage.kind, manualWatch, connectionStatus.networkActionsEnabled,
+        connectionStatus.networkActionMessage, onManualWatch != null) {
+        phoneDetailManualWatch(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null,
+            connectionStatus.networkActionMessage)
     }
     val page = remember(ordinaryPage, manual) { ordinaryPage.copy(actions = ordinaryPage.actions.filterNot {
         it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)
-    } + listOfNotNull(manual?.action)) }
+    } + manual?.actions.orEmpty().map { it.first }) }
     val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
         when (manualWatch?.operation?.phase) {
-            ManualWatchPhase.Sending -> PhoneDetailRecovery("Saving watch change…")
-            ManualWatchPhase.RecoveryRequired -> PhoneDetailRecovery("Watch change result unknown", "Retry watch change",
-                onManualWatch != null && manualWatch?.recover != null,
-                manualWatch?.recover?.let { original -> { onManualWatch?.invoke(original) } })
+            // Pending shows Rust's disabled Updating…; an unknown result offers Rust's Retry watch action.
+            ManualWatchPhase.Sending -> null
+            ManualWatchPhase.RecoveryRequired -> PhoneDetailRecovery("Watch change result unknown")
             ManualWatchPhase.StorageBlocked -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch recovery storage unavailable")
             ManualWatchPhase.Rejected -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch changed; reload")
             else -> manualWatch?.error?.takeIf { it.isNotBlank() }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onRetryWatch) }
@@ -137,15 +141,7 @@ internal fun PhoneDetailScreen(
     val followActions = remember(seriesFollow) { seriesFollow?.let {
         listOf(PhoneDetailSecondaryAction(it.label, it.canFollow, it.onFollow, "phone-detail-follow"))
     }.orEmpty() }
-    val manualUndoActions = remember(detailResult, manualWatch, onManualWatch, connectionStatus.networkActionsEnabled) {
-        val original = manualWatch?.takeIf { it.target == phoneManualWatchTarget(detailResult) }?.undo
-        val dispatch = onManualWatch
-        if (original == null || dispatch == null) emptyList() else listOf(
-            PhoneDetailSecondaryAction("Undo watch change", connectionStatus.networkActionsEnabled,
-                { dispatch(original) }, "phone-detail-manual-watch-undo")
-        )
-    }
-    val secondaryActions = followActions + manualUndoActions
+    val secondaryActions = followActions
     val effectiveImageLoader = imageLoader.takeIf { imageLoaderAvailable }
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }
@@ -449,11 +445,11 @@ private fun DetailPageAction.dispatchPhoneDetailAction(
         DetailPageActionKind.ChangeServer -> onChangeServer()
         DetailPageActionKind.ResetConnection -> onResetConnection()
         DetailPageActionKind.Diagnostics -> onOpenDiagnostics()
-        DetailPageActionKind.RetryWatch -> onRetryWatch()
+        DetailPageActionKind.RetryWatch -> manualWatch?.dispatch(this)?.let { onManualWatch?.invoke(it) } ?: onRetryWatch()
         DetailPageActionKind.ClearProgress -> targetId?.let(onClearProgress)
         DetailPageActionKind.MarkWatched,
-        DetailPageActionKind.MarkUnwatched -> if (this == manualWatch?.action)
-            manualWatch.dispatch?.let { onManualWatch?.invoke(it) }
+        DetailPageActionKind.MarkUnwatched,
+        DetailPageActionKind.UndoWatch -> manualWatch?.dispatch(this)?.let { onManualWatch?.invoke(it) }
         DetailPageActionKind.Resume,
         DetailPageActionKind.Play,
         DetailPageActionKind.StartOver -> Unit

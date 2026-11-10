@@ -219,6 +219,8 @@ enum class DetailPageActionKind {
     ClearProgress,
     MarkWatched,
     MarkUnwatched,
+    /** Undo the last manual watch write (D11). */
+    UndoWatch,
     RetryWatch,
     RetryCache,
     ClearSelectedCache,

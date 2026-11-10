@@ -1489,6 +1489,13 @@ impl ApiService for TestApiService {
         Ok(())
     }
 
+    async fn clear_progress(&self, media_id: Uuid) -> RepositoryResult<()> {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.watch_state.clear_progress(&media_id);
+        }
+        Ok(())
+    }
+
     async fn get_series_watch_state(
         &self,
         _tmdb_series_id: u64,

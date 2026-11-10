@@ -396,6 +396,9 @@ pub trait ApiService: Send + Sync + Debug {
         request: &UpdateProgressRequest,
     ) -> RepositoryResult<()>;
 
+    /// Clear a media item's saved progress.
+    async fn clear_progress(&self, media_id: Uuid) -> RepositoryResult<()>;
+
     /// Get series watch state
     async fn get_series_watch_state(
         &self,
