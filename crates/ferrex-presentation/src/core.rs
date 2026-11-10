@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 )]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Now {
-    /// Monotonic microseconds from the host's clock.
+    /// Microseconds from a clock that keeps counting through suspend: Android
+    /// `SystemClock.elapsedRealtimeNanos`, Linux `CLOCK_BOOTTIME`, iOS
+    /// `mach_continuous_time`. Linux `CLOCK_MONOTONIC`, which the Rust standard
+    /// library's monotonic type reads, stops during suspend, so a deadline
+    /// measured on it outlives a suspend (user plan, section 2.5).
     pub mono_us: u64,
     /// Wall-clock Unix milliseconds, for display and expiry only.
     pub unix_ms: i64,
@@ -30,7 +34,8 @@ pub struct ServerKey(pub String);
 
 /// Value-typed replacement for `Arc` pointer and closure identity checks.
 ///
-/// The host bumps `epoch` on every verified session or client rebuild. A result
+/// Until the shared connection lifecycle (D6) mints it, the host bumps `epoch`
+/// on every verified session, client rebuild or endpoint change. A result
 /// whose authority differs from the controller's current one is dropped inside
 /// `step` (I2); hosts never filter results themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,7 +45,7 @@ pub struct Authority {
     pub account: AccountKey,
     /// Server the account is signed in to.
     pub server: ServerKey,
-    /// Host-minted session generation.
+    /// Session generation; host-minted until the connection lifecycle (D6).
     pub epoch: u64,
     /// Content corpus revision the session was verified against.
     pub corpus_revision: u64,
