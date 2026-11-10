@@ -134,7 +134,6 @@ impl SaveStore {
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     fn default_location() -> Option<Self> {
         let dirs =
             directories::ProjectDirs::from("", "ferrex", "ferrex-player")?;
@@ -209,7 +208,10 @@ pub struct CollectionSaveState {
     pub stale_origin: bool,
     controller: CollectionSave,
     bound: Option<SaveBinding>,
-    restored: bool,
+    /// The last bytes the controller persisted in this process. Once set they
+    /// are authoritative: the file may still hold an older copy while a write
+    /// is in flight, and restoring that would revive dropped operations.
+    persisted: Option<Vec<u8>>,
     origin: Option<(SaveMedia, OriginContext)>,
     revisit_requests: HashMap<CollectionId, RevisitRequest>,
     store: Option<SaveStore>,
@@ -224,12 +226,11 @@ impl Default for CollectionSaveState {
             stale_origin: false,
             controller: CollectionSave::new(PAGE_SIZE as u32),
             bound: None,
-            restored: false,
+            persisted: None,
             origin: None,
             revisit_requests: HashMap::new(),
-            #[cfg(not(test))]
-            store: SaveStore::default_location(),
-            #[cfg(test)]
+            // Off until the application boot opts in, so tests and isolated
+            // presets never touch the user's state directory.
             store: None,
         }
     }
@@ -376,6 +377,11 @@ impl CollectionSaveState {
                 .collect(),
             presence,
         })
+    }
+
+    /// Store pending saves in the user's state directory (the runtime app).
+    pub fn use_default_store(&mut self) {
+        self.store = SaveStore::default_location();
     }
 
     #[cfg(test)]
@@ -531,16 +537,14 @@ pub fn sync_account(state: &mut State) -> DomainUpdateResult {
         return none();
     }
     state.domains.ui.state.collection_save.bound = current.clone();
-    state.domains.ui.state.collection_save.restored = false;
     let mut result =
         step(state, CollectionSaveEvent::Bind { binding: current });
-    let save = &mut state.domains.ui.state.collection_save;
+    let save = &state.domains.ui.state.collection_save;
     if save.bound.is_some()
-        && !save.restored
         && let Some(store) = save.store.clone()
     {
-        save.restored = true;
-        let bytes = store.load();
+        // Only a process that has persisted nothing yet reads the file (S8).
+        let bytes = save.persisted.clone().unwrap_or_else(|| store.load());
         if !bytes.is_empty() {
             let restored = step(
                 state,
@@ -1181,7 +1185,9 @@ fn execute(
                 entry.task
             }
             CollectionSaveEffect::Persist { bytes, .. } => {
-                match &state.domains.ui.state.collection_save.store {
+                let save = &mut state.domains.ui.state.collection_save;
+                save.persisted = Some(bytes.clone());
+                match &save.store {
                     Some(store) => store.persist(bytes),
                     None => Task::none(),
                 }
@@ -3419,6 +3425,76 @@ mod tests {
         );
         assert_eq!(api.collection_add_attempts(), 1, "restore never re-adds");
         assert!(std::fs::metadata(&path).is_err(), "nothing is pending");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn s9_same_account_epoch_change_drops_pending_saves_without_restoring_them()
+     {
+        use ferrex_core::domain::content_access::ContentAccessSnapshot;
+        let dir = std::env::temp_dir()
+            .join(format!("ferrex-collection-save-{}", Uuid::new_v4()));
+        let path = dir.join("pending.bin");
+        let (mut state, api, summary, media) =
+            fixture_with(Some(SaveStore::at(path.clone()))).await;
+        let now = Utc::now();
+        state.content_access = Some(ContentAccessSnapshot {
+            account_id: account(&state).unwrap().user,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: Vec::new(),
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        api.lose_next_collection_add_response();
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        // The add commits with its reply lost and the pending bytes are
+        // written; the read-back is held.
+        let mut held = Vec::new();
+        for task in run_once(&mut state, read).await {
+            held.extend(run_once(&mut state, task).await);
+        }
+        assert_eq!(
+            layer(&state).state,
+            LayerState::Reading {
+                kind: WriteKind::Save
+            }
+        );
+        assert!(std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0));
+        // The same account's content access is re-verified at a new revision.
+        state.content_access.as_mut().unwrap().policy_revision += 1;
+        let rebound = sync_account(&mut state);
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .collection_save
+                .view
+                .recent
+                .is_empty(),
+            "the dropped write must not be restored from the stored copy"
+        );
+        settle(&mut state, rebound.task).await;
+        settle_all(&mut state, held).await;
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .collection_save
+                .view
+                .recent
+                .is_empty()
+        );
+        assert!(std::fs::metadata(&path).is_err());
+        assert_eq!(api.collection_add_attempts(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

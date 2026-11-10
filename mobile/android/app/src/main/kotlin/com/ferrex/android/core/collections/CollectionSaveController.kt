@@ -128,6 +128,11 @@ class CollectionSaveController(
     /** Destinations Rust offered for writing; their inspection reads in edit mode. */
     private val writable = mutableSetOf<String>()
     @Volatile private var persistGeneration = 0L
+    /**
+     * The last bytes Rust persisted in this process. Once set they are authoritative: the store may
+     * still hold an older copy while a write is in flight, and restoring it would revive dropped saves.
+     */
+    private var persisted: ByteArray? = null
     private val persistLock = Mutex()
 
     fun bind(authority: CollectionAuthority?) = synchronized(lock) {
@@ -146,7 +151,8 @@ class CollectionSaveController(
             SaveBinding(Authority(account = it.userId, server = it.serverUrl, epoch = epoch, corpusRevision = 0uL), admin = false)
         }
         step(CollectionSaveEvent.Bind(binding))
-        if (binding != null) store.load()?.takeIf { it.isNotEmpty() }?.let { step(CollectionSaveEvent.Restored(collectionSaveSlot(), it)) }
+        // Only a process that has persisted nothing yet reads the store (S8).
+        if (binding != null) (persisted ?: store.load())?.takeIf { it.isNotEmpty() }?.let { step(CollectionSaveEvent.Restored(collectionSaveSlot(), it)) }
     }
 
     fun open(target: CollectionSaveTarget) = synchronized(lock) {
@@ -324,6 +330,7 @@ class CollectionSaveController(
         if (effect is CollectionSaveEffect.Persist) {
             val generation = ++persistGeneration
             val bytes = effect.bytes
+            persisted = bytes
             scope.launch(storeContext) { persistLock.withLock { if (generation == persistGeneration) store.save(bytes) } }
             return
         }

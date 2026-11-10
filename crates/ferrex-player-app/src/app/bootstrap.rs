@@ -181,6 +181,11 @@ pub fn base_state(config: &AppConfig) -> State {
         state.background.start(path);
     }
 
+    // Pending collection saves survive a restart (S8); isolated runs keep none.
+    if !config.use_test_stubs() {
+        state.domains.ui.state.collection_save.use_default_store();
+    }
+
     init_registry(state.image_service.clone());
 
     let lib_id: Option<Uuid> =

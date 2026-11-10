@@ -250,6 +250,23 @@ class CollectionSaveSessionTest {
         assertArrayEquals(stored, otherStore.bytes)
     }
 
+    @Test fun s9SameAccountRebindDropsPendingOperationsWithoutRestoringThem() = runTest {
+        val store = InMemoryCollectionSaveStore()
+        val server = server().apply { addGate = CompletableDeferred() }
+        val controller = controller(server, store)
+        save(controller, 1)
+        assertNotNull(store.bytes)
+        // A re-verified grant mints a new epoch for the same account and server: the write is dropped (S9),
+        // and the stored copy of what was just dropped must not come back as a restore.
+        controller.bind(authority.copy(contentAccessEpoch = 2))
+        runCurrent()
+        assertTrue(controller.state.value.save.recent.isEmpty())
+        assertNull(store.bytes)
+        server.addGate!!.complete(Unit); runCurrent()
+        assertTrue(controller.state.value.save.recent.isEmpty())
+        assertEquals(1, server.reads)
+    }
+
     @Test fun s9AccountSwitchMidOperationDropsTheLateResult() = runTest {
         val store = InMemoryCollectionSaveStore()
         val server = server().apply { addGate = CompletableDeferred() }
