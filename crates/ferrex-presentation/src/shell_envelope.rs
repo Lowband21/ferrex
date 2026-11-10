@@ -1,14 +1,15 @@
-//! The phone shell's restore envelope as bytes the host stores (I5): the
-//! destination, the detail and its callers, library selections, viewport
-//! anchors, collection frames and the search draft, bounded and validated in
-//! Rust.
+//! The phone shell's restore envelope as bytes the host stores (I5): its
+//! library selections, viewport anchors, layout visits, the search draft and
+//! the host route each stored navigation frame showed, bounded and validated
+//! in Rust. The stack itself is the navigation controller's own slot
+//! ([`crate::navigation::PERSIST_SLOT`]).
 //!
-//! Strings Rust cannot interpret yet stay opaque but bounded: a detail route
+//! Strings Rust cannot interpret yet stay opaque but bounded: a frame's route
 //! is the host's persisted route, and a library's sort, filter and browse
 //! selection belong to the browse controls that move in Phase 2. The host
 //! checks those against its own types after [`decode`].
 
-use crate::navigation::NavDestination;
+use crate::navigation::MAX_PERSISTED_FRAMES;
 use serde::{Deserialize, Serialize};
 
 /// Who the envelope belongs to; a restore under another identity is refused.
@@ -79,18 +80,14 @@ pub struct ShellViewport {
     pub offset: u32,
 }
 
-/// One collection frame and the caller it returns to.
+/// The host route a stored navigation frame showed, keyed by its frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ShellCollectionFrame {
-    /// Collection.
-    pub collection_id: String,
-    /// The frame's navigation identity.
-    pub navigation_id: String,
-    /// The detail that opened it, as a host route.
-    pub caller_detail: Option<String>,
-    /// The destination that opened it.
-    pub caller_destination: NavDestination,
+pub struct ShellFrameRoute {
+    /// The navigation frame.
+    pub frame: u64,
+    /// Its host route.
+    pub route: String,
 }
 
 /// A layout chosen for one visit.
@@ -111,18 +108,14 @@ pub struct ShellLayoutVisit {
 pub struct ShellEnvelope {
     /// Owner.
     pub identity: ShellIdentity,
-    /// Destination shown.
-    pub destination: NavDestination,
     /// Browse tab.
     pub tab: ShellTab,
     /// Selected movie library.
     pub movie_library_id: Option<String>,
     /// Selected series library.
     pub series_library_id: Option<String>,
-    /// The open detail, as a host route.
-    pub detail: Option<String>,
-    /// The details below it, oldest first.
-    pub detail_callers: Vec<String>,
+    /// The host routes of the stored frames, oldest first.
+    pub frame_routes: Vec<ShellFrameRoute>,
     /// Browse layout.
     pub browse_layout: ShellLayout,
     /// Collection layout.
@@ -131,12 +124,6 @@ pub struct ShellEnvelope {
     pub libraries: Vec<ShellLibraryView>,
     /// Viewport anchors.
     pub viewports: Vec<ShellViewport>,
-    /// Collection frames.
-    pub collections: Vec<ShellCollectionFrame>,
-    /// Browse visit identity.
-    pub browse_visit: String,
-    /// Collection directory visit identity.
-    pub collection_directory_visit: String,
     /// Per-visit layouts.
     pub layout_visits: Vec<ShellLayoutVisit>,
     /// Search draft.
@@ -149,11 +136,11 @@ pub struct ShellEnvelope {
 pub const SLOT: &str = "navigation.phone_shell";
 /// The largest envelope.
 pub const MAX_BYTES: usize = 64 * 1024;
-/// Detail callers kept.
-pub const MAX_CALLERS: usize = 8;
+/// Frame routes kept: one per stored navigation frame.
+pub const MAX_FRAME_ROUTES: usize = MAX_PERSISTED_FRAMES;
 /// Library selections kept.
 pub const MAX_LIBRARIES: usize = 16;
-/// Viewports plus collection frames kept.
+/// Viewports kept.
 pub const MAX_ANCHORS: usize = 32;
 /// Layout visits kept.
 pub const MAX_LAYOUT_VISITS: usize = 32;
@@ -162,14 +149,9 @@ pub const MAX_SEARCH_CHARS: usize = 4096;
 const MAX_ROUTE: usize = 8192;
 const MAX_ID: usize = 2048;
 const MAX_KEY: usize = 8192;
-const MAX_VISIT: usize = 128;
 const MAX_NAME: usize = 64;
 const MAGIC: &[u8; 4] = b"FXSH";
-const VERSION: u8 = 1;
-
-fn bounded_text(value: &str, max: usize) -> bool {
-    value.len() <= max
-}
+const VERSION: u8 = 2;
 
 fn present(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
@@ -209,32 +191,29 @@ impl ShellIdentity {
     }
 }
 
-/// The envelope within every bound: callers only under a detail, the newest
-/// entries of each list, and a truncated search draft.
+/// The envelope within every bound: one route per frame, the newest entries
+/// of each list, and a truncated search draft.
 pub fn bounded(mut envelope: ShellEnvelope) -> ShellEnvelope {
-    envelope.detail_callers = if envelope.detail.is_none() {
-        Vec::new()
-    } else {
-        last(
+    envelope.frame_routes = last(
+        distinct_last(
             envelope
-                .detail_callers
+                .frame_routes
                 .into_iter()
-                .filter(|route| present(route, MAX_ROUTE))
+                .filter(|frame| present(&frame.route, MAX_ROUTE))
                 .collect(),
-            MAX_CALLERS,
-        )
-    };
+            |frame| frame.frame,
+        ),
+        MAX_FRAME_ROUTES,
+    );
     envelope.libraries = last(
         distinct_last(envelope.libraries, |view| {
             (view.tab, view.library_id.clone())
         }),
         MAX_LIBRARIES,
     );
-    envelope.collections = last(envelope.collections, MAX_ANCHORS);
-    let viewports = MAX_ANCHORS - envelope.collections.len();
     envelope.viewports = last(
         distinct_last(envelope.viewports, |viewport| viewport.key.clone()),
-        viewports,
+        MAX_ANCHORS,
     );
     envelope.layout_visits = last(
         distinct_last(envelope.layout_visits, |visit| {
@@ -253,8 +232,8 @@ pub fn bounded(mut envelope: ShellEnvelope) -> ShellEnvelope {
 }
 
 /// The bytes the host stores, or `None` when even the smallest form does not
-/// fit. Entries are dropped oldest first, callers before viewports, libraries,
-/// collections and layout visits, until the envelope fits [`MAX_BYTES`].
+/// fit. Entries are dropped oldest first, frame routes before viewports,
+/// libraries and layout visits, until the envelope fits [`MAX_BYTES`].
 pub fn encode(envelope: &ShellEnvelope) -> Option<Vec<u8>> {
     let mut envelope = bounded(envelope.clone());
     loop {
@@ -262,14 +241,12 @@ pub fn encode(envelope: &ShellEnvelope) -> Option<Vec<u8>> {
         if bytes.len() <= MAX_BYTES {
             return Some(bytes);
         }
-        if !envelope.detail_callers.is_empty() {
-            envelope.detail_callers.remove(0);
+        if !envelope.frame_routes.is_empty() {
+            envelope.frame_routes.remove(0);
         } else if !envelope.viewports.is_empty() {
             envelope.viewports.remove(0);
         } else if !envelope.libraries.is_empty() {
             envelope.libraries.remove(0);
-        } else if !envelope.collections.is_empty() {
-            envelope.collections.remove(0);
         } else if !envelope.layout_visits.is_empty() {
             envelope.layout_visits.remove(0);
         } else {
@@ -299,7 +276,6 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
     if !identity.valid() {
         return None;
     }
-    let destination = destination_from(reader.byte()?)?;
     let tab = tab_from(reader.byte()?)?;
     let movie_library_id = reader.optional_text()?;
     let series_library_id = reader.optional_text()?;
@@ -309,10 +285,12 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
     {
         return None;
     }
-    let detail = reader
-        .optional_text()?
-        .filter(|route| present(route, MAX_ROUTE));
-    let detail_callers = reader.list(|r| r.text())?;
+    let frame_routes = reader.list(|r| {
+        Some(ShellFrameRoute {
+            frame: r.long()?,
+            route: r.text()?,
+        })
+    })?;
     let browse_layout = layout_from(reader.byte()?)?;
     let collection_layout = layout_from(reader.byte()?)?;
     let libraries = reader.list(|r| {
@@ -342,22 +320,6 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
             offset: r.number()?,
         })
     })?;
-    let collections = reader.list(|r| {
-        Some(ShellCollectionFrame {
-            collection_id: r.text()?,
-            navigation_id: r.text()?,
-            caller_detail: r.optional_text()?,
-            caller_destination: destination_from(r.byte()?)?,
-        })
-    })?;
-    let browse_visit = reader.text()?;
-    let collection_directory_visit = reader.text()?;
-    if ![&browse_visit, &collection_directory_visit]
-        .iter()
-        .all(|visit| !visit.is_empty() && bounded_text(visit, MAX_VISIT))
-    {
-        return None;
-    }
     let layout_visits = reader.list(|r| {
         Some(ShellLayoutVisit {
             key: r.text()?,
@@ -372,12 +334,10 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
     }
     let envelope = ShellEnvelope {
         identity,
-        destination,
         tab,
         movie_library_id,
         series_library_id,
-        detail,
-        detail_callers,
+        frame_routes,
         browse_layout,
         collection_layout,
         libraries: libraries
@@ -402,19 +362,6 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
                         .is_none_or(|item| present(item, MAX_ID))
             })
             .collect(),
-        collections: collections
-            .into_iter()
-            .filter(|frame| {
-                present(&frame.collection_id, MAX_ID)
-                    && present(&frame.navigation_id, MAX_ID)
-                    && frame
-                        .caller_detail
-                        .as_deref()
-                        .is_none_or(|route| present(route, MAX_ROUTE))
-            })
-            .collect(),
-        browse_visit,
-        collection_directory_visit,
         layout_visits: layout_visits
             .into_iter()
             .filter(|visit| {
@@ -428,29 +375,6 @@ pub fn decode(bytes: &[u8]) -> Option<ShellEnvelope> {
         search_result_tab,
     };
     Some(bounded(envelope))
-}
-
-fn destination_byte(destination: NavDestination) -> u8 {
-    match destination {
-        NavDestination::Home => 0,
-        NavDestination::Libraries => 1,
-        NavDestination::Search => 2,
-        NavDestination::Collections => 3,
-        NavDestination::Channels => 4,
-        NavDestination::Account => 5,
-    }
-}
-
-fn destination_from(byte: u8) -> Option<NavDestination> {
-    Some(match byte {
-        0 => NavDestination::Home,
-        1 => NavDestination::Libraries,
-        2 => NavDestination::Search,
-        3 => NavDestination::Collections,
-        4 => NavDestination::Channels,
-        5 => NavDestination::Account,
-        _ => return None,
-    })
 }
 
 fn tab_from(byte: u8) -> Option<ShellTab> {
@@ -506,6 +430,10 @@ impl Writer {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    fn long(&mut self, value: u64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
     fn count(&mut self, len: usize) {
         self.number(len as u32);
     }
@@ -520,14 +448,13 @@ fn write(envelope: &ShellEnvelope) -> Vec<u8> {
     w.text(&identity.account_id);
     w.text(&identity.login_generation);
     w.text(&identity.server_id);
-    w.0.push(destination_byte(envelope.destination));
     w.0.push(tab_byte(envelope.tab));
     w.optional_text(envelope.movie_library_id.as_deref());
     w.optional_text(envelope.series_library_id.as_deref());
-    w.optional_text(envelope.detail.as_deref());
-    w.count(envelope.detail_callers.len());
-    for route in &envelope.detail_callers {
-        w.text(route);
+    w.count(envelope.frame_routes.len());
+    for frame in &envelope.frame_routes {
+        w.long(frame.frame);
+        w.text(&frame.route);
     }
     w.0.push(layout_byte(envelope.browse_layout));
     w.0.push(layout_byte(envelope.collection_layout));
@@ -547,15 +474,6 @@ fn write(envelope: &ShellEnvelope) -> Vec<u8> {
         w.number(viewport.index);
         w.number(viewport.offset);
     }
-    w.count(envelope.collections.len());
-    for frame in &envelope.collections {
-        w.text(&frame.collection_id);
-        w.text(&frame.navigation_id);
-        w.optional_text(frame.caller_detail.as_deref());
-        w.0.push(destination_byte(frame.caller_destination));
-    }
-    w.text(&envelope.browse_visit);
-    w.text(&envelope.collection_directory_visit);
     w.count(envelope.layout_visits.len());
     for visit in &envelope.layout_visits {
         w.text(&visit.key);
@@ -587,6 +505,10 @@ impl<'a> Reader<'a> {
 
     fn number(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn long(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
     fn text(&mut self) -> Option<String> {

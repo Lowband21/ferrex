@@ -24,14 +24,13 @@ class PhoneCollectionLibraryLifetimeTest {
         val libraryId = "00000000-0000-4000-8000-000000000111"
         val envelope = mutableStateOf(PhoneShellRestoreEnvelope(
             RouteRestoreIdentity("http://server", "account", "login", "grant"), movieLibraryId = libraryId))
-        val routes = PhoneRouteState({ envelope.value }, { change -> envelope.value = change(envelope.value) },
-            mutableStateOf<PlaybackRouteContract?>(null))
+        val routes = com.ferrex.android.navigation.phoneRoutes({ envelope.value }, { change -> envelope.value = change(envelope.value) })
         val query = LibraryBrowseQuery(sort = BrowseSortField.Title, direction = BrowseSortDirection.Descending,
             search = "10 Cloverfield Lane")
         val selection = LibraryBrowseSelection(applied = query, draft = query)
         assertTrue(routes.retainMovieBrowse(libraryId, selection))
         routes.selectDestination(PhoneShellDestination.Libraries)
-        val callerVisit = envelope.value.browseVisit
+        val callerVisit = routes.navigation.rootVisit(PhoneShellDestination.Libraries)
         val inspection = mutableStateOf<String?>("00000000-0000-4000-8000-000000000222")
         var observed: Observation? = null
         var saved: Map<String, List<Any?>> = emptyMap()
@@ -60,7 +59,7 @@ class PhoneCollectionLibraryLifetimeTest {
             assertFalse(restored.membersEditing)
             assertEquals(selection, restored.browse)
             assertEquals("active-browse-editor", restored.editorVisit)
-            assertEquals(callerVisit, envelope.value.browseVisit)
+            assertEquals(callerVisit, routes.navigation.rootVisit(PhoneShellDestination.Libraries))
             assertEquals(PhoneShellDestination.Libraries, routes.selectedDestination)
             assertTrue("Each saved role has its own identity", saved.values.all { it.size == 1 })
         }

@@ -1053,12 +1053,19 @@ fn identity() -> ShellIdentity {
 fn envelope() -> ShellEnvelope {
     ShellEnvelope {
         identity: identity(),
-        destination: NavDestination::Libraries,
         tab: ShellTab::Series,
         movie_library_id: Some("lib-movies".into()),
         series_library_id: Some("lib-series".into()),
-        detail: Some("route:episode:3".into()),
-        detail_callers: vec!["route:series:1".into(), "route:season:2".into()],
+        frame_routes: vec![
+            ShellFrameRoute {
+                frame: 3,
+                route: "route:series:1".into(),
+            },
+            ShellFrameRoute {
+                frame: 5,
+                route: "route:episode:3".into(),
+            },
+        ],
         browse_layout: ShellLayout::Posters,
         collection_layout: ShellLayout::Wide,
         libraries: vec![ShellLibraryView {
@@ -1075,14 +1082,6 @@ fn envelope() -> ShellEnvelope {
             index: 42,
             offset: 18,
         }],
-        collections: vec![ShellCollectionFrame {
-            collection_id: "col-1".into(),
-            navigation_id: "nav-1".into(),
-            caller_detail: Some("route:series:1".into()),
-            caller_destination: NavDestination::Collections,
-        }],
-        browse_visit: "browse-visit".into(),
-        collection_directory_visit: "collection-visit".into(),
         layout_visits: vec![ShellLayoutVisit {
             key: "visit-1".into(),
             view: "Library".into(),
@@ -1108,7 +1107,12 @@ fn envelopes(f: &mut Fixtures) {
     );
 
     let mut over = envelope();
-    over.detail_callers = (0..12).map(|n| format!("route:movie:{n}")).collect();
+    over.frame_routes = (0..20)
+        .map(|n| ShellFrameRoute {
+            frame: n,
+            route: format!("route:movie:{n}"),
+        })
+        .collect();
     over.viewports = (0..40)
         .map(|n| ShellViewport {
             key: format!("viewport-{n}"),
@@ -1120,15 +1124,15 @@ fn envelopes(f: &mut Fixtures) {
     over.search_query = "q".repeat(MAX_SEARCH_CHARS + 10);
     let bytes = shell_envelope::encode(&over).unwrap();
     let decoded = shell_envelope::decode(&bytes).unwrap();
-    assert_eq!(decoded.detail_callers.len(), MAX_CALLERS);
-    assert_eq!(decoded.detail_callers[0], "route:movie:4");
-    assert_eq!(decoded.viewports.len(), MAX_ANCHORS - 1);
+    assert_eq!(decoded.frame_routes.len(), MAX_FRAME_ROUTES);
+    assert_eq!(decoded.frame_routes[0].route, "route:movie:4");
+    assert_eq!(decoded.viewports.len(), MAX_ANCHORS);
     assert_eq!(decoded.search_query.chars().count(), MAX_SEARCH_CHARS);
     f.insert(
         "envelope_bounds_keep_the_newest_entries",
         json!({
             "version": 1, "kind": "envelope",
-            "description": "I3 and I5: at most 8 detail callers, 32 viewports plus collection frames and a 4096-character search draft; the newest entries are kept.",
+            "description": "I3 and I5: at most 16 frame routes (one per stored navigation frame), 32 viewports and a 4096-character search draft; the newest entries are kept.",
             "envelope": over, "bytes": bytes, "decoded": decoded,
         }),
     );
@@ -1161,7 +1165,7 @@ fn envelopes(f: &mut Fixtures) {
     let good = shell_envelope::encode(&envelope()).unwrap();
     let mut rejected = Vec::new();
     let mut wrong_version = good.clone();
-    wrong_version[4] = 2;
+    wrong_version[4] = 1;
     rejected.push(("wrong_version", wrong_version));
     let mut blank = envelope();
     blank.identity.server_id = " ".into();

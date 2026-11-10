@@ -63,7 +63,7 @@ class PlayIntentSessionTest {
 
     private fun phoneRoutes(): PhoneRouteState {
         val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://ferrex.test", "account-a", "login", "server-id")))
-        return PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
+        return com.ferrex.android.navigation.phoneRoutes({ envelope.value }, { envelope.value = it(envelope.value) })
     }
 
     /**
@@ -76,9 +76,10 @@ class PlayIntentSessionTest {
         val host = Gated(this)
         val routes = phoneRoutes()
         routes.selectDestination(PhoneShellDestination.Libraries)
-        routes.selectDetail(MediaRouteArgs(BrowseMediaType.Series, "series-id", "library", BrowseSourceSurface.LibraryGrid))
-        host.play(serverResume(), current = routes.captureDetailCaller()); runCurrent()
-        routes.backFromDetail()
+        routes.openDetail(MediaRouteArgs(BrowseMediaType.Series, "series-id", "library", BrowseSourceSurface.LibraryGrid))
+        val pressed = routes.caller
+        host.play(serverResume(), current = { routes.isCurrent(pressed) }); runCurrent()
+        routes.navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM)
         host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
         assertTrue(host.launched.isEmpty())
         assertEquals(PlayIntentView.Idle, host.session.view)

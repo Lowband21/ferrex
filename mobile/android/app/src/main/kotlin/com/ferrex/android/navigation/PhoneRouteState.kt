@@ -7,33 +7,29 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.search.PhoneSearchResultTab
+import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.CallerToken
 
-/** Consumed facade; executable playback belongs only to the live Activity session. */
+/**
+ * Consumed facade; executable playback belongs only to the live Activity session. Navigation
+ * (destinations, frames, visits, caller tokens, the playback layer and Back) is the shared Rust
+ * controller's, through [navigation]; the rest is the shell envelope's browse and search state.
+ */
 internal class PhoneRouteState(
     private val read: () -> PhoneShellRestoreEnvelope,
     private val change: ((PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) -> Unit,
-    private val activePlaybackContractState: MutableState<PlaybackRouteContract?>,
-    private val readPlayback: () -> PlaybackRouteContract? = { activePlaybackContractState.value },
-    private val changePlayback: (PlaybackRouteContract?) -> Unit = { activePlaybackContractState.value = it },
+    internal val navigation: PhoneNavigation,
+    private val readPlayback: () -> PlaybackRouteContract?,
+    private val changePlayback: (PlaybackRouteContract?) -> Unit,
     private val playbackAllowed: () -> Boolean = { true },
     private val playbackAlreadyInstalled: (PlaybackRouteContract) -> Boolean = { false },
-    private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList()) } },
-    private val nestedDetailAction: (MediaRouteArgs) -> Unit = { route -> change { old ->
-        if (old.detailRoute == route) old else old.copy(detail = MediaRoutePersistence.encode(route),
-            detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) } },
-    private val detailBackAction: () -> Unit = { change { old -> old.copy(detail = old.detailCallers.lastOrNull(), detailCallers = old.detailCallers.dropLast(1)) } },
+    private val admits: (MediaRouteArgs) -> Boolean = { true },
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
         change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     },
-    private val detailVisitState: MutableState<Any> = mutableStateOf(Any()),
-    private val readDetailVisit: () -> Any = { detailVisitState.value },
 ) {
-    val selectedDestination get() = read().selectedDestination
-    fun selectDestination(value: PhoneShellDestination) {
-        val previous = selectedDestination
-        change { it.copy(destination = value.name, detailCallers = if (it.destination == value.name) it.detailCallers else emptyList()) }
-        if (previous != selectedDestination) detailVisitState.value = Any()
-    }
+    val selectedDestination get() = navigation.destination
+    fun selectDestination(value: PhoneShellDestination) = navigation.selectDestination(value)
     val searchQuery get() = read().searchQuery
     fun changeSearchQuery(value: String) = change { it.copy(searchQuery = value) }
     val selectedSearchResultTab get() = read().selectedSearchResultTab
@@ -77,49 +73,32 @@ internal class PhoneRouteState(
             old.copy(libraries = old.libraries.filterNot { it.libraryId == id && it.tab == view.tab } + view)
         }
     }
-    val selectedDetailRoute get() = read().detailRoute
-    val selectedDetailCaller get() = read().detailCallers.lastOrNull()?.let(MediaRoutePersistence::decode)
-    /** Process-only identity of this visit; reopening an equal route cannot revive an old Play. */
-    val selectedDetailVisit get() = readDetailVisit()
-    fun selectDetail(value: MediaRouteArgs?) {
-        val previous = selectedDetailRoute
-        detailAction(value)
-        if (previous != selectedDetailRoute) detailVisitState.value = Any()
-    }
-    fun openNestedDetail(value: MediaRouteArgs) {
-        val previous = selectedDetailRoute
-        nestedDetailAction(value)
-        if (previous != selectedDetailRoute) detailVisitState.value = Any()
-    }
-    fun backFromDetail() {
-        val previous = selectedDetailRoute
-        detailBackAction()
-        if (previous != selectedDetailRoute) detailVisitState.value = Any()
-    }
-    fun captureDetailCaller(): () -> Boolean {
-        val visit = selectedDetailVisit
-        val detail = selectedDetailRoute
-        val destination = selectedDestination
-        return { selectedDetailVisit === visit && selectedDetailRoute == detail &&
-            selectedDestination == destination && activePlaybackContract == null }
-    }
+    val selectedDetailRoute get() = navigation.detailRoute
+    val selectedDetailCaller get() = navigation.belowRoute
+    /** The token for actions taken on the frame on top: a value, compared by [isCurrent] (I2). */
+    val caller get() = navigation.caller
+    fun isCurrent(token: CallerToken) = navigation.isCurrent(token)
+    /** Opens [value]'s detail over the frame [caller] names; a late open opens nothing (I2). */
+    fun openDetail(value: MediaRouteArgs, caller: CallerToken = navigation.caller): Boolean =
+        admits(value) && navigation.openDetail(caller, value)
+    /** Back to the current destination's root: the frames above it are dropped. */
+    fun closeDetails() = navigation.selectDestination(selectedDestination)
     val activePlaybackContract get() = readPlayback()
-    fun selectPlayback(value: PlaybackRouteContract?) {
-        if (value == null || playbackAllowed() && !playbackAlreadyInstalled(value)) changePlayback(value)
+    /** Installs playback admitted from the frame [caller] names (D15); a late admission installs nothing. */
+    fun startPlayback(value: PlaybackRouteContract, caller: CallerToken): Boolean {
+        if (!playbackAllowed()) return false
+        navigation.playStarted(caller) ?: return false
+        if (!playbackAlreadyInstalled(value)) changePlayback(value)
+        return true
     }
+    /** Ends the installed playback (the controller's StopPlayback, or leaving the session). */
+    fun stopPlayback() = changePlayback(null)
 }
 
-/** The surface where Play was pressed, with its authorization. D15: Play from a card or a Home
- * row keeps that surface as the caller, so stopping playback returns there, not to a Details visit. */
-internal class PhoneDetailPlayEntry private constructor(
-    private val caller: () -> Boolean,
-    private val authorized: () -> Boolean,
-) {
-    fun current() = caller() && authorized()
-    companion object {
-        fun capture(routes: PhoneRouteState, authorized: () -> Boolean) =
-            PhoneDetailPlayEntry(routes.captureDetailCaller(), authorized)
-    }
+/** The frame where Play was pressed (D15) and that press's authorization. Stopping playback returns
+ * to that frame, not to a Details visit. */
+internal class PhoneDetailPlayEntry(val caller: CallerToken, private val authorized: () -> Boolean) {
+    fun current(routes: PhoneRouteState) = routes.isCurrent(caller) && authorized()
 }
 
 @Composable
@@ -135,16 +114,16 @@ internal fun rememberPhoneRouteState(
     }
     // Existing direct QA consumers have no Activity owner. They use this same facade in memory only.
     val preview = remember(routePersistenceScope) { mutableStateOf(empty) }
-    // No saved executable route is consumed on cold construction, even in a surviving application runtime.
-    val playback = remember(routePersistenceScope) { mutableStateOf<PlaybackRouteContract?>(null) }
-    val detailVisit = remember(routePersistenceScope) { mutableStateOf<Any>(Any()) }
+    val previewNavigation = remember(routePersistenceScope) {
+        PhoneNavigation().also { it.bind(Authority(session.user.id, ServerCacheScope.canonicalizeServerUrl(session.serverUrl), 1uL, 1uL)) }
+    }
     val launchId = playbackOwner?.launchId
     val actionBinding = owner?.actionBinding()
-    return remember(owner, preview, playback, empty, actionBinding, playbackOwner, launchId) {
+    return remember(owner, preview, previewNavigation, empty, actionBinding, playbackOwner, launchId) {
         PhoneRouteState(
             read = { owner?.state ?: preview.value },
             change = { update -> if (owner != null) owner.dispatch(actionBinding) { owner.change(update) } else preview.value = update(preview.value).bounded() },
-            activePlaybackContractState = playback,
+            navigation = owner?.navigation ?: previewNavigation,
             readPlayback = { playbackOwner?.activeRoute.takeIf { playbackOwner?.host?.remoteControlSelected != true } },
             changePlayback = { route ->
                 if (route != null) playbackOwner?.launch(route, expectedSessionKey = session.sessionKey)
@@ -152,26 +131,12 @@ internal fun rememberPhoneRouteState(
             },
             playbackAllowed = { owner == null || owner.accepts(actionBinding) },
             playbackAlreadyInstalled = { route -> playbackOwner != null && playbackOwner.activeRoute == route && playbackOwner.host.context != null },
-            detailAction = { route ->
-                if (owner != null) owner.dispatch(actionBinding) { owner.selectDetail(route) }
-                else preview.value = preview.value.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList())
-            },
-            nestedDetailAction = { route ->
-                if (owner != null) owner.dispatch(actionBinding) { owner.openNestedDetail(route) }
-                else preview.value = preview.value.let { old -> if (old.detailRoute == route) old else old.copy(
-                    detail = MediaRoutePersistence.encode(route), detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) }
-            },
-            detailBackAction = {
-                if (owner != null) owner.dispatch(actionBinding) { owner.backFromDetail() }
-                else preview.value = preview.value.let { it.copy(detail = it.detailCallers.lastOrNull(), detailCallers = it.detailCallers.dropLast(1)) }
-            },
+            admits = { route -> owner == null || owner.accepts(actionBinding) && owner.admits(route) },
             libraryAction = { id, tab ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectLibrary(id, tab) }
                 else preview.value = if (tab == HomeLibraryTab.Movies) preview.value.copy(movieLibraryId = id, tab = tab.name)
                 else preview.value.copy(seriesLibraryId = id, tab = tab.name)
             },
-            detailVisitState = detailVisit,
-            readDetailVisit = { owner?.detailVisit ?: detailVisit.value },
         )
     }
 }

@@ -35,16 +35,17 @@ class PhoneSearchViewportReturnTest {
     @Test fun movieTitleBackUsesTheClickedNonzeroCallerInsteadOfTheOldPortraitTop() {
         val key = "query:Good Old Boy:Movies"
         var envelope = PhoneShellRestoreEnvelope(RouteRestoreIdentity("http://server", "account", "login", "server"),
-            destination = PhoneShellDestination.Search.name, searchQuery = "Good Old Boy",
+            searchQuery = "Good Old Boy",
             searchResultTab = PhoneSearchResultTab.Movies.name,
             viewports = listOf(PhoneViewport(key, "search:query", 0, 0)))
-        val route = PhoneRouteState({ envelope }, { change -> envelope = change(envelope) }, mutableStateOf<PlaybackRouteContract?>(null))
+        val route = com.ferrex.android.navigation.phoneRoutes({ envelope }, { change -> envelope = change(envelope) })
+        route.selectDestination(PhoneShellDestination.Search)
         val click = requireNotNull(phoneSearchCaptureViewport(key, 2, 37,
             listOf("search:actions" to 2, "movie:opaque-result" to 3), setOf("movie:opaque-result")))
         // The production owner records this synchronously before its admitted open callback.
         envelope = envelope.copy(viewports = envelope.viewports.filterNot { it.key == key } + click)
-        route.selectDetail(MediaRouteArgs(BrowseMediaType.Movie, "opaque-movie", "library", BrowseSourceSurface.Search))
-        route.backFromDetail()
+        route.openDetail(MediaRouteArgs(BrowseMediaType.Movie, "opaque-movie", "library", BrowseSourceSurface.Search))
+        route.navigation.back(com.ferrex.presentation.core.BackSource.EXPLICIT)
         assertEquals(PhoneShellDestination.Search, route.selectedDestination)
         assertEquals("Good Old Boy", route.searchQuery)
         assertEquals(PhoneSearchResultTab.Movies, route.selectedSearchResultTab)

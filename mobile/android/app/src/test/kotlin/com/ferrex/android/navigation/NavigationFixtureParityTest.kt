@@ -23,7 +23,7 @@ import com.ferrex.presentation.core.ItemKey
 import com.ferrex.presentation.core.NavDestination
 import com.ferrex.presentation.core.NavEvent
 import com.ferrex.presentation.core.NavResult
-import com.ferrex.presentation.core.ShellCollectionFrame
+import com.ferrex.presentation.core.ShellFrameRoute
 import com.ferrex.presentation.core.ShellEnvelope
 import com.ferrex.presentation.core.ShellIdentity
 import com.ferrex.presentation.core.ShellLayout
@@ -171,12 +171,10 @@ class NavigationFixtureParityTest {
         return ShellEnvelope(
             identity = ShellIdentity(identity.text("server_url"), identity.text("account_id"),
                 identity.text("login_generation"), identity.text("server_id")),
-            destination = json.getValue("destination").flat(),
             tab = json.getValue("tab").flat(),
             movieLibraryId = json.nullableText("movie_library_id"),
             seriesLibraryId = json.nullableText("series_library_id"),
-            detail = json.nullableText("detail"),
-            detailCallers = json.array("detail_callers").map { it.jsonPrimitive.content },
+            frameRoutes = json.array("frame_routes").map { it.jsonObject }.map { ShellFrameRoute(it.ulong("frame"), it.text("route")) },
             browseLayout = json.getValue("browse_layout").flat(),
             collectionLayout = json.getValue("collection_layout").flat(),
             libraries = json.array("libraries").map { it.jsonObject }.map {
@@ -186,12 +184,6 @@ class NavigationFixtureParityTest {
             viewports = json.array("viewports").map { it.jsonObject }.map {
                 ShellViewport(it.text("key"), it.nullableText("item_id"), it.uint("index"), it.uint("offset"))
             },
-            collections = json.array("collections").map { it.jsonObject }.map {
-                ShellCollectionFrame(it.text("collection_id"), it.text("navigation_id"), it.nullableText("caller_detail"),
-                    it.getValue("caller_destination").flat())
-            },
-            browseVisit = json.text("browse_visit"),
-            collectionDirectoryVisit = json.text("collection_directory_visit"),
             layoutVisits = json.array("layout_visits").map { it.jsonObject }.map {
                 ShellLayoutVisit(it.text("key"), it.text("view"), it.text("mode"))
             },

@@ -5,8 +5,7 @@ import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.core.search.PhoneSearchResultTab
-import com.ferrex.presentation.core.NavDestination
-import com.ferrex.presentation.core.ShellCollectionFrame
+import com.ferrex.presentation.core.ShellFrameRoute
 import com.ferrex.presentation.core.ShellEnvelope
 import com.ferrex.presentation.core.ShellIdentity
 import com.ferrex.presentation.core.ShellLayout
@@ -51,8 +50,9 @@ internal data class PhoneViewport(
     val offset: Int = 0,
 )
 
+/** The host route a navigation frame showed, so a restored frame shows the same route. */
 @Serializable
-internal data class PhoneCollectionFrame(val collectionId: String, val navigationId: String, val callerDetail: String?, val callerDestination: String)
+internal data class PhoneFrameRoute(val frame: Long, val route: String)
 
 @Serializable
 internal data class PhoneLayoutVisit(val key: String, val view: LayoutView, val mode: LayoutChoice)
@@ -61,26 +61,19 @@ internal data class PhoneLayoutVisit(val key: String, val view: LayoutView, val 
 @Serializable
 internal data class PhoneShellRestoreEnvelope(
     val identity: RouteRestoreIdentity,
-    val destination: String = PhoneShellDestination.Home.name,
     val tab: String = HomeLibraryTab.Movies.name,
     val movieLibraryId: String? = null,
     val seriesLibraryId: String? = null,
-    val detail: String? = null,
-    val detailCallers: List<String> = emptyList(),
+    val frameRoutes: List<PhoneFrameRoute> = emptyList(),
     val browseLayout: String = "Posters",
     val collectionLayout: String = "Wide",
     val libraries: List<PhoneLibraryView> = emptyList(),
     val viewports: List<PhoneViewport> = emptyList(),
-    val collections: List<PhoneCollectionFrame> = emptyList(),
-    val browseVisit: String = java.util.UUID.randomUUID().toString(),
-    val collectionDirectoryVisit: String = java.util.UUID.randomUUID().toString(),
     val layoutVisits: List<PhoneLayoutVisit> = emptyList(),
     val searchQuery: String = "",
     val searchResultTab: String = PhoneSearchResultTab.Movies.name,
 ) {
-    val detailRoute: MediaRouteArgs? get() = detail?.let(MediaRoutePersistence::decode)
     val selectedTab: HomeLibraryTab get() = HomeLibraryTab.entries.first { it.name == tab }
-    val selectedDestination: PhoneShellDestination get() = PhoneShellDestination.entries.first { it.name == destination }
     val selectedSearchResultTab: PhoneSearchResultTab get() = PhoneSearchResultTab.valueOf(searchResultTab)
     val selectedLibraryId: String? get() = if (selectedTab == HomeLibraryTab.Movies) movieLibraryId else seriesLibraryId
     val movieView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == movieLibraryId && it.tab == HomeLibraryTab.Movies.name }
@@ -116,7 +109,7 @@ internal data class PhoneShellRestoreEnvelope(
         runCatching { shellEnvelopeBounded(toShell()).toPhone(strict = false) }.getOrNull() ?: this
 
     companion object {
-        const val KEY = "ferrex.phone.shell.v2"
+        const val KEY = "ferrex.phone.shell.v3"
         const val MAX_BYTES = 64 * 1024
         // Keep invalid overlong drafts reviewable too; the server enforces its own query limit.
         const val MAX_SEARCH_QUERY_LENGTH = 4096
@@ -137,12 +130,10 @@ internal data class PhoneShellRestoreEnvelope(
 
         private fun PhoneShellRestoreEnvelope.toShell() = ShellEnvelope(
             identity = ShellIdentity(identity.serverUrl, identity.accountId, identity.loginGeneration, identity.serverId),
-            destination = PhoneShellDestination.valueOf(destination).nav,
             tab = HomeLibraryTab.valueOf(tab).shell,
             movieLibraryId = movieLibraryId,
             seriesLibraryId = seriesLibraryId,
-            detail = detail,
-            detailCallers = detailCallers,
+            frameRoutes = frameRoutes.filter { it.frame >= 0 }.map { ShellFrameRoute(it.frame.toULong(), it.route) },
             browseLayout = layout(browseLayout),
             collectionLayout = layout(collectionLayout),
             libraries = libraries.map { view ->
@@ -150,11 +141,6 @@ internal data class PhoneShellRestoreEnvelope(
                     view.layout?.let(::layout), view.browse?.let { browseJson.encodeToString(it) })
             },
             viewports = viewports.map { ShellViewport(it.key, it.itemId, it.index.coerceAtLeast(0).toUInt(), it.offset.coerceAtLeast(0).toUInt()) },
-            collections = collections.map {
-                ShellCollectionFrame(it.collectionId, it.navigationId, it.callerDetail, PhoneShellDestination.valueOf(it.callerDestination).nav)
-            },
-            browseVisit = browseVisit,
-            collectionDirectoryVisit = collectionDirectoryVisit,
             layoutVisits = layoutVisits.map { ShellLayoutVisit(it.key, it.view.name, it.mode.name) },
             searchQuery = searchQuery,
             searchResultTab = searchResultTab,
@@ -167,12 +153,11 @@ internal data class PhoneShellRestoreEnvelope(
             fun route(value: String?) = value?.takeIf { MediaRoutePersistence.decode(it) != null }
             return PhoneShellRestoreEnvelope(
                 identity = identity,
-                destination = destination.phone.name,
                 tab = tab.phone.name,
                 movieLibraryId = movieLibraryId,
                 seriesLibraryId = seriesLibraryId,
-                detail = route(detail),
-                detailCallers = if (route(detail) == null) emptyList() else detailCallers.mapNotNull(::route),
+                frameRoutes = frameRoutes.filter { it.frame <= Long.MAX_VALUE.toULong() && route(it.route) != null }
+                    .map { PhoneFrameRoute(it.frame.toLong(), it.route) },
                 browseLayout = browseLayout.phone,
                 collectionLayout = collectionLayout.phone,
                 libraries = libraries.mapNotNull { entry ->
@@ -184,35 +169,12 @@ internal data class PhoneShellRestoreEnvelope(
                     if (!known) null else PhoneLibraryView(entry.libraryId, tab.name, entry.sort, entry.filter, entry.layout?.phone, browse)
                 },
                 viewports = viewports.map { PhoneViewport(it.key, it.itemId, it.index.toInt(), it.offset.toInt()) },
-                collections = collections.filter { it.callerDetail == null || route(it.callerDetail) != null }.map {
-                    PhoneCollectionFrame(it.collectionId, it.navigationId, it.callerDetail, it.callerDestination.phone.name)
-                },
-                browseVisit = browseVisit,
-                collectionDirectoryVisit = collectionDirectoryVisit,
                 layoutVisits = layoutVisits.mapNotNull {
                     runCatching { PhoneLayoutVisit(it.key, LayoutView.valueOf(it.view), LayoutChoice.valueOf(it.mode)) }.getOrNull()
                 },
                 searchQuery = searchQuery,
                 searchResultTab = searchResultTab,
             )
-        }
-
-        private val PhoneShellDestination.nav: NavDestination get() = when (this) {
-            PhoneShellDestination.Home -> NavDestination.HOME
-            PhoneShellDestination.Libraries -> NavDestination.LIBRARIES
-            PhoneShellDestination.Search -> NavDestination.SEARCH
-            PhoneShellDestination.Collections -> NavDestination.COLLECTIONS
-            PhoneShellDestination.Channels -> NavDestination.CHANNELS
-            PhoneShellDestination.AccountServer -> NavDestination.ACCOUNT
-        }
-
-        private val NavDestination.phone: PhoneShellDestination get() = when (this) {
-            NavDestination.HOME -> PhoneShellDestination.Home
-            NavDestination.LIBRARIES -> PhoneShellDestination.Libraries
-            NavDestination.SEARCH -> PhoneShellDestination.Search
-            NavDestination.COLLECTIONS -> PhoneShellDestination.Collections
-            NavDestination.CHANNELS -> PhoneShellDestination.Channels
-            NavDestination.ACCOUNT -> PhoneShellDestination.AccountServer
         }
 
         private val HomeLibraryTab.shell: ShellTab get() = if (this == HomeLibraryTab.Movies) ShellTab.MOVIES else ShellTab.SERIES

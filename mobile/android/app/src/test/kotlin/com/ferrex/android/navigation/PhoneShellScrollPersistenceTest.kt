@@ -42,7 +42,7 @@ class PhoneShellScrollPersistenceTest {
         Instant.ofEpochMilli(0).toString(), Instant.ofEpochMilli(10000).toString())
 
     private fun owner(handle: SavedStateHandle) =
-        PhoneShellViewModel(handle, sessions, authorities, { _, it -> it }) { 1000L }.also { owners.put("owner", it) }
+        PhoneShellViewModel(handle, sessions, authorities, { _, request -> PhoneRestoreRead(request.shell, emptyList()) }) { 1000L }.also { owners.put("owner", it) }
 
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun close() { owners.clear(); Dispatchers.resetMain() }

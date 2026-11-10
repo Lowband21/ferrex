@@ -1,6 +1,8 @@
 package com.ferrex.android.ui.home
 
 import androidx.activity.compose.BackHandler
+import com.ferrex.presentation.core.BackAction
+import com.ferrex.presentation.core.BackSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,7 +86,6 @@ import com.ferrex.android.core.auth.NoWipeRecoveryActionKind
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.auth.noWipeRecoveryActions
-import com.ferrex.android.core.browse.AuthenticatedHomeBackPolicy
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.HomeBackdropModels
@@ -98,9 +99,7 @@ import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
 import com.ferrex.android.core.browse.SeriesSortMode
 import com.ferrex.android.core.browse.SeriesFilterMode
-import com.ferrex.android.core.browse.PhoneExplicitBackAction
 import com.ferrex.android.core.browse.PhoneShellDestination
-import com.ferrex.android.core.browse.PhoneSystemBackAction
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.FerrexImagePipeline
 import com.ferrex.android.core.image.ImageRepository
@@ -176,7 +175,6 @@ import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.navigation.rememberPhoneRouteState
 import com.ferrex.android.navigation.PhoneShellViewModel
 import com.ferrex.android.navigation.PhoneViewport
-import com.ferrex.android.navigation.PhoneCollectionFrame
 import com.ferrex.android.ui.recovery.PhoneLoadingScreen
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.snapshotFlow
@@ -287,6 +285,9 @@ internal fun PhoneHomeScreen(
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id) + ":" + state.sessionKey
     }
     val routes = rememberPhoneRouteState(state, routePersistenceScope, shell, playbackSession)
+    // The anchor the frame on top left with, when it is a return; a fresh visit has none.
+    val returningAnchor = remember(routes.navigation, routes.navigation.view.top.id) { routes.navigation.takeAnchor(routes.navigation.view.top.id) }
+    val detailList = remember { mutableStateOf<androidx.compose.foundation.lazy.LazyListState?>(null) }
     val selectedDestination by routes::selectedDestination
     val selectedTab by routes::selectedTab
     val selectedMovieLibraryId by routes::selectedMovieLibraryId
@@ -303,10 +304,10 @@ internal fun PhoneHomeScreen(
     var channelReturnId by rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
     var channelImageKeys by remember(scope) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
     var homeChannelImageKeys by remember(scope) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
-    val channelCallerVisit = routes.selectedDetailVisit
+    val channelCaller = routes.caller
     fun channelCallerCurrent(fence: com.ferrex.android.core.channels.ChannelFeatureFence): Boolean =
-        routes.selectedDetailVisit === channelCallerVisit && routes.selectedDestination == PhoneShellDestination.Channels &&
-            routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+        routes.isCurrent(channelCaller) && routes.selectedDestination == PhoneShellDestination.Channels &&
+            routes.selectedDetailRoute == null &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
             channelFeature?.snapshot()?.fence == fence
     LaunchedEffect(selectedDestination, activePlaybackContract) {
@@ -335,20 +336,16 @@ internal fun PhoneHomeScreen(
                 routes.selectedDestination == (if (fromHome) PhoneShellDestination.Home else PhoneShellDestination.Channels)) {
                 playbackSession.activeRoute?.let {
                     if (!fromHome) channelReturnId = id
-                    channelPlayerRequest = null; homeChannelPlayerRequest = null; routes.selectPlayback(it)
+                    channelPlayerRequest = null; homeChannelPlayerRequest = null; routes.startPlayback(it, routes.caller)
                 }
             }
         }
     }
-    val companionOriginVisit = routes.selectedDetailVisit
-    val companionInspectionVisit = collectionState.inspection?.navigationId
-    val companionOrigin = remember(companionOriginVisit, companionInspectionVisit) { companionOriginVisit to companionInspectionVisit }
-    val companionRoot = rememberPhoneCompanionRoot(connectedPlayback, companionOrigin) {
-        routes.selectedDetailVisit === companionOriginVisit && collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit
-    }
-    val companionPlayEntry = com.ferrex.android.navigation.PhoneDetailPlayEntry.capture(routes) {
-        collectionSaveController?.state?.value?.inspection?.navigationId == companionInspectionVisit &&
-            companionRoot.playbackDestinationCurrent() && (!companionRoot.playbackDestination.local ||
+    // The frame on top names this visit (a collection's members are frames too).
+    val companionOrigin = routes.caller
+    val companionRoot = rememberPhoneCompanionRoot(connectedPlayback, companionOrigin) { routes.caller == companionOrigin }
+    val companionPlayEntry = com.ferrex.android.navigation.PhoneDetailPlayEntry(companionOrigin) {
+        companionRoot.playbackDestinationCurrent() && (!companionRoot.playbackDestination.local ||
             (com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false))
     }
     if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
@@ -358,25 +355,14 @@ internal fun PhoneHomeScreen(
         companionRoot.sheets()
         return
     }
-    LaunchedEffect(shell, collectionSaveController, state.sessionKey, shell?.admissionGeneration) {
-        if (shell != null && collectionSaveController != null) shell.restoreCollections(collectionSaveController)
-    }
-    if (shell != null && !shell.collectionsPending && !shell.hasPendingRestore &&
-        collectionState.authority == CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)) {
-        val frames = (collectionState.inspectionParents + listOfNotNull(collectionState.inspection)).map {
-            PhoneCollectionFrame(it.collectionId, it.navigationId, it.caller.route?.let(MediaRoutePersistence::encode), it.caller.surfaceKey)
-        }
-        SideEffect { shell.recordCollections(frames) }
-    }
     // Construct from the admitted generation, never from the early empty/loading composition.
-    val inspectionAnchorId = collectionState.inspection?.let { inspection ->
-        shell?.state?.collections?.lastOrNull { it.collectionId == inspection.collectionId }?.navigationId
-            ?: inspection.navigationId
-    } ?: shell?.state?.collectionDirectoryVisit ?: "directory"
+    // Layout visits are keyed by the collection frame on top, or the directory root's visit.
+    val inspectionAnchorId = shell?.collectionVisitKey()?.removePrefix("collection:")
+        ?: collectionState.inspection?.navigationId ?: "directory"
     var fallbackCollectionMode by rememberSaveable(routePersistenceScope) { mutableStateOf("Wide") }
     var fallbackBrowseMode by rememberSaveable(routePersistenceScope) { mutableStateOf("Posters") }
     val collectionModeVisit = "collection:$inspectionAnchorId"
-    val browseModeVisit = "browse:${shell?.state?.browseVisit ?: routePersistenceScope}"
+    val browseModeVisit = shell?.browseVisitKey() ?: "browse:$routePersistenceScope"
     val collectionMode = CollectionViewMode.valueOf(shell?.layoutMode(LayoutView.Collections, collectionModeVisit)?.name ?: fallbackCollectionMode)
     val browseMode = BrowseViewMode.valueOf(routes.selectedView?.layout ?: shell?.layoutMode(LayoutView.Browse, browseModeVisit)?.name ?: fallbackBrowseMode)
     val layoutBinding = shell?.actionBinding()
@@ -408,7 +394,8 @@ internal fun PhoneHomeScreen(
     }
     val collectionVisit = if (collectionState.inspection == null) "directory" else "inspection:$inspectionAnchorId"
     val collectionGridState = rememberRetainedPhoneGrid(shell, collectionLayoutKey, collectionItemKeys,
-        if (shell == null) fallbackCollectionLayouts.get(collectionRetentionAuthority, collectionVisit, collectionMode) else null)
+        if (shell == null) fallbackCollectionLayouts.get(collectionRetentionAuthority, collectionVisit, collectionMode) else null,
+        returning = returningAnchor)
     fun changeCollectionLayout(next: CollectionViewMode) {
         if (next == collectionMode) return
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
@@ -460,11 +447,12 @@ internal fun PhoneHomeScreen(
         }, authority = ::currentPlayAuthority)
     }
     LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
-    LaunchedEffect(playIntent, routes.selectedDetailVisit, routes.selectedDetailRoute, routes.selectedDestination) { playIntent.synchronize() }
+    // Navigation steps also report to the play intent in the same turn (routes.navigation.restored).
+    LaunchedEffect(playIntent, routes.caller) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     val detailHydrations = remember(routePersistenceScope, scope) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
-    var detailHydrationRetry by remember(routePersistenceScope, selectedDetailRoute, routes.selectedDetailVisit) { mutableStateOf(0) }
+    var detailHydrationRetry by remember(routePersistenceScope, selectedDetailRoute, routes.caller) { mutableStateOf(0) }
     var hydratedDetail by remember(routePersistenceScope, scope) { mutableStateOf<DetailLoadResult?>(null) }
     var collectionActionId by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var collectionActionBusy by remember(routePersistenceScope) { mutableStateOf(false) }
@@ -489,12 +477,13 @@ internal fun PhoneHomeScreen(
         playbackNotice = null
         playbackNoticeVisit = null
     }
-    LaunchedEffect(activePlaybackContract, selectedDetailRoute) {
-        val playbackRoute = activePlaybackContract ?: return@LaunchedEffect
-        val channelPlayback = playbackSession?.host?.context is com.ferrex.android.core.playback.ChannelExecutionContext
-        if (selectedDetailRoute == null && !channelPlayback) {
-            routes.selectDetail(MediaRoutePersistence.decodeRouteString(playbackRoute.sourceDetailRoute))
-        }
+    // The playback layer follows the installed player: playback installed without a Play here (a
+    // channel start) opens the layer over the frame on top, and a player that ended on its own ends
+    // the layer; Rust consumes each end once (I2).
+    LaunchedEffect(activePlaybackContract == null) {
+        val layer = routes.navigation.playback
+        if (activePlaybackContract == null) layer?.let(routes.navigation::playbackEnded)
+        else if (layer == null) routes.navigation.playStarted(routes.caller)
     }
 
     val movieLibraries = repositoryState?.movieLibraries.orEmpty()
@@ -857,7 +846,8 @@ internal fun PhoneHomeScreen(
             if (selectedTab == HomeLibraryTab.Movies) movieFilter.name else seriesFilter.name,
             if (selectedTab == HomeLibraryTab.Movies) movieSort.name else seriesSort.name))?.copy(key = viewportKey) else null
     val libraryGridState = rememberRetainedPhoneGrid(shell, viewportKey,
-        libraryItemKeys.takeIf { browseQuery.admittedOrder != null }.orEmpty(), legacyAnchor, browseQuery.admittedOrder?.generation)
+        libraryItemKeys.takeIf { browseQuery.admittedOrder != null }.orEmpty(), legacyAnchor, browseQuery.admittedOrder?.generation,
+        returning = returningAnchor)
     val homeListState = rememberRetainedPhoneList(shell, "home")
     val libraryGridVisibleKeys by remember(libraryGridState) {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
@@ -876,21 +866,19 @@ internal fun PhoneHomeScreen(
     val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, selectedDetailHydration) {
         selectedDetailRoute?.let { route -> selectedDetailHydration ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
     }
-    val followDetailVisit = routes.selectedDetailVisit
-    val followDetailCaller = routes.captureDetailCaller()
+    val followDetailVisit = routes.caller
     val loadedSeriesFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature, detailResult, followDetailVisit,
         selectedDetailRoute != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled) {
-            followDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
+            routes.isCurrent(followDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
                 detailResult?.route?.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
         }
-    val hydrationVisit = routes.selectedDetailVisit
+    val hydrationVisit = routes.caller
     val hydrationParent = routes.selectedDetailCaller
     LaunchedEffect(selectedDetailRoute, hydrationVisit, hydrationParent, collectionOccurrenceResolver, scope, detailHydrationRetry) {
         val route = selectedDetailRoute ?: return@LaunchedEffect
         if (route.mediaType == BrowseMediaType.Unknown) return@LaunchedEffect
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return@LaunchedEffect
-        val callerCurrent = routes.captureDetailCaller()
-        fun current() = callerCurrent() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        fun current() = routes.isCurrent(hydrationVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         suspend fun hydrate(target: MediaRouteArgs) {
             if (!current() || target.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } != true) return
             if (detailHydrations.size >= 24) detailHydrations.remove(detailHydrations.keys.first())
@@ -910,15 +898,14 @@ internal fun PhoneHomeScreen(
             if (loaded is DetailLoadResult.Missing) hydrate(parent)
         }
     }
-    val watchDetailVisit = routes.selectedDetailVisit
-    val watchDetailCaller = routes.captureDetailCaller()
-    fun detailWatchCurrent(detail: DetailLoadResult?) = watchDetailCaller() && detail?.route == routes.selectedDetailRoute &&
-        routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+    val watchDetailVisit = routes.caller
+    fun detailWatchCurrent(detail: DetailLoadResult?) = routes.isCurrent(watchDetailVisit) && detail?.route == routes.selectedDetailRoute &&
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
         shell?.isAdmitted() != false
     val typedDetailWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(globalWatchPort,
         com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
         selectedDetailRoute != null && activePlaybackContract == null) {
-            watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+            routes.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         }
     LaunchedEffect(detailResult, watchRepository, watchDetailVisit) {
         watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
@@ -927,7 +914,7 @@ internal fun PhoneHomeScreen(
         watchStateInvalidationBus?.events?.collect {
             watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
             refreshPhoneGlobalWatchAfterInvalidation(globalWatchPort, com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)) {
-                watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+                routes.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
             }
         }
     }
@@ -993,7 +980,7 @@ internal fun PhoneHomeScreen(
     }
 
     fun launchPlayback(contract: PlaybackRouteContract, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null) {
-        if (entered != null && !entered.current()) return
+        if (entered != null && !entered.current(routes)) return
         if(!companionRoot.playbackDestination.local) {
             if(!companionRoot.playbackDestinationCurrent() || companionRoot.stageRoute?.invoke(contract)!=true)
                 showPlaybackFailure("The selected device cannot play here right now.")
@@ -1001,9 +988,9 @@ internal fun PhoneHomeScreen(
         }
         // The surface where Play was pressed, captured at the press (S6, D15): a progress read
         // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
-        val detailCurrent = routes.captureDetailCaller()
+        val pressedCaller = entered?.caller ?: routes.caller
         val pressedAuthorized = com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
-        val pressed = { detailCurrent() && entered?.current() != false &&
+        val pressed = { routes.isCurrent(pressedCaller) && entered?.current(routes) != false &&
             (!pressedAuthorized || com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) }
         playIntent.activate(
             route = contract,
@@ -1022,19 +1009,16 @@ internal fun PhoneHomeScreen(
                 if (!companionRoot.playbackDestinationCurrent()) {
                     showPlaybackFailure("Playback destination changed")
                 } else if (ordinaryPlayback == null) {
-                    routes.selectPlayback(route)
-                    if (routes.activePlaybackContract == null) showPlaybackFailure("Playback authorization changed")
+                    if (!routes.startPlayback(route, pressedCaller)) showPlaybackFailure("Playback authorization changed")
                 } else {
-                    val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
-                    val current = { detailCurrent() && entered?.current() != false && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
-                        companionRoot.playbackDestinationCurrent() &&
-                        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
+                    fun authorized() = companionRoot.playbackDestinationCurrent() &&
+                        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+                    val current = { routes.isCurrent(pressedCaller) && entered?.current(routes) != false && authorized() }
                     if (!ordinaryPlayback.request(route, callerCurrent = current) { result ->
-                            if (current()) {
-                                when (result) {
-                                    com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> routes.selectPlayback(route)
-                                    is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> showPlaybackFailure(result.message)
-                                }
+                            // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2).
+                            when (result) {
+                                com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> if (authorized()) routes.startPlayback(route, pressedCaller)
+                                is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> if (current()) showPlaybackFailure(result.message)
                             }
                         }) showPlaybackFailure("Playback needs attention")
                 }
@@ -1055,12 +1039,8 @@ internal fun PhoneHomeScreen(
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
         // D15: the card's surface stays the caller; stopping playback returns to it.
-        val entered = companionPlayEntry.takeIf { it.current() } ?: return
-        val callerRoute = routes.selectedDetailRoute
-        val detailVisit = routes.selectedDetailVisit
-        val detailCallerCurrent = routes.captureDetailCaller()
-        fun current() = entered.current() && detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == callerRoute &&
-            routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        val entered = companionPlayEntry.takeIf { it.current(routes) } ?: return
+        fun current() = entered.current(routes) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             refreshVisibleWatchState(detail, ::current)
             if (current()) playResolved(detail, entered)
@@ -1073,7 +1053,7 @@ internal fun PhoneHomeScreen(
             it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
         }) return
         if (card.route.mediaType != BrowseMediaType.Series) {
-            if (play) playCard(card) else routes.selectDetail(card.route)
+            if (play) playCard(card) else routes.openDetail(card.route)
             return
         }
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
@@ -1102,8 +1082,8 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                if (play) companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
-                else routes.selectDetail(detail.route)
+                if (play) companionPlayEntry.takeIf { it.current(routes) }?.let { playResolved(detail, it) }
+                else routes.openDetail(detail.route, companionPlayEntry.caller)
             } else {
                 collectionActionBusy = false
                 collectionActionError = "Couldn't load series. Check the connection and Retry."
@@ -1128,7 +1108,7 @@ internal fun PhoneHomeScreen(
             refreshVisibleWatchState(detail, ::current)
             if (!current()) return@launch
             homePlayRequest = null
-            companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
+            companionPlayEntry.takeIf { it.current(routes) }?.let { playResolved(detail, it) }
         }
     }
     fun resolveCollectionMember(member: CollectionMember, play: Boolean, sourceCurrent: () -> Boolean = { true }) {
@@ -1160,8 +1140,8 @@ internal fun PhoneHomeScreen(
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                if (play) companionPlayEntry.takeIf { it.current() }?.let { playResolved(detail, it) }
-                else routes.selectDetail(detail.route)
+                if (play) companionPlayEntry.takeIf { it.current(routes) }?.let { playResolved(detail, it) }
+                else routes.openDetail(detail.route, companionPlayEntry.caller)
             } else {
                 collectionActionBusy = false
                 collectionActionError = if (result is com.ferrex.android.core.api.ApiResult.HttpError && result.code == 404)
@@ -1179,16 +1159,16 @@ internal fun PhoneHomeScreen(
         val route = HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item, allowColdDetails = true) ?: return
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
         val cached = DetailCache.resolve(libraryRepository?.state?.value, route)
-        if (cached !is DetailLoadResult.Missing) { routes.selectDetail(cached.route); return }
+        if (cached !is DetailLoadResult.Missing) { routes.openDetail(cached.route); return }
         val id = runCatching { CollectionMediaId(route.mediaType.routeValue, route.mediaId) }.getOrNull() ?: return
         val requestId = java.util.UUID.randomUUID().toString()
-        val homeCallerCurrent = routes.captureDetailCaller()
+        val homeCaller = routes.caller
         collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
         collectionActionRetry = { collectionActionId = null; openHomeDetails(row, item) }
         coroutineScope.launch {
             val result = collectionOccurrenceResolver?.resolve(authority, id)
                 ?: com.ferrex.android.core.api.ApiResult.NetworkError("Media metadata is unavailable. Check the connection and Retry.")
-            if (collectionActionId != requestId || !homeCallerCurrent() || !homeActionAllowedForRequest(requestId) ||
+            if (collectionActionId != requestId || !homeActionAllowedForRequest(requestId) ||
                 !com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) || shell?.isAdmitted() == false ||
                 CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority ||
                 !HomeFeatureState.isCurrentDetails(homeController, state, libraryRepository?.state?.value, row, item, route)) {
@@ -1199,7 +1179,8 @@ internal fun PhoneHomeScreen(
                 val detail = result.data.withSourceSurface(route.sourceSurface)
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
-                routes.selectDetail(detail.route)
+                // A late open after the user left Home opens nothing (I2, in Rust).
+                routes.openDetail(detail.route, homeCaller)
             } else {
                 collectionActionBusy = false
                 collectionActionError = if (result is com.ferrex.android.core.api.ApiResult.HttpError && result.code == 404)
@@ -1248,12 +1229,12 @@ internal fun PhoneHomeScreen(
     }
 
     fun openSearchResult(target: SearchDetailTarget) {
-        target.toMediaRouteArgs()?.let { routes.selectDetail(it) }
+        target.toMediaRouteArgs()?.let { routes.openDetail(it) }
     }
 
     fun inspectCollection(id: String, title: String) {
-        collectionSaveController?.inspect(id, title, CollectionCaller(selectedDetailRoute, selectedDestination.name))
-        routes.selectDetail(null)
+        // A collection's members are a frame over the current one; its inspection follows the top frame.
+        routes.navigation.openCollection(routes.caller, id, title)
     }
 
     fun approvedAuthorityCurrent() = indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true &&
@@ -1358,9 +1339,7 @@ internal fun PhoneHomeScreen(
             val accepted = if (live != null && actor != null && expected != null) live.acceptedCollectionResult(actor, expected) else null
             if (discoverySaveViewCurrent() && accepted != null && accepted == acceptedDiscoverySave && accepted.receipt.collection_available) {
                 collectionSaveController?.loadDirectory()
-                collectionSaveController?.inspect(accepted.receipt.collection_id, live?.completedCollectionTitle(accepted) ?: "Saved collection",
-                    CollectionCaller(null, "Search"))
-                routes.selectDetail(null)
+                inspectCollection(accepted.receipt.collection_id, live?.completedCollectionTitle(accepted) ?: "Saved collection")
             }
         },
         onCheckProposalSave = {
@@ -1403,7 +1382,7 @@ internal fun PhoneHomeScreen(
     )
 
     fun closeCollection() {
-        collectionSaveController?.closeInspection()?.let { caller -> routes.selectDetail(caller.route) }
+        if (routes.navigation.collection != null) routes.navigation.back(BackSource.EXPLICIT)
     }
     fun openHomeRow(rowKey: String) {
         if (!homeActionAllowed()) return
@@ -1426,12 +1405,12 @@ internal fun PhoneHomeScreen(
         onOpenRow = if (collectionSaveController != null) ::openHomeRow else null,
         onManage = homeController?.let { { approvedAuthoring.openHome(false) } },
     )
-    val homeChannelVisit = routes.selectedDetailVisit
+    val homeChannelVisit = routes.caller
     val homeChannelRows = rememberPhoneHomeChannelRows(admittedHome() ?: HomeState(), ::admittedHome, channelFeature,
         visible = homeVisible && !approvedAuthoring.choosingHome && !approvedAuthoring.modalVisible &&
             !companionRoot.modalVisible && !companionRoot.nowPlaying,
         refresh = 0L,
-        authorityCurrent = { routes.selectedDetailVisit === homeChannelVisit && homeActionAllowed() &&
+        authorityCurrent = { routes.caller == homeChannelVisit && homeActionAllowed() &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false },
         onOpen = { fence, id ->
             if (homeActionAllowed() && channelFeature?.open(fence, id) == true) {
@@ -1471,44 +1450,38 @@ internal fun PhoneHomeScreen(
         }
         collectionSaveController?.open(CollectionSaveTarget(mediaId, title, CollectionCaller(detail.route, selectedDestination.name)))
     }
-    fun handleExplicitBack() {
+    // The controller's effects reach this screen: a stopped layer finishes the player, and the
+    // collection inspection follows the frame on top. Anchors cross only inside the discrete events
+    // that carry them, read here from the visible grid (I6).
+    SideEffect {
+        val navigation = routes.navigation
+        navigation.stopPlayback = { routes.stopPlayback() }
+        navigation.restored = { frame ->
+            collectionSaveController?.let { controller -> followCollectionFrame(controller, routes, frame, navigation.view.below) }
+            playIntent.synchronize()
+        }
+        navigation.anchorOf = anchor@{
+            if (routes.selectedDetailRoute != null) return@anchor detailList.value?.let(::phoneListAnchor)
+            val grid = when {
+                navigation.collection != null || routes.selectedDestination == PhoneShellDestination.Collections -> collectionGridState
+                routes.selectedDestination == PhoneShellDestination.Libraries -> libraryGridState
+                else -> null
+            }
+            grid?.let(::phoneGridAnchor)
+        }
+    }
+    // Back's one decision site (D14, D15): host modal layers close first, then the shared
+    // controller decides (ClosePlayback, PopFrame, ReturnHome) and its effects carry it out.
+    fun handleBack(source: BackSource) {
         homePlayRequest = null
         if (collectionState.layer != null) {
             collectionSaveController?.dismiss(); return
         }
-        if (activePlaybackContract == null && collectionState.inspection != null) {
-            if (selectedDetailRoute != null) routes.backFromDetail() else closeCollection()
-            return
-        }
-        when (AuthenticatedHomeBackPolicy.phoneExplicitBackAction(activePlaybackContract != null, selectedDetailRoute != null)) {
-            PhoneExplicitBackAction.CloseDiagnostics -> Unit
-            PhoneExplicitBackAction.ClosePlayback -> routes.selectPlayback(null)
-            PhoneExplicitBackAction.CloseDetail -> routes.backFromDetail()
-            PhoneExplicitBackAction.StayOnSurface -> Unit
-        }
+        routes.navigation.back(source)
     }
-
-    // The shared Back policy crosses the bridge once per change of its inputs, not per recomposition.
-    val playing = activePlaybackContract != null
-    val inDetail = selectedDetailRoute != null
-    val phoneBackAction = remember(playing, inDetail, selectedDestination) {
-        AuthenticatedHomeBackPolicy.phoneSystemBackAction(
-            hasActivePlayback = playing,
-            hasSelectedDetail = inDetail,
-            currentDestination = selectedDestination,
-        )
-    }
-    BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp || collectionState.inspection != null) {
-        if (collectionState.inspection != null && activePlaybackContract == null) {
-            if (selectedDetailRoute != null) routes.backFromDetail() else closeCollection()
-        } else when (phoneBackAction) {
-            PhoneSystemBackAction.CloseDiagnostics -> Unit
-            PhoneSystemBackAction.ClosePlayback -> routes.selectPlayback(null)
-            PhoneSystemBackAction.CloseDetail -> routes.backFromDetail()
-            PhoneSystemBackAction.ReturnHome -> routes.selectDestination(PhoneShellDestination.Home)
-            PhoneSystemBackAction.ExitApp -> Unit
-        }
-    }
+    fun handleExplicitBack() = handleBack(BackSource.EXPLICIT)
+    // At Home with nothing playing, the system's own Back (and its predictive animation) exits.
+    BackHandler(enabled = routes.navigation.view.systemBack != BackAction.EXIT_APP) { handleBack(BackSource.SYSTEM) }
     BackHandler(enabled = companionRoot.nowPlaying && !companionRoot.modalVisible) { companionRoot.back() }
 
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
@@ -1538,20 +1511,19 @@ internal fun PhoneHomeScreen(
                 session = playbackSession,
                 onBack = { handleExplicitBack() },
                 onChangeServer = {
-                    routes.selectPlayback(null)
-                    routes.selectDetail(null)
+                    routes.stopPlayback()
                     onChangeServer()
                 },
                 onSignOut = {
-                    routes.selectPlayback(null)
-                    routes.selectDetail(null)
+                    routes.stopPlayback()
                     onSignOut()
                 },
                 onOpenDiagnostics = onOpenDiagnostics,
                 onOpenNowPlaying = companionRoot.openNowPlaying,
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
-            callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:" + selectedDetailRoute!!.stableKey) {
+            // Saveable detail state is per visit: keyed by the frame, which survives a restore.
+            callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:frame:" + routes.navigation.view.top.id) {
             // Resolving the caller decodes its cached bundle; its title only changes with these inputs.
             // The content-access check below stays live on every composition and still runs first,
             // so a caller that is not permitted is never resolved.
@@ -1566,18 +1538,19 @@ internal fun PhoneHomeScreen(
             }
             val displayedNotice = playbackNotice
             val displayedNoticeVisit = playbackNoticeVisit
-            val recoveryCallerCurrent = routes.captureDetailCaller()
+            val recoveryCaller = routes.caller
             val displayedOperation = connectedPlayback?.remote?.intents?.view?.value?.id
             val openPlaybackRecovery = companionRoot.openNowPlaying?.takeIf {
                 displayedNotice != null && displayedNoticeVisit != null && companionRoot.playbackDestinationCurrent()
             }?.let { open ->
                 {
-                    if (recoveryCallerCurrent() && playbackNoticeVisit === displayedNoticeVisit && playbackNotice == displayedNotice && companionRoot.playbackDestinationCurrent() &&
+                    if (routes.isCurrent(recoveryCaller) && playbackNoticeVisit === displayedNoticeVisit && playbackNotice == displayedNotice && companionRoot.playbackDestinationCurrent() &&
                         connectedPlayback?.remote?.intents?.view?.value?.id == displayedOperation) open()
                 }
             }
             PhoneDetailScreen(
-                listState = rememberRetainedPhoneList(shell, "detail:" + selectedDetailRoute!!.stableKey),
+                listState = rememberRetainedPhoneList(shell, "detail:frame:" + routes.navigation.view.top.id, returningAnchor)
+                    .also { detailList.value = it },
                 detailResult = detailResult,
                 watchState = watchState,
                 imageResolutions = imageResolutions,
@@ -1596,7 +1569,7 @@ internal fun PhoneHomeScreen(
                 onClearAllCache = { libraryRepository?.clearAllCache(scope) },
                 onChangeServer = onChangeServer,
                 onResetConnection = onResetConnection,
-                onRetryWatch = { if (watchDetailCaller()) {
+                onRetryWatch = { if (routes.isCurrent(watchDetailVisit)) {
                     retryDetailWatch(detailResult)
                     com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)?.let { globalWatchPort?.refresh(listOf(it)) }
                 } },
@@ -1606,9 +1579,9 @@ internal fun PhoneHomeScreen(
                 onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
                 manualWatch = typedDetailWatch,
                 onManualWatch = { original -> coroutineScope.launch {
-                    if (watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false) {
+                    if (routes.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false) {
                         val outcome = original().await()
-                        if (watchDetailCaller()) {
+                        if (routes.isCurrent(watchDetailVisit)) {
                             playbackNoticeVisit = null
                             playbackNotice = when (outcome) {
                                 is com.ferrex.android.core.watch.ManualWatchOutcome.Committed -> null
@@ -1622,7 +1595,7 @@ internal fun PhoneHomeScreen(
                 onPlaybackContract = { launchPlayback(it) },
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
-                onOpenDetail = { routes.openNestedDetail(it) },
+                onOpenDetail = { routes.openDetail(it) },
                 callerLabel = callerRoute?.takeIf { parent ->
                     parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
                 }?.let { callerTitle.value } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
@@ -2001,8 +1974,9 @@ private fun PhoneCollectionNavigationObservation(
 /** View objects stay in composition; the retained owner stores only bounded position primitives. */
 @Composable
 private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, itemIds: List<String>, initial: PhoneViewport? = null,
-    resultGeneration: Long? = null): LazyGridState {
-    val saved = remember(shell, key, shell?.admissionGeneration, resultGeneration) { shell?.viewport(key) ?: initial }
+    resultGeneration: Long? = null, returning: com.ferrex.presentation.core.ViewportAnchor? = null): LazyGridState {
+    // A returning frame restores where Rust says it was left (by item, then index and offset).
+    val saved = remember(shell, key, shell?.admissionGeneration, resultGeneration) { returning?.phone(key) ?: shell?.viewport(key) ?: initial }
     val grid = remember(shell, key, shell?.admissionGeneration) { LazyGridState(saved?.index ?: 0, saved?.offset ?: 0) }
     var restored by remember(shell, key, shell?.admissionGeneration, resultGeneration) { mutableStateOf(saved == null) }
     LaunchedEffect(grid, itemIds) {
@@ -2023,8 +1997,9 @@ private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, 
 }
 
 @Composable
-private fun rememberRetainedPhoneList(shell: PhoneShellViewModel?, key: String): LazyListState {
-    val saved = remember(shell, key, shell?.admissionGeneration) { shell?.viewport(key) }
+private fun rememberRetainedPhoneList(shell: PhoneShellViewModel?, key: String,
+    returning: com.ferrex.presentation.core.ViewportAnchor? = null): LazyListState {
+    val saved = remember(shell, key, shell?.admissionGeneration) { returning?.phone(key) ?: shell?.viewport(key) }
     val list = remember(shell, key, shell?.admissionGeneration) { LazyListState(saved?.index ?: 0, saved?.offset ?: 0) }
     LaunchedEffect(shell, list, key) {
         if (shell == null) return@LaunchedEffect
@@ -2034,4 +2009,41 @@ private fun rememberRetainedPhoneList(shell: PhoneShellViewModel?, key: String):
         }.collectLatest { it?.let(shell::recordViewport) }
     }
     return list
+}
+
+/** The list's first visible item as a logical anchor with the list's own hints (I6). */
+private fun phoneListAnchor(list: androidx.compose.foundation.lazy.LazyListState): com.ferrex.presentation.core.ViewportAnchor? {
+    val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex } ?: return null
+    return com.ferrex.presentation.core.ViewportAnchor(first.key.toString().takeIf { it.length <= 1024 },
+        list.firstVisibleItemIndex.coerceAtLeast(0).toUInt(), list.firstVisibleItemScrollOffset.coerceAtLeast(0).toUInt())
+}
+
+private fun com.ferrex.presentation.core.ViewportAnchor.phone(key: String) = PhoneViewport(key, item, index.toInt(), offset.toInt())
+
+/** The grid's first visible item as a logical anchor with the grid's own hints (I6). */
+private fun phoneGridAnchor(grid: LazyGridState): com.ferrex.presentation.core.ViewportAnchor? {
+    val first = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == grid.firstVisibleItemIndex } ?: return null
+    return com.ferrex.presentation.core.ViewportAnchor(first.key.toString().takeIf { it.length <= 1024 },
+        grid.firstVisibleItemIndex.coerceAtLeast(0).toUInt(), grid.firstVisibleItemScrollOffset.coerceAtLeast(0).toUInt())
+}
+
+/**
+ * The collection inspection follows the frame on top: a collection's members show its inspection,
+ * a detail keeps the collection it was opened from, and any other frame closes it.
+ */
+private fun followCollectionFrame(controller: CollectionSaveController, routes: com.ferrex.android.navigation.PhoneRouteState,
+    top: com.ferrex.presentation.core.NavFrame, below: com.ferrex.presentation.core.NavFrame?) {
+    val shown = (top.surface as? com.ferrex.presentation.core.Surface.CollectionMembers
+        ?: below?.surface?.takeIf { top.surface is com.ferrex.presentation.core.Surface.Detail } as? com.ferrex.presentation.core.Surface.CollectionMembers)
+    val frame = if (top.surface is com.ferrex.presentation.core.Surface.CollectionMembers) top else below
+    val inspection = controller.state.value.inspection
+    when {
+        shown == null -> if (inspection != null) controller.clearInspection()
+        inspection?.collectionId != shown.collection -> {
+            controller.clearInspection()
+            val title = routes.navigation.title(frame)
+                ?: controller.state.value.destinations.firstOrNull { it.identity.id == shown.collection }?.title ?: "Collection"
+            controller.inspect(shown.collection, title, CollectionCaller(null, routes.selectedDestination.name))
+        }
+    }
 }

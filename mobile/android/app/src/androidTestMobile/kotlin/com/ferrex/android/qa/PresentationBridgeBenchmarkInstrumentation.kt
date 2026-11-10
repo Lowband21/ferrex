@@ -51,6 +51,7 @@ import com.ferrex.presentation.ffi.NavigationHandle
 import com.ferrex.presentation.ffi.PlayIntentHandle
 import com.ferrex.presentation.ffi.backAction
 import com.ferrex.presentation.ffi.detailPageView
+import com.ferrex.presentation.ffi.navigationSlot
 import com.ferrex.presentation.ffi.nextEpisodeWindow
 import com.ferrex.presentation.ffi.serverResumePolicy
 import com.ferrex.presentation.ffi.shellEnvelopeBounded
@@ -144,7 +145,10 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             val envelope = largeEnvelope()
             var caller = onMain {
                 saves.step(CollectionSaveEvent.Bind(SaveBinding(authority, admin = false)), Now(0UL, 0))
-                navigation.step(NavEvent.Bind(authority), Now(0UL, 0)).view!!.caller
+                // Restored once, as the phone delivers it: every later step then crosses its Persist bytes.
+                val bound = navigation.step(NavEvent.Bind(authority), Now(0UL, 0)).view!!.caller
+                check(navigation.step(NavEvent.Restored(navigationSlot(), ByteArray(0)), Now(0UL, 0)).effects.isNotEmpty())
+                bound
             }
             var clock = 0UL
             fun timed(kind: String, index: Int, event: PlayIntentEvent): List<PlayIntentEffect> {
@@ -185,8 +189,11 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
                 val opened = call("collection_save_open", index) {
                     saves.step(CollectionSaveEvent.Open(saveMedia, "Benchmark title", library), Now(clock, 0))
                 }
-                val listing = opened.effects.filterIsInstance<CollectionSaveEffect.ListDestinations>().single()
-                call("collection_save_dismiss", index) { saves.step(CollectionSaveEvent.Dismiss(listing.op), Now(clock, 0)) }
+                check(opened.effects.filterIsInstance<CollectionSaveEffect.ListDestinations>().size == 1) { "open did not list destinations" }
+                // Dismiss names the chooser layer, not the listing's operation.
+                val layer = opened.view?.layer?.id ?: error("open showed no chooser layer")
+                val dismissed = call("collection_save_dismiss", index) { saves.step(CollectionSaveEvent.Dismiss(layer), Now(clock, 0)) }
+                check(dismissed.view != null && dismissed.view?.layer == null) { "dismiss left the chooser open" }
                 val pushed = call("navigation_open", index) {
                     navigation.step(NavEvent.Open(caller, detailSurface, null, anchor, null), Now(clock, 0))
                 }
@@ -241,15 +248,14 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
      */
     private fun largeEnvelope(): ShellEnvelope = ShellEnvelope(
         identity = ShellIdentity("https://benchmark.invalid", "benchmark", "generation-1", "server-1"),
-        destination = NavDestination.LIBRARIES, tab = ShellTab.MOVIES,
+        tab = ShellTab.MOVIES,
         movieLibraryId = "00000000-0000-4000-8000-0000000000aa", seriesLibraryId = null,
-        detail = null, detailCallers = emptyList(),
+        frameRoutes = emptyList(),
         browseLayout = ShellLayout.POSTERS, collectionLayout = ShellLayout.WIDE,
         libraries = emptyList(),
         viewports = List(30) { index ->
             ShellViewport(key = "library:Movies:$index:".padEnd(2_000, 'k'), itemId = "movie:$index", index = 40u, offset = 12u)
         },
-        collections = emptyList(), browseVisit = "browse-visit", collectionDirectoryVisit = "directory-visit",
         layoutVisits = emptyList(), searchQuery = "", searchResultTab = "Movies",
     )
 

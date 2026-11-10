@@ -10,8 +10,6 @@ import androidx.lifecycle.viewModelScope
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessState
-import com.ferrex.android.core.collections.*
-import kotlinx.coroutines.flow.first
 import com.ferrex.android.core.detail.DetailCache
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.library.*
@@ -23,32 +21,53 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.ItemKey
+import com.ferrex.presentation.core.NavResult
+import com.ferrex.presentation.core.RestoreState
+import java.util.Base64
 
-/** Activity-retained presentation owner. It has no command, auth-write or player dependencies. */
+/**
+ * The routes a restore read checks, with the host route each stored frame showed: [items] names
+ * the navigation controller's detail items, each with the route this host uses to read it.
+ */
+internal data class PhoneRestoreRequest(val shell: PhoneShellRestoreEnvelope, val items: List<Pair<ItemKey, MediaRouteArgs>>)
+
+/** A finished restore read: the shell state it admits and the detail items that no longer exist. */
+internal data class PhoneRestoreRead(val shell: PhoneShellRestoreEnvelope, val missing: List<ItemKey>)
+
+/**
+ * Activity-retained presentation owner. It has no command, auth-write or player dependencies.
+ *
+ * It hosts the shared navigation controller ([navigation]) for the phone shell: it binds the
+ * authority, delivers the stored stack once per account and server, stores the controller's bytes
+ * (I5), and carries out its restore reads. The non-navigation shell state (library selections,
+ * viewports, layout visits, the search draft) stays a Rust-validated envelope (Phase 2 browse
+ * controls) admitted by the same reads.
+ */
 class PhoneShellViewModel internal constructor(
     private val savedState: SavedStateHandle,
     private val sessions: StateFlow<SessionState>,
     private val authorities: StateFlow<ContentAccessState>,
-    private val resolve: suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope?,
+    private val resolve: suspend (RouteRestoreBinding, PhoneRestoreRequest) -> PhoneRestoreRead?,
     private val layoutPreferences: LayoutPreferenceRepository? = null,
     searchRepository: com.ferrex.android.core.search.MediaSearchRepository? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     internal var state by mutableStateOf<PhoneShellRestoreEnvelope?>(null)
         private set
-    internal var resolving by mutableStateOf(false)
-        private set
-    internal var detailVisit by mutableStateOf(Any())
-        private set
+    internal val navigation = PhoneNavigation()
     private var pending = PhoneShellRestoreEnvelope.decode(savedState[PhoneShellRestoreEnvelope.KEY])
     private var binding: RouteRestoreBinding? = null
-    private var revision = 0L
+    private var authority: Authority? = null
+    private var sessionEpoch: Pair<String, String>? = null
+    private var corpus: Pair<String, Long>? = null
+    private var epoch = 0uL
+    private var corpusRevision = 0uL
     private var readJob: Job? = null
     private var closed = false
     private var layoutState by mutableStateOf(LayoutPreferenceState())
     internal var admissionGeneration by mutableStateOf(0L)
-        private set
-    internal var collectionsPending by mutableStateOf(false)
         private set
     internal val retainedSearch = searchRepository?.let { repository ->
         com.ferrex.android.core.search.PhoneSearchController(viewModelScope, repository, reviewedDiscovery = true) { captured ->
@@ -62,8 +81,22 @@ class PhoneShellViewModel internal constructor(
     init {
         layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
         if (pending == null) savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
-        // Scroll frames stay off the bridge: their envelope is written when the system saves state.
-        savedState.setSavedStateProvider(SCROLL_FLUSH_KEY) { flushScroll(); Bundle() }
+        navigation.host = object : PhoneNavigation.Host {
+            override fun persist(bytes: ByteArray) {
+                if (bytes.isEmpty()) savedState.remove<String>(NAVIGATION_KEY)
+                else savedState[NAVIGATION_KEY] = Base64.getEncoder().encodeToString(bytes)
+                state?.let { save(it) }
+            }
+            override fun resolveRestore(op: ULong, authority: Authority, items: List<ItemKey>, collections: List<String>) =
+                read(op, items)
+        }
+        // Scroll frames stay off the bridge: their envelope is written, and the top frame's anchor
+        // crosses as one Observe, when the system saves state.
+        savedState.setSavedStateProvider(SCROLL_FLUSH_KEY) {
+            flushScroll()
+            if (isAdmitted()) navigation.observe()
+            Bundle()
+        }
         viewModelScope.launch {
             combine(sessions, authorities) { session, authority -> session to authority }
                 .collect { (session, authority) -> bind(session, authority) }
@@ -71,7 +104,7 @@ class PhoneShellViewModel internal constructor(
     }
 
     private fun currentBinding() = RouteRestoreBinding.current(sessions.value, authorities.value, now())
-    internal val hasPendingRestore: Boolean get() = state != pending
+    internal val hasPendingRestore: Boolean get() = state == null || navigation.restore != RestoreState.IDLE
     internal fun isAdmitted(): Boolean = !closed && state != null && binding != null && binding == currentBinding()
 
     internal fun actionBinding(): RouteRestoreBinding? = binding?.takeIf { isAdmitted() }
@@ -80,72 +113,103 @@ class PhoneShellViewModel internal constructor(
         if (accepts(expected)) action()
     }
 
-    private fun bind(session: SessionState, authority: ContentAccessState) {
-        val next = RouteRestoreBinding.current(session, authority, now())
+    /**
+     * The controller's authority (D17): the account, the server with its identity, a session epoch
+     * minted here for each login or session, and a corpus revision for each grant or policy change.
+     */
+    private fun authorityOf(next: RouteRestoreBinding): Authority {
+        val session = next.sessionKey to next.identity.loginGeneration
+        if (session != sessionEpoch) { sessionEpoch = session; epoch++ }
+        val grant = next.grantKey to next.epoch
+        if (grant != corpus) { corpus = grant; corpusRevision++ }
+        return Authority(next.identity.accountId, next.identity.serverUrl + "#" + next.identity.serverId, epoch, corpusRevision)
+    }
+
+    private fun bind(session: SessionState, access: ContentAccessState) {
+        val next = RouteRestoreBinding.current(session, access, now())
         if (next != null && next == binding) return
-        revision++
         admissionGeneration++
         readJob?.cancel()
-        if (!hasPendingRestore) pending = state ?: pending
-        state = null
-        detailVisit = Any()
         retainedSearch?.invalidate()
         binding = next
-        resolving = false
         val authenticated = session as? SessionState.Authenticated
-        if (session !is SessionState.Loading && authenticated == null ||
-            authenticated != null && pending?.identity?.matches(authenticated) == false ||
+        val signedOut = session !is SessionState.Loading && authenticated == null
+        if (signedOut || authenticated != null && pending?.identity?.matches(authenticated) == false ||
             next != null && pending?.identity?.let { it != next.identity } == true) {
             pending = null
             unsavedScroll = null
             savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
         }
-        if (next == null) return
-        val candidate = pending
-        collectionsPending = candidate?.collections?.isNotEmpty() == true
-        if (candidate == null) {
-            publish(PhoneShellRestoreEnvelope(next.identity))
+        if (next == null) {
+            // Signing out drops the stack and its stored bytes; a lapsed grant only pauses actions.
+            if (signedOut) {
+                authority = null
+                navigation.bind(null)
+            }
+            if (!signedOut && state != null) pending = state
+            state = null
             return
         }
-        resolvePending(next, candidate)
+        val bound = authorityOf(next)
+        val identity = authority?.let { it.account == bound.account && it.server == bound.server } == true
+        authority = bound
+        navigation.bind(bound)
+        navigation.permitted(next.permittedLibraries.toList())
+        if (identity && pending != null && state == null && navigation.restore == RestoreState.IDLE) {
+            // The same account and server after a lapsed grant: its shell state comes back as it was.
+            publish(pending!!)
+            return
+        }
+        if (identity) return
+        // The stored stack is delivered once per account and server; its reads admit the shell too.
+        state = null
+        pending?.frameRoutes?.let { stored ->
+            navigation.adoptRoutes(stored.mapNotNull { frame -> MediaRoutePersistence.decode(frame.route)?.let { frame.frame.toULong() to it } }.toMap())
+        }
+        val stored = savedState.get<String>(NAVIGATION_KEY)?.takeIf { it.length <= MAX_STORED_TEXT }
+            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: ByteArray(0)
+        navigation.restoreStored(stored)
+        if (navigation.restore == RestoreState.IDLE) {
+            // Nothing stored for this account and server: the shell starts fresh with the stack.
+            pending = null
+            publish(PhoneShellRestoreEnvelope(next.identity))
+        }
     }
 
+    /** Retry a stored stack's reads after they failed (the controller ignores it otherwise). */
     internal fun retryAdmission() {
-        val captured = binding ?: return
-        if (captured != currentBinding()) return
-        pending?.let { resolvePending(captured, it) }
+        if (binding != null && binding == currentBinding()) navigation.retryRestore()
     }
 
-    private fun resolvePending(captured: RouteRestoreBinding, candidate: PhoneShellRestoreEnvelope) {
-        val request = ++revision
+    /** Carries out ResolveRestore: the host's reads, answered by one Effect step (I2 in Rust). */
+    private fun read(op: ULong, items: List<ItemKey>) {
+        val captured = binding ?: return
+        val candidate = navigation.restore == RestoreState.RESOLVING
+        val shell = (if (candidate) pending else state) ?: PhoneShellRestoreEnvelope(captured.identity)
+        val routes = items.map { item -> item to (navigation.routeOf(item)) }
         readJob?.cancel()
-        resolving = true
         readJob = viewModelScope.launch {
-            val resolved = try {
-                resolve(captured, candidate)
+            val read = try {
+                resolve(captured, PhoneRestoreRequest(shell, routes))
             } catch (_: CancellationException) {
                 // A shared read can be cancelled by its initiating caller while this owner is active.
-                // Owner cancellation still propagates; the request/binding fences below guard recovery.
                 currentCoroutineContext().ensureActive()
                 null
             } catch (_: Exception) {
                 null
             }
-            if (request != revision || captured != currentBinding() || captured != binding) return@launch
-            resolving = false
-            if (resolved != null && resolved.identity == captured.identity) {
-                collectionsPending = resolved.collections.isNotEmpty()
-                // Migration restores the captured mode of the admitted visit, never a durable choice.
-                val visits = resolved.layoutVisits.ifEmpty {
-                    listOf(PhoneLayoutVisit("browse:${resolved.browseVisit}", LayoutView.Browse, LayoutChoice.valueOf(resolved.browseLayout)),
-                        PhoneLayoutVisit("collection:${resolved.collections.lastOrNull()?.navigationId ?: resolved.collectionDirectoryVisit}",
-                            LayoutView.Collections, LayoutChoice.valueOf(resolved.collectionLayout)))
+            if (closed) return@launch
+            navigation.resolved(op, read?.let { NavResult.Resolved(it.missing, emptyList()) } ?: NavResult.Failed)
+            if (!candidate || captured != binding) return@launch
+            when (navigation.restore) {
+                RestoreState.IDLE -> if (read != null && read.shell.identity == captured.identity) {
+                    pending = read.shell
+                    publish(read.shell)
+                    admissionGeneration++
                 }
-                publish(resolved.copy(layoutVisits = visits))
-                admissionGeneration++
-            } else {
-                // Existing Home recovery remains usable. Keep the quarantined candidate for Retry.
-                state = PhoneShellRestoreEnvelope(captured.identity)
+                // Home stays usable; the stored stack waits for Retry.
+                RestoreState.FAILED -> if (state == null) state = PhoneShellRestoreEnvelope(captured.identity)
+                RestoreState.RESOLVING -> Unit
             }
         }
     }
@@ -156,39 +220,36 @@ class PhoneShellViewModel internal constructor(
      */
     private fun publish(value: PhoneShellRestoreEnvelope, scrollFrame: Boolean = false) {
         val bounded = if (scrollFrame) value else value.bounded()
-        if (state == null || state?.detail != bounded.detail || state?.destination != bounded.destination) detailVisit = Any()
         state = bounded
         pending = bounded
-        if (scrollFrame) {
-            unsavedScroll = bounded
-        } else {
-            unsavedScroll = null
-            savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(bounded)
-        }
+        if (scrollFrame) unsavedScroll = bounded else save(bounded)
+    }
+
+    /** The shell envelope with the host routes of the frames this process opened. */
+    private fun save(value: PhoneShellRestoreEnvelope) {
+        unsavedScroll = null
+        val routes = navigation.frameRoutes().map { (frame, route) -> PhoneFrameRoute(frame.toLong(), MediaRoutePersistence.encode(route)) }
+        savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(value.copy(frameRoutes = routes))
     }
 
     private fun flushScroll() {
         val unsaved = unsavedScroll ?: return
-        unsavedScroll = null
-        savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(unsaved)
+        save(unsaved)
     }
 
     internal fun change(update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) = applyChange(false, update)
 
     private fun applyChange(scrollFrame: Boolean, update: (PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) {
         if (!isAdmitted()) return
-        revision++
-        readJob?.cancel()
-        resolving = false
-        val before = state!!
-        var after = update(before)
-        if (before.destination != after.destination) {
-            after = after.copy(detailCallers = emptyList())
-            if (after.selectedDestination == PhoneShellDestination.Libraries) after = after.copy(browseVisit = java.util.UUID.randomUUID().toString())
-            if (after.selectedDestination == PhoneShellDestination.Collections) after = after.copy(collectionDirectoryVisit = java.util.UUID.randomUUID().toString())
-        }
-        publish(after, scrollFrame)
+        publish(update(state!!), scrollFrame)
     }
+
+    /** The layout-visit key of the browse root's current visit (a Rust VisitId). */
+    internal fun browseVisitKey(): String = "browse:" + (navigation.rootVisit(PhoneShellDestination.Libraries) ?: 0uL)
+
+    /** The layout-visit key of the collection on top (its FrameId), or of the directory's visit. */
+    internal fun collectionVisitKey(): String = navigation.collectionFrame()?.let { "collection:frame:$it" }
+        ?: ("collection:directory:" + (navigation.rootVisit(PhoneShellDestination.Collections) ?: 0uL))
 
     internal fun layoutMode(view: LayoutView, key: String): LayoutChoice {
         if (view == LayoutView.Browse) state?.selectedView?.layout?.let { return LayoutChoice.valueOf(it) }
@@ -207,8 +268,8 @@ class PhoneShellViewModel internal constructor(
         if (!accepts(expected) || admissionGeneration != generation || expected == null) return false
         val value = state ?: return false
         val activeKey = when (view) {
-            LayoutView.Browse -> "browse:${value.browseVisit}"
-            LayoutView.Collections -> "collection:${value.collections.lastOrNull()?.navigationId ?: value.collectionDirectoryVisit}"
+            LayoutView.Browse -> browseVisitKey()
+            LayoutView.Collections -> collectionVisitKey()
             LayoutView.Channels -> return false
         }
         if (key != activeKey) return false
@@ -221,25 +282,10 @@ class PhoneShellViewModel internal constructor(
         return true
     }
 
-    internal fun selectDetail(route: MediaRouteArgs?) {
-        val captured = binding ?: return
-        if (route != null && (route.libraryId !in captured.permittedLibraries || MediaRoutePersistence.encode(route).length > 8192)) return
-        change { it.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList()) }
-    }
-
-    internal fun openNestedDetail(route: MediaRouteArgs) {
-        val captured = binding ?: return
-        if (route.libraryId !in captured.permittedLibraries || MediaRoutePersistence.encode(route).length > 8192) return
-        change { old -> if (old.detailRoute == route) old else old.copy(
-            detail = MediaRoutePersistence.encode(route), detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) }
-    }
-
-    internal fun backFromDetail() {
-        val captured = binding ?: return
-        change { old ->
-            val callers = old.detailCallers.filter { MediaRoutePersistence.decode(it)?.libraryId in captured.permittedLibraries }
-            old.copy(detail = callers.lastOrNull(), detailCallers = callers.dropLast(1))
-        }
+    /** Whether [route] may open here: its library is permitted and its host route is bounded. */
+    internal fun admits(route: MediaRouteArgs): Boolean {
+        val captured = binding ?: return false
+        return route.libraryId in captured.permittedLibraries && MediaRoutePersistence.encode(route).length <= 8192
     }
 
     internal fun selectLibrary(id: String?, tab: HomeLibraryTab) {
@@ -247,72 +293,9 @@ class PhoneShellViewModel internal constructor(
         change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     }
 
-    internal fun recordCollections(frames: List<PhoneCollectionFrame>) {
-        if (!collectionsPending && !hasPendingRestore && state?.collections != frames) change { it.copy(collections = frames) }
-    }
-
-    /** A view may detach while these read-only controller jobs continue. No failure acknowledges saved frames. */
-    internal suspend fun restoreCollections(controller: CollectionSaveController): Boolean {
-        val captured = actionBinding() ?: return false
-        if (hasPendingRestore) return false
-        val generation = admissionGeneration
-        val frames = state!!.collections
-        fun current() = accepts(captured) && admissionGeneration == generation
-        if (frames.isEmpty()) {
-            collectionsPending = false
-            return true
-        }
-        if (!collectionsPending) return true
-        val expected = CollectionAuthority(captured.identity.serverUrl, captured.identity.accountId,
-            captured.sessionKey, captured.grantKey, captured.epoch)
-        controller.state.first { it.authority == expected }
-        var directory: List<CollectionSummary>? = null
-        for ((index, frame) in frames.withIndex()) {
-            if (!current() || controller.state.value.authority != expected) return false
-            val existing = (controller.state.value.inspectionParents + listOfNotNull(controller.state.value.inspection)).getOrNull(index)
-            if (existing != null) {
-                if (existing.collectionId != frame.collectionId || existing.caller.surfaceKey != frame.callerDestination ||
-                    existing.caller.route?.let(MediaRoutePersistence::encode) != frame.callerDetail) return false
-                if (existing.snapshot != null && !existing.loading) continue
-                if (index != frames.lastIndex) return false
-                if (!existing.loading) controller.refreshInspection()
-            } else {
-                if (directory == null) {
-                    controller.loadDirectory()
-                    val read = controller.state.first {
-                        it.authority != expected || !it.directoryLoading && it.directoryError == null
-                    }
-                    if (!current() || read.authority != expected) return false
-                    directory = read.destinations
-                }
-                val entry = directory.firstOrNull { it.identity.id == frame.collectionId } ?: return false
-                controller.inspect(frame.collectionId, entry.title,
-                    CollectionCaller(frame.callerDetail?.let(MediaRoutePersistence::decode), frame.callerDestination))
-            }
-            // A transient error stays pending. Existing Retry/Refresh may complete this same read path.
-            val read = controller.state.first {
-                it.authority != expected || it.inspection?.snapshot != null && it.inspection?.loading == false
-            }
-            if (!current() || read.authority != expected || read.inspection?.collectionId != frame.collectionId) return false
-        }
-        if (!current()) return false
-        val restored = controller.state.value.inspectionParents + listOfNotNull(controller.state.value.inspection)
-        if (restored.size != frames.size || restored.any { it.snapshot == null || it.loading }) return false
-        val replacements = frames.zip(restored).associate { (old, fresh) -> "collection:${old.navigationId}" to "collection:${fresh.navigationId}" }
-        val value = state!!
-        collectionsPending = false
-        publish(value.copy(
-            collections = restored.map { PhoneCollectionFrame(it.collectionId, it.navigationId,
-                it.caller.route?.let(MediaRoutePersistence::encode), it.caller.surfaceKey) },
-            viewports = value.viewports.map { anchor -> anchor.copy(key = replacements.entries.firstOrNull { anchor.key == it.key || anchor.key.startsWith(it.key + ":") }?.let { it.value + anchor.key.removePrefix(it.key) } ?: anchor.key) },
-            layoutVisits = value.layoutVisits.map { visit -> visit.copy(key = replacements[visit.key] ?: visit.key) },
-        ))
-        return true
-    }
-
     internal fun viewport(key: String): PhoneViewport? = state?.viewports?.lastOrNull { it.key == key }
     internal fun recordViewport(anchor: PhoneViewport) {
-        if (hasPendingRestore || collectionsPending && anchor.key.startsWith("collection:") || anchor.index < 0 || anchor.offset < 0 || anchor.key.length !in 1..8192 ||
+        if (hasPendingRestore || anchor.index < 0 || anchor.offset < 0 || anchor.key.length !in 1..8192 ||
             (anchor.itemId != null && anchor.itemId.length !in 1..2048) || viewport(anchor.key) == anchor) return
         // A new key is a discrete change; moving a recorded one is a scroll frame.
         applyChange(scrollFrame = viewport(anchor.key) != null) {
@@ -322,7 +305,6 @@ class PhoneShellViewModel internal constructor(
 
     override fun onCleared() {
         closed = true
-        revision++
         binding = null
         readJob?.cancel()
         retainedSearch?.close()
@@ -331,61 +313,57 @@ class PhoneShellViewModel internal constructor(
 
     internal companion object {
         private const val SCROLL_FLUSH_KEY = PhoneShellRestoreEnvelope.KEY + ".scroll"
+        /** The navigation controller's stored stack, as Base64 text (I5). */
+        const val NAVIGATION_KEY = "ferrex.phone.navigation.v1"
+        private const val MAX_STORED_TEXT = (64 * 1024 / 3 + 1) * 4
 
-        /** Only existing authorized library reads; no operation replay or playback preparation. */
-        fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = resolve@{ binding, candidate ->
+        /**
+         * Carries out a restore read with existing authorized library reads only; no operation
+         * replay or playback preparation. Null when a read failed: nothing can be concluded.
+         */
+        fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneRestoreRequest) -> PhoneRestoreRead? = resolve@{ binding, request ->
+            val candidate = request.shell
             val scope = ServerCacheScope.from(binding.identity.serverUrl, binding.identity.accountId)
-            if (scope.authorizationKey != binding.grantKey || scope.authorizationEpoch != binding.epoch) null else {
-                val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId, syncSelected = false)
-                val failed = loaded.freshness is LibraryFreshness.ErrorRetryable ||
-                    loaded.freshness is LibraryFreshness.CorruptRebuilding || loaded.freshness is LibraryFreshness.Syncing
-                if (failed) null else {
-                    val allowed = loaded.libraries.filter { it.id in binding.permittedLibraries }
-                    val movie = candidate.movieLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Movies } }
-                    val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
-                    val detail = candidate.detailRoute?.takeIf { it.libraryId in binding.permittedLibraries }
-                    val detailCallers = candidate.detailCallers.mapNotNull(MediaRoutePersistence::decode).filter { it.libraryId in binding.permittedLibraries }
-                    val callers = detailCallers + candidate.collections.mapNotNull { it.callerDetail?.let(MediaRoutePersistence::decode) }
-                    val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null, detail?.libraryId) + callers.mapNotNull { it.libraryId }
-                    if (required.any { it in binding.permittedLibraries && allowed.none { library -> library.id == it } }) return@resolve null
-                    for (library in allowed.filter { it.id in required }) {
-                        val synced = when (library.kind) {
-                            LibraryKind.Movies -> repository.syncMovieLibrary(scope, library, allowed)
-                            LibraryKind.Series -> continue // Restore the permitted route; its visible detail hydrates only that series bundle.
-                            LibraryKind.Unknown -> return@resolve null
-                        }
-                        // An empty/partial offline cache cannot prove deletion. Only complete fresh media can.
-                        if (synced.scope != scope || synced.selectedLibraryId != library.id ||
-                            synced.freshness !is LibraryFreshness.Fresh && synced.freshness !is LibraryFreshness.Empty) return@resolve null
-                    }
-                    val resolved = detail?.takeIf { it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing }
-                    candidate.copy(
-                        movieLibraryId = movie,
-                        seriesLibraryId = series,
-                        detail = resolved?.let(MediaRoutePersistence::encode),
-                        detailCallers = if (resolved == null) emptyList() else detailCallers.filter {
-                            allowed.any { library -> library.id == it.libraryId } &&
-                                (it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing)
-                        }.map(MediaRoutePersistence::encode),
-                        collections = candidate.collections.map { frame ->
-                            val caller = frame.callerDetail?.let(MediaRoutePersistence::decode)
-                            frame.copy(callerDetail = caller?.takeIf {
-                                it.libraryId in binding.permittedLibraries && (it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing)
-                            }?.let(MediaRoutePersistence::encode))
-                        },
-                        libraries = candidate.libraries.filter { entry -> allowed.any { it.id == entry.libraryId } },
-                        // Permission changes must not retain old protected item anchors.
-                        viewports = candidate.viewports.filter { anchor ->
-                            if (!anchor.key.startsWith("library:")) true else {
-                                val parts = anchor.key.split(':')
-                                if (parts.getOrNull(1) in setOf("Movies", "Series"))
-                                    allowed.any { it.kind.name == parts[1] && it.id == parts.getOrNull(2) }
-                                else parts.size == 6 && parts.subList(1, 3).all { id -> id == "null" || allowed.any { it.id == id } }
-                            }
-                        },
-                    ).withConcreteLibraries(allowed)
+            if (scope.authorizationKey != binding.grantKey || scope.authorizationEpoch != binding.epoch) return@resolve null
+            val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId, syncSelected = false)
+            val failed = loaded.freshness is LibraryFreshness.ErrorRetryable ||
+                loaded.freshness is LibraryFreshness.CorruptRebuilding || loaded.freshness is LibraryFreshness.Syncing
+            if (failed) return@resolve null
+            val allowed = loaded.libraries.filter { it.id in binding.permittedLibraries }
+            val movie = candidate.movieLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Movies } }
+            val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
+            val routes = request.items
+            val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null) +
+                routes.mapNotNull { it.second.libraryId?.takeIf { id -> id in binding.permittedLibraries } }
+            if (required.any { allowed.none { library -> library.id == it } }) return@resolve null
+            for (library in allowed.filter { it.id in required }) {
+                val synced = when (library.kind) {
+                    LibraryKind.Movies -> repository.syncMovieLibrary(scope, library, allowed)
+                    LibraryKind.Series -> continue // Restore the permitted route; its visible detail hydrates only that series bundle.
+                    LibraryKind.Unknown -> return@resolve null
                 }
+                // An empty/partial offline cache cannot prove deletion. Only complete fresh media can.
+                if (synced.scope != scope || synced.selectedLibraryId != library.id ||
+                    synced.freshness !is LibraryFreshness.Fresh && synced.freshness !is LibraryFreshness.Empty) return@resolve null
             }
+            val missing = routes.filter { (_, route) ->
+                route.libraryId !in binding.permittedLibraries || allowed.none { it.id == route.libraryId } ||
+                    route.mediaType == BrowseMediaType.Movie && DetailCache.resolve(repository.state.value, route) is DetailLoadResult.Missing
+            }.map { it.first }
+            PhoneRestoreRead(candidate.copy(
+                movieLibraryId = movie,
+                seriesLibraryId = series,
+                libraries = candidate.libraries.filter { entry -> allowed.any { it.id == entry.libraryId } },
+                // Permission changes must not retain old protected item anchors.
+                viewports = candidate.viewports.filter { anchor ->
+                    if (!anchor.key.startsWith("library:")) true else {
+                        val parts = anchor.key.split(':')
+                        if (parts.getOrNull(1) in setOf("Movies", "Series"))
+                            allowed.any { it.kind.name == parts[1] && it.id == parts.getOrNull(2) }
+                        else parts.size == 6 && parts.subList(1, 3).all { id -> id == "null" || allowed.any { it.id == id } }
+                    }
+                },
+            ).withConcreteLibraries(allowed), missing)
         }
     }
 }

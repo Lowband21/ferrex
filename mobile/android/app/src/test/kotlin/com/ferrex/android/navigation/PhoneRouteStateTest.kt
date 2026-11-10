@@ -40,67 +40,69 @@ import java.nio.file.Files
 @Config(sdk = [28], application = Application::class)
 class PhoneRouteStateTest {
     /**
-     * S10 on the phone: from a scrolled library grid open a title, play it, stop, then Back. Every
-     * Back decision comes from the shared policy, and the grid's anchor (item, index and offset)
-     * is the one it was left at, also after the envelope goes through the Rust bytes (I5).
+     * S10 on the phone through the controller host: from a scrolled library grid open a title, play
+     * it, stop with Back, then Back again. Rust decides every Back (D14) and carries out Stop as
+     * StopPlayback; the grid frame returns with the anchor it was left at (I6).
      */
     @Test fun s10BrowseDetailPlayStopBackReturnsToTheSameItemAndViewport() {
         val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
         val playback = mutableStateOf<PlaybackRouteContract?>(null)
-        val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value).bounded() }, playback)
+        val navigation = boundNavigation()
+        val routes = phoneRoutes({ envelope.value }, { envelope.value = it(envelope.value).bounded() }, playback, navigation)
+        navigation.stopPlayback = { routes.stopPlayback() }
         val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie-7", "library", BrowseSourceSurface.LibraryGrid)
         routes.selectDestination(PhoneShellDestination.Libraries)
-        val anchor = PhoneViewport("library:Movies:library:Posters:query:all", itemId = "movie-7", index = 42, offset = 18)
-        envelope.value = envelope.value.copy(movieLibraryId = "library", viewports = listOf(anchor))
-        fun systemBack() = AuthenticatedHomeBackPolicy.phoneSystemBackAction(
-            hasActivePlayback = routes.activePlaybackContract != null,
-            hasSelectedDetail = routes.selectedDetailRoute != null,
-            currentDestination = routes.selectedDestination,
-        )
+        val grid = navigation.view.top.id
+        val left = com.ferrex.presentation.core.ViewportAnchor("movie-7", 42u, 18u)
+        navigation.anchorOf = { left }
 
-        routes.selectDetail(detail)
-        val visit = routes.selectedDetailVisit
-        routes.selectPlayback(PlaybackRouteContract("file", detail.mediaId, BrowseMediaType.Movie, 0.0, false, detail.toRouteString()))
-        assertEquals(PhoneSystemBackAction.ClosePlayback, systemBack())
-        routes.selectPlayback(null) // Stop.
+        assertTrue(routes.openDetail(detail))
+        navigation.anchorOf = { null }
+        val visit = routes.caller
+        assertTrue(routes.startPlayback(PlaybackRouteContract("file", detail.mediaId, BrowseMediaType.Movie, 0.0, false, detail.toRouteString()), visit))
+        assertNotNull(playback.value)
+        assertEquals(com.ferrex.presentation.core.BackAction.CLOSE_PLAYBACK, navigation.view.systemBack)
+        navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM) // Stop.
+        assertNull(playback.value)
         assertEquals(detail, routes.selectedDetailRoute)
-        assertSame("stop returns to the same Details visit", visit, routes.selectedDetailVisit)
-        assertEquals(PhoneSystemBackAction.CloseDetail, systemBack())
-        routes.backFromDetail()
+        assertEquals("stop returns to the same Details visit", visit, routes.caller)
+        assertEquals(com.ferrex.presentation.core.BackAction.POP_FRAME, navigation.view.systemBack)
+        navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM)
         assertNull(routes.selectedDetailRoute)
         assertEquals(PhoneShellDestination.Libraries, routes.selectedDestination)
-        assertEquals(listOf(anchor), envelope.value.viewports)
-        val restored = requireNotNull(PhoneShellRestoreEnvelope.decode(PhoneShellRestoreEnvelope.encode(envelope.value)))
-        assertEquals(listOf(anchor), restored.viewports)
-        assertEquals(PhoneShellDestination.Libraries, restored.selectedDestination)
-        // D14: at the Libraries root Back goes Home, and at Home it exits.
-        assertEquals(PhoneSystemBackAction.ReturnHome, systemBack())
-        routes.selectDestination(PhoneShellDestination.Home)
-        assertEquals(PhoneSystemBackAction.ExitApp, systemBack())
+        assertEquals(grid, navigation.view.top.id)
+        assertEquals("the grid returns where it was left", left, navigation.takeAnchor(grid))
+        // D14: at the Libraries root Back goes Home, and at Home the system's own Back exits.
+        assertEquals(com.ferrex.presentation.core.BackAction.RETURN_HOME, navigation.view.systemBack)
+        navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM)
+        assertEquals(PhoneShellDestination.Home, routes.selectedDestination)
+        assertEquals(com.ferrex.presentation.core.BackAction.EXIT_APP, navigation.view.systemBack)
     }
 
-    /** D15: Play from a card keeps the grid as its caller: it opens no Details visit, and it
-     * expires when that surface changes or its authorization does. */
+    /** D15: Play from a card keeps the grid as its caller: it opens no Details visit, and a Play
+     * taken there is dropped once another frame is on top or another destination was chosen. */
     @Test fun cardPlayKeepsItsSurfaceAndExpiresWhenTheSurfaceChanges() {
         val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
-        val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
+        val playback = mutableStateOf<PlaybackRouteContract?>(null)
+        val routes = phoneRoutes({ envelope.value }, { envelope.value = it(envelope.value) }, playback)
         val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie", "library", BrowseSourceSurface.LibraryGrid)
         routes.selectDestination(PhoneShellDestination.Libraries)
         var authorized = true
-        val grid = PhoneDetailPlayEntry.capture(routes) { authorized }
-        assertTrue(grid.current())
+        val grid = PhoneDetailPlayEntry(routes.caller) { authorized }
+        assertTrue(grid.current(routes))
         assertNull(routes.selectedDetailRoute) // Play from the card opened nothing.
         authorized = false
-        assertFalse(grid.current())
+        assertFalse(grid.current(routes))
         authorized = true
-        assertTrue(grid.current())
-        routes.selectDetail(detail)
-        assertFalse(grid.current()) // Opening a Details visit leaves the grid caller behind.
-        routes.selectDetail(null)
-        assertFalse(grid.current()) // Returning is a new visit; an old Play cannot revive.
-        val interrupted = PhoneDetailPlayEntry.capture(routes) { true }
+        routes.openDetail(detail)
+        assertFalse(grid.current(routes)) // Another frame is on top.
+        val contract = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, 0.0, false, detail.toRouteString())
+        assertFalse("a late Play from the grid opens no layer", routes.startPlayback(contract, grid.caller))
+        assertNull(playback.value)
+        routes.navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM)
+        assertTrue(grid.current(routes)) // The same grid visit is on top again.
         routes.selectDestination(PhoneShellDestination.Channels)
-        assertFalse(interrupted.current())
+        assertFalse(grid.current(routes)) // A destination choice starts a new visit.
     }
 
     @Test fun lateBeginAfterBackAndEqualDetailReopenCannotInstallWithoutANewPlay() = runTest {
@@ -124,21 +126,22 @@ class PhoneRouteStateTest {
         try {
             val issuedBinding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding
             val detail = MediaRouteArgs(BrowseMediaType.Movie, issuedBinding.mediaId.id.value, "library", BrowseSourceSurface.LibraryGrid)
-            val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id"),
-                detail = MediaRoutePersistence.encode(detail)))
+            val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id")))
             var legacyLaunches = 0
-            val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null),
+            val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, boundNavigation(),
                 readPlayback = { host.activeRoute },
                 changePlayback = { selected ->
                     if (selected != null) { legacyLaunches++; host.launch(selected) } else host.finish()
                 }, playbackAlreadyInstalled = { host.activeRoute == it && host.context != null })
-            val originalCaller = routes.captureDetailCaller()
+            routes.openDetail(detail)
+            val originalToken = routes.caller
+            val originalCaller = { routes.isCurrent(originalToken) }
             // TV's retained Detail/tab/library can remain current while another received load installs.
             val tvCaller = { routes.selectedDetailRoute == detail }
             val originating = OrdinaryLaunchOrigin(host)
-            val visit = routes.selectedDetailVisit
-            routes.selectDetail(detail) // Equal selection/recomposition preserves the current visit.
-            assertSame(visit, routes.selectedDetailVisit)
+            val visit = routes.caller
+            routes.openDetail(detail) // An equal surface over itself opens nothing; the visit stays.
+            assertEquals(visit, routes.caller)
             val response = CompletableDeferred<OrdinaryViewingBinding>()
             var begins = 0
             val owner = OrdinaryPlaybackOwner(host, rxEndpoint(), object : OrdinaryViewingTransport {
@@ -160,10 +163,10 @@ class PhoneRouteStateTest {
             }
             runCurrent()
             assertEquals(1, begins)
-            routes.selectDetail(null)
-            routes.selectDetail(detail)
+            routes.closeDetails()
+            routes.openDetail(detail)
             assertEquals(detail, routes.selectedDetailRoute)
-            assertNotSame(visit, routes.selectedDetailVisit)
+            assertNotEquals(visit, routes.caller)
             val receivedBinding = issuedBinding.copy(viewingId = rxId(109), mediaId = MediaId(MediaId.Kind.Movie, rxId(110)), deliveryId = rxId(111))
             val receivedDetail = detail.copy(mediaId = receivedBinding.mediaId.id.value)
             val receivedRoute = PlaybackRouteContract("received-file", receivedDetail.mediaId, BrowseMediaType.Movie, 0.0, false, receivedDetail.toRouteString())
@@ -211,14 +214,14 @@ class PhoneRouteStateTest {
             assertEquals(1, preparations) // Delayed A cannot prepare/replace the actual newer received B.
             assertEquals(1, begins)
             // Only deliberate Back and a new explicit Play consume A's retained issuance, with no second Begin.
-            routes.selectPlayback(null)
+            routes.stopPlayback()
             runCurrent()
-            assertTrue(routes.captureDetailCaller()())
+            assertTrue(routes.isCurrent(routes.caller))
             assertTrue(owner.launch(issued))
             runCurrent()
             val installedContext = host.context
             val installedGeneration = host.nativeGeneration
-            routes.selectPlayback(issued.route)
+            routes.startPlayback(issued.route, routes.caller)
             runCurrent()
             assertSame(installedContext, host.context)
             assertEquals(installedGeneration, host.nativeGeneration)
@@ -496,18 +499,17 @@ class PhoneRouteStateTest {
     @Test
     fun callbacksReadTheCurrentRetainedValueWhilePlaybackHasOneIndependentHolder() {
         val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie", "library", BrowseSourceSurface.LibraryGrid)
-        val current = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("http://server", "user", "login", "server-id"),
-            detail = MediaRoutePersistence.encode(detail)))
+        val current = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("http://server", "user", "login", "server-id")))
         val player = mutableStateOf<PlaybackRouteContract?>(PlaybackRouteContract("movie", "movie", BrowseMediaType.Movie, 42.0, false, detail.toRouteString()))
-        val routes = PhoneRouteState({ current.value }, { current.value = it(current.value) }, player)
+        val routes = phoneRoutes({ current.value }, { current.value = it(current.value) }, player)
+        routes.openDetail(detail)
         val selected by routes::selectedDetailRoute
         val callback = { selected }
         assertEquals(detail, callback())
-        routes.selectPlayback(null)
+        routes.stopPlayback()
         assertNull(player.value)
         assertEquals(detail, callback())
-        routes.selectDetail(null)
-        assertNull(current.value.detail)
+        routes.closeDetails()
         assertNull(callback())
     }
 }

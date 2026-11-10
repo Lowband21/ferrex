@@ -1,0 +1,269 @@
+package com.ferrex.android.navigation
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.browse.BrowseSourceSurface
+import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.core.playback.elapsedNow
+import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.BackContext
+import com.ferrex.presentation.core.BackSource
+import com.ferrex.presentation.core.CallerToken
+import com.ferrex.presentation.core.FormFactor
+import com.ferrex.presentation.core.ItemKey
+import com.ferrex.presentation.core.ItemKind
+import com.ferrex.presentation.core.NavDestination
+import com.ferrex.presentation.core.NavEffect
+import com.ferrex.presentation.core.NavEvent
+import com.ferrex.presentation.core.NavFrame
+import com.ferrex.presentation.core.NavResult
+import com.ferrex.presentation.core.NavView
+import com.ferrex.presentation.core.Now
+import com.ferrex.presentation.core.RestoreState
+import com.ferrex.presentation.core.Surface
+import com.ferrex.presentation.core.ViewportAnchor
+import com.ferrex.presentation.ffi.NavigationHandle
+import com.ferrex.presentation.ffi.navigationSlot
+import java.util.UUID
+
+/**
+ * The phone host of the shared navigation controller (D17, S10). Rust owns the frames, their
+ * visits and caller tokens, the frame a playback layer returns to, the Back policy (D14, D15) and
+ * the stored stack (I5). This host keeps the visual half (I6): the host route and title each frame
+ * shows, keyed by its FrameId, and the anchors a returning frame maps onto native list state.
+ *
+ * [step] is the only place the phone steps the controller. A step's effects are carried out after
+ * its view is published; an event sent while effects run is stepped after them, in order.
+ */
+internal class PhoneNavigation(private val now: () -> Now = ::elapsedNow) {
+    /** The owner's half of the effects: storage and restore reads. */
+    interface Host {
+        /** Read which [items] and [collections] still exist, then answer with [resolved]. */
+        fun resolveRestore(op: ULong, authority: Authority, items: List<ItemKey>, collections: List<String>) {}
+        /** Store [bytes] for the navigation slot; empty bytes store nothing. */
+        fun persist(bytes: ByteArray) {}
+    }
+
+    var host: Host = object : Host {}
+
+    /** The screen's half: stop or cancel the playback layer `op`. */
+    var stopPlayback: (ULong) -> Unit = {}
+
+    /** The screen's half: the frame now on top (its collection inspection follows it). */
+    var restored: (NavFrame) -> Unit = {}
+
+    /** The top frame's viewport, read only at the discrete moments an event carries it. */
+    var anchorOf: () -> ViewportAnchor? = { null }
+
+    private val handle = NavigationHandle(FormFactor.PHONE)
+    private val routes = LinkedHashMap<ULong, MediaRouteArgs>()
+    private val titles = LinkedHashMap<ULong, String>()
+    private val anchors = LinkedHashMap<ULong, ViewportAnchor>()
+    private val seen = LinkedHashSet<ULong>()
+    private val roots = HashMap<NavDestination, ULong>()
+    private val queue = ArrayDeque<Pair<NavEvent, Opened?>>()
+    private var stepping = false
+
+    /** The host route or title of the frame an Open is about to push. */
+    private data class Opened(val route: MediaRouteArgs?, val title: String?)
+
+    private var published: NavView? by mutableStateOf(null)
+
+    /** The latest view; the first step (an unbound Bind) publishes it. */
+    val view: NavView get() = published!!
+
+    val destination: PhoneShellDestination get() = view.destination.phone
+    val caller: CallerToken get() = view.caller
+    val playback: ULong? get() = view.playback
+    val restore: RestoreState get() = view.restore
+    val detailRoute: MediaRouteArgs? get() = route(view.top)
+    val belowRoute: MediaRouteArgs? get() = route(view.below)
+    val collection: String? get() = (view.top.surface as? Surface.CollectionMembers)?.collection
+
+    /** Whether an action taken under [token] still acts on the frame on top, with nothing playing. */
+    fun isCurrent(token: CallerToken): Boolean = view.caller == token && view.playback == null
+
+    fun route(frame: NavFrame?): MediaRouteArgs? {
+        val item = (frame?.surface as? Surface.Detail)?.item ?: return null
+        return routes[frame.id] ?: item.route(frame.destination)
+    }
+
+    fun title(frame: NavFrame?): String? = frame?.let { titles[it.id] }
+
+    /** The host route a restore read uses for [item]: the one its frame showed, if known. */
+    fun routeOf(item: ItemKey): MediaRouteArgs =
+        routes.values.lastOrNull { it.itemKey() == item } ?: item.route(NavDestination.LIBRARIES)
+
+    /** The collection frame on top, if any. */
+    fun collectionFrame(): ULong? = view.top.id.takeIf { view.top.surface is Surface.CollectionMembers }
+
+    /** The latest visit of [destination]'s root, for host state kept per visit (layout choices). */
+    fun rootVisit(destination: PhoneShellDestination): ULong? = roots[destination.nav]
+
+    /** The anchor a returning frame left with, once; none for a fresh visit. */
+    fun takeAnchor(frame: ULong): ViewportAnchor? = anchors.remove(frame)
+
+    /** Host routes for frames this process opened, for the shell envelope's bounded copy. */
+    fun frameRoutes(): Map<ULong, MediaRouteArgs> = routes.toMap()
+
+    fun adoptRoutes(stored: Map<ULong, MediaRouteArgs>) {
+        stored.forEach { (frame, route) -> remember(routes, frame, route) }
+    }
+
+    fun bind(authority: Authority?) = step(NavEvent.Bind(authority))
+    fun permitted(libraries: List<String>) = step(NavEvent.Permitted(libraries.filter(::isUuid).distinct().take(MAX_LIBRARIES)))
+    fun restoreStored(bytes: ByteArray) = step(NavEvent.Restored(navigationSlot(), bytes))
+    fun retryRestore() = step(NavEvent.RetryRestore)
+    fun resolved(op: ULong, result: NavResult) = step(NavEvent.Effect(op, result))
+    fun observe() = step(NavEvent.Observe(view.caller, anchorOf(), null))
+    fun expire(frame: ULong) = step(NavEvent.Expire(frame))
+    fun playbackEnded(op: ULong) = step(NavEvent.PlaybackEnded(op))
+    fun home() = step(NavEvent.Home(anchorOf(), null))
+    fun back(source: BackSource) = step(NavEvent.Back(source, BackContext(diagnostics = false, recovery = false), anchorOf(), null))
+
+    fun selectDestination(value: PhoneShellDestination) =
+        step(NavEvent.SelectDestination(value.nav, anchorOf(), null))
+
+    /** Opens [route]'s detail over the frame [caller] names; a stale caller opens nothing (I2). */
+    fun openDetail(caller: CallerToken, route: MediaRouteArgs): Boolean {
+        val item = route.itemKey() ?: return false
+        return open(caller, Surface.Detail(item), null, Opened(route, null))
+    }
+
+    /** Opens a collection's members under Collections, over the frame [caller] names. */
+    fun openCollection(caller: CallerToken, collectionId: String, title: String): Boolean {
+        if (!isUuid(collectionId)) return false
+        return open(caller, Surface.CollectionMembers(collectionId), NavDestination.COLLECTIONS, Opened(null, title))
+    }
+
+    /** Playback admitted from the frame [caller] names (D15); the open layer, or none if late. */
+    fun playStarted(caller: CallerToken): ULong? {
+        step(NavEvent.PlayStarted(caller, anchorOf(), null))
+        return view.playback
+    }
+
+    private fun open(caller: CallerToken, surface: Surface, destination: NavDestination?, opened: Opened): Boolean {
+        val before = view.top.id
+        step(NavEvent.Open(caller, surface, destination, anchorOf(), null), opened)
+        return view.top.id != before && view.top.surface == surface
+    }
+
+    /** The phone's one navigation step site. */
+    private fun step(event: NavEvent, opened: Opened? = null) {
+        if (stepping) {
+            queue.addLast(event to opened)
+            return
+        }
+        stepping = true
+        try {
+            var next: Pair<NavEvent, Opened?>? = event to opened
+            while (next != null) {
+                val (current, pushed) = next
+                val known = seen.toSet()
+                val admitting = current is NavEvent.Effect
+                val step = handle.step(current, now())
+                step.view?.let { published ->
+                    this.published = published
+                    // The frame an Open pushed shows the host route it was opened with.
+                    if (pushed != null && published.top.id !in known) {
+                        pushed.route?.let { remember(routes, published.top.id, it) }
+                        pushed.title?.let { remember(titles, published.top.id, it) }
+                    }
+                    listOfNotNull(published.top, published.below).forEach { frame ->
+                        if (seen.add(frame.id)) trim(seen)
+                        if (frame.surface == Surface.Root) roots[frame.destination] = frame.visit
+                    }
+                }
+                for (effect in step.effects) when (effect) {
+                    is NavEffect.Restore -> {
+                        val anchor = effect.anchor
+                        if (anchor != null && (effect.frame in known || admitting)) remember(anchors, effect.frame, anchor)
+                        else anchors.remove(effect.frame)
+                        restored(view.top)
+                    }
+                    is NavEffect.StopPlayback -> stopPlayback(effect.op)
+                    is NavEffect.ResolveRestore -> host.resolveRestore(effect.op, effect.authority, effect.items, effect.collections)
+                    is NavEffect.Persist -> host.persist(effect.bytes)
+                    // The phone has no diagnostics layer; at Home the system Back exits (BackHandler is off).
+                    NavEffect.CloseDiagnostics, NavEffect.ExitApp -> Unit
+                }
+                next = queue.removeFirstOrNull()
+            }
+        } finally {
+            stepping = false
+        }
+    }
+
+    init {
+        step(NavEvent.Bind(null))
+    }
+
+    private fun <V> remember(map: LinkedHashMap<ULong, V>, frame: ULong, value: V) {
+        map.remove(frame)
+        map[frame] = value
+        while (map.size > MAX_REMEMBERED) map.remove(map.keys.first())
+    }
+
+    private fun trim(set: LinkedHashSet<ULong>) {
+        while (set.size > MAX_REMEMBERED) set.remove(set.first())
+    }
+
+    internal companion object {
+        /** Frames the host remembers routes, titles and anchors for: the live stack bound, twice. */
+        const val MAX_REMEMBERED = 128
+        const val MAX_LIBRARIES = 256
+
+        fun isUuid(value: String?): Boolean = value != null && runCatching { UUID.fromString(value) }.isSuccess &&
+            UUID.fromString(value).toString() == value.lowercase()
+
+        /** The route's logical identity: its kind, its media as a UUID (a host id is hashed) and library. */
+        fun MediaRouteArgs.itemKey(): ItemKey? {
+            val kind = when (mediaType) {
+                BrowseMediaType.Movie -> ItemKind.MOVIE
+                BrowseMediaType.Series -> ItemKind.SERIES
+                BrowseMediaType.Season -> ItemKind.SEASON
+                BrowseMediaType.Episode -> ItemKind.EPISODE
+                BrowseMediaType.Unknown -> return null
+            }
+            val media = mediaId.lowercase().takeIf(::isUuid) ?: UUID.nameUUIDFromBytes(mediaId.toByteArray()).toString()
+            return ItemKey(kind, media, null, libraryId?.lowercase()?.takeIf(::isUuid))
+        }
+
+        /** A stored frame's route when this process never opened it: its source follows the frame's destination. */
+        private fun ItemKey.route(destination: NavDestination): MediaRouteArgs = MediaRouteArgs(
+            when (kind) {
+                ItemKind.MOVIE -> BrowseMediaType.Movie
+                ItemKind.SERIES -> BrowseMediaType.Series
+                ItemKind.SEASON -> BrowseMediaType.Season
+                ItemKind.EPISODE -> BrowseMediaType.Episode
+            },
+            media, library,
+            when (destination) {
+                NavDestination.HOME -> BrowseSourceSurface.HomeShelf
+                NavDestination.SEARCH -> BrowseSourceSurface.Search
+                else -> BrowseSourceSurface.LibraryGrid
+            },
+        )
+
+        val PhoneShellDestination.nav: NavDestination get() = when (this) {
+            PhoneShellDestination.Home -> NavDestination.HOME
+            PhoneShellDestination.Libraries -> NavDestination.LIBRARIES
+            PhoneShellDestination.Search -> NavDestination.SEARCH
+            PhoneShellDestination.Collections -> NavDestination.COLLECTIONS
+            PhoneShellDestination.Channels -> NavDestination.CHANNELS
+            PhoneShellDestination.AccountServer -> NavDestination.ACCOUNT
+        }
+
+        val NavDestination.phone: PhoneShellDestination get() = when (this) {
+            NavDestination.HOME -> PhoneShellDestination.Home
+            NavDestination.LIBRARIES -> PhoneShellDestination.Libraries
+            NavDestination.SEARCH -> PhoneShellDestination.Search
+            NavDestination.COLLECTIONS -> PhoneShellDestination.Collections
+            NavDestination.CHANNELS -> PhoneShellDestination.Channels
+            NavDestination.ACCOUNT -> PhoneShellDestination.AccountServer
+        }
+    }
+}

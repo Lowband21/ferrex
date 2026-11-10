@@ -69,7 +69,7 @@ internal fun rememberPhoneDetailFollow(feature: ChannelFeatureAdapter?, detail: 
     val liveOnline by rememberUpdatedState(online)
     val liveCurrent by rememberUpdatedState(visitCurrent)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    fun current() = feature != null && binding != null && liveToken === token && liveDetail === detail && liveVisit === detailVisit &&
+    fun current() = feature != null && binding != null && liveToken === token && liveDetail === detail && liveVisit == detailVisit &&
         liveVisible && liveOnline && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && liveCurrent() &&
         feature.controller.admittedState().binding == binding
     val supported = state?.capabilities?.let { it.personalSupported && it.personal_channels?.follow == true } == true

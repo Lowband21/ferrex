@@ -10,7 +10,7 @@ class ConcreteLibrarySelectionTest {
     private val identity = RouteRestoreIdentity("http://server", "user", "login", "server")
     @Test fun oneConcreteChoiceKeepsIndependentControlsLayoutsAndScrollAcrossColdRestore() {
         var envelope = PhoneShellRestoreEnvelope(identity)
-        val routes = PhoneRouteState({ envelope }, { envelope = it(envelope) }, mutableStateOf(null))
+        val routes = phoneRoutes({ envelope }, { envelope = it(envelope) })
         routes.reconcileLibraries(listOf(LibraryInfo("movies", "Shared name", LibraryKind.Movies), LibraryInfo("series", "Shared name", LibraryKind.Series)))
         routes.selectMovieSort(MovieSortMode.ReleaseDateDesc)
         routes.selectMovieFilter(MovieFilterMode.HighRated)
