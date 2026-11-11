@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-internal const val STORAGE_MESSAGE = "Sign-in changes could not be saved on this device. Retry to finish signing out. Until that succeeds, restarting the app may restore the previous sign-in."
+internal const val STORAGE_MESSAGE = "Sign-in changes could not be saved on this device. Try again to finish signing out. Until that succeeds, restarting the app may restore the previous sign-in."
 
 private val UUID_REGEX = Regex(
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
@@ -297,25 +297,8 @@ class AuthManager(
             attempt()
         }
         check(load()) { "Auth storage could not be read" }
-        val needsClear = synchronized(lock) {
-            check(current(initial)) { "Superseded" }
-            pendingClear
-        }
-        if (needsClear) {
-            val reset = synchronized(lock) { pendingReset }
-            val resetScope = synchronized(lock) { record!!.let { it.serverUrl to it.userId } }
-            check(persist(initial, { old ->
-                old.withoutAuthentication().let {
-                    if (reset) it.copy(serverUrl = null, localDeviceId = null) else it
-                }
-            }) {
-                pendingClear = false
-                pendingReset = false
-            }) { "Auth storage could not be cleared" }
-            if (reset) withContext(Dispatchers.IO) {
-                resetScope.first?.let { onResetConnectionCacheClear(it, resetScope.second) }
-            }
-        }
+        synchronized(lock) { check(current(initial)) { "Superseded" } }
+        check(finishPendingClear(initial)) { "Auth storage could not be cleared" }
         return synchronized(lock) {
             check(current(initial)) { "Superseded" }
             val stored = record!!
@@ -331,6 +314,32 @@ class AuthManager(
             if (account != null) authInterceptor.setAccessToken(stored.accessToken)
             url to account
         }
+    }
+
+    /**
+     * A clear that did not reach storage, written now: signing in again is its retry, since the
+     * login flow offers no Retry. False while storage still fails.
+     */
+    suspend fun finishPendingClear(): Boolean {
+        if (!load()) return false
+        return finishPendingClear(synchronized(lock) { attempt() })
+    }
+
+    private suspend fun finishPendingClear(a: Attempt): Boolean {
+        val (reset, resetScope) = synchronized(lock) {
+            if (!pendingClear) return true
+            pendingReset to record!!.let { it.serverUrl to it.userId }
+        }
+        if (!persist(a, { old ->
+                old.withoutAuthentication().let { if (reset) it.copy(serverUrl = null, localDeviceId = null) else it }
+            }) {
+                pendingClear = false
+                pendingReset = false
+            }) return false
+        if (reset) withContext(Dispatchers.IO) {
+            resetScope.first?.let { onResetConnectionCacheClear(it, resetScope.second) }
+        }
+        return true
     }
 
     /** `ValidateSession` (D6): the current user, read with the stored token. */
@@ -390,7 +399,7 @@ class AuthManager(
     private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent,
         rememberExpected: SignedInSession? = null): LoginResult {
         if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
-        if (!load()) return LoginResult.Error(STORAGE_MESSAGE)
+        if (!finishPendingClear()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
             if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")
             if (pendingClear) return LoginResult.Error(STORAGE_MESSAGE)

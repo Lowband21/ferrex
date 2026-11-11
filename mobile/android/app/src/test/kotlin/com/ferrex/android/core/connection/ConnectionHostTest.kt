@@ -3,6 +3,7 @@ package com.ferrex.android.core.connection
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.RequestFenced
 import com.ferrex.android.core.auth.ConnectResult
+import com.ferrex.android.core.auth.LoginResult
 import com.ferrex.android.core.auth.STORAGE_MESSAGE
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.home.HomeBinding
@@ -180,6 +181,26 @@ class ConnectionHostTest {
         host.storage.failCommits = false
         assertEquals(ConnectResult.Success(other.url), host.run { host.connection.chooseServer(other.url) })
         host.settle("SignedOut on the other server") { (host.state as? ConnectionState.SignedOut)?.reason == SignedOutReason.CHANGED_SERVER }
+        assertNull(host.connection.notice.value)
+    }
+
+    @Test fun signingInAgainAfterAStorageFailureFinishesTheSignOutFirst() {
+        val fake = fake().apply { logins["viewer"] = ACCOUNT to "viewer-access" }
+        host = ConnectionTestHost(fake, signedIn = true).startReady()
+        host.storage.failCommits = true
+        host.sleptUs += 3_000_000
+        fake.token = "next-access"
+        host.connection.resumed()
+        host.settle("SignedOut") { host.state is ConnectionState.SignedOut }
+        // The login flow offers no Retry: signing in again is it, refused while storage still fails.
+        assertEquals(LoginResult.Error(STORAGE_MESSAGE), host.run { host.auth.loginWithPassword("viewer", "pw") })
+        host.settle("SignedOut again") { host.idle() && host.state is ConnectionState.SignedOut }
+        assertEquals(STORAGE_MESSAGE, host.connection.notice.value)
+        assertEquals("the old sign-in is still stored", "stored-access", host.storage.accessToken)
+        host.storage.failCommits = false
+        assertTrue(host.run { host.auth.loginWithPassword("viewer", "pw") } is LoginResult.Success)
+        host.settle("Ready") { host.ready }
+        assertEquals("viewer-access", host.storage.accessToken)
         assertNull(host.connection.notice.value)
     }
 

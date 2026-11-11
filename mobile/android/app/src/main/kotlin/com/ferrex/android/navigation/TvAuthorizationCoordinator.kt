@@ -320,6 +320,8 @@ internal class TvAuthorizationCoordinator(
 
     fun openTv() { scope.launch {
         if (closed.get()) return@launch
+        // A sign-out storage could not save blocks the QR flow until it is written: opening it retries.
+        auth.finishPendingClear()
         val location = auth.tvAuthorizationLocation() ?: return@launch
         if (tvLocation == location && tvMutable.value.binding != null) {
             tvMutable.value = tvMutable.value.copy(generation = ++tvEntry, visible = true, passwordSelected = false); return@launch

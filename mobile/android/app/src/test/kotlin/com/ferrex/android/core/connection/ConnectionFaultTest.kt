@@ -33,7 +33,6 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -342,33 +341,36 @@ class ConnectionFaultTest {
 
     /**
      * Item 5, the API read: one route resets the connection on every attempt while the probe
-     * answers, and Home reads it again on every restore. The probe→verify→restore cycle must stay
-     * bounded (at most one probe per minimum retry delay of 0.5 s). Excluding images and streams
-     * does not bound it: the lifecycle probes on every Unreachable while Ready, so the cycle runs
-     * at round-trip period. Held for root's contract guard; run with FERREX_C4B_LOOP=1 to measure.
+     * answers, and Home reads it again on every restore. Each check finds the session as it was, a
+     * false alarm, so the next report's check waits a backoff (D6): before it, the cycle ran at
+     * round-trip period (41 probes in 2 s). Now the checks go on, at least 0.5 s apart in host time.
      */
     @Test fun loopAnApiReadResetOnEveryAttemptKeepsTheProbeCycleBounded() {
-        assumeTrue("awaits the contract guard (D6 4b item 5)", System.getenv("FERREX_C4B_LOOP") == "1")
         val fake = fake()
         val host = host(fake, libraries = true).startReady()
         fake.route = { if (it.path == "/api/v1/libraries") MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) else null }
         val scope = ServerCacheScope.from(fake.url, ACCOUNT)
         val from = fake.count()
         host.readOnEveryRestore { kotlinx.coroutines.runBlocking { host.libraries!!.refreshLibraries(scope, null, false, false) } }
-        host.pump(2_000)
-        val probes = fake.arrived("/api/v1/setup/status", from).size
+        host.advance(6_000)
+        val probes = fake.arrived("/api/v1/setup/status", from).map { it.hostMs }
         val restores = host.connection.session.value!!.restorations
-        println("c4b-loop api-read: probes=$probes restores=$restores reads=${fake.arrived("/api/v1/libraries", from).size} in 2 s")
-        assertTrue("probes in 2 s: $probes (restores $restores)", probes <= 5)
+        println("c4b-loop api-read: probes at $probes ms, restores=$restores, reads=${fake.arrived("/api/v1/libraries", from).size} in 6 s")
+        assertSpaced("probes", probes, restores)
+    }
+
+    /** A report's check came at once, and each held-back one at least 0.5 s after the one before. */
+    private fun assertSpaced(what: String, at: List<Long>, restores: Long) {
+        assertTrue("the held-back checks restore again: $restores", restores >= 3)
+        assertTrue("$what at $at", at.size >= 3 && at.zipWithNext().all { (a, b) -> b - a >= 500 })
     }
 
     /**
      * The same cycle through AccessStale: a Home read refused with 403 on every attempt, read again
      * on every restore. AccessStale verifies at once and the unchanged access restores the session,
-     * so it cycles as the API read does. Held with it; run with FERREX_C4B_LOOP=1 to measure.
+     * a false alarm, so the backoff bounds it as it does the API read (44 verifications in 2 s before).
      */
     @Test fun loopARefusedReadOnEveryRestoreKeepsTheVerifyCycleBounded() {
-        assumeTrue("awaits the contract guard (D6 4b item 5)", System.getenv("FERREX_C4B_LOOP") == "1")
         val fake = fake()
         val host = host(fake).startReady()
         fake.route = { if (it.path == "/api/v1/native-capabilities") MockResponse().setResponseCode(403) else null }
@@ -381,9 +383,10 @@ class ConnectionFaultTest {
             val binding = RouteRestoreBinding.current(host.connection.session.value, ContentAccessAuthority.state.value)
             if (binding != null) kotlinx.coroutines.runBlocking { home.capabilities(HomeBinding(binding, 1, 1)) }
         }
-        host.pump(2_000)
-        val verifications = fake.arrived("/api/v1/users/me/content-access", from).size
-        println("c4b-loop access-stale: verifications=$verifications restores=${host.connection.session.value!!.restorations} in 2 s")
-        assertTrue("verifications in 2 s: $verifications", verifications <= 5)
+        host.advance(6_000)
+        val verifications = fake.arrived("/api/v1/users/me/content-access", from).map { it.hostMs }
+        val restores = host.connection.session.value!!.restorations
+        println("c4b-loop access-stale: verifications at $verifications ms, restores=$restores in 6 s")
+        assertSpaced("verifications", verifications, restores)
     }
 }
