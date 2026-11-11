@@ -14,7 +14,6 @@ use ferrex_player_api::{
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use rkyv::{from_bytes, rancor::Error as RkyvError};
-use tokio::sync::mpsc;
 
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
@@ -64,20 +63,78 @@ pub enum MediaEventsItem {
 pub fn media_events_stream(
     id: &MediaEventsId,
 ) -> BoxStream<'static, MediaEventsItem> {
-    let server_url = id.server_url.clone();
-    let api = Arc::clone(&id.api);
-    Box::pin(stream::unfold(
-        Some(MediaEventState::new(server_url.to_owned(), api)),
-        |state| async move {
-            let mut state = state?;
-            match state.next_event().await {
-                Ok(message) => {
-                    Some((MediaEventsItem::Message(message), Some(state)))
-                }
-                Err(end) => Some((MediaEventsItem::Ended(end), None)),
+    let url = format!("{}{}", id.server_url, v1::events::MEDIA);
+    log::info!("Creating media events SSE connection to: {}", url);
+    Box::pin(sse_run(url, Arc::clone(&id.api), || true).filter_map(
+        |item| async move {
+            match item {
+                Ok(msg) => MediaEvents::handle_sse_message(msg)
+                    .map(MediaEventsItem::Message),
+                Err(end) => end.map(MediaEventsItem::Ended),
             }
         },
     ))
+}
+
+/// One run of a server-sent event stream (D6): it opens `url` with the
+/// current bearer and yields each message, then how it ended, after its
+/// first failure. It never retries on its own timer; the host runs it again.
+/// Once `current` says the session it ran for has ended, it ends with no
+/// report (`Err(None)`).
+pub fn sse_run<F>(
+    url: String,
+    api: Arc<dyn ApiService>,
+    current: F,
+) -> BoxStream<'static, Result<eventsource_stream::Event, Option<StreamEnd>>>
+where
+    F: Fn() -> bool + Clone + Send + 'static,
+{
+    type Source = (reqwest_eventsource::EventSource, Option<String>);
+    Box::pin(stream::unfold(Some(None::<Source>), move |run| {
+        let (url, api, current) =
+            (url.clone(), Arc::clone(&api), current.clone());
+        async move {
+            let (mut source, bearer) = match run? {
+                Some(source) => source,
+                None if !current() => return Some((Err(None), None)),
+                None => {
+                    let bearer = api.get_token().await.map(|t| t.access_token);
+                    let mut request = reqwest::Client::new().get(&url);
+                    if let Some(token) = &bearer {
+                        request = request.bearer_auth(token);
+                    }
+                    let Ok(source) =
+                        reqwest_eventsource::EventSource::new(request)
+                    else {
+                        return Some((Err(Some(StreamEnd::Refused)), None));
+                    };
+                    (source, bearer)
+                }
+            };
+            let end = loop {
+                match source.next().await {
+                    Some(Ok(reqwest_eventsource::Event::Open)) => {}
+                    Some(Ok(reqwest_eventsource::Event::Message(msg))) => {
+                        if !current() {
+                            break None;
+                        }
+                        return Some((Ok(msg), Some(Some((source, bearer)))));
+                    }
+                    // The first failure ends the stream: it never retries.
+                    Some(Err(error)) => {
+                        break Some(
+                            sse_end(&error, api.as_ref(), bearer.as_deref())
+                                .await,
+                        );
+                    }
+                    None => break Some(StreamEnd::Unreachable),
+                }
+            };
+            source.close();
+            log::warn!("SSE stream {url} ended: {end:?}");
+            Some((Err(end.filter(|_| current())), None))
+        }
+    }))
 }
 
 /// How an SSE stream ended, for the connection lifecycle (D6): no answer, a
@@ -113,113 +170,11 @@ pub async fn sse_end(
     }
 }
 
-/// Internal event type for channel communication
-#[derive(Debug)]
-enum MediaSseEvent {
-    Open,
-    Message(eventsource_stream::Event),
-    Ended(StreamEnd),
-}
+/// Decodes media events.
+struct MediaEvents;
 
-/// State machine for media events SSE subscription
-struct MediaEventState {
-    server_url: String,
-    event_receiver: Option<mpsc::UnboundedReceiver<MediaSseEvent>>,
-    task_handle: Option<tokio::task::JoinHandle<()>>,
-    api_service: Arc<dyn ApiService>,
-}
-
-impl MediaEventState {
-    fn new(server_url: String, api_service: Arc<dyn ApiService>) -> Self {
-        Self {
-            server_url,
-            event_receiver: None,
-            task_handle: None,
-            api_service,
-        }
-    }
-
-    /// The next media change, or how the stream ended.
-    async fn next_event(&mut self) -> Result<LibraryMessage, StreamEnd> {
-        if self.event_receiver.is_none() {
-            self.create_event_source();
-        }
-        loop {
-            let Some(receiver) = self.event_receiver.as_mut() else {
-                return Err(StreamEnd::Refused);
-            };
-            match receiver.recv().await {
-                Some(MediaSseEvent::Open) => {
-                    log::info!("Library media events SSE connection opened");
-                }
-                Some(MediaSseEvent::Message(msg)) => {
-                    if let Some(message) = self.handle_sse_message(msg) {
-                        return Ok(message);
-                    }
-                }
-                Some(MediaSseEvent::Ended(end)) => {
-                    log::warn!(
-                        "Library media events SSE stream ended: {end:?}"
-                    );
-                    return Err(end);
-                }
-                None => return Err(StreamEnd::Unreachable),
-            }
-        }
-    }
-
-    fn create_event_source(&mut self) {
-        let url = format!("{}{}", self.server_url, v1::events::MEDIA);
-        log::info!("Creating media events SSE connection to: {}", url);
-
-        // Create channel for communication
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.event_receiver = Some(rx);
-
-        let api = Arc::clone(&self.api_service);
-        // Spawn task to handle EventSource
-        let task_handle = tokio::spawn(async move {
-            let client = reqwest::Client::new();
-            let mut request = client.get(&url);
-            let bearer = api.get_token().await.map(|t| t.access_token);
-            if let Some(token) = &bearer {
-                request = request.bearer_auth(token);
-            }
-
-            let Ok(mut event_source) =
-                reqwest_eventsource::EventSource::new(request)
-            else {
-                let _ = tx.send(MediaSseEvent::Ended(StreamEnd::Refused));
-                return;
-            };
-            while let Some(event) = event_source.next().await {
-                let sse_event = match event {
-                    Ok(reqwest_eventsource::Event::Open) => MediaSseEvent::Open,
-                    Ok(reqwest_eventsource::Event::Message(msg)) => {
-                        MediaSseEvent::Message(msg)
-                    }
-                    // The first failure ends the stream: it never retries.
-                    Err(error) => {
-                        event_source.close();
-                        let end =
-                            sse_end(&error, api.as_ref(), bearer.as_deref())
-                                .await;
-                        let _ = tx.send(MediaSseEvent::Ended(end));
-                        return;
-                    }
-                };
-                if tx.send(sse_event).is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(MediaSseEvent::Ended(StreamEnd::Unreachable));
-        });
-
-        self.task_handle = Some(task_handle);
-    }
-
+impl MediaEvents {
     fn handle_sse_message(
-        &mut self,
         msg: eventsource_stream::Event,
     ) -> Option<LibraryMessage> {
         // Skip keepalive messages silently
@@ -260,7 +215,7 @@ impl MediaEventState {
                         actual_type
                     );
                 }
-                self.convert_media_event(event)
+                Self::convert_media_event(event)
             }
             Err(err) => {
                 log::error!(
@@ -273,7 +228,7 @@ impl MediaEventState {
         }
     }
 
-    fn convert_media_event(&self, event: MediaEvent) -> Option<LibraryMessage> {
+    fn convert_media_event(event: MediaEvent) -> Option<LibraryMessage> {
         match event {
             // These events indicate we should refresh our library data
             MediaEvent::MovieAdded { movie } => {
@@ -395,15 +350,6 @@ fn decode_media_event(payload: &str) -> Result<MediaEvent, String> {
 
     serde_json::from_str::<MediaEvent>(payload).map_err(|err| err.to_string())
 }
-impl Drop for MediaEventState {
-    fn drop(&mut self) {
-        // Clean up the spawned task when the state is dropped
-        if let Some(handle) = self.task_handle.take() {
-            handle.abort();
-        }
-    }
-}
-
 // Helper extension to convert Media to legacy MediaFile if needed
 impl LibraryMessage {
     /// Create a MediaDiscovered message from media references

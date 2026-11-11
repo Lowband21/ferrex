@@ -390,7 +390,15 @@ async fn completion_home_http_projection_preserves_occurrences_supplied_art_and_
         !state.domains.ui.state.home_rows.actions.has_pending_read(),
         "a rendered old-visit action cannot enter a later Home visit"
     );
-    state.is_authenticated = false;
+    // The user signs out: the lifecycle ends the session (a new epoch, no
+    // authority), which retires every authority captured under it (D6).
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Auth(
+            crate::domains::auth::messages::AuthMessage::Logout,
+        ),
+    ));
+    assert!(!authority.is_current(&state));
     let mut rejected = DiscoveryItem::new(movie, "Retired authority");
     rejected.poster_iid = Some(Uuid::from_u128(10));
     rejected.backdrop_iid = Some(Uuid::from_u128(11));

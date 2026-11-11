@@ -238,7 +238,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
     };
     use ferrex_player_api::{
         adapters::api_client_adapter::ApiClientAdapter,
-        testing::media_fixtures::movie_reference,
+        services::api::ApiService, testing::media_fixtures::movie_reference,
     };
     let library = LibraryId::new();
     let mut movie = movie_reference(library, MovieBatchId::new(1).unwrap(), 1);
@@ -259,7 +259,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
-        for step in 0..3 {
+        for step in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
@@ -298,14 +298,6 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
             }
             let data = match step {
                 0 => {
-                    assert!(
-                        headers.starts_with(
-                            "GET /api/v1/users/me/content-access "
-                        )
-                    );
-                    serde_json::to_value(&authority).unwrap()
-                }
-                1 => {
                     assert!(
                         headers.starts_with(
                             "POST /api/v1/media/references:resolve "
@@ -349,16 +341,24 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
     let driver = Driver::open(&receiver, directory.path().join("receiver"))
         .await
         .unwrap();
-    let source = driver
-        .resolve_prepared_source(
+    let api: Arc<dyn ApiService> = Arc::new(ApiClientAdapter::new(api));
+    let resolve = || {
+        driver.resolve_prepared_source(
             logical,
             driver.identity.run_id,
             driver.fence.epoch.load(Ordering::SeqCst),
             Instant::now() + Duration::from_secs(30),
-            Arc::new(ApiClientAdapter::new(api)),
+            api.clone(),
         )
-        .await
-        .unwrap();
+    };
+    // Only the connection lifecycle verifies access (D6): until it publishes
+    // a receipt, nothing is requested for the title.
+    assert!(matches!(resolve().await, Err(DriverError::Unavailable)));
+    // The host publishes the lifecycle's receipt through the API service.
+    api.publish_content_access(Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(authority),
+    ));
+    let source = resolve().await.unwrap();
     assert_eq!(source.uri().path(), format!("/api/v1/stream/{file}"));
     assert_eq!(
         source.headers()[0].value.expose_secret(),
