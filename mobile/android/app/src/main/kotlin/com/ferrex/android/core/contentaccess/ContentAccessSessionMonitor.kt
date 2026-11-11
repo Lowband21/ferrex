@@ -132,7 +132,7 @@ class ContentAccessSessionMonitor private constructor(
                     diagnostic?.envelopeSuccess = BootstrapDiagnostics.flag(envelope.status == "success")
                     diagnostic?.accountMatches = BootstrapDiagnostics.flag(envelope.data?.accountId == session.user.id)
                     if (envelope.status != "success" || envelope.data == null) return@use null
-                    validateVerification(envelope.data, envelope.lease, element.jsonObject.containsKey("lease"), receipt, clock)
+                    admitVerification(envelope.data, envelope.lease, element.jsonObject.containsKey("lease"), receipt, clock)
                         .also {
                             diagnostic?.verification = BootstrapDiagnostics.verification(it)
                             runCatching {

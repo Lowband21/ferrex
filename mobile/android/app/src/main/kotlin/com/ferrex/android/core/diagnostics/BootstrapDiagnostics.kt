@@ -7,7 +7,7 @@ import java.time.Instant
 import java.time.Duration
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.contentaccess.VerificationResult
-import com.ferrex.android.core.contentaccess.VerificationFailure
+import com.ferrex.presentation.core.VerificationFailure
 import java.util.Locale
 
 /** Fixed values only. Diagnostic entry points accept no message, body, identity or credential string. */

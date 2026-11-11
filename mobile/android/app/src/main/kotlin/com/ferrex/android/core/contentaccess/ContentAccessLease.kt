@@ -2,6 +2,15 @@ package com.ferrex.android.core.contentaccess
 
 import android.os.SystemClock
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.presentation.core.AccessGrant
+import com.ferrex.presentation.core.AccessSnapshot
+import com.ferrex.presentation.core.AccessVerdict
+import com.ferrex.presentation.core.LeaseReply
+import com.ferrex.presentation.core.Now
+import com.ferrex.presentation.core.RequestReceipt
+import com.ferrex.presentation.core.SessionCheck
+import com.ferrex.presentation.core.VerificationFailure
+import com.ferrex.presentation.ffi.validateAccessVerification
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Duration
@@ -43,10 +52,6 @@ internal data class VerificationRequestReceipt(
     val isCurrent: () -> Boolean,
     val isSessionCurrent: () -> Boolean = isCurrent,
 )
-
-internal enum class VerificationFailure {
-    MissingV2, Protocol, Nonce, Interval, ServerTime, RoundTrip, Expired, Stale, LegacyClock,
-}
 
 internal sealed interface VerificationResult {
     data class Accepted(val verification: ContentAccessVerification) : VerificationResult
@@ -118,7 +123,6 @@ class ContentAccessVerification private constructor(
 }
 
 internal val MAX_VERIFICATION_DURATION: Duration = Duration.ofHours(24)
-internal const val MAX_VERIFICATION_RTT_NANOS = 10_000_000_000L
 
 /** Compare exact Instants/Duration before bounded conversion; no epoch-millisecond overflow/truncation. */
 internal fun ContentAccessSnapshot.verificationWindow(): Pair<Instant, Instant>? = runCatching {
@@ -130,49 +134,41 @@ internal fun ContentAccessSnapshot.verificationWindow(): Pair<Instant, Instant>?
     if (interval.isZero || interval.isNegative || interval > MAX_VERIFICATION_DURATION) null else verified to expires
 }.getOrNull()
 
-/** Explicit offline model: stable server clock, advancing at most 1001/1000 client elapsed time.
- * This is an assumption, not a measured device guarantee. An offline server wall jump
- * cannot be observed. A nonce also cannot authenticate a malicious plaintext transport.
- */
-internal fun validateVerification(
+/** The shared Rust validator (D6) judges the response; the host reads its clocks after decoding and
+ * builds the verification. Rust time is microseconds: a deadline is rounded up to a whole one. */
+internal fun admitVerification(
     snapshot: ContentAccessSnapshot,
     lease: ContentAccessLeaseWire?,
     leasePresent: Boolean,
     receipt: VerificationRequestReceipt,
     clock: ContentAccessClock,
 ): VerificationResult {
-    fun reject(reason: VerificationFailure) = VerificationResult.Rejected(reason)
-    if (!receipt.isCurrent() || receipt.session.sessionKey.isBlank() || receipt.session.loginGeneration.isNullOrBlank() ||
-        receipt.session.serverUrl.isBlank() || receipt.session.serverUrl != ServerCacheScope.canonicalizeServerUrl(receipt.session.serverUrl) ||
-        snapshot.accountId != receipt.session.accountId) return reject(VerificationFailure.Stale)
-    val window = snapshot.verificationWindow() ?: return reject(VerificationFailure.Interval)
-    if (!leasePresent) {
-        if (receipt.requiresV2) return reject(VerificationFailure.MissingV2)
-        val legacyCurrent = runCatching {
-            val now = clock.wallInstant()
-            now >= window.first && snapshot.currentAt(now.toEpochMilli())
-        }.getOrDefault(false)
-        if (!legacyCurrent) return reject(VerificationFailure.LegacyClock)
-        return VerificationResult.Accepted(ContentAccessVerification.legacy(snapshot, clock, receipt.session, receipt.isSessionCurrent))
-    }
-    if (lease == null || lease.version != 2) return reject(VerificationFailure.Protocol)
-    if (!receipt.nonce.matches(Regex("[0-9a-f]{32}")) || lease.requestNonce != receipt.nonce) return reject(VerificationFailure.Nonce)
-    val serverNow = runCatching { Instant.parse(lease.serverNow) }.getOrNull() ?: return reject(VerificationFailure.ServerTime)
-    if (serverNow < window.first || serverNow >= window.second) return reject(VerificationFailure.ServerTime)
-    val start = receipt.startedAtNanos
-    val deadline = runCatching {
-        val x = Duration.between(serverNow, window.second).toNanos() // Already positive and bounded by 24h.
-        val budget = (x / 1001) * 1000 + ((x % 1001) * 1000) / 1001
-        Math.addExact(start, budget)
-    }.getOrNull() ?: return reject(VerificationFailure.Expired)
-    // Bracket the entire body decode and validation, including deadline arithmetic.
     val received = clock.elapsedRealtimeNanos()
-    val rtt = runCatching { Math.subtractExact(received, start) }.getOrNull()
-        ?: return reject(VerificationFailure.RoundTrip)
-    if (start < 0 || received < 0 || rtt !in 0..MAX_VERIFICATION_RTT_NANOS) return reject(VerificationFailure.RoundTrip)
-    if (deadline <= received) return reject(VerificationFailure.Expired)
-    if (!receipt.isCurrent()) return reject(VerificationFailure.Stale)
-    return VerificationResult.Accepted(ContentAccessVerification.v2(snapshot, clock, receipt, received, deadline))
+    // Unsigned host time cannot carry a negative reading; Android judged one a bad round trip.
+    if (receipt.startedAtNanos < 0 || received < 0) return VerificationResult.Rejected(VerificationFailure.ROUND_TRIP)
+    val session = receipt.session
+    val current = receipt.isCurrent() && session.sessionKey.isNotBlank() && !session.loginGeneration.isNullOrBlank() &&
+        session.serverUrl.isNotBlank() && session.serverUrl == ServerCacheScope.canonicalizeServerUrl(session.serverUrl)
+    val verdict = validateAccessVerification(
+        AccessSnapshot(snapshot.accountId, snapshot.serverId, snapshot.policyRevision, snapshot.corpusRevision,
+            snapshot.permittedLibraryIds, snapshot.verifiedAt, snapshot.expiresAt),
+        when {
+            !leasePresent -> LeaseReply.Absent
+            lease == null -> LeaseReply.Null
+            else -> LeaseReply.Lease(lease.version.toLong(), lease.requestNonce, lease.serverNow)
+        },
+        RequestReceipt(receipt.nonce, (receipt.startedAtNanos / 1_000L).toULong(), receipt.requiresV2),
+        SessionCheck(session.accountId, current),
+        Now((received / 1_000L).toULong(), clock.wallInstant().toEpochMilli()),
+    )
+    return when (verdict) {
+        is AccessVerdict.Rejected -> VerificationResult.Rejected(verdict.reason)
+        is AccessVerdict.Accepted -> VerificationResult.Accepted(when (val grant = verdict.grant) {
+            is AccessGrant.Lease -> ContentAccessVerification.v2(snapshot, clock, receipt, received,
+                Math.multiplyExact(grant.deadlineMonoUs.toLong(), 1_000L))
+            is AccessGrant.Legacy -> ContentAccessVerification.legacy(snapshot, clock, receipt.session, receipt.isSessionCurrent)
+        })
+    }
 }
 
 /** One decision for gate, route restore, disk/cache checks and expiry scheduling. */
