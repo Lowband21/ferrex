@@ -1136,7 +1136,7 @@ fn epochs(f: &mut Fixtures) {
 fn c1_c4_backoff(f: &mut Fixtures) {
     let mut t = Trace::new(
         "c1_connection_drops_mid_request_jittered_retry",
-        "C1: the probe gets no answer; Unavailable schedules a retry jittered within [0.5 s, 1 s], then within [0.5 s, 2 s]; an early tick does nothing; the retry probes, and the lifecycle never resends a write.",
+        "C1: the probe gets no answer; Unavailable schedules a retry jittered within [0.5 s, 1 s], then within [0.5 s, 2 s]; an early tick does nothing; the retry probes.",
     );
     t.answer(Kind::Read, stored(Some(SERVER), Some(ACCOUNT)));
     t.answer(Kind::Probe, network());
@@ -1242,6 +1242,59 @@ fn c1_c4_backoff(f: &mut Fixtures) {
     }
     assert_eq!(t.authority(), authority);
     t.advance(BACKOFF_CAP_US);
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "c1_reported_outage_joins_the_verification_in_flight",
+        "C1: while Ready, a request of another controller gets no answer while the routine verification is in flight: the report sends nothing more, and that verification's success reports AuthorityRestored, so the host reads again.",
+    );
+    t.ready();
+    let due = t.wake().unwrap();
+    t.at(due);
+    t.send(ConnectionEvent::Tick);
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    t.assert_quiet("a report while verifying");
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    assert_eq!(t.authority().epoch, 1);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "c1_refused_access_withdraws_the_grant",
+        "C1: a check an Unreachable report started is refused (403: AccessRejected), which withdraws the grant. Retry then gets no answer: Unavailable keeps the authority but shows no cached content. Recovery to the same access restores the session (AuthorityRestored, same epoch), and Retry started the false-alarm count again, so the next report probes at once.",
+    );
+    t.ready();
+    let authority = t.authority();
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    t.answer(Kind::Verify, http(403));
+    assert!(matches!(
+        t.state(),
+        ConnectionState::AccessRejected {
+            refusal: AccessRefusal::Forbidden,
+            ..
+        }
+    ));
+    assert!(t.life.grant().is_none());
+    t.activate(ConnectionActionKind::Retry);
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, network());
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Unavailable { authority: Some(a), cached: false, .. } if *a == authority
+    ));
+    t.at(t.next_retry());
+    t.send(ConnectionEvent::Tick);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    t.answer(Kind::Validate, validated(ACCOUNT));
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    assert_eq!(t.authority(), authority);
+    assert!(t.life.grant().is_some());
+    t.advance(RTT);
     t.send(ConnectionEvent::Unreachable { epoch: 1 });
     assert_eq!(t.kinds(), [Kind::Probe]);
     t.finish(f);
@@ -1356,7 +1409,7 @@ fn c2_refresh(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "c2_transient_refresh_failure_backs_off",
-        "C2: a refresh that gets no answer is transient: Unavailable with the authority still bound, and a jittered retry.",
+        "C2: a refresh that gets no answer is transient: Unavailable with the authority still bound, and a retry jittered within [0.5 s, 1 s].",
     );
     t.ready();
     t.send(ConnectionEvent::Unauthorized { epoch: 1 });
@@ -1369,7 +1422,8 @@ fn c2_refresh(f: &mut Fixtures) {
             ..
         }
     ));
-    t.next_retry();
+    let delay = t.next_retry() - t.mono;
+    assert!((MIN_RETRY_DELAY_US..=BACKOFF_BASE_US).contains(&delay));
     t.finish(f);
 }
 
@@ -1601,6 +1655,33 @@ fn c5_resume(f: &mut Fixtures) {
         }
     ));
     t.finish(f);
+
+    let mut t = Trace::new(
+        "c5_resume_while_unavailable_probes_at_once",
+        "C5: Unavailable after a routine verification gets 503 and three failed retries: Resumed probes at once, cancels the scheduled retry, and the next failure backs off from the first ceiling again.",
+    );
+    t.ready();
+    let due = t.wake().unwrap();
+    t.at(due);
+    t.send(ConnectionEvent::Tick);
+    t.answer(Kind::Verify, http(503));
+    for _ in 0..3 {
+        t.at(t.next_retry());
+        t.send(ConnectionEvent::Tick);
+        t.answer(Kind::Probe, network());
+    }
+    let scheduled = t.next_retry();
+    t.advance(HOUR);
+    t.send(ConnectionEvent::Resumed { slept_us: HOUR });
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, network());
+    let delay = t.next_retry() - t.mono;
+    assert!(
+        (MIN_RETRY_DELAY_US..=BACKOFF_BASE_US).contains(&delay),
+        "{delay}"
+    );
+    assert_ne!(t.next_retry(), scheduled);
+    t.finish(f);
 }
 
 /// A request reports that access changed: verified early, as after a wake.
@@ -1801,7 +1882,7 @@ fn c7_views(f: &mut Fixtures) {
 fn c8_network(f: &mut Fixtures) {
     let mut t = Trace::new(
         "c8_network_returns_during_backoff",
-        "C8: after three failures the next delay may reach 4 s; NetworkAvailable probes at once, cancels the scheduled retry, and the next failure backs off from the first ceiling again.",
+        "C8: after three failures the next delay is drawn up to 4 s; NetworkAvailable probes at once, cancels the scheduled retry, and the next failure backs off from the first ceiling again.",
     );
     t.answer(Kind::Read, stored(Some(SERVER), Some(ACCOUNT)));
     t.answer(Kind::Probe, network());
@@ -1811,6 +1892,10 @@ fn c8_network(f: &mut Fixtures) {
         t.answer(Kind::Probe, network());
     }
     let scheduled = t.next_retry();
+    assert!(
+        (MIN_RETRY_DELAY_US..=4 * BACKOFF_BASE_US)
+            .contains(&(scheduled - t.mono))
+    );
     t.advance(100_000);
     t.send(ConnectionEvent::NetworkAvailable);
     assert_eq!(t.kinds(), [Kind::Probe]);

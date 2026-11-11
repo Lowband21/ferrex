@@ -1,5 +1,5 @@
 {
-  "description": "C2: a refresh that gets no answer is transient: Unavailable with the authority still bound, and a jittered retry.",
+  "description": "C2: a refresh that gets no answer is transient: Unavailable with the authority still bound, and a retry jittered within [0.5 s, 1 s].",
   "events": [
     {
       "event": {

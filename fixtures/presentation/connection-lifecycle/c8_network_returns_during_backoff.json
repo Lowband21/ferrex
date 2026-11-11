@@ -1,5 +1,5 @@
 {
-  "description": "C8: after three failures the next delay may reach 4 s; NetworkAvailable probes at once, cancels the scheduled retry, and the next failure backs off from the first ceiling again.",
+  "description": "C8: after three failures the next delay is drawn up to 4 s; NetworkAvailable probes at once, cancels the scheduled retry, and the next failure backs off from the first ceiling again.",
   "events": [
     {
       "event": {

@@ -95,7 +95,9 @@
 //! lease, the client's wall clock never enters the verdict). `RoundTrip`,
 //! `Expired` and transient HTTP failures back off. `MissingV2`, `Protocol`,
 //! `Nonce`, `Interval`, a 403 and any other refused or unreadable
-//! verification show AccessRejected. `Stale` (the snapshot names another
+//! verification show AccessRejected, which withdraws the grant: until a
+//! verification succeeds, an outage shows no cached content and
+//! [`ConnectionLifecycle::grant`] is `None`. `Stale` (the snapshot names another
 //! account than the session) validates the session again once, then shows
 //! AccessRejected. A 401 or 403 on session validation, or a 401 on
 //! verification, refreshes the token once; a 401 a refresh cannot fix, or a
@@ -527,7 +529,9 @@ pub enum ConnectionEvent {
     },
     /// A request sent under `epoch` got no answer. While Ready the server is
     /// probed at once, so an outage seen by any request is noticed; after a
-    /// false alarm the probe waits a backoff (module docs, Backoff).
+    /// false alarm the probe waits a backoff (module docs, Backoff). A report
+    /// while a check is in flight joins it: its success reports
+    /// `AuthorityRestored`.
     Unreachable {
         /// The epoch the request ran under.
         epoch: u64,
@@ -791,6 +795,10 @@ pub struct ConnectionLifecycle {
     /// The check in flight, or held back in `retry_at` while Ready, was
     /// started by a host report.
     report_check: bool,
+    /// A verification refused the access `access` names: its grant no
+    /// longer stands, and its snapshot stays only to compare the next one
+    /// with (a change bumps the epoch).
+    withdrawn: bool,
     /// Checks in a row that a host report started and that found the same
     /// session, and when the last one did.
     false_alarms: u32,
@@ -838,6 +846,7 @@ impl ConnectionLifecycle {
             reverify_at: None,
             restore_pending: false,
             report_check: false,
+            withdrawn: false,
             false_alarms: 0,
             false_alarm_at: 0,
             stale_checked: false,
@@ -859,7 +868,10 @@ impl ConnectionLifecycle {
     /// pair it with their own typed copy of that snapshot for native caches
     /// that check currency themselves; it decides nothing here.
     pub fn grant(&self) -> Option<AccessGrant> {
-        self.access.as_ref().map(|(_, grant)| *grant)
+        self.access
+            .as_ref()
+            .filter(|_| !self.withdrawn)
+            .map(|(_, grant)| *grant)
     }
 
     fn mint(&mut self) -> OpId {
@@ -972,6 +984,7 @@ impl ConnectionLifecycle {
         self.false_alarms = 0;
         self.stale_checked = false;
         self.access = None;
+        self.withdrawn = false;
         if self.bound.take().is_some() {
             fx.push(ConnectionEffect::AuthorityChanged { authority: None });
         }
@@ -998,11 +1011,17 @@ impl ConnectionLifecycle {
         self.phase = Phase::LoginExpired;
     }
 
+    /// The server refused the access the grant names: no outage after this
+    /// shows cached content under it, and no request waiting on a refresh is
+    /// sent again from here.
     fn access_rejected(&mut self, refusal: AccessRefusal) {
         self.pending = None;
+        self.resend = None;
         self.retry_at = None;
         self.reverify_at = None;
         self.restore_pending = self.bound.is_some();
+        self.report_check = false;
+        self.withdrawn = true;
         self.phase = Phase::AccessRejected(refusal);
     }
 
@@ -1011,6 +1030,7 @@ impl ConnectionLifecycle {
         self.retry_at = None;
         self.reverify_at = None;
         self.restore_pending = self.bound.is_some();
+        self.report_check = false;
         self.phase = Phase::ClockMismatch;
     }
 
@@ -1455,6 +1475,7 @@ impl ConnectionLifecycle {
         self.bound = Some(authority);
         self.reverify_at = Some(reverify_at(&grant, now));
         self.access = Some((snapshot, grant));
+        self.withdrawn = false;
         self.phase = Phase::Ready;
         self.failures = 0;
         self.retry_at = None;
@@ -1483,6 +1504,7 @@ impl ConnectionLifecycle {
     ) {
         self.failures = 0;
         self.false_alarms = 0;
+        self.report_check = false;
         match self.phase {
             // A window focus or an app switch must not cost a verification
             // and a refresh of every read on screen.
@@ -1577,6 +1599,7 @@ impl ConnectionLifecycle {
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
         self.failures = 0;
         self.false_alarms = 0;
+        self.report_check = false;
         if matches!(self.phase, Phase::Unavailable(_)) {
             self.recover(now, fx);
         }
@@ -1611,10 +1634,12 @@ impl ConnectionLifecycle {
         now: Now,
         fx: &mut Vec<ConnectionEffect>,
     ) {
-        if epoch != self.epoch
-            || self.phase != Phase::Ready
-            || self.pending.is_some()
-        {
+        if epoch != self.epoch || self.phase != Phase::Ready {
+            return;
+        }
+        if self.pending.is_some() {
+            // It joins the check in flight, whose success restores.
+            self.restore_pending = true;
             return;
         }
         self.report(Stage::Probe, now, fx);
@@ -1656,6 +1681,7 @@ impl ConnectionLifecycle {
             ConnectionActionKind::Retry => {
                 self.failures = 0;
                 self.false_alarms = 0;
+                self.report_check = false;
                 self.stale_checked = false;
                 if !matches!(self.phase, Phase::Unavailable(_)) {
                     self.phase = Phase::Connecting;
@@ -1709,9 +1735,7 @@ impl ConnectionLifecycle {
     }
 
     fn grant_current(&self, now: Now) -> bool {
-        self.access
-            .as_ref()
-            .is_some_and(|(_, grant)| grant.is_current(now))
+        self.grant().is_some_and(|grant| grant.is_current(now))
     }
 
     fn wake_at(&self, now: Now) -> Option<u64> {
@@ -1726,10 +1750,10 @@ impl ConnectionLifecycle {
             earliest(at);
         }
         if matches!(self.phase, Phase::Ready | Phase::Unavailable(_))
-            && let Some((_, grant)) = &self.access
+            && let Some(grant) = self.grant()
             && grant.is_current(now)
         {
-            earliest(lapse_at(grant, now));
+            earliest(lapse_at(&grant, now));
         }
         wake
     }

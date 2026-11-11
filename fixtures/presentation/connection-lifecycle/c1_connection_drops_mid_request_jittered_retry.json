@@ -1,5 +1,5 @@
 {
-  "description": "C1: the probe gets no answer; Unavailable schedules a retry jittered within [0.5 s, 1 s], then within [0.5 s, 2 s]; an early tick does nothing; the retry probes, and the lifecycle never resends a write.",
+  "description": "C1: the probe gets no answer; Unavailable schedules a retry jittered within [0.5 s, 1 s], then within [0.5 s, 2 s]; an early tick does nothing; the retry probes.",
   "events": [
     {
       "event": {
