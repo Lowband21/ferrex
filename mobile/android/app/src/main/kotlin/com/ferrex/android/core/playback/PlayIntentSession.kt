@@ -83,21 +83,6 @@ fun ApiResult<WatchMediaProgress?>?.toProgressResult(): EffectResult = when (thi
     else -> EffectResult.ProgressFailed(ReadFailure.UNAVAILABLE)
 }
 
-/** Host-minted authority for one surface, until the connection lifecycle (D6) mints it. */
-class PlayIntentAuthority {
-    private var key: Triple<String, String, String>? = null
-    private var epoch = 0uL
-
-    fun of(serverUrl: String, accountId: String, sessionKey: String): Authority {
-        val next = Triple(serverUrl, accountId, sessionKey)
-        if (next != key) {
-            key = next
-            epoch++
-        }
-        return Authority(account = accountId, server = serverUrl, epoch = epoch, corpusRevision = 0uL)
-    }
-}
-
 /** Suspend-inclusive host time (user plan, section 2.5). */
 fun elapsedNow(): Now = Now(
     monoUs = (SystemClock.elapsedRealtimeNanos() / 1_000L).toULong(),
@@ -200,7 +185,8 @@ class PlayIntentSession(
      */
     fun synchronize() {
         if (view !is PlayIntentView.Resolving) return
-        authority?.invoke()?.takeIf { it != reported }?.let(::authorityChanged)
+        // Another session, not a new corpus revision of this one (D6 AuthorityRestored is not reported).
+        authority?.invoke()?.takeIf { it.copy(corpusRevision = 0uL) != reported?.copy(corpusRevision = 0uL) }?.let(::authorityChanged)
         if (view is PlayIntentView.Resolving && activation?.current?.invoke() == false) back()
     }
 

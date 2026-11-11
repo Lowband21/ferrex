@@ -59,7 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.api.ApiResult
-import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.library.CachedMediaReference
 import com.ferrex.android.core.library.CachedMediaResyncSummary
@@ -357,7 +356,8 @@ private fun FerrexVisualQaScenarioContent(scenario: VisualQaScenario) {
         )
         VisualQaScenarioKind.PhoneRecoveryOfflineStale -> PhoneScenarioFrame(scenario) {
             PhoneRecoverableScreen(
-                state = FerrexVisualQaFixtures.recoverableFailureState,
+                view = FerrexVisualQaFixtures.recoverableFailureState,
+                server = FerrexVisualQaFixtures.ServerLabel,
                 onRetry = {},
                 onSignOut = {},
                 onChangeServer = {},
@@ -628,7 +628,7 @@ private fun PhoneDetailScenario(
     preparedPlayback: com.ferrex.android.core.playback.PlaybackRouteContract?,
 ) {
     val scope = rememberQaScope()
-    val connectionStatus = FerrexVisualQaFixtures.staleAuthenticatedState.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
+    val connectionStatus = FerrexVisualQaFixtures.staleAuthenticatedState.connectionRecoveryUi()
     Box(
         modifier = Modifier
             .fillMaxSize()

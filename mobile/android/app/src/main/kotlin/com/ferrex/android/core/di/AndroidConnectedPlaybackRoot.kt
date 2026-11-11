@@ -6,7 +6,6 @@ import android.os.SystemClock
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.auth.AuthManager
-import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
@@ -46,7 +45,8 @@ import java.util.UUID
 
 /** One application/service graph. Activities receive these exact owners, never reconstructed ones. */
 internal class AndroidConnectedPlaybackRoot(
-    context: Context, private val auth: AuthManager, private val interceptor: AuthInterceptor,
+    context: Context, private val auth: AuthManager, private val connection: com.ferrex.android.core.connection.ConnectionHost,
+    private val interceptor: AuthInterceptor,
     private val library: LibraryRepository, private val playback: PlaybackSessionDependencies,
     streaming: OkHttpClient, private val companionHttp: OkHttpClient, collections: CollectionTransport, parent: CoroutineScope,
     private val watchChanges: WatchStateInvalidationBus,
@@ -62,7 +62,7 @@ internal class AndroidConnectedPlaybackRoot(
     }.getOrNull() }
     private val transferPreflight = com.ferrex.android.core.playback.receiver.Media3TransferPreflight(context.applicationContext, streaming, now)
     private val nativeOwnerId = WireUuid(UUID.randomUUID().toString())
-    private val changes = combine(auth.sessionState, auth.serverAuthSessionId, interceptor.credentialRevision,
+    private val changes = combine(connection.session, auth.serverAuthSessionId, interceptor.credentialRevision,
         ContentAccessAuthority.state) { _, _, _, _ -> Unit }
     lateinit var remote: com.ferrex.android.core.remote.RemoteRuntime
         private set
@@ -198,9 +198,8 @@ internal class AndroidConnectedPlaybackRoot(
     private fun channelBinding(): ChannelBinding? = synchronized(interceptor) {
         if (closed.get()) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
-        val session = auth.sessionState.value as? SessionState.Authenticated ?: return@synchronized null
         val state = ContentAccessAuthority.state.value
-        val route = RouteRestoreBinding.current(session, state, System.currentTimeMillis()) ?: return@synchronized null
+        val route = RouteRestoreBinding.current(connection.session.value, state) ?: return@synchronized null
         val grant = state.currentGrant() ?: return@synchronized null
         ChannelBinding(route, grant.policyRevision, grant.corpusRevision, device.clientDeviceId)
             .takeIf { runCatching { it.validate() }.isSuccess }
@@ -286,7 +285,7 @@ internal class AndroidConnectedPlaybackRoot(
         val cards = home?.let { channelHomePresentation(it, noIdentity).cards }.orEmpty().take(12)
         val homeItems = cards.flatMap { listOfNotNull(it.current, it.nextPreview) }
         val ids = (boardMedia + homeItems.map { it.mediaId }).distinct().take(24)
-        val visit = listOf(state.scene, state.status, (auth.sessionState.value as? SessionState.Authenticated)?.connectionHealth,
+        val visit = listOf(state.scene, state.status, connection.session.value?.online,
             board?.current?.key, board?.future?.firstOrNull()?.key,
             home?.key, cards.map { listOf(it.channelId, it.sessionId, it.previewRevision,
                 it.current?.occurrenceId, it.current?.turnId, it.nextPreview?.occurrenceId, it.nextPreview?.turnId) },
@@ -449,7 +448,7 @@ internal class AndroidConnectedPlaybackRoot(
             authorityCurrent = ::current, authorityChanges = changes,
             leaseRemaining = { if (current(it)) ContentAccessAuthority.state.value.remainingValidityMillis() else 0L },
             routeResolver = ::route, streamPreparation = preparation::prepare, acknowledged = ::acknowledged,
-            authFailed = { if (current(it)) auth.invalidateSessionFromPlayback() },
+            authFailed = { if (current(it)) connection.unauthorized() },
             launchRejected = { context -> if (current(context.binding)) {
                 channelLaunchRefusalMutable.value = context
                 DiagnosticLog.warn("ChannelRuntime", "stage=acknowledged_launch_refused authority_current=true")

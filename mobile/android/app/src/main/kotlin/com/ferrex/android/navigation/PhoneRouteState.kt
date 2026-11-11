@@ -1,7 +1,7 @@
 package com.ferrex.android.navigation
 
 import androidx.compose.runtime.*
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.MediaRoutePersistence
@@ -104,7 +104,7 @@ internal class PhoneDetailPlayEntry(val caller: CallerToken, private val authori
 
 @Composable
 internal fun rememberPhoneRouteState(
-    session: SessionState.Authenticated,
+    session: SignedInSession,
     routePersistenceScope: String,
     owner: PhoneShellViewModel?,
     playbackOwner: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,

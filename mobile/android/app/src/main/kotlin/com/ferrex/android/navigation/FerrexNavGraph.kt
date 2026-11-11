@@ -18,7 +18,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.collections.CollectionSaveController
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.ConnectionHost
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.serverOrNull
+import com.ferrex.presentation.core.ConnectionActionKind
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.ConnectionView
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
 import com.ferrex.android.core.image.FerrexImagePipeline
@@ -54,6 +59,7 @@ object FerrexRoutes {
 @Composable
 internal fun FerrexNavGraph(
     authManager: AuthManager,
+    connection: ConnectionHost,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     shell: PhoneShellViewModel,
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
@@ -86,15 +92,18 @@ internal fun FerrexNavGraph(
     navController: NavHostController = rememberNavController(),
     tvAuthorization: TvAuthorizationCoordinator? = null,
 ) {
-    val sessionState by authManager.sessionState.collectAsState()
-    val retryScope = rememberCoroutineScope()
+    val view by connection.view.collectAsState()
+    val session by connection.session.collectAsState()
+    val setup by connection.setup.collectAsState()
+    val picking by connection.pickerOpen.collectAsState()
     var diagnosticsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(connection) { connection.diagnostics.collect { diagnosticsOpen = true } }
+    val route = routeOf(view, session, picking)
     val phoneTvState by tvAuthorization?.phone?.collectAsState() ?: remember { mutableStateOf(PhoneTvAuthorizationRootState()) }
 
     if (BuildConfig.DEBUG) {
         val entry by navController.currentBackStackEntryAsState()
-        val route = entry?.destination?.route
-        val destination = when (route) {
+        val destination = when (entry?.destination?.route) {
             FerrexRoutes.LOADING -> "loading"
             FerrexRoutes.SERVER -> "server"
             FerrexRoutes.LOGIN -> "login"
@@ -103,16 +112,10 @@ internal fun FerrexNavGraph(
             null -> "none"
             else -> "other"
         }
-        val sessionKind = when (sessionState) {
-            SessionState.Loading -> "loading"
-            is SessionState.NoServer -> "no_server"
-            is SessionState.NeedsLogin -> "needs_login"
-            is SessionState.RecoverableFailure -> "recoverable_failure"
-            is SessionState.Authenticated -> "authenticated"
-        }
+        val sessionKind = view?.status?.key ?: "none"
         val projection = "session_kind=$sessionKind destination=$destination " +
-            "route_matches=${route == sessionState.routeName()} " +
-            "server_fallback=${route == FerrexRoutes.SERVER && sessionState !is SessionState.NoServer}"
+            "route_matches=${entry?.destination?.route == route} " +
+            "server_fallback=${entry?.destination?.route == FerrexRoutes.SERVER && view?.state !is ConnectionState.NoServer}"
         val previous = remember { arrayOf<String?>(null) }
         val remaining = remember { intArrayOf(128) }
         SideEffect {
@@ -132,7 +135,7 @@ internal fun FerrexNavGraph(
         return
     }
 
-    if (tvAuthorization != null && sessionState is SessionState.Authenticated && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
+    if (tvAuthorization != null && session != null && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
         PhoneTvAuthorizationHost(tvAuthorization, phoneTvState)
         return
     }
@@ -141,48 +144,54 @@ internal fun FerrexNavGraph(
         composable(FerrexRoutes.LOADING) { PhoneLoadingScreen() }
         composable(FerrexRoutes.SERVER) {
             PhoneServerConnectScreen(
-                state = sessionState as? SessionState.NoServer ?: SessionState.NoServer(),
-                onConnect = authManager::connectToServer,
-                onResetConnection = authManager::resetConnection,
+                view = view,
+                currentServer = view?.state?.serverOrNull,
+                onConnect = connection::chooseServer,
+                onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
+                onCancel = if (picking && view?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
             )
         }
         composable(FerrexRoutes.LOGIN) {
-            val state = sessionState as? SessionState.NeedsLogin
-            if (state == null) {
+            val current = view
+            val server = current?.state?.serverOrNull
+            if (current == null || server == null) {
                 PhoneLoadingScreen()
             } else {
                 PhoneLoginScreen(
-                    state = state,
+                    view = current,
+                    server = server,
+                    setup = setup,
                     onLogin = authManager::loginWithPassword,
-                    onRetry = { retryScope.launch { authManager.retryRestoredSession() } },
-                    onChangeServer = authManager::changeServer,
-                    onResetConnection = authManager::resetConnection,
+                    onRetry = connection::refreshSetup,
+                    onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
+                    onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
                     onOpenDiagnostics = { diagnosticsOpen = true },
                 )
             }
         }
         composable(FerrexRoutes.RECOVERY) {
-            val state = sessionState as? SessionState.RecoverableFailure
-            if (state == null) {
+            val current = view
+            if (current == null) {
                 PhoneLoadingScreen()
             } else {
                 PhoneRecoverableScreen(
-                    state = state,
-                    onRetry = { retryScope.launch { authManager.retryRestoredSession() } },
-                    onSignOut = authManager::signOut,
-                    onChangeServer = authManager::changeServer,
-                    onResetConnection = authManager::resetConnection,
+                    view = current,
+                    server = current.state.serverOrNull,
+                    onRetry = { connection.activate(ConnectionActionKind.RETRY) },
+                    onSignOut = { connection.activate(ConnectionActionKind.SIGN_OUT) },
+                    onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
+                    onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
                     onOpenDiagnostics = { diagnosticsOpen = true },
                 )
             }
         }
         composable(FerrexRoutes.HOME) {
-            val state = sessionState as? SessionState.Authenticated
+            val state = session
             if (state == null) {
                 PhoneLoadingScreen()
             } else {
                 ContentAccessGate(state.serverUrl, state.user.id,
-                    unavailable = { ContentAccessScreen(authManager::signOut) }) {
+                    unavailable = { ContentAccessScreen({ connection.activate(ConnectionActionKind.SIGN_OUT) }) }) {
                     PhoneHomeScreen(
                         state = state,
                         adminTransport = adminTransport,
@@ -211,11 +220,11 @@ internal fun FerrexNavGraph(
                         playbackProgressReporter = playbackProgressReporter,
                         playbackResumeProgressProvider = playbackResumeProgressProvider,
                         streamingHttpClient = streamingHttpClient,
-                        onSignOut = authManager::signOut,
-                        onChangeServer = authManager::changeServer,
-                        onResetConnection = authManager::resetConnection,
-                        onRetryConnection = authManager::retryAuthenticatedConnection,
-                        onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
+                        onSignOut = { connection.activate(ConnectionActionKind.SIGN_OUT) },
+                        onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
+                        onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
+                        onRetryConnection = { connection.activate(ConnectionActionKind.RETRY) },
+                        onPlaybackSessionInvalidated = { connection.unauthorized() },
                         onOpenDiagnostics = { diagnosticsOpen = true },
                         onOpenTvAuthorization = tvAuthorization?.let { owner -> { owner.openPhone() } },
                     )
@@ -224,13 +233,12 @@ internal fun FerrexNavGraph(
         }
     }
 
-    SessionNavigationEffect(sessionState, navController)
+    SessionNavigationEffect(route, navController)
 }
 
 /** Metadata updates keep the current entry; auth commands outlive screens that change route. */
 @Composable
-internal fun SessionNavigationEffect(sessionState: SessionState, navController: NavHostController) {
-    val route = sessionState.routeName()
+internal fun SessionNavigationEffect(route: String, navController: NavHostController) {
     LaunchedEffect(navController, route) {
         if (navController.currentDestination?.route == route) return@LaunchedEffect
         navController.navigate(route) {
@@ -241,10 +249,14 @@ internal fun SessionNavigationEffect(sessionState: SessionState, navController: 
     }
 }
 
-private fun SessionState.routeName(): String = when (this) {
-    SessionState.Loading -> FerrexRoutes.LOADING
-    is SessionState.NoServer -> FerrexRoutes.SERVER
-    is SessionState.NeedsLogin -> FerrexRoutes.LOGIN
-    is SessionState.RecoverableFailure -> FerrexRoutes.RECOVERY
-    is SessionState.Authenticated -> FerrexRoutes.HOME
+/** The surface for the lifecycle's view (D6): a bound session keeps Home, whose gate shows lost access. */
+internal fun routeOf(view: ConnectionView?, session: SignedInSession?, picking: Boolean): String = when {
+    picking -> FerrexRoutes.SERVER
+    session != null -> FerrexRoutes.HOME
+    else -> when (view?.state) {
+        null, is ConnectionState.Connecting -> FerrexRoutes.LOADING
+        is ConnectionState.NoServer -> FerrexRoutes.SERVER
+        is ConnectionState.SignedOut, is ConnectionState.LoginExpired -> FerrexRoutes.LOGIN
+        else -> FerrexRoutes.RECOVERY
+    }
 }

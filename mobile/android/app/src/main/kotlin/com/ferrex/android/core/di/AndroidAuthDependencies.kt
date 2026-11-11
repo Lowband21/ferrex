@@ -13,9 +13,8 @@ import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.auth.AuthDurabilityCoordinator
 import com.ferrex.android.core.auth.AuthManager
-import com.ferrex.android.core.contentaccess.ContentAccessSessionMonitor
+import com.ferrex.android.core.connection.ConnectionHost
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
-import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionCredentials
 import com.ferrex.android.core.collections.CollectionSaveController
@@ -54,12 +53,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import com.ferrex.android.core.home.*
 import com.ferrex.android.navigation.RouteRestoreBinding
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.mapNotNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -97,9 +93,7 @@ internal class AndroidAuthDependencies(
             it.serverUrl == expected.origin && it.accountId == expected.userId && it.sessionKey == expected.sessionKey
         }?.deviceSessionId
     }) {
-        (authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated)?.let {
-            com.ferrex.android.core.admin.AdminIdentity(it.serverUrl, it.user.id, it.sessionKey)
-        }
+        connection.session.value?.let { com.ferrex.android.core.admin.AdminIdentity(it.serverUrl, it.user.id, it.sessionKey) }
     } }
     private val libraryCache = LibraryDiskCache.fromContext(context)
     private val imageCache = ImageDiskCache.fromContext(context)
@@ -107,14 +101,14 @@ internal class AndroidAuthDependencies(
     private val imageTransport = OkHttpImageManifestTransport(httpClient, serverConfig)
     private val searchTransport = OkHttpMediaSearchTransport(httpClient, serverConfig, captureReview = { scope ->
         synchronized(authInterceptor) {
-            val session = authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated
+            val session = connection.session.value
             if (session == null || session.user.id != scope.userId ||
                 com.ferrex.android.core.library.ServerCacheScope.canonicalizeServerUrl(session.serverUrl) != scope.canonicalServerUrl ||
                 !ContentAccessAuthority.isCurrent(scope)) null else runCatching {
                 val credential = authInterceptor.bindAuthRequest(scope.canonicalServerUrl)
                 credential.bearer?.let { bearer -> com.ferrex.android.core.search.DiscoveryReviewCredentials(bearer) {
                     ContentAccessAuthority.isCurrent(scope) && authInterceptor.isCurrent(credential) &&
-                        (authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated)?.sessionKey == session.sessionKey
+                        connection.session.value?.sessionKey == session.sessionKey
                 } }
             }.getOrNull()
         }
@@ -128,7 +122,7 @@ internal class AndroidAuthDependencies(
     val playbackResumeProgressProvider = WatchStatePlaybackResumeProgressProvider(watchStateTransport)
 
     private fun libraryIndexBinding() = com.ferrex.android.core.browse.LibraryIndexBinding.current(
-        authManager.sessionState.value, ContentAccessAuthority.state.value)
+        connection.session.value, ContentAccessAuthority.state.value)
     val libraryIndexTransport = OkHttpLibraryIndexTransport(capture = { binding ->
         synchronized(authInterceptor) {
             if (libraryIndexBinding() != binding) null else runCatching {
@@ -193,7 +187,7 @@ internal class AndroidAuthDependencies(
 
     private val authDurability = AuthDurabilityCoordinator(storage)
 
-    val authManager = AuthManager(
+    val authManager: AuthManager = AuthManager(
         api = apiClient,
         storage = storage,
         durability = authDurability,
@@ -202,17 +196,41 @@ internal class AndroidAuthDependencies(
         tokenRefreshAuthenticator = tokenRefreshAuthenticator,
         deviceName = deviceName,
         appVersion = BuildConfig.VERSION_NAME,
-        onResetConnectionCacheClear = { serverUrl, userId ->
-            val scope = ServerCacheScope.from(serverUrl, userId)
-            libraryCache.clearAllForScope(scope)
-            scopedImageCacheClearer.clearAllImages(scope)
-        },
-        reconnectScope = authScope,
+        onResetConnectionCacheClear = ::clearScopedCaches,
+        commandScope = authScope,
         tvProofStore = com.ferrex.android.core.auth.TvAuthorizationProofStore(context),
+        connected = { connection.session.value },
+        signedIn = { server, identity -> connection.signedIn(server, identity) },
+        credentialsCleared = { connection.credentialsCleared() },
+    )
+
+    private fun clearScopedCaches(serverUrl: String, userId: String?) {
+        val scope = ServerCacheScope.from(serverUrl, userId)
+        libraryCache.clearAllForScope(scope)
+        scopedImageCacheClearer.clearAllImages(scope)
+    }
+
+    /** The shared connection lifecycle's host (D6): it mints the authority every controller runs under. */
+    val connection: ConnectionHost = ConnectionHost(authManager, apiClient, tokenRefreshAuthenticator, authInterceptor,
+        verification = httpClient.newBuilder().cache(null).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build(),
+        slot = com.ferrex.android.core.collections.FileCollectionSaveStore(java.io.File(context.noBackupFilesDir, "connection/lease-floor.bin")),
+        scope = collectionScope,
+        collections = { collectionSaveController },
+        accessLost = { scope ->
+            libraryRepository.clearResidentAuthority()
+            continueWatchingRepository.clearResidentAuthority()
+            watchRepository.clearResidentAuthority()
+            if (scope != null) {
+                libraryCache.clearAllForScope(scope)
+                scopedImageCacheClearer.clearAllImages(scope)
+            }
+        },
+        clearCache = ::clearScopedCaches,
     )
 
     internal val tvAuthorization = com.ferrex.android.navigation.TvAuthorizationCoordinator(
-        authManager, authInterceptor, authScope, deviceName, BuildConfig.VERSION_NAME,
+        authManager, connection.session, connection.view, authInterceptor, authScope, deviceName, BuildConfig.VERSION_NAME,
         enrollmentStore = com.ferrex.android.core.auth.enrollment.FileEnrollmentStore(
             java.io.File(context.filesDir, "auth/enrollment-recovery.json")),
     )
@@ -223,8 +241,8 @@ internal class AndroidAuthDependencies(
     }
 
     val playbackSessions by lazy { com.ferrex.android.core.playback.PlaybackSessionDependencies(
-        authManager.sessionState, ContentAccessAuthority.state, authInterceptor, collectionScope,
-        onInvalidated = authManager::invalidateSessionFromPlayback,
+        connection.session, ContentAccessAuthority.state, authInterceptor, collectionScope,
+        onInvalidated = { connection.unauthorized() },
         targets = playbackTargets,
         onProgress = { route ->
             watchStateInvalidationBus.notifyWatchStateChanged("playback progress:${route.logicalMediaId}")
@@ -236,15 +254,13 @@ internal class AndroidAuthDependencies(
     internal fun connectedPlayback(): AndroidConnectedPlaybackRoot {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!closed) { "Android dependencies are closed" }
-        return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
+        return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, connection, authInterceptor,
             libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver, playbackTargets)
             .also { connectedPlaybackRoot = it; it.remote.visible = playbackVisibility.visible }
     }
 
     private fun collectionAuthority(): CollectionAuthority? =
-        (authManager.sessionState.value as? SessionState.Authenticated)?.let {
-            CollectionAuthority.fromVerifiedSession(it.serverUrl, it.user.id, it.sessionKey)
-        }
+        connection.session.value?.let { CollectionAuthority.fromVerifiedSession(it.serverUrl, it.user.id, it.sessionKey) }
 
     // A membership POST is never transparently replayed or re-authenticated into a different session.
     private val collectionHttpClient = httpClient.newBuilder()
@@ -271,6 +287,7 @@ internal class AndroidAuthDependencies(
         ),
         clock = { com.ferrex.android.core.playback.elapsedNow() },
         storeContext = Dispatchers.IO,
+        requestScope = ::collectionAuthority,
     )
 
     private fun collectionAuthoringBinding(): com.ferrex.android.core.collections.CollectionAuthoringBinding? {
@@ -299,7 +316,7 @@ internal class AndroidAuthDependencies(
 
     private fun homeBinding(): HomeBinding? {
         val state = ContentAccessAuthority.state.value
-        val route = RouteRestoreBinding.current(authManager.sessionState.value, state, System.currentTimeMillis()) ?: return null
+        val route = RouteRestoreBinding.current(connection.session.value, state) ?: return null
         val grant = state.snapshot ?: return null
         return HomeBinding(route, grant.policyRevision, grant.corpusRevision)
     }
@@ -323,7 +340,7 @@ internal class AndroidAuthDependencies(
         authorityCurrent = { homeBinding() == it },
         onAuthFailure = { binding ->
             authScope.launch(Dispatchers.Main.immediate) {
-                if (homeBinding() == binding) authManager.invalidateSessionFromPlayback()
+                if (homeBinding() == binding) connection.unauthorized()
             }
         },
     )
@@ -361,29 +378,12 @@ internal class AndroidAuthDependencies(
 
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            authManager.notifyConnectivityAvailable()
-            // D24: unresolved saves are checked when a network returns; Rust decides what is unresolved.
-            collectionSaveController.resumed()
-        }
+        override fun onAvailable(network: Network) = connection.networkAvailable()
     }
 
-    private val contentAccessMonitor = ContentAccessSessionMonitor(authManager, authInterceptor, httpClient) { scope ->
-        libraryRepository.clearResidentAuthority()
-        continueWatchingRepository.clearResidentAuthority()
-        watchRepository.clearResidentAuthority()
-        if (scope != null) {
-            libraryCache.clearAllForScope(scope)
-            scopedImageCacheClearer.clearAllImages(scope)
-        }
-    }
-
+    // The lifecycle's foreground signal: it verifies access when needed, and alone asks Save to check again (D24).
     private val leaseLifecycle = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityResumed(activity: Activity) {
-            contentAccessMonitor.onForeground()
-            // D24: the app came back, so unresolved saves are checked again.
-            collectionSaveController.resumed()
-        }
+        override fun onActivityResumed(activity: Activity) = connection.resumed()
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityPaused(activity: Activity) = Unit
@@ -409,7 +409,6 @@ internal class AndroidAuthDependencies(
         started = true
         (context as? Application)?.registerActivityLifecycleCallbacks(leaseLifecycle)
         (context as? Application)?.registerActivityLifecycleCallbacks(playbackVisibility)
-        contentAccessMonitor.start(authScope)
         authScope.launch(Dispatchers.Main.immediate) {
             if (!closed) connectedPlayback().channels.state.collect { globalWatchOwner.capabilitiesChanged() }
         }
@@ -419,38 +418,25 @@ internal class AndroidAuthDependencies(
             }
         }
         authScope.launch(Dispatchers.Main.immediate) {
-            combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
+            combine(connection.session, ContentAccessAuthority.state) { _, _ -> homeBinding() }
                 .distinctUntilChanged().collectLatest { binding ->
                     layoutPreferences.bind(binding?.route)
                     homeController.bind(binding)
                     globalWatchOwner.bind(globalWatchBinding())
-                    if (binding != null) {
-                        while (homeBinding() == binding) {
-                            val remaining = ContentAccessAuthority.state.value.remainingValidityMillis()
-                            if (remaining <= 0L) break
-                            delay(remaining)
-                        }
-                        layoutPreferences.bind(homeBinding()?.route)
-                        homeController.bind(homeBinding())
-                        globalWatchOwner.bind(globalWatchBinding())
-                    }
                 }
         }
         authScope.launch(Dispatchers.Main.immediate) {
-            combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ ->
+            combine(connection.session, ContentAccessAuthority.state) { _, _ ->
                 collectionAuthority() to collectionAuthoringBinding()
             }.distinctUntilChanged().collect { (membership, authoring) ->
-                collectionSaveController.bind(membership)
+                collectionSaveController.scope(membership)
                 collectionAuthoringController.bind(authoring)
             }
-        }
-        authScope.launch(Dispatchers.Main.immediate) {
-            collectionSaveController.resumeOnReconnect(authManager.sessionState.mapNotNull { (it as? SessionState.Authenticated)?.connectionHealth })
         }
     }
 
     override suspend fun initializeAuthentication() {
-        authManager.initialize()
+        connection.start()
     }
 
     @Synchronized

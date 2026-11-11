@@ -3,7 +3,7 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.ServerConfig
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.watch.OkHttpWatchStateTransport
 import com.ferrex.android.core.watch.WatchMediaProgress
@@ -27,7 +27,7 @@ import com.ferrex.android.core.contentaccess.remainingValidityMillis
 
 /** Process-owned dispatch/flush lifetime; no Activity, view callback, or mutable shared HTTP auth. */
 internal class PlaybackSessionDependencies(
-    val sessions: StateFlow<SessionState>,
+    val sessions: StateFlow<SignedInSession?>,
     val authorities: StateFlow<ContentAccessState>,
     private val auth: AuthInterceptor,
     private val processScope: CoroutineScope,
@@ -68,7 +68,7 @@ internal class PlaybackSessionDependencies(
     /** Consume the resolved proof, without consulting the browse archive or trusting a route's owner. */
     fun bindTarget(target: ResolvedPlaybackTarget, route: PlaybackRouteContract = target.route): PlaybackAdmission<BoundPlaybackTarget> {
         val binding = target.authority.route
-        fun current() = !closed && target.isCurrent() && RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
+        fun current() = !closed && target.isCurrent() && RouteRestoreBinding.current(sessions.value, authorities.value) == binding
         if (!current()) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.AuthorityChanged)
         if (!target.matches(route)) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetChanged)
         return PlaybackAdmission.Ready(BoundPlaybackTarget(route, bindSession(route, binding, ::current)))
@@ -85,7 +85,7 @@ internal class PlaybackSessionDependencies(
                     null
                 } else {
                     runCatching {
-                        auth.bindAuthRequest((sessions.value as SessionState.Authenticated).serverUrl)
+                        auth.bindAuthRequest(sessions.value!!.serverUrl)
                     }.getOrNull()
                 }
             } ?: return null
@@ -186,7 +186,7 @@ internal class PlaybackSessionDependencies(
             onProgress = { if (current()) onProgress(route) },
             sessionKey = binding.sessionKey,
             expiresInMillis = {
-                authorities.value.remainingValidityMillis(now())
+                authorities.value.remainingValidityMillis()
             },
             flush = { position, duration ->
                 if (duration > 0) {

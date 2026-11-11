@@ -5,8 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.HomeLibraryTab
@@ -40,7 +38,7 @@ internal fun renderFlavorProductionStory(story: VisualQaScenario, onExit: () -> 
         VisualQaScenarioKind.TvHomeFocus -> ProductionTvBrowseStory(onExit)
         VisualQaScenarioKind.TvDetailFocus -> ProductionTvDetailStory(FerrexVisualQaFixtures.movieRoute, onExit)
         VisualQaScenarioKind.TvRecoveryFocus -> TvRecoverableScreen(
-            state = FerrexVisualQaFixtures.recoverableFailureState,
+            view = FerrexVisualQaFixtures.recoverableFailureState, server = FerrexVisualQaFixtures.ServerLabel,
             onRetry = {}, onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
         )
         VisualQaScenarioKind.TvDiagnosticsFocus -> TvDiagnosticsScreen(diagnostics = null, onBack = onExit)
@@ -54,7 +52,7 @@ private fun ProductionTvBrowseStory(onExit: () -> Unit) {
     var detail by remember { mutableStateOf<MediaRouteArgs?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val focusRestorer = rememberTvFocusRestorer(TvHomeFocusPolicy.SCREEN_HOME)
-    val state = remember { FerrexVisualQaFixtures.staleAuthenticatedState.copy(connectionHealth = AuthConnectionHealth.Online, offlineReason = null) }
+    val state = remember { FerrexVisualQaFixtures.signedInSession(online = true) }
     val scope = remember { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val cards = remember {
         listOf(FerrexVisualQaFixtures.movieRoute, FerrexVisualQaFixtures.seriesRoute).map { route ->
@@ -90,7 +88,7 @@ private fun ProductionTvBrowseStory(onExit: () -> Unit) {
             focusRestorer = focusRestorer,
             searchAvailable = false,
             playbackNotice = notice,
-            connectionStatus = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home),
+            connectionStatus = state.connectionRecoveryUi(),
             onRetryContinueWatching = { notice = "Preview only: no server connection" },
             onRetryConnection = { notice = "Preview only: no server connection" },
             onOpenSearch = {}, onOpenGrid = {}, onOpenDetail = { detail = it },
@@ -113,7 +111,7 @@ private fun ProductionTvDetailStory(route: MediaRouteArgs, onBack: () -> Unit) {
         libraryFreshness = LibraryFreshness.Empty,
         imageResolutions = emptyMap(), imageLoader = null, scope = scope,
         playbackNotice = notice,
-        connectionStatus = FerrexVisualQaFixtures.staleAuthenticatedState.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail),
+        connectionStatus = FerrexVisualQaFixtures.staleAuthenticatedState.connectionRecoveryUi(),
         onBack = onBack,
         onRetryConnection = unavailable, onRetryCacheSync = unavailable,
         onClearSelectedCache = unavailable, onClearAllCache = unavailable,

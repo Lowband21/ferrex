@@ -36,12 +36,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.api.SetupStatus
 import com.ferrex.android.core.auth.ConnectResult
-import com.ferrex.android.core.auth.LoginRequiredReason
 import com.ferrex.android.core.auth.LoginResult
-import com.ferrex.android.core.auth.NoServerReason
-import com.ferrex.android.core.auth.RecoverableFailureReason
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.presentation.core.ConnectionActionKind
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.ConnectionView
+import com.ferrex.presentation.core.SignedOutReason
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusCard
@@ -72,12 +73,14 @@ fun PhoneLoadingScreen() {
 
 @Composable
 fun PhoneServerConnectScreen(
-    state: SessionState.NoServer,
+    view: ConnectionView?,
+    currentServer: String?,
     onConnect: suspend (String) -> ConnectResult,
     onResetConnection: () -> Unit,
+    onCancel: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    var serverUrl by rememberSaveable(state.previousServerUrl) { mutableStateOf(state.previousServerUrl.orEmpty()) }
+    var serverUrl by rememberSaveable(currentServer) { mutableStateOf(currentServer.orEmpty()) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -87,13 +90,7 @@ fun PhoneServerConnectScreen(
             busy = true
             message = null
             when (val result = onConnect(serverUrl)) {
-                is ConnectResult.Success -> {
-                    message = if (result.setupStatus.canUsePasswordLogin) {
-                        "Server reached. Sign in with your Ferrex account."
-                    } else {
-                        "Server reached, but setup is not complete."
-                    }
-                }
+                is ConnectResult.Success -> message = "Server saved. Checking it…"
                 is ConnectResult.Error -> message = result.message
             }
             busy = false
@@ -108,14 +105,10 @@ fun PhoneServerConnectScreen(
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
-            text = when (state.reason) {
-                NoServerReason.FirstInstall -> "Enter your server URL to start."
-                NoServerReason.ResetConnection -> "Connection data was reset. Enter a server URL to continue."
-                NoServerReason.ChangeServer -> "Choose a different Ferrex server. Your saved URL changes only after this check succeeds."
-            },
+            text = serverPickerCopy(view),
             style = MaterialTheme.typography.bodyLarge,
         )
-        state.previousServerUrl?.let {
+        currentServer?.let {
             Text(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
                 text = "Current server: $it",
@@ -154,6 +147,7 @@ fun PhoneServerConnectScreen(
             role = FerrexActionRole.DestructiveReset,
             onClick = onResetConnection,
         )
+        onCancel?.let { cancel -> TextButton(onClick = cancel, enabled = !busy) { Text("Cancel") } }
         message?.let {
             FerrexStatusCard(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Xl),
@@ -169,19 +163,20 @@ fun PhoneServerConnectScreen(
 
 @Composable
 fun PhoneLoginScreen(
-    state: SessionState.NeedsLogin,
+    view: ConnectionView,
+    server: String,
+    setup: SetupStatus?,
     onLogin: suspend (String, String) -> LoginResult,
     onRetry: () -> Unit,
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    val isFatal = state.reason == LoginRequiredReason.SetupRequired ||
-        state.reason == LoginRequiredReason.RegistrationClosed
+    val isFatal = setup?.canUsePasswordLogin == false
     val scope = rememberCoroutineScope()
-    var username by rememberSaveable(state.serverUrl) { mutableStateOf("") }
+    var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var message by remember(state.reason) { mutableStateOf<String?>(loginReasonCopy(state.reason)) }
+    var message by remember(view.status) { mutableStateOf(signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
 
     fun login() {
@@ -213,12 +208,12 @@ fun PhoneLoginScreen(
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
-            text = "Current server: ${state.serverUrl}",
+            text = "Current server: $server",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Lg),
-            text = if (isFatal) setupCopy(state.reason) else "Use your Ferrex username and password.",
+            text = if (isFatal) setupCopy(setup) else "Use your Ferrex username and password.",
             style = MaterialTheme.typography.bodyLarge,
         )
         if (!isFatal) {
@@ -270,7 +265,7 @@ fun PhoneLoginScreen(
             )
         }
         LoginAssistance(
-            state = state,
+            key = server to view.status.key,
             includeRetry = isFatal,
             enabled = !busy,
             onRetry = onRetry,
@@ -283,7 +278,8 @@ fun PhoneLoginScreen(
 
 @Composable
 fun PhoneRecoverableScreen(
-    state: SessionState.RecoverableFailure,
+    view: ConnectionView,
+    server: String?,
     onRetry: () -> Unit,
     onSignOut: () -> Unit,
     onChangeServer: () -> Unit,
@@ -292,18 +288,20 @@ fun PhoneRecoverableScreen(
 ) {
     PhoneSurface {
         Text(
-            text = if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason),
+            text = view.status.short,
             style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        Text(
-            modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
-            text = "Current server: ${state.serverUrl}",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        server?.let {
+            Text(
+                modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
+                text = "Current server: $it",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Lg),
-            text = state.storageError ?: recoverableCopy(state.reason),
+            text = view.status.detail,
             style = MaterialTheme.typography.bodyLarge,
         )
         RecoveryActions(
@@ -339,7 +337,7 @@ private fun PhoneSurface(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun LoginAssistance(
-    state: SessionState.NeedsLogin,
+    key: Pair<String, String>,
     includeRetry: Boolean,
     enabled: Boolean,
     onRetry: () -> Unit,
@@ -347,7 +345,7 @@ private fun LoginAssistance(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    var expanded by rememberSaveable(state.serverUrl, state.reason) { mutableStateOf(false) }
+    var expanded by rememberSaveable(key.first, key.second) { mutableStateOf(false) }
 
     Spacer(Modifier.height(FerrexDesignTokens.Space.Md))
     if (includeRetry) {
@@ -434,33 +432,18 @@ private fun RecoveryActions(
     )
 }
 
-private fun loginReasonCopy(reason: LoginRequiredReason): String? = when (reason) {
-    LoginRequiredReason.NoSavedSession,
-    LoginRequiredReason.SignedOut,
-    LoginRequiredReason.ChangedServer,
-    LoginRequiredReason.SetupRequired,
-    LoginRequiredReason.RegistrationClosed -> null
-    LoginRequiredReason.SessionExpired -> "Your session expired. Sign in again."
-    LoginRequiredReason.SessionRevoked -> "This session is no longer available. Sign in again."
-    LoginRequiredReason.RefreshFailed -> "Sign in again to reconnect."
+/** The lifecycle's copy for the picker: why no server is chosen, or what Change server does. */
+internal fun serverPickerCopy(view: ConnectionView?): String = if (view?.state is ConnectionState.NoServer) view.status.detail
+    else view?.actions?.firstOrNull { it.kind == ConnectionActionKind.CHANGE_SERVER }?.detail?.en ?: "Enter your server URL to start."
+
+/** Why the login flow shows, in the lifecycle's copy; nothing for a first sign-in. */
+internal fun signInNotice(view: ConnectionView): String? = view.status.detail.takeUnless {
+    (view.state as? ConnectionState.SignedOut)?.reason == SignedOutReason.NO_SESSION
 }
 
-private fun setupCopy(reason: LoginRequiredReason): String = when (reason) {
-    LoginRequiredReason.SetupRequired -> "Complete setup on the server, then retry here."
-    LoginRequiredReason.RegistrationClosed -> "Ask an administrator to create or enable your account."
+/** The login flow's facts from the probe's setup status. */
+internal fun setupCopy(setup: SetupStatus?): String = when {
+    setup?.needsSetup == true -> "Complete setup on the server, then retry here."
+    setup?.hasAdmin == false -> "Ask an administrator to create or enable your account."
     else -> "Sign in is unavailable until the server is ready."
-}
-
-private fun recoverableTitle(reason: RecoverableFailureReason): String = when (reason) {
-    RecoverableFailureReason.ServerUnreachable -> "Server unreachable"
-    RecoverableFailureReason.ValidationUnavailable -> "Couldn't check your sign-in"
-    RecoverableFailureReason.RefreshUnavailable -> "Couldn't reconnect"
-    RecoverableFailureReason.InvalidServerResponse -> "Couldn't read the server response"
-}
-
-private fun recoverableCopy(reason: RecoverableFailureReason): String = when (reason) {
-    RecoverableFailureReason.ServerUnreachable -> "Your connection is saved. Retry when the server is available."
-    RecoverableFailureReason.ValidationUnavailable -> "We couldn't check your saved sign-in. Retry the connection or sign in again."
-    RecoverableFailureReason.RefreshUnavailable -> "We couldn't reconnect right now. Retry or sign in again."
-    RecoverableFailureReason.InvalidServerResponse -> "The server returned an unreadable response. Retry or check that the server and app are up to date."
 }

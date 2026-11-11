@@ -3,7 +3,9 @@ package com.ferrex.android.navigation
 import android.os.SystemClock
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.auth.AuthManager
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.ConnectionView
 import com.ferrex.android.core.auth.tv.*
 import com.ferrex.android.core.auth.enrollment.*
 import com.ferrex.android.ui.auth.tv.TvSignInAction
@@ -32,7 +34,10 @@ internal data class TvAuthorizationRootState(
 
 /** Application-owned commands and secrets. Routes attach presentation; they never own accepted jobs. */
 internal class TvAuthorizationCoordinator(
-    private val auth: AuthManager, private val interceptor: AuthInterceptor, parent: CoroutineScope,
+    private val auth: AuthManager,
+    /** The session and view of the connection lifecycle (D6). */
+    private val sessions: StateFlow<SignedInSession?>, private val views: StateFlow<ConnectionView?>,
+    private val interceptor: AuthInterceptor, parent: CoroutineScope,
     private val deviceName: String, private val appVersion: String,
     private val clock: TvClock = object : TvClock {
         override fun epochMillis() = System.currentTimeMillis()
@@ -59,7 +64,7 @@ internal class TvAuthorizationCoordinator(
     val phone: StateFlow<PhoneTvAuthorizationRootState> = phoneMutable.asStateFlow()
     val tv: StateFlow<TvAuthorizationRootState> = tvMutable.asStateFlow()
     private fun phoneAuthority(): PhoneAuthority? = synchronized(interceptor) {
-        if (closed.get()) null else (auth.sessionState.value as? SessionState.Authenticated)?.let { session ->
+        if (closed.get()) null else sessions.value?.let { session ->
             session.loginGeneration?.let { generation ->
                 val serverSession = auth.serverAuthSessionId.value?.takeIf { id ->
                     runCatching { canonicalUuid(id); id != "00000000-0000-0000-0000-000000000000" }.getOrDefault(false)
@@ -110,7 +115,7 @@ internal class TvAuthorizationCoordinator(
             }
         } }
         scope.launch {
-            combine(auth.sessionState, auth.serverAuthSessionId) { session, _ -> session }.collect {
+            combine(sessions, views, auth.serverAuthSessionId) { _, view, _ -> view }.collect {
                 val context = phoneContext.get()
                 if (context != null && !currentPhone(context)) {
                     phoneEntry++; phoneContext.set(null); phoneController.bind(null)
@@ -120,7 +125,7 @@ internal class TvAuthorizationCoordinator(
                 val location = tvLocation
                 if (location != null && auth.tvAuthorizationLocation() != location) {
                     tvEntry++; tvLocation = null; tvExit = null; tvController.bind(null)
-                    tvMutable.value = TvAuthorizationRootState(passwordSelected = tvMutable.value.passwordSelected && it !is SessionState.NoServer)
+                    tvMutable.value = TvAuthorizationRootState(passwordSelected = tvMutable.value.passwordSelected && it?.state !is ConnectionState.NoServer)
                 }
                 if (pendingLink != null && phoneAuthority() != null) {
                     val link = pendingLink; pendingLink = null; openPhoneBound(link)
@@ -194,7 +199,7 @@ internal class TvAuthorizationCoordinator(
         if (server == null) { phoneMutable.value = PhoneTvAuthorizationRootState(generation = entry, visible = true, failed = true); return }
         val binding = TvPhoneBinding(server, authority.account, serverSession)
         phoneContext.set(context.copy(binding = binding)); phoneController.bind(binding)
-        val user = (auth.sessionState.value as? SessionState.Authenticated)?.user ?: return
+        val user = sessions.value?.user ?: return
         phoneMutable.value = PhoneTvAuthorizationRootState(generation = entry, visible = true, binding = binding,
             serverName = authority.origin, accountName = user.displayName ?: user.username,
             feature = phoneController.state.value, initialCode = link?.takeIf { it.matches(server) }?.code,
@@ -209,12 +214,17 @@ internal class TvAuthorizationCoordinator(
             if (!currentPhoneFrame(frame) || frame.differentServer || phoneMutable.value.remembering ||
                 !(frame.enrollmentActive && frame.enrollment.stage == EnrollmentStage.Password ||
                     frame.feature.stage == TvPhoneStage.Unavailable && frame.feature.failure == TvFailure.Denied)) return@launch
-            val expected = auth.sessionState.value as? SessionState.Authenticated ?: return@launch
+            val expected = sessions.value ?: return@launch
             val request = ++rememberRequest
             phoneMutable.value = phoneMutable.value.copy(remembering = true, rememberError = null)
             val result = auth.rememberDeviceWithPassword(password, expected)
             if (closed.get() || request != rememberRequest) return@launch
-            val active = auth.sessionState.value as? SessionState.Authenticated
+            // The new login is the lifecycle's to verify: wait for the session it binds.
+            val active = if (result !is com.ferrex.android.core.auth.LoginResult.Success) sessions.value
+                else withTimeoutOrNull(com.ferrex.android.core.connection.CONNECTION_REQUEST_TIMEOUT_MS) {
+                    sessions.first { it != null && it.user.id == expected.user.id && it.authority.epoch != expected.authority.epoch }
+                }
+            if (closed.get() || request != rememberRequest) return@launch
             if (result is com.ferrex.android.core.auth.LoginResult.Success && active?.user?.id == expected.user.id &&
                 active.serverUrl == expected.serverUrl) {
                 // New session gets a fresh review. Never carry an old review handle or approve automatically.

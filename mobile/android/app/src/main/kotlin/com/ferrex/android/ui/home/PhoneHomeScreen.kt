@@ -78,14 +78,9 @@ import androidx.compose.ui.platform.testTag
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.ui.collections.CollectionSaveDialog
 import com.ferrex.android.ui.collections.PhoneCollectionsScreen
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
-import com.ferrex.android.core.auth.ConnectionRecoveryRefreshGate
-import com.ferrex.android.core.auth.NoWipeRecoveryActionKind
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.connectionRecoveryUi
-import com.ferrex.android.core.auth.noWipeRecoveryActions
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.HomeBackdropModels
@@ -216,7 +211,7 @@ internal fun rememberLibraryChooserRequest(
 
 @Composable
 internal fun PhoneHomeScreen(
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     shell: PhoneShellViewModel? = null,
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     artworkTransport: com.ferrex.android.core.artwork.ArtworkTransport? = null,
@@ -441,15 +436,15 @@ internal fun PhoneHomeScreen(
     // Every Play activation steps the shared Rust controller (I2, D8, D9). Before a progress
     // read's result is stepped, the session reports an authority change and, once the surface
     // where Play was pressed is no longer current, Back; so the late read is dropped inside Rust.
-    val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
     val latestSession by androidx.compose.runtime.rememberUpdatedState(state)
-    fun currentPlayAuthority() = playIntentAuthority.of(latestSession.serverUrl, latestSession.user.id, latestSession.sessionKey)
+    // The lifecycle's authority (D6): only its AuthorityChanged reaches play intent.
+    fun currentPlayAuthority() = latestSession.authority
     val playIntent = remember(playbackResumeProgressProvider) {
         com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
             playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
         }, authority = ::currentPlayAuthority)
     }
-    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
+    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.authority.epoch) { playIntent.authorityChanged(currentPlayAuthority()) }
     // Navigation steps also report to the play intent in the same turn (routes.navigation.restored).
     LaunchedEffect(playIntent, routes.caller) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
@@ -461,9 +456,10 @@ internal fun PhoneHomeScreen(
     var collectionActionBusy by remember(routePersistenceScope) { mutableStateOf(false) }
     var collectionActionError by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var collectionActionRetry by remember(routePersistenceScope) { mutableStateOf<(() -> Unit)?>(null) }
-    val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
-    val detailConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
-    val recoveryRefreshGate = remember(scope.directoryName) { ConnectionRecoveryRefreshGate(state.connectionHealth) }
+    val homeConnectionUi = state.connectionRecoveryUi()
+    val detailConnectionUi = state.connectionRecoveryUi()
+    // The restorations already read back on this scope (D6 AuthorityRestored).
+    val refreshed = remember(scope.directoryName) { longArrayOf(state.restorations) }
 
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope, syncSeriesSelected = false)
@@ -522,7 +518,7 @@ internal fun PhoneHomeScreen(
     val browseVisible = selectedDestination == PhoneShellDestination.Libraries && selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null
     val browseQuery = rememberPhoneBrowseQuery(libraryIndexTransport, collectionOccurrenceResolver, indexBinding, activeLibraryInfo,
         retainedBrowse, selectedMovieLibrary, selectedSeriesLibrary, repositoryState?.scope, browseBackdropSize,
-        state.connectionHealth == AuthConnectionHealth.Online, browseVisible) { captured, library, selection ->
+        state.online, browseVisible) { captured, library, selection ->
         if (captured == indexBinding && libraryIndexTransport?.isCurrent(captured) == true) when (library.kind) {
             LibraryKind.Movies -> routes.retainMovieBrowse(library.id, selection)
             LibraryKind.Series -> routes.retainSeriesBrowse(library.id, selection)
@@ -590,7 +586,7 @@ internal fun PhoneHomeScreen(
     val collectionLibrary = com.ferrex.android.ui.collections.rememberPhoneCollectionLibrary(
         collectionAuthoringController, collectionAuthoringBinding, inspectedCollectionId, libraryIndexTransport, collectionOccurrenceResolver,
         browseLibraries, movieLibraries, seriesLibraries, repositoryState?.scope, browseBackdropSize,
-        state.connectionHealth == AuthConnectionHealth.Online,
+        state.online,
         inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
         collectionViewCurrent, onConfirmed = { id ->
             if (collectionViewCurrent() && collectionSaveController?.state?.value?.inspection?.collectionId == id)
@@ -598,7 +594,7 @@ internal fun PhoneHomeScreen(
         }, allowMemberEditing = collectionMemberEditingApproved, authoringAvailable = collectionAuthoringAvailable)
     RememberBrowseMovieCacheEntry(libraryRepository, collectionAuthoringBinding?.index, collectionLibrary.library,
         visible = inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
-        online = state.connectionHealth == AuthConnectionHealth.Online,
+        online = state.online,
         cacheReady = movieLibraries.any { it.library.id == collectionLibrary.library?.id } &&
             collectionAuthoringBinding?.index?.matchesCache(repositoryState?.scope) == true) {
         val library = collectionLibrary.library
@@ -663,12 +659,12 @@ internal fun PhoneHomeScreen(
     }
     var collectionViewEditorError by rememberSaveable(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
     val renderedCollectionViewEditorVisit = collectionViewEditorVisit
-    fun collectionOnlyViewCurrent() = collectionViewCurrent() && state.connectionHealth == AuthConnectionHealth.Online && collectionViewBase != null && collectionViewDisplay != null &&
+    fun collectionOnlyViewCurrent() = collectionViewCurrent() && state.online && collectionViewBase != null && collectionViewDisplay != null &&
         collectionViewQueryReader?.isCurrent(collectionAuthoringBinding!!.index) == true &&
         (collectionAuthoringController?.state?.value?.draft as? com.ferrex.android.core.collections.CollectionAuthoringDraft.Members)?.plan?.snapshot == collectionViewBase
     val collectionOnlyView = com.ferrex.android.ui.collections.rememberPhoneCollectionViewQuery(
         collectionViewQueryOwner, collectionAuthoringBinding.takeIf { collectionViewBase != null }, collectionViewBase,
-        state.connectionHealth == AuthConnectionHealth.Online, ::collectionOnlyViewCurrent, onApplied = {})
+        state.online, ::collectionOnlyViewCurrent, onApplied = {})
     LaunchedEffect(collectionViewControls, collectionAuthoringBinding, collectionViewDisplay, collectionViewBase) {
         val query = collectionOnlyView.state.appliedQuery ?: LibraryBrowseQuery()
         val retained = retainedCollectionSelection?.let { com.ferrex.android.ui.collections.decodeCollectionSelection(it) }
@@ -965,8 +961,10 @@ internal fun PhoneHomeScreen(
         watchRepository?.refreshDetailProgress(detail, stillCurrent)
     }
 
-    LaunchedEffect(state.connectionHealth, scope.directoryName) {
-        if (recoveryRefreshGate.consumeOnlineRecoveryRefresh(state.connectionHealth)) {
+    // The same session is usable again (D6 AuthorityRestored): the reads on screen are refreshed.
+    LaunchedEffect(state.restorations, scope.directoryName) {
+        if (refreshed[0] != state.restorations) {
+            refreshed[0] = state.restorations
             playbackNotice = null
             playbackNoticeVisit = null
             val selectedLibraryId = when (selectedTab) {
@@ -1313,7 +1311,7 @@ internal fun PhoneHomeScreen(
     val searchPresentation = rememberPhoneSearchPresentation(
         shell = shell, repository = searchRepository, scope = scope, binding = indexBinding?.route,
         query = routes.searchQuery, resultTab = routes.selectedSearchResultTab,
-        visible = searchVisible, online = state.connectionHealth == AuthConnectionHealth.Online,
+        visible = searchVisible, online = state.online,
         imageRepository = imageRepository, imageLoader = imageLoader,
         viewCurrent = {
             approvedAuthoring.adding || (routes.selectedDestination == PhoneShellDestination.Search && routes.selectedDetailRoute == null &&
@@ -1615,7 +1613,7 @@ internal fun PhoneHomeScreen(
                 onInspectionBack = ::closeCollection,
                 libraryScopeLabel = (if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo)?.name ?: "Choose library",
                 onOpenLibraryChooser = { libraryChooserRequested = true },
-                connectionLabel = state.connectionHealth.name,
+                connection = homeConnectionUi,
                 modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null || collectionActionId != null || companionRoot.modalVisible,
                 onOpenNowPlaying = companionRoot.openNowPlaying,
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },

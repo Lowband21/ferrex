@@ -1,6 +1,6 @@
 package com.ferrex.android.core.tvfocus
 
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.presentation.core.ConnectionState
 
 /** Focus destinations used by the Android TV auth and recovery screens. */
 enum class TvAuthFocusTarget {
@@ -43,11 +43,7 @@ object TvAuthRecoveryPolicy {
         else -> TvAuthFocusTarget.Password
     }
 
-    fun consumesBack(state: SessionState): Boolean = when (state) {
-        SessionState.Loading,
-        is SessionState.Authenticated -> false
-        is SessionState.NoServer,
-        is SessionState.NeedsLogin,
-        is SessionState.RecoverableFailure -> true
-    }
+    /** Auth and recovery screens keep Back; a bound session and the lifecycle's own checks do not. */
+    fun consumesBack(signedIn: Boolean, state: ConnectionState?): Boolean =
+        !signedIn && state != null && state !is ConnectionState.Connecting
 }

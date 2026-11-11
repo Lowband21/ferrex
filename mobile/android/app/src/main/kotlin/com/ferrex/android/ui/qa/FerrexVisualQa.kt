@@ -2,9 +2,15 @@ package com.ferrex.android.ui.qa
 
 import androidx.compose.ui.graphics.Color
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.RecoverableFailureReason
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInIdentity
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.presentation.core.AccessSnapshot
+import com.ferrex.presentation.core.Authority
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.ConnectionView
+import com.ferrex.presentation.core.CopyText
+import com.ferrex.presentation.core.OutageCause
+import com.ferrex.presentation.core.StatusText
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -730,18 +736,26 @@ object FerrexVisualQaFixtures {
         email = null,
     )
 
-    val staleAuthenticatedState = SessionState.Authenticated(
-        serverUrl = ServerLabel,
-        user = user,
-        requiresPinSetup = false,
-        connectionHealth = AuthConnectionHealth.Offline,
-        offlineReason = RecoverableFailureReason.ServerUnreachable,
-    )
+    /** A session as the connection lifecycle binds it, online or on an outage with cached content. */
+    fun signedInSession(serverUrl: String = ServerLabel, user: CurrentUser = this.user, online: Boolean = false,
+                        loginGeneration: String? = "qa-login", epoch: ULong = 1uL, requiresPinSetup: Boolean = false): SignedInSession {
+        val authority = Authority(user.id, serverUrl, epoch, 1uL)
+        val state = if (online) ConnectionState.Ready(authority, AccessSnapshot(user.id, "qa-server", 1, 1, emptyList(),
+            "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"))
+        else ConnectionState.Unavailable(serverUrl, authority, true, OutageCause.UNREACHABLE, false, null)
+        return SignedInSession(authority, SignedInIdentity(user, requiresPinSetup, loginGeneration), qaView(state, online))
+    }
 
-    val recoverableFailureState = SessionState.RecoverableFailure(
-        serverUrl = ServerLabel,
-        reason = RecoverableFailureReason.ServerUnreachable,
-    )
+    val staleAuthenticatedState = signedInSession()
+
+    /** The lifecycle's outage with no session bound. */
+    val recoverableFailureState: ConnectionView = qaView(
+        ConnectionState.Unavailable(ServerLabel, null, false, OutageCause.UNREACHABLE, false, null), online = false)
+
+    private fun qaView(state: ConnectionState, online: Boolean) = ConnectionView(state,
+        if (online) StatusText("connection.ready", "Online", "Connected.")
+        else StatusText("connection.unavailable.unreachable", "Offline", "The server can't be reached. Ferrex will try again automatically."),
+        emptyList(), online, CopyText("connection.network.reconnect", "Reconnect before starting playback or updating watch state.").takeUnless { online })
 
     val movieRoute = MediaRouteArgs(
         mediaType = BrowseMediaType.Movie,

@@ -33,9 +33,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
-import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.LibraryBrowseModels
 import com.ferrex.android.core.home.HomeFeatureCard
@@ -84,7 +83,7 @@ import com.ferrex.android.ui.theaterplate.tokens
 internal fun HomeDestinationContent(
     listState: LazyListState,
     contentPadding: PaddingValues,
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     connectionStatus: AuthenticatedConnectionUi,
     playbackNotice: String?,
     freshness: LibraryFreshness,
@@ -108,9 +107,9 @@ internal fun HomeDestinationContent(
         val availableHeight = maxHeight
         val viewport = remember(maxWidth, maxHeight) { TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value) }
         val density = FerrexStageDensityFamily.forViewport(viewport)
-        val stageContext = remember(viewport, connectionStatus.health, freshness.label) { homeStageSourceContext(viewport, connectionStatus, freshness) }
+        val stageContext = remember(viewport, connectionStatus.online, freshness.label) { homeStageSourceContext(viewport, connectionStatus, freshness) }
         val candidates = remember(homeFeature) { HomeBackdropModels.candidatesFromCards(homeFeature.cards) }
-        val backdropState = remember(candidates, imageResolutions, connectionStatus.health, freshness.label) {
+        val backdropState = remember(candidates, imageResolutions, connectionStatus.online, freshness.label) {
             HomeBackdropModels.resolveStage(candidates, imageResolutions, homeStageHasStaleOrOfflineState(connectionStatus, freshness))
         }
         val resolved = rememberTheaterPlateResolvedBackdropState(scope, backdropState, imageLoader, stageContext)
@@ -353,7 +352,7 @@ internal fun homeStageSeedColor(
     connectionStatus: AuthenticatedConnectionUi,
     freshness: LibraryFreshness,
 ): TheaterPlateColor = when {
-    connectionStatus.health != AuthConnectionHealth.Online -> TheaterPlateColor.rgb(51, 65, 85)
+    !connectionStatus.online -> TheaterPlateColor.rgb(51, 65, 85)
     freshness is LibraryFreshness.ErrorRetryable -> TheaterPlateColor.rgb(127, 29, 29)
     freshness is LibraryFreshness.CorruptRebuilding -> TheaterPlateColor.rgb(49, 46, 129)
     freshness is LibraryFreshness.SeriesCacheIncomplete && freshness.syncInProgress -> TheaterPlateColor.rgb(56, 189, 248)
@@ -368,7 +367,7 @@ internal fun homeStageSeedColor(
 internal fun homeStageHasStaleOrOfflineState(
     connectionStatus: AuthenticatedConnectionUi,
     freshness: LibraryFreshness,
-): Boolean = connectionStatus.health != AuthConnectionHealth.Online || homeStageHasCacheRecoveryState(freshness)
+): Boolean = !connectionStatus.online || homeStageHasCacheRecoveryState(freshness)
 
 internal fun homeStageHasCacheRecoveryState(freshness: LibraryFreshness): Boolean = when (freshness) {
     LibraryFreshness.Empty,

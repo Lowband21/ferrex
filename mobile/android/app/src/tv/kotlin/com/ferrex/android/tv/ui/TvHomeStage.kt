@@ -24,7 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.home.*
@@ -66,7 +66,7 @@ private val tvHomeTheaterPlateViewport = TheaterPlateViewport.of(1920, 1080)
 
 @Composable
 internal fun TvHomeContent(
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     repositoryState: LibraryRepositoryState?,
     homeFeature: HomeFeatureState? = null,
     // Explicit design-story inputs only; production TvHomeScreen always supplies homeFeature.

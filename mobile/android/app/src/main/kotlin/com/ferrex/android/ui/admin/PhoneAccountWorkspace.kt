@@ -38,7 +38,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.admin.*
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
@@ -47,7 +47,7 @@ import kotlinx.serialization.json.*
 /** Account routes are one workspace; every leaf returns to its exact caller. */
 @Composable
 internal fun PhoneAccountWorkspace(
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     transport: AdminTransport,
     contentPadding: PaddingValues,
     onSignOut: () -> Unit,

@@ -1,6 +1,8 @@
 package com.ferrex.android.core.api
 
 import kotlinx.serialization.SerializationException
+import com.ferrex.presentation.core.ConnectionFailure
+import com.ferrex.presentation.core.ConnectionResult
 import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,6 +12,11 @@ import okhttp3.Response
 import okhttp3.Route
 import java.io.IOException
 
+/**
+ * The OkHttp 401 hook: a single-flight token refresh that replays the refused request with the new
+ * token. A 401 on the current token is reported to the connection lifecycle (D6), which owns what a
+ * refresh outcome means; the lifecycle's own `Refresh` joins the refresh under way here ([refresh]).
+ */
 class TokenRefreshAuthenticator(
     private val serverConfig: ServerConfig,
     private val authInterceptor: AuthInterceptor,
@@ -21,11 +28,9 @@ class TokenRefreshAuthenticator(
     @Volatile
     var onTokenRefreshed: ((AuthTokens, Long) -> Boolean)? = null
 
+    /** A 401 answered the current token on a request sent under this lifecycle epoch, with this credential revision. */
     @Volatile
-    var onSessionInvalidated: ((RefreshInvalidationReason) -> Unit)? = null
-
-    @Volatile
-    var onRefreshTemporarilyUnavailable: (() -> Unit)? = null
+    var onUnauthorized: ((epoch: Long, revision: Long) -> Unit)? = null
 
     private val refreshHttpClient = refreshClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val lock = Any()
@@ -42,35 +47,52 @@ class TokenRefreshAuthenticator(
         if (path.endsWith(FerrexApiClient.Routes.DEVICE_LOGIN) || path.endsWith(FerrexApiClient.Routes.PIN_LOGIN)) {
             return null
         }
-        if (response.request.header(RETRY_HEADER) != null) {
-            invalidate(RefreshInvalidationReason.RetriedRequestRejected, expectedEpoch)
-            return null
-        }
+        // Refused again after a replay: the lifecycle checks the session rather than refreshing again.
+        if (response.request.header(RETRY_HEADER) != null) return report(response).let { null }
 
         retryWithCurrentTokenIfRotated(response, expectedEpoch)?.let { return it }
 
         val refreshToken = refreshTokenProvider?.invoke()
-        if (refreshToken.isNullOrBlank()) {
-            invalidate(RefreshInvalidationReason.MissingRefreshToken, expectedEpoch)
-            return null
-        }
+        if (refreshToken.isNullOrBlank()) return report(response).let { null }
 
         synchronized(lock) {
             if (expectedEpoch != authInterceptor.sessionEpoch) return null
             retryWithCurrentTokenIfRotated(response, expectedEpoch)?.let { return it }
-
+            // Reported while this single flight is held: the lifecycle's Refresh joins it (C2).
+            report(response)
             val epoch = expectedEpoch
-            val refreshedTokens = requestRefresh(refreshToken, epoch, response.request.tag(AuthRequestBinding::class.java)) ?: return null
-            if (epoch != authInterceptor.sessionEpoch) return null
-            // The callback waits for the IO durability worker without holding the publication monitor.
-            if (onTokenRefreshed?.invoke(refreshedTokens, epoch) != true) return null
-            if (!authInterceptor.setRefreshedAccessToken(refreshedTokens.accessToken, epoch)) return null
+            val refreshedTokens = requestRefresh(refreshToken, epoch, response.request.tag(AuthRequestBinding::class.java)).tokens ?: return null
+            if (!publish(refreshedTokens, epoch)) return null
             return response.request.newBuilder()
                 .header("Authorization", "Bearer ${refreshedTokens.accessToken}")
                 .header(RETRY_HEADER, "true")
                 .build()
         }
     }
+
+    /**
+     * The connection lifecycle's `Refresh` (D6): joins a refresh under way, and answers `Refreshed` with
+     * no request when a token was published since credential revision [since] (C2). The lifecycle
+     * classifies a failure; a missing refresh token is a 401.
+     */
+    fun refresh(since: Long?): ConnectionResult = synchronized(lock) {
+        if (since != null && authInterceptor.credentialRevision.value > since) return ConnectionResult.Refreshed
+        val token = refreshTokenProvider?.invoke()?.takeIf { it.isNotBlank() }
+            ?: return ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort()))
+        val epoch = authInterceptor.sessionEpoch
+        val outcome = requestRefresh(token, epoch, null)
+        val tokens = outcome.tokens ?: return ConnectionResult.Failed(outcome.failure ?: ConnectionFailure.Invalid)
+        if (publish(tokens, epoch)) ConnectionResult.Refreshed else ConnectionResult.Failed(ConnectionFailure.Invalid)
+    }
+
+    private fun report(response: Response) {
+        val sent = response.request.tag(ConnectionRequestEpoch::class.java)?.takeUnless { it.lifecycle } ?: return
+        onUnauthorized?.invoke(sent.value, authInterceptor.credentialRevision.value)
+    }
+
+    /** The callback waits for the IO durability worker without holding the publication monitor. */
+    private fun publish(tokens: AuthTokens, epoch: Long): Boolean = epoch == authInterceptor.sessionEpoch &&
+        onTokenRefreshed?.invoke(tokens, epoch) == true && authInterceptor.setRefreshedAccessToken(tokens.accessToken, epoch)
 
     private fun retryWithCurrentTokenIfRotated(response: Response, expectedEpoch: Long): Request? = synchronized(authInterceptor) {
         if (expectedEpoch != authInterceptor.sessionEpoch) return@synchronized null
@@ -85,15 +107,14 @@ class TokenRefreshAuthenticator(
         return null
     }
 
-    private fun requestRefresh(refreshToken: String, expectedEpoch: Long, binding: AuthRequestBinding?): AuthTokens? {
+    private class Outcome(val tokens: AuthTokens? = null, val failure: ConnectionFailure? = null)
+
+    private fun requestRefresh(refreshToken: String, expectedEpoch: Long, binding: AuthRequestBinding?): Outcome {
         val refreshRequest = synchronized(authInterceptor) {
-            if (expectedEpoch != authInterceptor.sessionEpoch) return null
-            if (binding != null && !authInterceptor.isCurrent(binding)) return null
+            if (expectedEpoch != authInterceptor.sessionEpoch) return Outcome()
+            if (binding != null && !authInterceptor.isCurrent(binding)) return Outcome()
             val baseUrl = binding?.baseUrl ?: serverConfig.serverUrl
-            if (baseUrl.isBlank()) {
-                invalidate(RefreshInvalidationReason.MissingServerUrl, expectedEpoch)
-                return null
-            }
+            if (baseUrl.isBlank()) return Outcome(failure = ConnectionFailure.Invalid)
             val requestBody = json.encodeToString(RefreshRequest.serializer(), RefreshRequest(refreshToken))
                 .toRequestBody(JSON_MEDIA_TYPE)
             Request.Builder()
@@ -101,79 +122,28 @@ class TokenRefreshAuthenticator(
                 .header("Accept", JSON_MEDIA_TYPE.toString())
                 .post(requestBody).build()
         }
-
+        val invalid = Outcome(failure = ConnectionFailure.Invalid)
         return try {
             refreshHttpClient.newCall(refreshRequest).execute().use { refreshResponse ->
-                if (!refreshResponse.isSuccessful) {
-                    when {
-                        refreshResponse.code == 401 || refreshResponse.code == 403 -> {
-                            invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
-                        }
-                        refreshResponse.code.isTemporaryRefreshFailure() -> markTemporaryRefreshUnavailable(expectedEpoch)
-                        else -> invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
-                    }
-                    return null
-                }
-
+                if (!refreshResponse.isSuccessful) return Outcome(failure = ConnectionFailure.Http(refreshResponse.code.toUShort()))
                 val body = refreshResponse.body?.string()
-                if (body.isNullOrBlank()) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
-                    return null
-                }
-
-                val envelope = try {
-                    json.decodeFromString(ApiEnvelope.serializer(AuthTokens.serializer()), body)
-                } catch (e: SerializationException) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
-                    return null
-                } catch (e: IllegalArgumentException) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
-                    return null
-                }
-
+                if (body.isNullOrBlank()) return invalid
+                val envelope = json.decodeFromString(ApiEnvelope.serializer(AuthTokens.serializer()), body)
                 val tokens = envelope.data
-                if (envelope.status != null && envelope.status != "success") {
-                    invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
-                    return null
-                }
-                if (tokens == null || tokens.accessToken.isBlank() || tokens.refreshToken.isBlank()) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
-                    return null
-                }
-                tokens
+                if (envelope.status != null && envelope.status != "success") return Outcome(failure = ConnectionFailure.Http(401.toUShort()))
+                if (tokens == null || tokens.accessToken.isBlank() || tokens.refreshToken.isBlank()) invalid else Outcome(tokens)
             }
         } catch (e: IOException) {
-            markTemporaryRefreshUnavailable(expectedEpoch)
-            null
+            Outcome(failure = ConnectionFailure.Network)
+        } catch (e: SerializationException) {
+            invalid
         } catch (e: IllegalArgumentException) {
-            markTemporaryRefreshUnavailable(expectedEpoch)
-            null
+            Outcome(failure = ConnectionFailure.Network)
         }
     }
-
-    private fun markTemporaryRefreshUnavailable(expectedEpoch: Long) = synchronized(authInterceptor) {
-        if (expectedEpoch == authInterceptor.sessionEpoch) onRefreshTemporarilyUnavailable?.invoke()
-    }
-
-    private fun invalidate(reason: RefreshInvalidationReason, expectedEpoch: Long) = synchronized(authInterceptor) {
-        if (expectedEpoch != authInterceptor.sessionEpoch) return@synchronized
-        authInterceptor.clearAccessToken()
-        onSessionInvalidated?.invoke(reason)
-    }
-
-    private fun Int.isTemporaryRefreshFailure(): Boolean = this == 408 || this == 429 || this >= 500
 
     companion object {
         const val RETRY_HEADER = "X-Ferrex-Retry-With-Refresh"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
-}
-
-enum class RefreshInvalidationReason {
-    MissingRefreshToken,
-    MissingServerUrl,
-    RefreshRejected,
-    RefreshFailed,
-    InvalidRefreshResponse,
-    RetriedRequestRejected,
 }

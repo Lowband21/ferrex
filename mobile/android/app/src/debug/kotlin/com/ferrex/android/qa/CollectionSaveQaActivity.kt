@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.*
@@ -27,7 +26,7 @@ class CollectionSaveQaActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val fixture = CollectionSaveQaFixture(this, intent.getBooleanExtra("loss_first_save", false), intent.getStringExtra("collection_title") ?: "Strange company")
         val controller = CollectionSaveController(fixture.memberships, fixtureScope)
-        controller.bind(fixture.authority)
+        controller.scope(fixture.authority); controller.bind(fixture.session.authority)
         fixtureScope.launch {
             fixture.repository.refreshLibraries(fixture.cacheScope)
             fixture.repository.syncSeriesLibrary(fixture.cacheScope, fixture.seriesLibrary, fixture.libraries)
@@ -49,7 +48,8 @@ class CollectionSaveQaActivity : ComponentActivity() {
 }
 
 internal class CollectionSaveQaFixture(private val activity: ComponentActivity, loseFirstSave: Boolean, title: String = "Strange company") {
-    val session = SessionState.Authenticated("https://collection-save-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "isolated-preview"), false, sessionKey = "collection-save-debug-001", loginGeneration = "collection-save-debug-001")
+    val session = com.ferrex.android.ui.qa.FerrexVisualQaFixtures.signedInSession("https://collection-save-preview.invalid",
+        CurrentUser("636f6c6c-7361-7000-8000-000000000999", "isolated-preview"), online = true, loginGeneration = "collection-save-debug-001")
     val movieLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000001", "Movies", LibraryKind.Movies)
     val seriesLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000002", "Series", LibraryKind.Series)
     val libraries = listOf(movieLibrary, seriesLibrary)

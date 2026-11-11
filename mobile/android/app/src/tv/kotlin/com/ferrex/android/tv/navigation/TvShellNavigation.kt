@@ -4,13 +4,12 @@ import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.library.LibraryRepository
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.navigation.AndroidNavigation
-import com.ferrex.android.navigation.NavigationAuthorityMint
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.missingRestoreItems
 import com.ferrex.android.navigation.restoreLibraries
@@ -45,14 +44,13 @@ import kotlinx.coroutines.launch
  */
 class TvShellNavigation internal constructor(
     private val savedState: SavedStateHandle,
-    private val sessions: StateFlow<SessionState>,
+    private val sessions: StateFlow<SignedInSession?>,
     private val authorities: StateFlow<ContentAccessState>,
     private val resolve: suspend (RouteRestoreBinding, List<Pair<ItemKey, MediaRouteArgs>>) -> List<ItemKey>?,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     internal val navigation = AndroidNavigation(FormFactor.TV)
     internal val details = TvDetailVisitRetention()
-    private val mint = NavigationAuthorityMint()
     private var binding: RouteRestoreBinding? = null
     private var authority: Authority? = null
     private var readJob: Job? = null
@@ -134,20 +132,21 @@ class TvShellNavigation internal constructor(
         }
     }
 
-    private fun bind(session: SessionState, access: ContentAccessState) {
-        val next = RouteRestoreBinding.current(session, access, now())
+    private fun bind(session: SignedInSession?, access: ContentAccessState) {
+        val next = RouteRestoreBinding.current(session, access)
         if (next != null && next == binding) return
         readJob?.cancel()
         binding = next
         if (next == null) {
             // Signing out drops the stack and its stored bytes; a lapsed grant only pauses.
-            if (session !is SessionState.Loading && session !is SessionState.Authenticated) {
+            if (session == null && authority != null) {
                 authority = null
                 navigation.bind(null)
             }
             return
         }
-        val bound = mint.authorityOf(next)
+        // The lifecycle's authority (D6): a new epoch keeps the frames, a new corpus reads them back.
+        val bound = session!!.authority
         val identity = authority?.let { it.account == bound.account && it.server == bound.server } == true
         authority = bound
         navigation.bind(bound)

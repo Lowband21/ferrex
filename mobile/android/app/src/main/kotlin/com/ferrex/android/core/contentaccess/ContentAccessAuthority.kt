@@ -18,50 +18,35 @@ data class ContentAccessSnapshot(
     @SerialName("expires_at") val expiresAt: String,
 ) {
     val cacheKey: String get() = "$serverId:$policyRevision:$corpusRevision:${permittedLibraryIds.sorted().joinToString(",")}"
-    fun currentAt(nowMillis: Long): Boolean = runCatching {
-        val window = verificationWindow() ?: return@runCatching false
-        // Preserve the strict legacy millisecond cutoff; exact validation above
-        // prevents overflow or intervals greater than 24h without extending it.
-        window.first.toEpochMilli() <= nowMillis && nowMillis < window.second.toEpochMilli()
-    }.getOrDefault(false)
-
-    companion object { const val MAX_VERIFICATION_MILLIS: Long = 24L * 60 * 60 * 1000 }
 }
 
+/** The access the connection lifecycle (D6) accepted, as the native caches read it. */
 data class ContentAccessState(
     val serverUrl: String? = null,
     val userId: String? = null,
+    /** Present only while the lifecycle is Ready, or Unavailable on a grant still current. */
     val snapshot: ContentAccessSnapshot? = null,
+    /** The lifecycle's session epoch it was published under. */
     val epoch: Long = 0,
-    val verification: ContentAccessVerification? = null,
-    val sessionKey: String? = null,
-    val loginGeneration: String? = null,
-    val v2Established: Boolean = false,
 )
 
-/** Only authenticated server responses establish a cache grant. Nothing is restored from disk. */
+/**
+ * The native copy of the access the connection lifecycle accepted. Only the connection host
+ * publishes it, after each lifecycle step; nothing is restored from disk. The lifecycle decides
+ * currency (the lease, its lapse, refusals); this copy only scopes the caches that read it.
+ */
 object ContentAccessAuthority {
     private val lock = Any()
     private val _state = MutableStateFlow(ContentAccessState())
     val state: StateFlow<ContentAccessState> = _state.asStateFlow()
-    @Volatile private var verificationSequence = 0L
-    private val knownRevisions = mutableMapOf<Pair<String, String>, Pair<Long, Long>>()
+    /** A grant a response refused; it stays closed until another verification is published. */
+    private var refused: ContentAccessSnapshot? = null
 
-    internal fun beginVerification(): Pair<ContentAccessState, Long> = synchronized(lock) {
-        verificationSequence = Math.incrementExact(verificationSequence)
-        _state.value to verificationSequence
-    }
-
-    internal fun verificationCurrent(epoch: Long, sequence: Long): Boolean =
-        _state.value.epoch == epoch && verificationSequence == sequence
-
-    fun beginSession(serverUrl: String?, userId: String?, sessionKey: String? = null, loginGeneration: String? = null): Boolean = synchronized(lock) {
-        val url = serverUrl?.let(ServerCacheScope::canonicalizeServerUrl)
-        val user = userId?.takeIf { it.isNotBlank() }
-        if (_state.value.serverUrl == url && _state.value.userId == user &&
-            _state.value.sessionKey == sessionKey && _state.value.loginGeneration == loginGeneration) return@synchronized false
-        _state.value = ContentAccessState(url, user, epoch = _state.value.epoch + 1, sessionKey = sessionKey, loginGeneration = loginGeneration)
-        true
+    /** The connection host's publication after a lifecycle step. */
+    fun publish(serverUrl: String?, userId: String?, snapshot: ContentAccessSnapshot?, epoch: Long) = synchronized(lock) {
+        if (snapshot != null && snapshot != refused) refused = null
+        _state.value = ContentAccessState(serverUrl?.let(ServerCacheScope::canonicalizeServerUrl), userId,
+            snapshot?.takeIf { it != refused && it.accountId == userId }, epoch)
     }
 
     fun snapshot(serverUrl: String, userId: String?): ContentAccessSnapshot? = synchronized(lock) {
@@ -85,65 +70,31 @@ object ContentAccessAuthority {
         snapshot(scope)?.permittedLibraryIds?.contains(libraryId) == true
     }
 
-    /** A denied or newer-policy response may close only the generation that sent it. */
-    fun invalidate(scope: ServerCacheScope, policyRevision: Long? = null): Boolean = synchronized(lock) {
+    /** A denied or newer-policy response closes only the grant that sent it, until the next verification. */
+    fun invalidate(scope: ServerCacheScope, @Suppress("UNUSED_PARAMETER") policyRevision: Long? = null): Boolean = synchronized(lock) {
         val grant = snapshot(scope) ?: return@synchronized false
-        if (policyRevision != null && policyRevision > grant.policyRevision) {
-            val key = grant.serverId to grant.accountId
-            val known = knownRevisions[key]
-            knownRevisions[key] = maxOf(policyRevision, known?.first ?: grant.policyRevision) to
-                maxOf(grant.corpusRevision, known?.second ?: grant.corpusRevision)
-        }
-        revoke()
+        refused = grant
+        _state.value = _state.value.copy(snapshot = null)
         true
     }
 
-    /** Strict legacy admission; a v2 session can never be downgraded by this entry point. */
-    fun observe(serverUrl: String, userId: String, snapshot: ContentAccessSnapshot): Boolean = synchronized(lock) {
-        if (_state.value.v2Established) return@synchronized false
-        admit(serverUrl, userId, snapshot, ContentAccessVerification.legacy(snapshot, AndroidContentAccessClock))
-    }
-
-    /** Response/epoch/fence admission and scope replacement are one publication transaction. */
-    internal fun observeVerified(serverUrl: String, userId: String, verification: ContentAccessVerification,
-                                 expectedEpoch: Long, expectedSequence: Long? = null): Boolean = synchronized(lock) {
-        if ((expectedSequence != null && verificationSequence != expectedSequence) || _state.value.epoch != expectedEpoch || (_state.value.v2Established && !verification.isV2)) return@synchronized false
-        admit(serverUrl, userId, verification.snapshot, verification)
-    }
-
-    private fun admit(serverUrl: String, userId: String, snapshot: ContentAccessSnapshot,
-                      verification: ContentAccessVerification): Boolean {
-        val current = _state.value
-        if (current.serverUrl != ServerCacheScope.canonicalizeServerUrl(serverUrl) || current.userId != userId ||
-            snapshot.accountId != userId) return false
-        val key = snapshot.serverId to userId
-        val known = knownRevisions[key]
-        if (known != null && (snapshot.policyRevision < known.first || snapshot.corpusRevision < known.second)) return false
-        val changed = current.snapshot?.let {
-            it.cacheKey != snapshot.cacheKey || it.permittedLibraryIds != snapshot.permittedLibraryIds
-        } ?: true
-        val nextEpoch = current.epoch + if (changed) 1 else 0
-        val next = current.copy(snapshot = snapshot, verification = verification.bind(nextEpoch),
-            v2Established = current.v2Established || verification.isV2, epoch = nextEpoch)
-        if (next.currentGrant() == null) return false
-        knownRevisions[key] = snapshot.policyRevision to snapshot.corpusRevision
-        _state.value = next
-        return true
-    }
-
-    internal fun revokeVerification(expectedEpoch: Long, expectedSequence: Long, current: () -> Boolean): Boolean = synchronized(lock) {
-        if (_state.value.epoch != expectedEpoch || verificationSequence != expectedSequence || !current()) return@synchronized false
-        revoke()
-        true
-    }
-
+    /** A refused read closes the published grant until the next verification. */
     fun revoke() = synchronized(lock) {
-        _state.value = _state.value.copy(snapshot = null, verification = null, epoch = _state.value.epoch + 1)
-    }
-
-    fun expire(): Boolean = synchronized(lock) {
-        if (_state.value.snapshot == null || _state.value.currentGrant() != null) return@synchronized false
-        revoke()
-        true
+        _state.value.snapshot?.let { refused = it }
+        _state.value = _state.value.copy(snapshot = null)
     }
 }
+
+/** One decision for gate, route restore and disk/cache checks: the published grant of this scope. */
+fun ContentAccessState.currentGrant(): ContentAccessSnapshot? {
+    val grant = snapshot ?: return null
+    if (serverUrl != ServerCacheScope.canonicalizeServerUrl(serverUrl ?: return null) || userId != grant.accountId) return null
+    return grant
+}
+
+/**
+ * How long the published grant stays usable without another publication. The native copy keeps no
+ * deadline of its own: the lifecycle's timer ends Ready at the grant's lapse and the connection host
+ * publishes that, so a loop waiting on this wakes on the next publication instead.
+ */
+fun ContentAccessState.remainingValidityMillis(): Long = if (currentGrant() != null) Long.MAX_VALUE else 0L

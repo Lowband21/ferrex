@@ -27,8 +27,6 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
-import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
-import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -230,9 +228,10 @@ private data class AuthoredPhoneSample(val slug: String, val card: LibraryMediaC
 
 @Composable
 private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false, continueCaptionCase: AuthoredContinueCaptionCase = AuthoredContinueCaptionCase.Existing) {
-    val session = remember { SessionState.Authenticated("https://phone-leaf-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "authored-leaf"), false, sessionKey = "authored-leaf-only") }
+    val session = remember { com.ferrex.android.ui.qa.FerrexVisualQaFixtures.signedInSession("https://phone-leaf-preview.invalid",
+        CurrentUser("636f6c6c-7361-7000-8000-000000000999", "authored-leaf"), online = true, loginGeneration = null) }
     val scope = remember { ServerCacheScope.from(session.serverUrl, session.user.id) }
-    val connection = session.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
+    val connection = session.connectionRecoveryUi()
     val cards = remember(samples) { samples.map { it.card }.sortedBy { it.title } }
     val presentation = remember(samples) { samples.associate { it.card.stableKey to it.presentation } }
     val freshness = LibraryFreshness.Fresh(cards.size, 0L)

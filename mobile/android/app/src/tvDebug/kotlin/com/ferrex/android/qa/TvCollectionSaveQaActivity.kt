@@ -17,7 +17,7 @@ class TvCollectionSaveQaActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val fixture=CollectionSaveQaFixture(this,intent.getBooleanExtra("loss_first_save",false))
         val controller=CollectionSaveController(fixture.memberships,jobs)
-        controller.bind(fixture.authority)
+        controller.scope(fixture.authority); controller.bind(fixture.session.authority)
         var navigation="initializing"
         fun journal(state:CollectionSaveState) {
             val data=buildJsonObject {

@@ -1,6 +1,5 @@
 package com.ferrex.android.core.api
 
-import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,7 +51,6 @@ class AuthInterceptor : Interceptor {
         val next = token?.takeIf { it.isNotBlank() }
         if (next != accessToken) {
             epoch.incrementAndGet()
-            ContentAccessAuthority.revoke()
             replaceCredential()
         }
         accessToken = next
@@ -71,31 +69,49 @@ class AuthInterceptor : Interceptor {
     @Synchronized
     fun clearAccessToken() {
         epoch.incrementAndGet()
-        ContentAccessAuthority.revoke()
         replaceCredential()
         accessToken = null
     }
 
+    /** The connection lifecycle's epoch (D6), stamped on each request it does not send itself. */
+    @Volatile
+    var connectionEpoch: Long = 0
+
+    /** A request outside the lifecycle, sent under this lifecycle epoch, got no answer. */
+    @Volatile
+    var onUnreachable: ((Long) -> Unit)? = null
+
     override fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
+        val sent = connectionEpoch
+        val request = chain.request().let {
+            if (it.tag(ConnectionRequestEpoch::class.java) != null) it
+            else it.newBuilder().tag(ConnectionRequestEpoch::class.java, ConnectionRequestEpoch(sent)).build()
+        }
         val binding = request.tag(AuthRequestBinding::class.java)
         if (binding != null) {
             if (!isCurrent(binding) || !request.url.toString().startsWith(binding.baseUrl.trimEnd('/') + "/")) {
                 throw java.io.IOException("Auth request is no longer current")
             }
             // Bound requests already carry their captured bearer (or deliberately no bearer).
-            return chain.proceed(request)
+            return proceed(chain, request, sent)
         }
-        if (shouldSkip(request.url.encodedPath)) return chain.proceed(request)
+        if (shouldSkip(request.url.encodedPath)) return proceed(chain, request, sent)
         val captured = synchronized(this) { accessToken to sessionEpoch }
         val token = captured.first
-        if (token == null && request.header("Authorization") == null) return chain.proceed(request)
+        if (token == null && request.header("Authorization") == null) return proceed(chain, request, sent)
         val builder = request.newBuilder().tag(AuthRequestEpoch::class.java, AuthRequestEpoch(captured.second))
-        if (request.header("Authorization") != null) return chain.proceed(builder.build())
+        if (request.header("Authorization") != null) return proceed(chain, builder.build(), sent)
         val authenticatedRequest = builder
             .header("Authorization", "Bearer $token")
             .build()
-        return chain.proceed(authenticatedRequest)
+        return proceed(chain, authenticatedRequest, sent)
+    }
+
+    private fun proceed(chain: Interceptor.Chain, request: okhttp3.Request, epoch: Long): Response = try {
+        chain.proceed(request)
+    } catch (e: java.io.IOException) {
+        if (!chain.call().isCanceled() && request.tag(ConnectionRequestEpoch::class.java)?.lifecycle != true) onUnreachable?.invoke(epoch)
+        throw e
     }
 
     private fun shouldSkip(path: String): Boolean = PUBLIC_PATH_SUFFIXES.any { path.endsWith(it) }
@@ -113,6 +129,9 @@ class AuthInterceptor : Interceptor {
 }
 
 internal data class AuthRequestEpoch(val value: Long)
+
+/** The lifecycle epoch a request was sent under; the lifecycle's own requests set [lifecycle]. */
+data class ConnectionRequestEpoch(val value: Long, val lifecycle: Boolean = false)
 
 internal data class ContentAccessCredential(val bearer: String?, val epoch: Long, val revision: Long) {
     override fun toString() = "ContentAccessCredential(redacted)"

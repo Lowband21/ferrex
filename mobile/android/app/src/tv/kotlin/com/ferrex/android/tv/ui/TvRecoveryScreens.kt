@@ -50,11 +50,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import com.ferrex.android.core.auth.ConnectResult
 import com.ferrex.android.core.api.ServerConfig
-import com.ferrex.android.core.auth.LoginRequiredReason
 import com.ferrex.android.core.auth.LoginResult
-import com.ferrex.android.core.auth.NoServerReason
-import com.ferrex.android.core.auth.RecoverableFailureReason
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.api.SetupStatus
+import com.ferrex.android.ui.recovery.serverPickerCopy
+import com.ferrex.android.ui.recovery.signInNotice
+import com.ferrex.presentation.core.ConnectionView
 import com.ferrex.android.core.tvfocus.TvAuthFocusTarget
 import com.ferrex.android.core.tvfocus.TvAuthRecoveryPolicy
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
@@ -71,8 +71,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 
+/** The server form's context: the lifecycle's state copy key and the current server. */
+internal data class TvServerForm(val reason: String, val previousServerUrl: String?)
+
 /** Only the server form's presentation survives recreation; its request remains screen-owned. */
-internal class TvServerConnectPresentation(initial: SessionState.NoServer) {
+internal class TvServerConnectPresentation(initial: TvServerForm) {
     var binding = initial
         private set
     var address by mutableStateOf(TextFieldValue(initial.previousServerUrl.orEmpty()))
@@ -108,7 +111,7 @@ internal class TvServerConnectPresentation(initial: SessionState.NoServer) {
         if (stillCurrent) address = address.copy(selection = request.selection, composition = null)
     }
 
-    fun bind(current: SessionState.NoServer) {
+    fun bind(current: TvServerForm) {
         if (binding == current) return
         // A failed first check can add the attempted address to NoServer context.
         // This remains the same form visit, rather than a different server/reset scope.
@@ -152,11 +155,7 @@ internal class TvServerConnectPresentation(initial: SessionState.NoServer) {
                 val result = onConnect(submitted)
                 if (attempt != generation) return@launch
                 message = when (result) {
-                    is ConnectResult.Success -> if (result.setupStatus.canUsePasswordLogin) {
-                        "Server reached. Sign in next."
-                    } else {
-                        "Server reached, but setup is not complete."
-                    }
+                    is ConnectResult.Success -> "Server saved. Checking it…"
                     is ConnectResult.Error -> result.message
                 }
                 urlFocused = TvAuthRecoveryPolicy.afterServerConnectResult(result is ConnectResult.Success) == TvAuthFocusTarget.ServerUrl
@@ -175,10 +174,10 @@ internal class TvServerConnectPresentation(initial: SessionState.NoServer) {
     }
 }
 
-internal fun tvServerConnectSaver(current: SessionState.NoServer) = listSaver<TvServerConnectPresentation, Any>(
+internal fun tvServerConnectSaver(current: TvServerForm) = listSaver<TvServerConnectPresentation, Any>(
     save = { form ->
         listOf(
-            form.binding.reason.name, form.binding.previousServerUrl.orEmpty(), form.binding.previousServerUrl != null,
+            form.binding.reason, form.binding.previousServerUrl.orEmpty(), form.binding.previousServerUrl != null,
             with(TextFieldValue.Saver) { save(form.addressToSave) }!!,
             if (form.busy) "Connection check was interrupted. Check the address and retry." else form.message.orEmpty(),
             form.busy || form.urlFocused,
@@ -187,7 +186,7 @@ internal fun tvServerConnectSaver(current: SessionState.NoServer) = listSaver<Tv
     },
     restore = { saved ->
         val previous = (saved.getOrNull(1) as? String)?.takeIf { saved.getOrNull(2) == true }
-        if (saved.getOrNull(0) != current.reason.name || previous != current.previousServerUrl) null else {
+        if (saved.getOrNull(0) != current.reason || previous != current.previousServerUrl) null else {
             TvServerConnectPresentation(current).apply {
                 address = saved.getOrNull(3)?.let(TextFieldValue.Saver::restore) ?: address
                 message = (saved.getOrNull(4) as? String)?.takeIf { it.isNotBlank() }
@@ -201,7 +200,7 @@ internal fun tvServerConnectSaver(current: SessionState.NoServer) = listSaver<Tv
 )
 
 @Composable
-internal fun rememberTvServerConnectPresentation(state: SessionState.NoServer): TvServerConnectPresentation {
+internal fun rememberTvServerConnectPresentation(state: TvServerForm): TvServerConnectPresentation {
     val saver = remember(state) { tvServerConnectSaver(state) }
     return rememberSaveable(saver = saver) { TvServerConnectPresentation(state) }.also { it.bind(state) }
 }
@@ -238,10 +237,12 @@ fun TvLoadingScreen() {
 
 @Composable
 fun TvServerConnectScreen(
-    state: SessionState.NoServer,
+    view: ConnectionView?,
+    currentServer: String?,
     onConnect: suspend (String) -> ConnectResult,
     onResetConnection: () -> Unit,
 ) {
+    val state = TvServerForm(view?.status?.key.orEmpty(), currentServer)
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val form = rememberTvServerConnectPresentation(state)
@@ -265,7 +266,7 @@ fun TvServerConnectScreen(
     fun connect() = form.connect(scope, onConnect)
 
     TvAccessScaffold {
-        TvAccessTitle("Connect to Ferrex", serverSubcopy(state.reason))
+        TvAccessTitle("Connect to Ferrex", serverPickerCopy(view))
         state.previousServerUrl?.let { Text("Current server: $it", style = MaterialTheme.typography.bodyLarge) }
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         OutlinedTextField(
@@ -332,7 +333,9 @@ fun TvServerConnectScreen(
 
 @Composable
 fun TvLoginScreen(
-    state: SessionState.NeedsLogin,
+    view: ConnectionView,
+    server: String,
+    setup: SetupStatus?,
     onLogin: suspend (String, String) -> LoginResult,
     onRetry: () -> Unit,
     onSignOut: () -> Unit,
@@ -341,16 +344,16 @@ fun TvLoginScreen(
     onOpenDiagnostics: () -> Unit,
     onPhoneSignIn: (() -> Unit)? = null,
 ) {
-    val isFatal = state.reason == LoginRequiredReason.SetupRequired ||
-        state.reason == LoginRequiredReason.RegistrationClosed
+    val isFatal = setup?.canUsePasswordLogin == false
+    val reason = view.status.key
     val firstFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    var username by rememberSaveable(state.serverUrl) { mutableStateOf("") }
+    var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var message by remember(state.reason) { mutableStateOf<String?>(loginReasonCopy(state.reason)) }
+    var message by remember(reason) { mutableStateOf(signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
-    var loginFocusTarget by remember(state.reason, isFatal) {
+    var loginFocusTarget by remember(reason, isFatal) {
         mutableStateOf<TvAuthFocusTarget?>(TvAuthRecoveryPolicy.initialLoginFocusTarget(isFatal))
     }
 
@@ -364,7 +367,7 @@ fun TvLoginScreen(
         }
     }
 
-    LaunchedEffect(busy, loginFocusTarget, state.reason, isFatal) {
+    LaunchedEffect(busy, loginFocusTarget, reason, isFatal) {
         if (!busy) {
             requestLoginFocus(loginFocusTarget)
         }
@@ -394,9 +397,9 @@ fun TvLoginScreen(
     }
 
     TvAccessScaffold {
-        TvAccessTitle(if (isFatal) "Server action required" else "Sign in", "Current server: ${state.serverUrl}")
+        TvAccessTitle(if (isFatal) "Server action required" else "Sign in", "Current server: $server")
         Text(
-            text = if (isFatal) setupCopy(state.reason) else "Use your Ferrex username and password.",
+            text = if (isFatal) setupCopy(setup) else "Use your Ferrex username and password.",
             style = MaterialTheme.typography.bodyLarge,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
@@ -478,7 +481,8 @@ fun TvLoginScreen(
 
 @Composable
 fun TvRecoverableScreen(
-    state: SessionState.RecoverableFailure,
+    view: ConnectionView,
+    server: String?,
     onRetry: () -> Unit,
     onSignOut: () -> Unit,
     onChangeServer: () -> Unit,
@@ -486,8 +490,8 @@ fun TvRecoverableScreen(
     onOpenDiagnostics: () -> Unit,
 ) {
     TvAccessScaffold {
-        TvAccessTitle(if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason), "Current server: ${state.serverUrl}")
-        Text(state.storageError ?: recoverableCopy(state.reason), style = MaterialTheme.typography.titleLarge)
+        TvAccessTitle(view.status.short, server?.let { "Current server: $it" }.orEmpty())
+        Text(view.status.detail, style = MaterialTheme.typography.titleLarge)
         TvRecoveryActions(
             screenKey = "recovery",
             includeRetry = true,
@@ -629,39 +633,8 @@ private fun Key.isTvSubmitKey(includeDpadCenter: Boolean): Boolean =
         this == Key.NumPadEnter ||
         (includeDpadCenter && this == Key.DirectionCenter)
 
-private fun serverSubcopy(reason: NoServerReason): String = when (reason) {
-    NoServerReason.FirstInstall -> "Enter the server address for this TV."
-    NoServerReason.ResetConnection -> "Connection data was reset without requiring an OS app-data wipe."
-    NoServerReason.ChangeServer -> "Choose a different server. The saved URL changes only after a successful check."
-}
-
-private fun loginReasonCopy(reason: LoginRequiredReason): String? = when (reason) {
-    LoginRequiredReason.NoSavedSession -> null
-    LoginRequiredReason.SignedOut -> "Signed out locally."
-    LoginRequiredReason.SessionExpired -> "Session expired. Sign in again or use a recovery action."
-    LoginRequiredReason.SessionRevoked -> "Session was revoked or could not be refreshed."
-    LoginRequiredReason.RefreshFailed -> "Refresh failed because saved tokens were not usable."
-    LoginRequiredReason.SetupRequired -> "This server still needs first-run setup."
-    LoginRequiredReason.RegistrationClosed -> "This server is not accepting Android account setup."
-    LoginRequiredReason.ChangedServer -> "Server changed. Sign in to continue."
-}
-
-private fun setupCopy(reason: LoginRequiredReason): String = when (reason) {
-    LoginRequiredReason.SetupRequired -> "Complete setup through the supported server path, then retry. This TV app does not create an admin account."
-    LoginRequiredReason.RegistrationClosed -> "Ask your server administrator to create or enable an account."
+private fun setupCopy(setup: SetupStatus?): String = when {
+    setup?.needsSetup == true -> "Complete setup through the supported server path, then retry. This TV app does not create an admin account."
+    setup?.hasAdmin == false -> "Ask your server administrator to create or enable an account."
     else -> "Sign in is unavailable until the server is ready."
-}
-
-private fun recoverableTitle(reason: RecoverableFailureReason): String = when (reason) {
-    RecoverableFailureReason.ServerUnreachable -> "Server unreachable"
-    RecoverableFailureReason.ValidationUnavailable -> "Validation unavailable"
-    RecoverableFailureReason.RefreshUnavailable -> "Refresh unavailable"
-    RecoverableFailureReason.InvalidServerResponse -> "Server response changed"
-}
-
-private fun recoverableCopy(reason: RecoverableFailureReason): String = when (reason) {
-    RecoverableFailureReason.ServerUnreachable -> "Saved tokens and server URL were preserved. Protected TV screens are closed until the session validates."
-    RecoverableFailureReason.ValidationUnavailable -> "Ferrex could not validate the restored session. Retry, sign out, change server, or reset connection."
-    RecoverableFailureReason.RefreshUnavailable -> "Ferrex could not refresh the session right now. Recovery actions are D-pad reachable."
-    RecoverableFailureReason.InvalidServerResponse -> "Ferrex reached the server but could not understand the auth response. Retry after updating or recover locally."
 }

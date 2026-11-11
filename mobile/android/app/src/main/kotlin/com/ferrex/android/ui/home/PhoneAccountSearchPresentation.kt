@@ -14,9 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
@@ -64,12 +63,12 @@ internal fun SearchDestinationContent(
         }
         val density = remember(viewport) { FerrexStageDensityFamily.forViewport(viewport) }
         val searchFreshness = LibraryFreshness.Empty
-        val stageContext = remember(viewport, connectionStatus.health) {
+        val stageContext = remember(viewport, connectionStatus.online) {
             homeStageSourceContext(viewport, connectionStatus, searchFreshness)
         }
         val stageAnalysis = remember(analyzer, stageContext) { analyzer.analyzeMissingBackdrop(stageContext) }
-        val adaptation = remember(connectionStatus.health) {
-            if (connectionStatus.health != AuthConnectionHealth.Online) {
+        val adaptation = remember(connectionStatus.online) {
+            if (!connectionStatus.online) {
                 TheaterPlateBackdropAdaptation.StaleOffline
             } else {
                 TheaterPlateBackdropAdaptation.MissingBackdrop
@@ -141,7 +140,7 @@ internal fun AccountServerDestinationContent(
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     onOpenTvAuthorization: (() -> Unit)? = null,
     contentPadding: PaddingValues,
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     connectionStatus: AuthenticatedConnectionUi,
     freshness: LibraryFreshness,
     selectedLibraryId: String?,

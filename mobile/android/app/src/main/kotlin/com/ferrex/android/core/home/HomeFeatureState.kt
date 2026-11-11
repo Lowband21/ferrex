@@ -1,6 +1,6 @@
 package com.ferrex.android.core.home
 
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.detail.*
@@ -33,7 +33,7 @@ internal data class HomeFeatureRow(val key: String, val title: String, val subti
 internal data class HomeFeatureState(val status: HomeStatus, val title: String, val message: String, val rows: List<HomeFeatureRow>) {
     val cards get() = rows.flatMap { it.items }.map { it.card }
     companion object {
-        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null,
+        fun project(controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null,
             allowColdDetails: Boolean = false, includeChannels: Boolean = false): HomeFeatureState {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)
                 ?: HomeState(status = HomeStatus.Unsupported)
@@ -109,22 +109,22 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             return HomeFeatureState(status, title, message, rows)
         }
         /** Re-project at activation: a stale frame cannot navigate using a replacement account/cache. */
-        fun open(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, row: String, item: String, allowColdDetails: Boolean = false): MediaRouteArgs? =
+        fun open(controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?, row: String, item: String, allowColdDetails: Boolean = false): MediaRouteArgs? =
             project(controller, session, repository, allowColdDetails = allowColdDetails).rows.firstOrNull { it.key == row }?.items?.firstOrNull { it.card.stableKey == item }?.openRoute
 
         /** Cache hydration may supply an owner during the read; only the admitted logical occurrence must stay the same. */
-        fun isCurrentDetails(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?,
+        fun isCurrentDetails(controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?,
             row: String, item: String, captured: MediaRouteArgs): Boolean =
             open(controller, session, repository, row, item, allowColdDetails = true)?.copy(libraryId = null) == captured.copy(libraryId = null)
 
-        fun openRow(controller: HomeController?, session: SessionState.Authenticated, rowKey: String): HomeRowDestination? {
+        fun openRow(controller: HomeController?, session: SignedInSession, rowKey: String): HomeRowDestination? {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null
             if (state.status != HomeStatus.Ready) return null
             return state.home?.rows?.firstOrNull { it.row_key == rowKey }?.destination()
         }
 
         /** Capture only the clicked current occurrence; re-run after asynchronous watch refresh. */
-        fun capturePlay(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, rowKey: String, itemKey: String): HomePlayCapture? {
+        fun capturePlay(controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?, rowKey: String, itemKey: String): HomePlayCapture? {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null
             if (state.status != HomeStatus.Ready) return null
             val home = state.home ?: return null
@@ -137,7 +137,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                 rowKey, itemKey, row.collection_id, row.definition_revision, route, item.playback)
         }
 
-        fun isCurrentPlay(capture: HomePlayCapture, controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?): Boolean =
+        fun isCurrentPlay(capture: HomePlayCapture, controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?): Boolean =
             capturePlay(controller, session, repository, capture.rowKey, capture.itemKey) == capture
 
         private fun playRoute(item: HomeItem, source: BrowseSourceSurface): MediaRouteArgs? {
@@ -145,7 +145,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             return MediaRouteArgs(BrowseMediaType.fromApi(action.target_media_type.name.lowercase()), action.target_media_id, null, source)
         }
 
-        private fun resolve(session: SessionState.Authenticated, home: HomeResponse, repository: LibraryRepositoryState?, route: MediaRouteArgs): MediaRouteArgs? {
+        private fun resolve(session: SignedInSession, home: HomeResponse, repository: LibraryRepositoryState?, route: MediaRouteArgs): MediaRouteArgs? {
             val scope = repository?.scope ?: return null
             val grant = ContentAccessAuthority.snapshot(scope) ?: return null
             if (scope.canonicalServerUrl != ServerCacheScope.canonicalizeServerUrl(session.serverUrl) || scope.userId != session.user.id ||

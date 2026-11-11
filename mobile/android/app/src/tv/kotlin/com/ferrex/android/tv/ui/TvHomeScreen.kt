@@ -59,10 +59,7 @@ import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.refreshDetailProgress
 import com.ferrex.android.core.detail.DetailPageActionKind
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
-import com.ferrex.android.core.auth.ConnectionRecoveryRefreshGate
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.HomeBackdropModels
@@ -114,7 +111,7 @@ import okhttp3.OkHttpClient
 
 @Composable
 internal fun TvHomeScreen(
-    state: SessionState.Authenticated,
+    state: SignedInSession,
     layoutPreferences: com.ferrex.android.core.browse.LayoutPreferenceRepository? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
@@ -208,7 +205,7 @@ internal fun TvHomeScreen(
     // caller tokens, the playback layer's return frame and Back are Rust's.
     val shell = shellNavigation ?: androidx.lifecycle.viewmodel.compose.viewModel(key = "tv-shell-navigation",
         factory = androidx.lifecycle.viewmodel.viewModelFactory { initializer {
-            com.ferrex.android.tv.navigation.TvShellNavigation(createSavedStateHandle(), kotlinx.coroutines.flow.MutableStateFlow<SessionState>(state),
+            com.ferrex.android.tv.navigation.TvShellNavigation(createSavedStateHandle(), kotlinx.coroutines.flow.MutableStateFlow<SignedInSession?>(state),
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.state,
                 com.ferrex.android.tv.navigation.TvShellNavigation.resolver(libraryRepository))
         } })
@@ -232,9 +229,10 @@ internal fun TvHomeScreen(
     val playbackLaunchId = playbackSession?.launchId
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var homePlayRequest by remember(scope.directoryName) { mutableStateOf<String?>(null) }
-    val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
-    val detailConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
-    val recoveryRefreshGate = remember(scope.directoryName) { ConnectionRecoveryRefreshGate(state.connectionHealth) }
+    val homeConnectionUi = state.connectionRecoveryUi()
+    val detailConnectionUi = state.connectionRecoveryUi()
+    // The restorations already read back on this scope (D6 AuthorityRestored).
+    val refreshed = remember(scope.directoryName) { longArrayOf(state.restorations) }
 
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope)
@@ -300,7 +298,7 @@ internal fun TvHomeScreen(
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val browseVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
     com.ferrex.android.ui.home.RememberBrowseMovieCacheEntry(libraryRepository, indexBinding, activeBrowseLibrary,
-        visible = browseVisible, online = state.connectionHealth == AuthConnectionHealth.Online,
+        visible = browseVisible, online = state.online,
         cacheReady = selectedMovieLibrary != null && indexCacheCurrent) {
         activeBrowseLibrary?.let { library ->
             libraryRepository?.syncMovieLibrary(scope, library, repositoryState?.libraries.orEmpty())
@@ -313,7 +311,7 @@ internal fun TvHomeScreen(
     }
     val queryOwner = com.ferrex.android.ui.home.rememberPhoneBrowseQuery(libraryIndexTransport, collectionOccurrenceResolver,
         indexBinding, activeBrowseLibrary, retainedBrowse, selectedMovieLibrary, selectedSeriesLibrary, repositoryState?.scope,
-        browseBackdropSize, state.connectionHealth == AuthConnectionHealth.Online, browseVisible) { captured, library, selection ->
+        browseBackdropSize, state.online, browseVisible) { captured, library, selection ->
         if (captured == indexBinding && libraryIndexTransport?.isCurrent(captured) == true) {
             val retained = LinkedHashMap(browseSelections)
             retained.remove(library.id)
@@ -500,7 +498,7 @@ internal fun TvHomeScreen(
             homeChannelReturnId = null
     }
     fun currentBrowseBinding() = com.ferrex.android.navigation.RouteRestoreBinding.current(
-        state, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value, System.currentTimeMillis())
+        state, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value)
     fun changeBrowseLayout(next: BrowseViewMode) {
         if (next == browseMode || childScreen !is TvHomeChild.Grid || modalVisible || playbackSession?.activeRoute != null ||
             browseBinding == null || currentBrowseBinding() != browseBinding || browseLayouts.mode(browseFallback, browsePreference?.intentRevision) != browseMode) return
@@ -755,8 +753,10 @@ internal fun TvHomeScreen(
         watchRepository?.refreshDetailProgress(detail) { watchReadAuthorityCurrent() && stillCurrent() }
     }
 
-    LaunchedEffect(state.connectionHealth, scope.directoryName) {
-        if (recoveryRefreshGate.consumeOnlineRecoveryRefresh(state.connectionHealth)) {
+    // The same session is usable again (D6 AuthorityRestored): the reads on screen are refreshed.
+    LaunchedEffect(state.restorations, scope.directoryName) {
+        if (refreshed[0] != state.restorations) {
+            refreshed[0] = state.restorations
             playbackNotice = null
             val selectedLibraryId = when (selectedTab) {
                 HomeLibraryTab.Movies -> selectedMovieInfo?.id
@@ -776,15 +776,15 @@ internal fun TvHomeScreen(
     // Every Play activation steps the shared Rust controller (I2, D8, D9). Before a progress
     // read's result is stepped, the session reports an authority change and, once the surface
     // where Play was pressed is no longer current, Back; so the late read is dropped inside Rust.
-    val playIntentAuthority = remember { com.ferrex.android.core.playback.PlayIntentAuthority() }
     val latestSession by androidx.compose.runtime.rememberUpdatedState(state)
-    fun currentPlayAuthority() = playIntentAuthority.of(latestSession.serverUrl, latestSession.user.id, latestSession.sessionKey)
+    // The lifecycle's authority (D6): only its AuthorityChanged reaches play intent.
+    fun currentPlayAuthority() = latestSession.authority
     val playIntent = remember(playbackResumeProgressProvider) {
         com.ferrex.android.core.playback.PlayIntentSession(coroutineScope, readProgress = { id ->
             playbackResumeProgressProvider?.fetchResumeProgress(id).toProgressResult()
         }, authority = ::currentPlayAuthority)
     }
-    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.sessionKey) { playIntent.authorityChanged(currentPlayAuthority()) }
+    LaunchedEffect(playIntent, state.serverUrl, state.user.id, state.authority.epoch) { playIntent.authorityChanged(currentPlayAuthority()) }
     LaunchedEffect(playIntent, childScreen, selectedTab, selectedMovieLibraryId, selectedSeriesLibraryId) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
 
@@ -1006,7 +1006,7 @@ internal fun TvHomeScreen(
         if (action?.playbackContract != null) launchPlayback(action.playbackContract)
         else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable. Use Retry in Details."
     }
-    val browsePlayActions = remember(repositoryState, watchState, browseBinding, state.connectionHealth,
+    val browsePlayActions = remember(repositoryState, watchState, browseBinding, state.online,
         playbackSession, playbackTicketTransport, playbackStreamUrlFactory, streamingHttpClient) {
         object : LinkedHashMap<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>(64, .75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>?) = size > 128
@@ -1234,14 +1234,14 @@ internal fun TvHomeScreen(
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> "Account & Server"; else -> "Home" },
-        enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible, connectionLabel = state.connectionHealth.name,
+        enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible, connectionLabel = state.view.status.short,
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
         homeStageNavigation = childScreen == null, homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     when (val screen = childScreen) {
-        TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.connectionHealth.name,
+        TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.view.status.short,
             onRetryConnection, { accountCacheAction(TvAccountCacheAction.Refresh) },
             { accountCacheAction(TvAccountCacheAction.ClearSelected) }, { accountCacheAction(TvAccountCacheAction.ClearAll) },
             onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{ handleBack(BackSource.EXPLICIT) }, requiresPinSetup = state.requiresPinSetup,

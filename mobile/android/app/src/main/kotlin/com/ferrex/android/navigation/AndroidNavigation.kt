@@ -40,26 +40,6 @@ import java.util.UUID
  * [step] is the only place a host steps the controller. A step's effects are carried out after
  * its view is published; an event sent while effects run is stepped after them, in order.
  */
-/**
- * The controller's authority (D17) from a host binding: the account, the server with its identity,
- * a session epoch minted for each login or session, and a corpus revision for each grant or policy
- * change. One mint per host owner, until the connection lifecycle (D6) mints it.
- */
-internal class NavigationAuthorityMint {
-    private var session: Pair<String, String>? = null
-    private var grant: Pair<String, Long>? = null
-    private var epoch = 0uL
-    private var corpus = 0uL
-
-    fun authorityOf(binding: RouteRestoreBinding): Authority {
-        val nextSession = binding.sessionKey to binding.identity.loginGeneration
-        if (nextSession != session) { session = nextSession; epoch++ }
-        val nextGrant = binding.grantKey to binding.epoch
-        if (nextGrant != grant) { grant = nextGrant; corpus++ }
-        return Authority(binding.identity.accountId, binding.identity.serverUrl + "#" + binding.identity.serverId, epoch, corpus)
-    }
-}
-
 internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private val now: () -> Now = ::elapsedNow) {
     /** The owner's half of the effects: storage and restore reads. */
     interface Host {

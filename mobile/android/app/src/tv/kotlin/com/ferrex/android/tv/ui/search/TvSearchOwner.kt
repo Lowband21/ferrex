@@ -7,8 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.ImageLoader
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.library.ServerCacheScope
@@ -56,7 +55,7 @@ private class TvSearchVisit { var attached = true }
 
 @Composable
 internal fun rememberTvSearchPresentation(
-    session: SessionState.Authenticated,
+    session: SignedInSession,
     scope: ServerCacheScope,
     repository: MediaSearchRepository?,
     imageRepository: ImageRepository?,
@@ -68,7 +67,7 @@ internal fun rememberTvSearchPresentation(
     onOpen: (SearchDetailTarget) -> Unit,
 ): PhoneSearchPresentation {
     val authority by ContentAccessAuthority.state.collectAsState()
-    val binding = RouteRestoreBinding.current(session, authority, System.currentTimeMillis())
+    val binding = RouteRestoreBinding.current(session, authority)
     val owner: TvSearchViewModel = viewModel()
     val controller = owner.attach(repository, binding)
     val visit = remember { TvSearchVisit() }
@@ -79,7 +78,7 @@ internal fun rememberTvSearchPresentation(
     return rememberPhoneSearchPresentation(
         shell = null, repository = repository, scope = scope, binding = binding,
         query = query, resultTab = PhoneSearchResultTab.valueOf(tabName), visible = visible,
-        online = session.connectionHealth == AuthConnectionHealth.Online,
+        online = session.online,
         imageRepository = imageRepository, imageLoader = imageLoader,
         viewCurrent = { visit.attached && viewCurrent() }, onQuery = onQuery, onTab = { owner.selectTab(it); tabName = it.name },
         onOpenResult = onOpen, retainedController = controller, retainedList = owner.listFor,

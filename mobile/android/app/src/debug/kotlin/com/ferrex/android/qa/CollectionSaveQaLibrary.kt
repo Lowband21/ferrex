@@ -18,9 +18,9 @@ import java.time.Instant
 /** Explicit short-lived grant for the isolated debug process and its two authored libraries. */
 internal fun collectionSaveQaScope(serverUrl: String, userId: String, libraries: List<LibraryInfo>): ServerCacheScope {
     require(java.net.URI(serverUrl).host?.endsWith(".invalid") == true)
-    ContentAccessAuthority.beginSession(serverUrl, userId)
     val now = Instant.now()
-    check(ContentAccessAuthority.observe(serverUrl, userId, ContentAccessSnapshot(
+    // As the connection host publishes a verified grant (epoch 1, the QA session's).
+    ContentAccessAuthority.publish(serverUrl, userId, ContentAccessSnapshot(
         accountId = userId,
         serverId = "636f6c6c-7361-7000-8000-000000000998",
         policyRevision = 1,
@@ -28,7 +28,7 @@ internal fun collectionSaveQaScope(serverUrl: String, userId: String, libraries:
         permittedLibraryIds = libraries.map { it.id },
         verifiedAt = now.toString(),
         expiresAt = now.plusSeconds(3600).toString(),
-    )))
+    ), epoch = 1)
     return ServerCacheScope.from(serverUrl, userId)
 }
 

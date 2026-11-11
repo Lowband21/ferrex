@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         dependencies.tvAuthorization.acceptLink(intent?.dataString)
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
-                PhoneShellViewModel(createSavedStateHandle(), dependencies.authManager.sessionState,
+                PhoneShellViewModel(createSavedStateHandle(), dependencies.connection.session,
                     ContentAccessAuthority.state, PhoneShellViewModel.resolver(dependencies.libraryRepository),
                     layoutPreferences = dependencies.layoutPreferences, searchRepository = dependencies.searchRepository)
             }
@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
             FerrexTheme {
                 FerrexNavGraph(
                     authManager = dependencies.authManager,
+                    connection = dependencies.connection,
                     adminTransport = dependencies.adminTransport,
                     artworkTransport = dependencies.artworkTransport,
                     tvAuthorization = dependencies.tvAuthorization,

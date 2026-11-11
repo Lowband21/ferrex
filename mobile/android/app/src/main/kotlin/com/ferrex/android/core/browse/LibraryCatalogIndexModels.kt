@@ -1,6 +1,6 @@
 package com.ferrex.android.core.browse
 
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.CollectionCardSummary
 import com.ferrex.android.core.collections.CollectionBrowseObservation
@@ -35,8 +35,8 @@ internal data class LibraryIndexBinding(val route: RouteRestoreBinding, val poli
         scope.canonicalServerUrl == origin && scope.userId == route.identity.accountId &&
         scope.authorizationKey == route.grantKey && scope.authorizationEpoch == route.epoch
     companion object {
-        fun current(session: SessionState, state: ContentAccessState): LibraryIndexBinding? {
-            val route = RouteRestoreBinding.current(session, state, System.currentTimeMillis()) ?: return null
+        fun current(session: SignedInSession?, state: ContentAccessState): LibraryIndexBinding? {
+            val route = RouteRestoreBinding.current(session, state) ?: return null
             val grant = state.snapshot ?: return null
             return LibraryIndexBinding(route, grant.policyRevision, grant.corpusRevision)
         }

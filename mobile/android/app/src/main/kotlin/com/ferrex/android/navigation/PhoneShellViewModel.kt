@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.detail.DetailCache
@@ -47,7 +47,7 @@ internal data class PhoneRestoreRead(val shell: PhoneShellRestoreEnvelope, val m
  */
 class PhoneShellViewModel internal constructor(
     private val savedState: SavedStateHandle,
-    private val sessions: StateFlow<SessionState>,
+    private val sessions: StateFlow<SignedInSession?>,
     private val authorities: StateFlow<ContentAccessState>,
     private val resolve: suspend (RouteRestoreBinding, PhoneRestoreRequest) -> PhoneRestoreRead?,
     private val layoutPreferences: LayoutPreferenceRepository? = null,
@@ -60,7 +60,6 @@ class PhoneShellViewModel internal constructor(
     private var pending = PhoneShellRestoreEnvelope.decode(savedState[PhoneShellRestoreEnvelope.KEY])
     private var binding: RouteRestoreBinding? = null
     private var authority: Authority? = null
-    private val mint = NavigationAuthorityMint()
     private var readJob: Job? = null
     private var closed = false
     private var layoutState by mutableStateOf(LayoutPreferenceState())
@@ -105,7 +104,7 @@ class PhoneShellViewModel internal constructor(
         }
     }
 
-    private fun currentBinding() = RouteRestoreBinding.current(sessions.value, authorities.value, now())
+    private fun currentBinding() = RouteRestoreBinding.current(sessions.value, authorities.value)
     internal val hasPendingRestore: Boolean get() = state == null || navigation.restore != RestoreState.IDLE
     internal fun isAdmitted(): Boolean = !closed && state != null && binding != null && binding == currentBinding()
 
@@ -115,15 +114,16 @@ class PhoneShellViewModel internal constructor(
         if (accepts(expected)) action()
     }
 
-    private fun bind(session: SessionState, access: ContentAccessState) {
-        val next = RouteRestoreBinding.current(session, access, now())
+    private fun bind(session: SignedInSession?, access: ContentAccessState) {
+        val next = RouteRestoreBinding.current(session, access)
         if (next != null && next == binding) return
         admissionGeneration++
         readJob?.cancel()
         retainedSearch?.invalidate()
         binding = next
-        val authenticated = session as? SessionState.Authenticated
-        val signedOut = session !is SessionState.Loading && authenticated == null
+        val authenticated = session
+        // The lifecycle withdrew the session it bound (D6 `AuthorityChanged(none)`).
+        val signedOut = session == null && authority != null
         if (signedOut || authenticated != null && pending?.identity?.matches(authenticated) == false ||
             next != null && pending?.identity?.let { it != next.identity } == true) {
             pending = null
@@ -140,7 +140,8 @@ class PhoneShellViewModel internal constructor(
             state = null
             return
         }
-        val bound = mint.authorityOf(next)
+        // The lifecycle's authority (D6): a new epoch keeps the frames, a new corpus reads them back.
+        val bound = session!!.authority
         val identity = authority?.let { it.account == bound.account && it.server == bound.server } == true
         authority = bound
         navigation.bind(bound)

@@ -7,11 +7,12 @@ import com.ferrex.android.core.api.AuthTokens
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.api.DeviceInfo
 import com.ferrex.android.core.api.FerrexApi
-import com.ferrex.android.core.api.RefreshInvalidationReason
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.api.messageOrFallback
 import com.ferrex.android.core.auth.tv.*
+import com.ferrex.android.core.connection.SignedInIdentity
+import com.ferrex.android.core.connection.SignedInSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -32,13 +33,6 @@ private val UUID_REGEX = Regex(
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
 )
 
-private enum class AuthValidationOutcome {
-    Online,
-    TemporaryOffline,
-    NeedsLogin,
-    RecoverableFailure,
-}
-
 internal data class AuthenticatedDeviceIdentity(
     val serverUrl: String, val accountId: String, val loginGeneration: String, val sessionKey: String,
     val serverAuthSessionId: String, val deviceSessionId: String, val clientDeviceId: String,
@@ -54,12 +48,15 @@ class AuthManager(
     private val appVersion: String,
     private val onResetConnectionCacheClear: (serverUrl: String, userId: String?) -> Unit = { _, _ -> },
     private val durability: AuthDurabilityCoordinator = AuthDurabilityCoordinator(storage),
-    reconnectScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    reconnectBackoffDelaysMillis: List<Long> = AuthReconnectCoordinator.DEFAULT_BACKOFF_DELAYS_MILLIS,
+    private val commandScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val tvProofStore: TvAuthorizationProofStore? = null,
+    /** The session the connection lifecycle bound (D6), if any. */
+    private val connected: () -> SignedInSession? = { null },
+    /** A login stored its tokens: the connection lifecycle verifies access next (D6 `SignedIn`). */
+    private val signedIn: (server: String, identity: SignedInIdentity) -> Unit = { _, _ -> },
+    /** The stored credentials are being cleared outside a lifecycle action (D6 `CredentialsCleared`). */
+    private val credentialsCleared: () -> Unit = {},
 ) {
-    private val _sessionState = MutableStateFlow<SessionState>(SessionState.Loading)
-    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
     private val _serverAuthSessionId = MutableStateFlow<String?>(null)
     /** Full-session refresh may replace this identity without changing the logical app login. */
     internal val serverAuthSessionId: StateFlow<String?> = _serverAuthSessionId.asStateFlow()
@@ -67,7 +64,6 @@ class AuthManager(
     // The application supplies this process-owned scope. A screen only awaits the
     // command; its disposal cannot cancel accepted authentication work. Attempt
     // revisions still supersede results after sign-out, server change or a new command.
-    private val commandScope = reconnectScope
 
     private suspend fun <T> authCommand(command: suspend (CommandIntent) -> T): T {
         currentCoroutineContext().ensureActive()
@@ -77,16 +73,6 @@ class AuthManager(
             currentCoroutineContext().ensureActive()
             command(intent)
         }.await()
-    }
-
-    private val reconnectCoordinator = AuthReconnectCoordinator(
-        scope = reconnectScope,
-        backoffDelaysMillis = reconnectBackoffDelaysMillis,
-        attemptReconnect = ::attemptReconnect,
-    )
-
-    init {
-        configureTokenRefreshCallbacks()
     }
 
     // This monitor protects only in-memory identity, dispatch binding and publication.
@@ -111,7 +97,7 @@ class AuthManager(
 
     /** Factual registered-device identity; a local UUID alone does not establish registration. */
     internal fun authenticatedDeviceIdentity(): AuthenticatedDeviceIdentity? = synchronized(lock) {
-        val session = _sessionState.value as? SessionState.Authenticated ?: return@synchronized null
+        val session = connected() ?: return@synchronized null
         val stored = record ?: return@synchronized null
         val login = session.loginGeneration ?: return@synchronized null
         if (pendingClear || stored.accessToken == null || stored.userId != session.user.id || stored.loginGeneration != login ||
@@ -139,8 +125,7 @@ class AuthManager(
     /** Capability discovery is bound to this selected unauthenticated connection, never a QR URL. */
     fun tvAuthorizationLocation(): TvServerLocation? = synchronized(lock) {
         val url = com.ferrex.android.core.library.ServerCacheScope.canonicalizeServerUrl(serverConfig.serverUrl)
-        if (url.isBlank() || record == null || pendingClear || _sessionState.value is SessionState.Loading ||
-            _sessionState.value is SessionState.Authenticated || record?.accessToken != null) null
+        if (url.isBlank() || record == null || pendingClear || connected() != null || record?.accessToken != null) null
         else TvServerLocation(url, tvConnectionGeneration)
     }
 
@@ -192,7 +177,6 @@ class AuthManager(
             if (!current(intent) || !isCurrentTvAuthorization(server) || pendingClear ||
                 record?.localDeviceId != delivery.deviceId || proofOwner != delivery.deviceId) return@authCommand TvAdmissionResult.Rejected
             advance(invalidateTv = false)
-            reconnectCoordinator.cancel()
             authInterceptor.clearAccessToken()
             attempt()
         }
@@ -228,10 +212,7 @@ class AuthManager(
                     if (current(a) && isCurrentTvAuthorization(server)) result.fold(onSuccess = { stored ->
                         record = stored
                         authInterceptor.setAccessToken(stored.accessToken)
-                        _sessionState.value = SessionState.Authenticated(a.server, user.data, stored.requiresPinSetup,
-                            sessionKey = authenticatedSessionKey(user.data.id), loginGeneration = stored.loginGeneration)
                         tvServerBinding = null; tvConnectionGeneration++
-                        reconnectCoordinator.markOnline()
                     }, onFailure = {
                         // Keep the current selected TV connection and in-memory delivery retryable.
                         authInterceptor.clearAccessToken()
@@ -240,12 +221,15 @@ class AuthManager(
         }
         val committed = receipt.await()
         synchronized(lock) {
-            val authenticated = _sessionState.value as? SessionState.Authenticated
             when {
-                committed.isSuccess && current(a) && authenticated?.loginGeneration == generation -> TvAdmissionResult.Accepted
-                !current(a) -> TvAdmissionResult.Rejected
-                else -> TvAdmissionResult.Retryable
+                committed.isSuccess && current(a) && record?.loginGeneration == generation ->
+                    SignedInIdentity(user.data, record!!.requiresPinSetup, generation)
+                !current(a) -> return@authCommand TvAdmissionResult.Rejected
+                else -> return@authCommand TvAdmissionResult.Retryable
             }
+        }.let { identity ->
+            signedIn(a.server, identity)
+            TvAdmissionResult.Accepted
         }
     }
 
@@ -301,121 +285,93 @@ class AuthManager(
         return synchronized(lock) { result.isSuccess && current(a) }
     }
 
-    suspend fun initialize() {
+    /**
+     * `ReadStoredSession` (D6): the stored server and the account of a stored session. A clear that
+     * did not reach storage completes first, so a failed sign-out never revives after a restart.
+     * The stored token is applied natively; storage that cannot be read throws.
+     */
+    suspend fun readStoredSession(): Pair<String?, String?> {
         val initial = synchronized(lock) {
             advance()
-            reconnectCoordinator.cancel()
             authInterceptor.clearAccessToken()
-            _sessionState.value = SessionState.Loading
             attempt()
         }
-        if (!load()) return
+        check(load()) { "Auth storage could not be read" }
         val needsClear = synchronized(lock) {
-            if (!current(initial)) return
+            check(current(initial)) { "Superseded" }
             pendingClear
         }
         if (needsClear) {
-            val a = initial
             val reset = synchronized(lock) { pendingReset }
             val resetScope = synchronized(lock) { record!!.let { it.serverUrl to it.userId } }
-            if (!persist(a, { old ->
-                    old.withoutAuthentication().let {
-                        if (reset) it.copy(serverUrl = null, localDeviceId = null) else it
-                    }
-                }) {
-                    pendingClear = false
-                    pendingReset = false
-                }) return
+            check(persist(initial, { old ->
+                old.withoutAuthentication().let {
+                    if (reset) it.copy(serverUrl = null, localDeviceId = null) else it
+                }
+            }) {
+                pendingClear = false
+                pendingReset = false
+            }) { "Auth storage could not be cleared" }
             if (reset) withContext(Dispatchers.IO) {
                 resetScope.first?.let { onResetConnectionCacheClear(it, resetScope.second) }
             }
         }
-        val a = synchronized(lock) {
-            if (!current(initial)) return
-            val url = record!!.serverUrl?.let(ServerConfig::normalize).orEmpty()
+        return synchronized(lock) {
+            check(current(initial)) { "Superseded" }
+            val stored = record!!
+            val url = stored.serverUrl?.let(ServerConfig::normalize).orEmpty()
             if (url.isBlank()) {
                 serverConfig.clear()
                 authInterceptor.beginAuthOperation("")
-                _sessionState.value = SessionState.NoServer()
-                return
+                return@synchronized null to null
             }
             serverConfig.setUrl(url)
             authInterceptor.beginAuthOperation(url)
-            attempt()
-        }
-        validateSavedSession(a, true)
-    }
-
-    suspend fun retryRestoredSession() {
-        val retry = synchronized(lock) {
-            val state = _sessionState.value
-            state is SessionState.Authenticated && state.connectionHealth != AuthConnectionHealth.Online
-        }
-        if (retry) retryAuthenticatedConnection() else initialize()
-    }
-
-    fun retryAuthenticatedConnection() = synchronized(lock) {
-        val state = _sessionState.value
-        if (state is SessionState.Authenticated && state.connectionHealth != AuthConnectionHealth.Online) {
-            reconnectCoordinator.retryNow()
+            val account = stored.userId?.takeIf { it.isNotBlank() && !stored.accessToken.isNullOrBlank() }
+            if (account != null) authInterceptor.setAccessToken(stored.accessToken)
+            url to account
         }
     }
 
-    fun notifyConnectivityAvailable() = synchronized(lock) {
-        val state = _sessionState.value
-        if (state is SessionState.Authenticated && state.connectionHealth != AuthConnectionHealth.Online) {
-            reconnectCoordinator.notifyConnectivityAvailable()
-        }
+    /** `ValidateSession` (D6): the current user, read with the stored token. */
+    suspend fun validateSession(): ApiResult<SignedInIdentity> {
+        val a = synchronized(lock) { attempt() }
+        val user = api.currentUser(binding(a) ?: return ApiResult.NetworkError("Superseded"))
+        @Suppress("UNCHECKED_CAST")
+        if (user !is ApiResult.Success) return user as ApiResult<Nothing>
+        val stored = synchronized(lock) { record?.takeIf { current(a) } } ?: return ApiResult.NetworkError("Superseded")
+        // A session of another account is the lifecycle's to refuse; only this account's names are kept.
+        if (stored.userId == user.data.id) persist(a, { old ->
+            old.copy(username = user.data.username, userDisplayName = user.data.displayName, userAvatarUrl = user.data.avatarUrl)
+        })
+        return ApiResult.Success(SignedInIdentity(user.data, stored.requiresPinSetup, stored.loginGeneration))
     }
 
-    suspend fun connectToServer(url: String): ConnectResult {
-        if (ServerConfig.normalize(url).isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
-        return authCommand { intent -> connectCommand(url, intent) }
-    }
-
-    private suspend fun connectCommand(url: String, intent: CommandIntent): ConnectResult {
+    /**
+     * The server picker's choice (D6 `ServerChosen`): stored with no session, with every bound request
+     * fenced by a new auth origin. The current address again changes nothing and is an error here.
+     */
+    suspend fun chooseServer(url: String): ConnectResult {
         val normalized = ServerConfig.normalize(url)
         if (normalized.isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
-        if (!load()) return ConnectResult.Error(STORAGE_MESSAGE)
-        val a = synchronized(lock) {
-            if (!current(intent)) return ConnectResult.Error("Connection request is no longer current.")
-            advance()
-            attempt()
-        }
-        val result = api.getSetupStatus(normalized)
-        if (result !is ApiResult.Success) return synchronized(lock) {
-            if (!current(a)) return@synchronized ConnectResult.Error("Connection request is no longer current.")
-            val previous = record!!.serverUrl
-            val state = _sessionState.value
-            _sessionState.value = when {
-                state is SessionState.NoServer -> state.copy(previousServerUrl = state.previousServerUrl ?: previous ?: normalized)
-                previous.isNullOrBlank() -> SessionState.NoServer(previousServerUrl = normalized)
-                else -> SessionState.RecoverableFailure(previous, RecoverableFailureReason.ServerUnreachable)
+        return authCommand { intent ->
+            if (!load()) return@authCommand ConnectResult.Error(STORAGE_MESSAGE)
+            val a = synchronized(lock) {
+                if (!current(intent)) return@authCommand ConnectResult.Error("Connection request is no longer current.")
+                if (record!!.serverUrl?.let(ServerConfig::normalize) == normalized)
+                    return@authCommand ConnectResult.Error("Ferrex already uses this server. Retry to connect to it again.")
+                advance()
+                authInterceptor.clearAccessToken()
+                attempt()
             }
-            ConnectResult.Error(result.messageOrFallback("Could not reach that Ferrex server."))
-        }
-        synchronized(lock) {
-            if (!current(a)) return ConnectResult.Error("Connection request is no longer current.")
-            authInterceptor.clearAccessToken()
-            _sessionState.value = SessionState.Loading
-        }
-        val previous = synchronized(lock) { record!!.serverUrl }
-        val saved = persist(a, { it.withoutAuthentication().copy(serverUrl = normalized) }) {
-            pendingClear = false
-            val reason = when {
-                result.data.needsSetup -> LoginRequiredReason.SetupRequired
-                !result.data.hasAdmin -> LoginRequiredReason.RegistrationClosed
-                previous != null && ServerConfig.normalize(previous) != normalized -> LoginRequiredReason.ChangedServer
-                else -> LoginRequiredReason.NoSavedSession
-            }
-            _sessionState.value = SessionState.NeedsLogin(normalized, reason, result.data)
-        }
-        return synchronized(lock) {
-            if (!current(a)) ConnectResult.Error("Connection request is no longer current.")
-            else if (!saved) ConnectResult.Error(STORAGE_MESSAGE) else {
-                serverConfig.setUrl(normalized)
-                authInterceptor.beginAuthOperation(normalized)
-                ConnectResult.Success(result.data)
+            val saved = persist(a, { it.withoutAuthentication().copy(serverUrl = normalized) }) { pendingClear = false }
+            synchronized(lock) {
+                if (!current(a)) ConnectResult.Error("Connection request is no longer current.")
+                else if (!saved) ConnectResult.Error(STORAGE_MESSAGE) else {
+                    serverConfig.setUrl(normalized)
+                    authInterceptor.beginAuthOperation(normalized)
+                    ConnectResult.Success(normalized)
+                }
             }
         }
     }
@@ -426,20 +382,20 @@ class AuthManager(
     }
 
     /** Explicit consent only; a stale approval page cannot remember a different account or server. */
-    suspend fun rememberDeviceWithPassword(password: String, expected: SessionState.Authenticated): LoginResult {
+    suspend fun rememberDeviceWithPassword(password: String, expected: SignedInSession): LoginResult {
         if (password.isBlank()) return LoginResult.Error("Enter your password.")
         return authCommand { intent -> passwordLoginCommand(expected.user.username, password, intent, expected) }
     }
 
     private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent,
-        rememberExpected: SessionState.Authenticated? = null): LoginResult {
+        rememberExpected: SignedInSession? = null): LoginResult {
         if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
         if (!load()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
             if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")
             if (pendingClear) return LoginResult.Error(STORAGE_MESSAGE)
             if (rememberExpected != null) {
-                val active = _sessionState.value as? SessionState.Authenticated
+                val active = connected()
                 if (active == null || active.serverUrl != rememberExpected.serverUrl || active.user.id != rememberExpected.user.id ||
                     active.loginGeneration == null || active.loginGeneration != rememberExpected.loginGeneration ||
                     active.sessionKey != rememberExpected.sessionKey) return LoginResult.Error("The account or server changed. Open TV sign-in again.")
@@ -448,11 +404,7 @@ class AuthManager(
             if (url.isBlank()) return LoginResult.Error("Connect to a Ferrex server before signing in.")
             serverConfig.setUrl(url)
             advance()
-            reconnectCoordinator.cancel()
-            if (rememberExpected == null) {
-                authInterceptor.clearAccessToken()
-                _sessionState.value = SessionState.NeedsLogin(url)
-            }
+            if (rememberExpected == null) authInterceptor.clearAccessToken()
             attempt()
         }
         // Reset clears the ordinary connection UUID but deliberately retains the proof key.
@@ -502,52 +454,39 @@ class AuthManager(
             }) return LoginResult.Error(STORAGE_MESSAGE)
         val userBinding = binding(a) ?: return LoginResult.Error("Sign-in request is no longer current.")
         val user = api.currentUser(userBinding)
-        if (user is ApiResult.Success) {
-            if (rememberExpected != null && user.data.id != rememberExpected.user.id) {
-                synchronized(lock) { if (current(a)) invalidateLocalSession(LoginRequiredReason.SessionRevoked) }
-                return LoginResult.Error("The verified account did not match. Sign in again.")
-            }
-            return if (persistValidatedUser(a, user.data, true)) LoginResult.Success(result.data.requiresPinSetup)
-            else LoginResult.Error("Sign-in validation did not complete.")
+        if (user is ApiResult.Success && (rememberExpected == null || user.data.id == rememberExpected.user.id) &&
+            persistValidatedUser(a, user.data)) {
+            val stored = synchronized(lock) { record!! }
+            signedIn(a.server, SignedInIdentity(user.data, stored.requiresPinSetup, stored.loginGeneration))
+            return LoginResult.Success(result.data.requiresPinSetup)
         }
-        synchronized(lock) {
-            if (current(a)) {
-                if (user is ApiResult.HttpError && user.code in listOf(401, 403)) invalidateLocalSession(LoginRequiredReason.SessionExpired)
-                else recoverable(a.server, RecoverableFailureReason.ValidationUnavailable)
-            }
-        }
-        return LoginResult.Error(user.messageOrFallback("Sign-in validation failed."))
+        // The login did not complete: its stored tokens go.
+        synchronized(lock) { if (current(a)) enqueueClear(false) }
+        return LoginResult.Error(when {
+            user is ApiResult.Success && rememberExpected != null -> "The verified account did not match. Sign in again."
+            user is ApiResult.Success -> "Sign-in validation did not complete."
+            else -> user.messageOrFallback("Sign-in validation failed.")
+        })
     }
 
-    fun signOut() = synchronized(lock) { invalidateLocalSession(LoginRequiredReason.SignedOut) }
-
-    fun changeServer() = synchronized(lock) {
-        enqueueClear(false) { stored ->
-            _sessionState.value = SessionState.NoServer(NoServerReason.ChangeServer, stored.serverUrl)
-        }
+    /**
+     * `ClearSession` (D6): forget the stored tokens and, for a connection reset, the stored server,
+     * the device identity and the server's scoped caches. Revocation is immediate; the durable
+     * clear completes on the worker, and a failed one completes at the next stored-session read.
+     */
+    suspend fun clearSession(connection: Boolean) {
+        synchronized(lock) { enqueueClear(connection) }.await()
     }
 
-    fun resetConnection() = synchronized(lock) {
-        enqueueClear(true) { _ ->
-            serverConfig.clear()
-            authInterceptor.beginAuthOperation("")
-            _sessionState.value = SessionState.NoServer(NoServerReason.ResetConnection)
-        }
-    }
-
-    fun invalidateSessionFromPlayback() = synchronized(lock) { invalidateLocalSession(LoginRequiredReason.SessionRevoked) }
-
-    /** Called under the monitor. Revocation is immediate; durability completes on the worker. */
-    private fun enqueueClear(connection: Boolean, publish: (AuthSessionRecord) -> Unit) {
+    /** Called under the monitor. */
+    private fun enqueueClear(connection: Boolean): kotlinx.coroutines.Deferred<Result<AuthSessionRecord>> {
         advance()
-        reconnectCoordinator.cancel()
         authInterceptor.clearAccessToken()
         pendingClear = true
         pendingReset = connection
-        _sessionState.value = SessionState.Loading
         val a = attempt()
         var resetScope: Pair<String, String?>? = null
-        durability.submit(
+        return durability.submit(
             current = { synchronized(lock) { current(a) } },
             change = { old ->
                 if (connection) resetScope = old.serverUrl?.let { it to old.userId }
@@ -561,7 +500,10 @@ class AuthManager(
                             record = it
                             pendingClear = false
                             pendingReset = false
-                            publish(it)
+                            if (connection) {
+                                serverConfig.clear()
+                                authInterceptor.beginAuthOperation("")
+                            }
                             clearCache = connection
                         },
                         onFailure = { storageFailed() },
@@ -573,264 +515,30 @@ class AuthManager(
         )
     }
 
+    /**
+     * A commit failed: the session ends here, and its stored credentials are cleared at the next
+     * stored-session read. The lifecycle hears it as `CredentialsCleared` once the native session ended.
+     */
     private fun storageFailed() {
         pendingClear = true
         advance()
-        reconnectCoordinator.cancel()
         authInterceptor.clearAccessToken()
-        _sessionState.value = SessionState.RecoverableFailure(
-            serverConfig.serverUrl.ifBlank { record?.serverUrl.orEmpty() },
-            RecoverableFailureReason.ValidationUnavailable,
-            storageError = STORAGE_MESSAGE,
-        )
+        credentialsCleared()
     }
 
     private fun binding(a: Attempt): AuthRequestBinding? = synchronized(lock) {
         if (current(a)) authInterceptor.bindAuthRequest(a.server) else null
     }
 
-    private suspend fun validateSavedSession(a: Attempt, scheduleReconnect: Boolean): AuthValidationOutcome {
-        synchronized(lock) {
-            if (!current(a)) return AuthValidationOutcome.NeedsLogin
-            if (record!!.accessToken.isNullOrBlank()) {
-                authInterceptor.clearAccessToken()
-                _sessionState.value = SessionState.NeedsLogin(a.server)
-                return AuthValidationOutcome.NeedsLogin
-            }
-            authInterceptor.setAccessToken(record!!.accessToken)
-        }
-        val result = api.currentUser(binding(a) ?: return AuthValidationOutcome.NeedsLogin)
-        val refresh = synchronized(lock) {
-            if (!current(a)) return AuthValidationOutcome.NeedsLogin
-            result is ApiResult.HttpError && result.code in listOf(401, 403)
-        }
-        return if (refresh) refreshAndValidate(a, scheduleReconnect) else applyValidation(a, result, scheduleReconnect)
-    }
-
-    private suspend fun refreshAndValidate(a: Attempt, scheduleReconnect: Boolean): AuthValidationOutcome {
-        val captured = synchronized(lock) {
-            if (!current(a)) return AuthValidationOutcome.NeedsLogin
-            record!!
-        }
-        val token = captured.refreshToken
-        if (token.isNullOrBlank()) {
-            synchronized(lock) { if (current(a)) invalidateLocalSession(LoginRequiredReason.SessionExpired) }
-            return AuthValidationOutcome.NeedsLogin
-        }
-        val result = api.refreshToken(token, binding(a) ?: return AuthValidationOutcome.NeedsLogin)
-        synchronized(lock) {
-            if (!current(a)) return AuthValidationOutcome.NeedsLogin
-            if (result !is ApiResult.Success) {
-                if (result is ApiResult.NetworkError || result is ApiResult.HttpError && result.code.isTemporaryHttpError())
-                    return authenticatedOfflineOrRecoverable(a.server, RecoverableFailureReason.RefreshUnavailable, scheduleReconnect)
-                if (result is ApiResult.HttpError && result.code !in listOf(401, 403)) {
-                    recoverable(a.server, RecoverableFailureReason.RefreshUnavailable)
-                    return AuthValidationOutcome.RecoverableFailure
-                }
-                invalidateLocalSession(if (result is ApiResult.HttpError) LoginRequiredReason.SessionRevoked else LoginRequiredReason.RefreshFailed)
-                return AuthValidationOutcome.NeedsLogin
-            }
-            if (result.data.userId != null && captured.userId != null && result.data.userId != captured.userId) {
-                invalidateLocalSession(LoginRequiredReason.SessionRevoked)
-                return AuthValidationOutcome.NeedsLogin
-            }
-        }
-        result as ApiResult.Success
-        if (!persist(a, {
-                check(it.refreshToken == captured.refreshToken && it.loginGeneration == captured.loginGeneration)
-                it.withTokens(result.data)
-            }) { authInterceptor.setAccessToken(it.accessToken) }) return AuthValidationOutcome.RecoverableFailure
-        val user = api.currentUser(binding(a) ?: return AuthValidationOutcome.NeedsLogin)
-        return applyValidation(a, user, scheduleReconnect, RecoverableFailureReason.ValidationUnavailable)
-    }
-
-    private suspend fun applyValidation(
-        a: Attempt,
-        result: ApiResult<CurrentUser>,
-        scheduleReconnect: Boolean,
-        networkReason: RecoverableFailureReason = RecoverableFailureReason.ServerUnreachable,
-    ): AuthValidationOutcome {
-        if (result is ApiResult.Success) return if (persistValidatedUser(a, result.data)) AuthValidationOutcome.Online else AuthValidationOutcome.RecoverableFailure
-        return synchronized(lock) {
-            if (!current(a)) return@synchronized AuthValidationOutcome.NeedsLogin
-            when (result) {
-                is ApiResult.NetworkError -> authenticatedOfflineOrRecoverable(a.server, networkReason, scheduleReconnect)
-                is ApiResult.HttpError -> when {
-                    result.code in listOf(401, 403) -> {
-                        invalidateLocalSession(LoginRequiredReason.SessionRevoked)
-                        AuthValidationOutcome.NeedsLogin
-                    }
-                    result.code.isTemporaryHttpError() -> authenticatedOfflineOrRecoverable(a.server, RecoverableFailureReason.ValidationUnavailable, scheduleReconnect)
-                    else -> {
-                        recoverable(a.server, RecoverableFailureReason.ValidationUnavailable)
-                        AuthValidationOutcome.RecoverableFailure
-                    }
-                }
-                else -> {
-                    recoverable(a.server, RecoverableFailureReason.InvalidServerResponse)
-                    AuthValidationOutcome.RecoverableFailure
-                }
-            }
-        }
-    }
-
-    private suspend fun attemptReconnect(trigger: AuthReconnectTrigger): AuthReconnectResult {
-        val a = synchronized(lock) {
-            val state = _sessionState.value as? SessionState.Authenticated ?: return AuthReconnectResult.Terminal
-            markAuthenticatedProbing(state.serverUrl, state.offlineReason ?: RecoverableFailureReason.ServerUnreachable)
-            attempt()
-        }
-        return when (validateSavedSession(a, false)) {
-            AuthValidationOutcome.Online -> AuthReconnectResult.Online
-            AuthValidationOutcome.TemporaryOffline -> AuthReconnectResult.TemporaryOffline
-            else -> AuthReconnectResult.Terminal
-        }
-    }
-
-    private fun authenticatedOfflineOrRecoverable(
-        serverUrl: String,
-        reason: RecoverableFailureReason,
-        scheduleReconnect: Boolean,
-    ): AuthValidationOutcome = if (markAuthenticatedOffline(serverUrl, reason, scheduleReconnect)) {
-        AuthValidationOutcome.TemporaryOffline
-    } else {
-        recoverable(serverUrl, reason)
-        AuthValidationOutcome.RecoverableFailure
-    }
-
-    private fun markAuthenticatedOffline(
-        serverUrl: String,
-        reason: RecoverableFailureReason,
-        scheduleReconnect: Boolean,
-    ): Boolean {
-        val normalizedServerUrl = ServerConfig.normalize(serverUrl)
-        if (normalizedServerUrl.isBlank()) return false
-        val user = (_sessionState.value as? SessionState.Authenticated)?.user ?: cachedCurrentUser() ?: return false
-
-        serverConfig.setUrl(normalizedServerUrl)
-        authInterceptor.setAccessToken(record!!.accessToken)
-        _sessionState.value = SessionState.Authenticated(
-            serverUrl = normalizedServerUrl,
-            user = user,
-            requiresPinSetup = record!!.requiresPinSetup,
-            sessionKey = authenticatedSessionKey(user.id),
-            loginGeneration = record!!.loginGeneration,
-            connectionHealth = AuthConnectionHealth.Offline,
-            offlineReason = reason,
-        )
-        if (scheduleReconnect) {
-            reconnectCoordinator.scheduleBackoffRetry()
-        }
-        return true
-    }
-
-    private fun markAuthenticatedProbing(serverUrl: String, reason: RecoverableFailureReason): Boolean {
-        val normalizedServerUrl = ServerConfig.normalize(serverUrl)
-        if (normalizedServerUrl.isBlank()) return false
-        val user = (_sessionState.value as? SessionState.Authenticated)?.user ?: cachedCurrentUser() ?: return false
-
-        serverConfig.setUrl(normalizedServerUrl)
-        authInterceptor.setAccessToken(record!!.accessToken)
-        _sessionState.value = SessionState.Authenticated(
-            serverUrl = normalizedServerUrl,
-            user = user,
-            requiresPinSetup = record!!.requiresPinSetup,
-            sessionKey = authenticatedSessionKey(user.id),
-            loginGeneration = record!!.loginGeneration,
-            connectionHealth = AuthConnectionHealth.Probing,
-            offlineReason = reason,
-        )
-        return true
-    }
-
-    private fun markAuthenticatedOnlineAfterTokenRefresh() {
-        val serverUrl = record!!.serverUrl?.let(ServerConfig::normalize).orEmpty()
-        if (serverUrl.isBlank()) return
-        val user = (_sessionState.value as? SessionState.Authenticated)?.user ?: cachedCurrentUser() ?: return
-
-        serverConfig.setUrl(serverUrl)
-        _sessionState.value = SessionState.Authenticated(
-            serverUrl = serverUrl,
-            user = user,
-            requiresPinSetup = record!!.requiresPinSetup,
-            sessionKey = authenticatedSessionKey(user.id),
-            loginGeneration = record!!.loginGeneration,
-            connectionHealth = AuthConnectionHealth.Online,
-        )
-        reconnectCoordinator.markOnline()
-    }
-
-    private fun markRefreshTemporarilyUnavailable() {
-        val serverUrl = record!!.serverUrl?.let(ServerConfig::normalize).orEmpty()
-        if (serverUrl.isBlank()) {
-            invalidateLocalSession(LoginRequiredReason.RefreshFailed)
-            return
-        }
-        if (!markAuthenticatedOffline(
-                serverUrl = serverUrl,
-                reason = RecoverableFailureReason.RefreshUnavailable,
-                scheduleReconnect = true,
-            )
-        ) {
-            recoverable(serverUrl, RecoverableFailureReason.RefreshUnavailable)
-        }
-    }
-
-    private fun authenticatedSessionKey(userId: String): String =
-        (_sessionState.value as? SessionState.Authenticated)
-            ?.takeIf { it.user.id == userId && it.serverUrl == serverConfig.requireUrl() && it.loginGeneration == record!!.loginGeneration }
-            ?.sessionKey ?: UUID.randomUUID().toString()
-
-    private suspend fun persistValidatedUser(a: Attempt, user: CurrentUser, newLogin: Boolean = false): Boolean {
-        synchronized(lock) {
-            if (!current(a)) return false
-            if (!newLogin && record!!.userId != null && record!!.userId != user.id) {
-                invalidateLocalSession(LoginRequiredReason.SessionRevoked)
-                return false
-            }
-        }
-        return persist(a, { old ->
-            old.copy(username = user.username, userId = user.id, userDisplayName = user.displayName,
-                userAvatarUrl = user.avatarUrl, loginGeneration = old.loginGeneration ?: UUID.randomUUID().toString())
-        }) { stored ->
-            authInterceptor.setAccessToken(stored.accessToken)
-            _sessionState.value = SessionState.Authenticated(a.server, user, stored.requiresPinSetup,
-                sessionKey = authenticatedSessionKey(user.id), loginGeneration = stored.loginGeneration)
-            reconnectCoordinator.markOnline()
-        }
-    }
-
-    private fun invalidateLocalSession(reason: LoginRequiredReason) {
-        enqueueClear(false) { stored ->
-            val server = stored.serverUrl?.let(ServerConfig::normalize).orEmpty()
-            if (server.isBlank()) {
-                serverConfig.clear()
-                authInterceptor.beginAuthOperation("")
-                _sessionState.value = SessionState.NoServer()
-            } else {
-                serverConfig.setUrl(server)
-                _sessionState.value = SessionState.NeedsLogin(server, reason)
-            }
-        }
-    }
-
-    private fun recoverable(serverUrl: String, reason: RecoverableFailureReason) {
-        reconnectCoordinator.cancel()
-        authInterceptor.clearAccessToken()
-        serverConfig.setUrl(serverUrl)
-        _sessionState.value = SessionState.RecoverableFailure(serverUrl, reason)
-    }
-
-    private fun cachedCurrentUser(): CurrentUser? {
-        val stored = record ?: return null
-        val userId = stored.userId?.takeIf { it.isNotBlank() } ?: return null
-        val username = stored.username?.takeIf { it.isNotBlank() } ?: return null
-        return CurrentUser(userId, username, stored.userDisplayName, stored.userAvatarUrl)
-    }
+    private suspend fun persistValidatedUser(a: Attempt, user: CurrentUser): Boolean = persist(a, { old ->
+        old.copy(username = user.username, userId = user.id, userDisplayName = user.displayName,
+            userAvatarUrl = user.avatarUrl, loginGeneration = old.loginGeneration ?: UUID.randomUUID().toString())
+    }) { stored -> authInterceptor.setAccessToken(stored.accessToken) }
 
     private fun Int.isTemporaryHttpError(): Boolean = this == 408 || this == 429 || this >= 500
 
-    private fun configureTokenRefreshCallbacks() {
+    /** The authenticator refreshes with the stored refresh token and persists what it receives. */
+    private fun installTokenRefresh() {
         tokenRefreshAuthenticator.refreshTokenProvider = { synchronized(lock) { record?.refreshToken } }
         tokenRefreshAuthenticator.onTokenRefreshed = { tokens, epoch ->
             val captured = synchronized(lock) {
@@ -845,26 +553,19 @@ class AuthManager(
                         check(stored.loginGeneration == before.loginGeneration && stored.refreshToken == before.refreshToken)
                         check(tokens.userId == null || stored.userId == null || tokens.userId == stored.userId)
                         stored.withTokens(tokens)
-                    }) {
-                        if (authInterceptor.setRefreshedAccessToken(tokens.accessToken, epoch)) markAuthenticatedOnlineAfterTokenRefresh()
-                    }
+                    }) { authInterceptor.setRefreshedAccessToken(tokens.accessToken, epoch) }
                 }
             }
         }
-        tokenRefreshAuthenticator.onRefreshTemporarilyUnavailable = {
-            synchronized(lock) { if (record != null && !pendingClear) markRefreshTemporarilyUnavailable() }
-        }
-        tokenRefreshAuthenticator.onSessionInvalidated = { reason ->
-            synchronized(lock) {
-                if (reason == RefreshInvalidationReason.RefreshFailed && record != null && !pendingClear) markRefreshTemporarilyUnavailable()
-                else invalidateLocalSession(LoginRequiredReason.SessionRevoked)
-            }
-        }
+    }
+
+    init {
+        installTokenRefresh()
     }
 }
 
 sealed interface ConnectResult {
-    data class Success(val setupStatus: com.ferrex.android.core.api.SetupStatus) : ConnectResult
+    data class Success(val serverUrl: String) : ConnectResult
     data class Error(val message: String) : ConnectResult
 }
 

@@ -21,8 +21,6 @@ import com.ferrex.presentation.core.SaveMedia
 import com.ferrex.presentation.core.SaveMediaKind
 import com.ferrex.presentation.core.SaveNotice
 import com.ferrex.presentation.core.SaveResult
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.ConnectionRecoveryRefreshGate
 import com.ferrex.presentation.ffi.CollectionSaveHandle
 import com.ferrex.presentation.ffi.collectionSaveSlot
 import com.ferrex.presentation.ffi.windowMax
@@ -127,13 +125,15 @@ class CollectionSaveController(
     private val clock: () -> Now = ::elapsedNow,
     /** Where store writes run; production keeps file I/O off the main thread. */
     private val storeContext: CoroutineContext = EmptyCoroutineContext,
+    /** The native scope requests are sent under, read as each one starts. */
+    private val requestScope: () -> CollectionAuthority? = { null },
 ) {
     private val lock = Any()
     private val handle = CollectionSaveHandle(PAGE_SIZE)
     private val mutable = MutableStateFlow(CollectionSaveState())
     val state: StateFlow<CollectionSaveState> = mutable.asStateFlow()
-    private var bound: CollectionAuthority? = null
-    private var epoch = 0uL
+    /** The connection lifecycle's session the shared controller is bound to (D6). */
+    private var session: Authority? = null
     private val targets = mutableMapOf<String, CollectionSaveTarget>()
     private var opened: CollectionOpenRequest? = null
     /** Destinations Rust offered for writing; their inspection reads in edit mode. */
@@ -146,28 +146,29 @@ class CollectionSaveController(
     private var persisted: ByteArray? = null
     private val persistLock = Mutex()
 
-    fun bind(authority: CollectionAuthority?) = synchronized(lock) {
-        if (mutable.value.authority == authority && bound == authority) return@synchronized
-        if (mutable.value.authority != authority) mutable.value = CollectionSaveState(authority = authority, save = mutable.value.save)
+    /** The native scope the directory, preview, inspection and transport credentials run under. */
+    fun scope(authority: CollectionAuthority?) = synchronized(lock) {
+        if (mutable.value.authority == authority) return@synchronized
+        mutable.value = CollectionSaveState(authority = authority, save = mutable.value.save)
         targets.clear()
         writable.clear()
-        bindSave(authority)
     }
 
-    /** Report the session to Rust; any change drops every operation (S9). Restores once per binding (S8). */
-    private fun bindSave(authority: CollectionAuthority?) {
-        bound = authority
-        val binding = authority?.let {
-            epoch += 1u
-            SaveBinding(Authority(account = it.userId, server = it.serverUrl, epoch = epoch, corpusRevision = 0uL), admin = false)
-        }
-        step(CollectionSaveEvent.Bind(binding))
+    /**
+     * The connection lifecycle's session (D6 `AuthorityChanged`, its only producer): any change drops
+     * every operation (S9). Restores once per binding (S8).
+     */
+    fun bind(authority: Authority?) = synchronized(lock) {
+        if (authority == session) return@synchronized
+        session = authority
+        targets.clear()
+        step(CollectionSaveEvent.Bind(authority?.let { SaveBinding(it, admin = false) }))
         // Only a process that has persisted nothing yet reads the store (S8).
-        if (binding != null) (persisted ?: store.load())?.takeIf { it.isNotEmpty() }?.let { step(CollectionSaveEvent.Restored(collectionSaveSlot(), it)) }
+        if (authority != null) (persisted ?: store.load())?.takeIf { it.isNotEmpty() }?.let { step(CollectionSaveEvent.Restored(collectionSaveSlot(), it)) }
     }
 
     fun open(target: CollectionSaveTarget) = synchronized(lock) {
-        if (bound == null) return@synchronized
+        if (session == null) return@synchronized
         val media = target.mediaId.saveMedia() ?: return@synchronized
         targets[media.id] = target
         val library = target.caller.route?.libraryId?.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
@@ -179,7 +180,7 @@ class CollectionSaveController(
         step(CollectionSaveEvent.Dismiss(id))
     }
     fun reopen(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.Reopen(op)); Unit }
-    /** The connection is usable again or the app came back (D24). Sent blindly: Rust checks what is unresolved. */
+    /** The connection lifecycle's `AuthorityRestored` or `Foregrounded` (D24). Sent blindly: Rust checks what is unresolved. */
     fun resumed() = synchronized(lock) { step(CollectionSaveEvent.Resumed); Unit }
     /** The host showed the notice for [op]: it clears and counts as seen. */
     fun noticeShown(op: ULong) = synchronized(lock) { step(CollectionSaveEvent.NoticeShown(op)); Unit }
@@ -189,11 +190,6 @@ class CollectionSaveController(
      */
     fun notices(): Flow<SaveNotice> =
         state.map { it.save.notice }.distinctUntilChanged().filterNotNull().onEach { noticeShown(it.op) }
-    /** Resumed each time [health] returns to Online from anything else (D24). */
-    suspend fun resumeOnReconnect(health: Flow<AuthConnectionHealth>) {
-        val gate = ConnectionRecoveryRefreshGate(AuthConnectionHealth.Online)
-        health.collect { if (gate.consumeOnlineRecoveryRefresh(it)) resumed() }
-    }
     /** One tap: select the destination and save to it. */
     fun choose(layer: ULong, destinationId: String) = synchronized(lock) {
         step(CollectionSaveEvent.Choose(layer, destinationId))
@@ -360,7 +356,10 @@ class CollectionSaveController(
             scope.launch(storeContext) { persistLock.withLock { if (generation == persistGeneration) store.save(bytes) } }
             return
         }
-        val authority = bound ?: return
+        // Without a current native scope the request cannot be sent: its outcome is unknown, and the
+        // lifecycle's next Resumed checks it again (D24).
+        val authority = requestScope() ?: mutable.value.authority
+            ?: return effectOp(effect)?.let { deliver(it, SaveResult.Failed(SaveFailure.Network)) } ?: Unit
         when (effect) {
             is CollectionSaveEffect.ListDestinations -> scope.launch {
                 // Collection keys are UUIDs; a malformed listing entry can never be a destination.
@@ -416,10 +415,18 @@ class CollectionSaveController(
         }
     }
 
-    /** Report a session that moved on before the result, so Rust drops it (I2); never filter here. */
+    /** Rust drops a result whose session moved on (I2); never filter here. */
     private fun deliver(op: ULong, result: SaveResult) = synchronized(lock) {
-        bound?.let { if (!authorityStillCurrent(it)) bindSave(null) }
         step(CollectionSaveEvent.Effect(op, result))
+    }
+
+    private fun effectOp(effect: CollectionSaveEffect): ULong? = when (effect) {
+        is CollectionSaveEffect.ListDestinations -> effect.op
+        is CollectionSaveEffect.ReadMembership -> effect.op
+        is CollectionSaveEffect.Add -> effect.op
+        is CollectionSaveEffect.Remove -> effect.op
+        is CollectionSaveEffect.Create -> effect.op
+        is CollectionSaveEffect.OpenCollection, is CollectionSaveEffect.Persist -> null
     }
 
     companion object {

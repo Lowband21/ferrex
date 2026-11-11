@@ -53,7 +53,7 @@ class TvMainActivity : ComponentActivity() {
         })[PlaybackSessionViewModel::class.java]
         val shellNavigation = ViewModelProvider(this, viewModelFactory {
             initializer {
-                com.ferrex.android.tv.navigation.TvShellNavigation(createSavedStateHandle(), dependencies.authManager.sessionState,
+                com.ferrex.android.tv.navigation.TvShellNavigation(createSavedStateHandle(), dependencies.connection.session,
                     com.ferrex.android.core.contentaccess.ContentAccessAuthority.state,
                     com.ferrex.android.tv.navigation.TvShellNavigation.resolver(dependencies.libraryRepository))
             }
@@ -63,6 +63,7 @@ class TvMainActivity : ComponentActivity() {
             FerrexTheme(tv = true) {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,
+                    connection = dependencies.connection,
                     tvAuthorization = dependencies.tvAuthorization,
                     channelFeature = channelFeature,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,

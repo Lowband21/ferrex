@@ -1,6 +1,6 @@
 package com.ferrex.android.navigation
 
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.contentaccess.currentGrant
 import com.ferrex.android.core.library.ServerCacheScope
@@ -13,7 +13,7 @@ internal data class RouteRestoreIdentity(
     val loginGeneration: String,
     val serverId: String,
 ) {
-    fun matches(session: SessionState.Authenticated): Boolean =
+    fun matches(session: SignedInSession): Boolean =
         serverUrl == ServerCacheScope.canonicalizeServerUrl(session.serverUrl) &&
             accountId == session.user.id && loginGeneration == session.loginGeneration
 
@@ -30,11 +30,11 @@ internal data class RouteRestoreBinding(
     val permittedLibraries: Set<String>,
 ) {
     companion object {
-        fun current(session: SessionState, authority: ContentAccessState, now: Long): RouteRestoreBinding? {
-            val authenticated = session as? SessionState.Authenticated ?: return null
+        fun current(session: SignedInSession?, authority: ContentAccessState): RouteRestoreBinding? {
+            val authenticated = session ?: return null
             val generation = authenticated.loginGeneration?.takeIf { it.isNotBlank() } ?: return null
             val url = ServerCacheScope.canonicalizeServerUrl(authenticated.serverUrl)
-            val grant = authority.currentGrant(now) ?: return null
+            val grant = authority.currentGrant() ?: return null
             if (authority.serverUrl != url || authority.userId != authenticated.user.id ||
                 grant.accountId != authenticated.user.id) return null
             val identity = RouteRestoreIdentity(url, authenticated.user.id, generation, grant.serverId)

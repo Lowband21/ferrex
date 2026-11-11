@@ -29,11 +29,7 @@ internal fun ContentAccessGate(
             (current.serverUrl == ServerCacheScope.canonicalizeServerUrl(serverUrl)).also { diagnostic?.serverMatches = BootstrapDiagnostics.flag(it) } &&
             (current.userId == userId).also { diagnostic?.userMatches = BootstrapDiagnostics.flag(it) } &&
             (it.accountId == userId).also { diagnostic?.accountMatches = BootstrapDiagnostics.flag(it) } &&
-            (current.currentGrant() == it).also { admitted ->
-                diagnostic?.verification = BootstrapDiagnostics.gateVerification(current, admitted)
-                if (current.verification?.isV2 != true && diagnostic != null)
-                    diagnostic.clock = BootstrapDiagnostics.clock(it, System.currentTimeMillis(), admitted)
-            }
+            current.currentGrant() == it
     }
     SideEffect { diagnostic?.emit(grant != null) }
     if (grant == null) {
