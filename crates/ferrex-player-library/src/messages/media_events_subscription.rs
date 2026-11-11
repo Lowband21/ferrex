@@ -7,6 +7,7 @@ use ferrex_core::{
     types::events::MediaSseEventType,
 };
 use ferrex_player_api::{
+    api_client::StreamEnd,
     api_types::{Media, MediaID},
     services::api::ApiService,
 };
@@ -49,18 +50,67 @@ impl Hash for MediaEventsId {
     }
 }
 
+/// What the media-events stream yields: library messages, then how it ended
+/// (D6). It never retries on its own timer; the host runs it again.
+#[derive(Debug, Clone)]
+pub enum MediaEventsItem {
+    /// A media change.
+    Message(LibraryMessage),
+    /// The stream ended.
+    Ended(StreamEnd),
+}
+
 /// Creates a message stream for server-sent library media changes.
 pub fn media_events_stream(
     id: &MediaEventsId,
-) -> BoxStream<'static, LibraryMessage> {
+) -> BoxStream<'static, MediaEventsItem> {
     let server_url = id.server_url.clone();
     let api = Arc::clone(&id.api);
     Box::pin(stream::unfold(
-        MediaEventState::new(server_url.to_owned(), api),
-        |mut state| async move {
-            state.next_event().await.map(|message| (message, state))
+        Some(MediaEventState::new(server_url.to_owned(), api)),
+        |state| async move {
+            let mut state = state?;
+            match state.next_event().await {
+                Ok(message) => {
+                    Some((MediaEventsItem::Message(message), Some(state)))
+                }
+                Err(end) => Some((MediaEventsItem::Ended(end), None)),
+            }
         },
     ))
+}
+
+/// How an SSE stream ended, for the connection lifecycle (D6): no answer, a
+/// transient status or a closed stream is `Unreachable`; a 401 on `bearer`,
+/// when it is still the current token, is `Unauthorized`; anything else is
+/// `Refused`.
+pub async fn sse_end(
+    error: &reqwest_eventsource::Error,
+    api: &dyn ApiService,
+    bearer: Option<&str>,
+) -> StreamEnd {
+    use reqwest_eventsource::Error as E;
+    match error {
+        E::Transport(_) | E::StreamEnded => StreamEnd::Unreachable,
+        E::InvalidStatusCode(status, _)
+            if *status == reqwest::StatusCode::UNAUTHORIZED =>
+        {
+            let current = api.get_token().await.map(|t| t.access_token);
+            if bearer.is_some() && current.as_deref() == bearer {
+                StreamEnd::Unauthorized
+            } else {
+                StreamEnd::Refused
+            }
+        }
+        E::InvalidStatusCode(status, _)
+            if *status == reqwest::StatusCode::REQUEST_TIMEOUT
+                || *status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || status.is_server_error() =>
+        {
+            StreamEnd::Unreachable
+        }
+        _ => StreamEnd::Refused,
+    }
 }
 
 /// Internal event type for channel communication
@@ -68,8 +118,7 @@ pub fn media_events_stream(
 enum MediaSseEvent {
     Open,
     Message(eventsource_stream::Event),
-    Error(String),
-    Closed,
+    Ended(StreamEnd),
 }
 
 /// State machine for media events SSE subscription
@@ -77,8 +126,6 @@ struct MediaEventState {
     server_url: String,
     event_receiver: Option<mpsc::UnboundedReceiver<MediaSseEvent>>,
     task_handle: Option<tokio::task::JoinHandle<()>>,
-    retry_count: u32,
-    max_retries: u32,
     api_service: Arc<dyn ApiService>,
 }
 
@@ -88,83 +135,40 @@ impl MediaEventState {
             server_url,
             event_receiver: None,
             task_handle: None,
-            retry_count: 0,
-            max_retries: 10,
             api_service,
         }
     }
 
-    async fn next_event(&mut self) -> Option<LibraryMessage> {
+    /// The next media change, or how the stream ended.
+    async fn next_event(&mut self) -> Result<LibraryMessage, StreamEnd> {
+        if self.event_receiver.is_none() {
+            self.create_event_source();
+        }
         loop {
-            // Create event source if needed
-            if self.event_receiver.is_none() {
-                self.create_event_source().await;
-            }
-
-            // Try to get next event from channel
-            if let Some(receiver) = &mut self.event_receiver {
-                match receiver.recv().await {
-                    Some(MediaSseEvent::Open) => {
-                        log::info!(
-                            "Library media events SSE connection opened"
-                        );
-                        self.retry_count = 0;
-                        // Continue to next event
-                        continue;
-                    }
-
-                    Some(MediaSseEvent::Message(msg)) => {
-                        if let Some(message) = self.handle_sse_message(msg) {
-                            return Some(message);
-                        }
-                        // If no message, continue to next event
-                        continue;
-                    }
-
-                    Some(MediaSseEvent::Error(e)) => {
-                        log::error!("Library media events SSE error: {}", e);
-                        if self.handle_connection_error() {
-                            // Max retries exceeded, stop subscription
-                            return None;
-                        }
-                        // Otherwise, continue to retry
-                        continue;
-                    }
-
-                    Some(MediaSseEvent::Closed) | None => {
-                        log::warn!("Library media events SSE stream ended");
-                        // Clean up task handle
-                        if let Some(handle) = self.task_handle.take() {
-                            handle.abort();
-                        }
-                        if self.handle_connection_error() {
-                            // Max retries exceeded, stop subscription
-                            return None;
-                        }
-                        // Otherwise, continue to retry
-                        continue;
+            let Some(receiver) = self.event_receiver.as_mut() else {
+                return Err(StreamEnd::Refused);
+            };
+            match receiver.recv().await {
+                Some(MediaSseEvent::Open) => {
+                    log::info!("Library media events SSE connection opened");
+                }
+                Some(MediaSseEvent::Message(msg)) => {
+                    if let Some(message) = self.handle_sse_message(msg) {
+                        return Ok(message);
                     }
                 }
-            } else {
-                // Failed to create event source after all retries
-                return None;
+                Some(MediaSseEvent::Ended(end)) => {
+                    log::warn!(
+                        "Library media events SSE stream ended: {end:?}"
+                    );
+                    return Err(end);
+                }
+                None => return Err(StreamEnd::Unreachable),
             }
         }
     }
 
-    async fn create_event_source(&mut self) {
-        // Add exponential backoff delay for retries
-        if self.retry_count > 0 {
-            let delay_secs = std::cmp::min(30, 2u64.pow(self.retry_count - 1));
-            log::info!(
-                "Retrying media events connection after {} seconds (attempt #{})",
-                delay_secs,
-                self.retry_count + 1
-            );
-            tokio::time::sleep(std::time::Duration::from_secs(delay_secs))
-                .await;
-        }
-
+    fn create_event_source(&mut self) {
         let url = format!("{}{}", self.server_url, v1::events::MEDIA);
         log::info!("Creating media events SSE connection to: {}", url);
 
@@ -177,34 +181,38 @@ impl MediaEventState {
         let task_handle = tokio::spawn(async move {
             let client = reqwest::Client::new();
             let mut request = client.get(&url);
-            if let Some(token) = api.get_token().await {
-                request = request.bearer_auth(token.access_token);
+            let bearer = api.get_token().await.map(|t| t.access_token);
+            if let Some(token) = &bearer {
+                request = request.bearer_auth(token);
             }
 
-            match reqwest_eventsource::EventSource::new(request) {
-                Ok(mut event_source) => {
-                    while let Some(event) = event_source.next().await {
-                        let sse_event = match event {
-                            Ok(reqwest_eventsource::Event::Open) => {
-                                MediaSseEvent::Open
-                            }
-                            Ok(reqwest_eventsource::Event::Message(msg)) => {
-                                MediaSseEvent::Message(msg)
-                            }
-                            Err(e) => MediaSseEvent::Error(e.to_string()),
-                        };
-
-                        if tx.send(sse_event).is_err() {
-                            break;
-                        }
+            let Ok(mut event_source) =
+                reqwest_eventsource::EventSource::new(request)
+            else {
+                let _ = tx.send(MediaSseEvent::Ended(StreamEnd::Refused));
+                return;
+            };
+            while let Some(event) = event_source.next().await {
+                let sse_event = match event {
+                    Ok(reqwest_eventsource::Event::Open) => MediaSseEvent::Open,
+                    Ok(reqwest_eventsource::Event::Message(msg)) => {
+                        MediaSseEvent::Message(msg)
                     }
-
-                    let _ = tx.send(MediaSseEvent::Closed);
-                }
-                Err(err) => {
-                    let _ = tx.send(MediaSseEvent::Error(err.to_string()));
+                    // The first failure ends the stream: it never retries.
+                    Err(error) => {
+                        event_source.close();
+                        let end =
+                            sse_end(&error, api.as_ref(), bearer.as_deref())
+                                .await;
+                        let _ = tx.send(MediaSseEvent::Ended(end));
+                        return;
+                    }
+                };
+                if tx.send(sse_event).is_err() {
+                    return;
                 }
             }
+            let _ = tx.send(MediaSseEvent::Ended(StreamEnd::Unreachable));
         });
 
         self.task_handle = Some(task_handle);
@@ -263,23 +271,6 @@ impl MediaEventState {
                 None
             }
         }
-    }
-
-    fn handle_connection_error(&mut self) -> bool {
-        self.event_receiver = None;
-        if let Some(handle) = self.task_handle.take() {
-            handle.abort();
-        }
-        self.retry_count += 1;
-
-        if self.retry_count > self.max_retries {
-            log::error!("Max retries exceeded for media events connection");
-            // Return true to indicate we should stop
-            return true;
-        }
-
-        // Return false to indicate we should continue retrying
-        false
     }
 
     fn convert_media_event(&self, event: MediaEvent) -> Option<LibraryMessage> {

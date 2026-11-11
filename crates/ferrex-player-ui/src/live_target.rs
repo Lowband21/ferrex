@@ -10,7 +10,7 @@ use ferrex_core::api::types::companion::{
         self, ClientMessage, Control, ControlOutcome, ServerMessage, Target,
     },
 };
-use ferrex_player_api::ApiClient;
+use ferrex_player_api::{ApiClient, api_client::StreamEnd};
 use ferrex_player_playback::{
     contract::{PlaybackState as NativeState, TrackId},
     messages::PlayerMessage,
@@ -51,9 +51,12 @@ pub enum Message {
         round_trip: Duration,
         message: ServerMessage,
     },
+    /// The socket's run ended: why, for the connection host (D6), unless
+    /// another instance replaced it.
     Disconnected {
         run: Uuid,
         epoch: u64,
+        end: Option<StreamEnd>,
     },
     Tick,
 }
@@ -152,6 +155,8 @@ struct Connection {
     process_root: Option<std::path::PathBuf>,
     run: Uuid,
     epoch: u64,
+    /// The host's run of this stream (D6): a new token runs it again.
+    token: u64,
     api: ApiClient,
     rx: Arc<Mutex<mpsc::Receiver<ClientMessage>>>,
     overflow: Arc<std::sync::atomic::AtomicBool>,
@@ -160,6 +165,7 @@ impl Hash for Connection {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.run.hash(h);
         self.epoch.hash(h);
+        self.token.hash(h);
     }
 }
 /// Only an authoritative HTTP capability response chooses the wire protocol.
@@ -189,15 +195,55 @@ impl Negotiation {
     }
 }
 
+/// How a companion request failure ends the socket's run (D6): a 401 on the
+/// token it ran with, still the current one, asks for a refresh; no answer
+/// or a transient one asks for a probe.
+async fn companion_end(
+    api: &ApiClient,
+    bearer: Option<&str>,
+    error: &ferrex_player_api::companion::CompanionError,
+) -> StreamEnd {
+    use ferrex_player_api::companion::Failure;
+    match (error.status, error.failure) {
+        (Some(401), _) => {
+            let current = api.get_token().await.map(|t| t.access_token);
+            if bearer.is_some() && current.as_deref() == bearer {
+                StreamEnd::Unauthorized
+            } else {
+                StreamEnd::Refused
+            }
+        }
+        (Some(408 | 429 | 500..=599), _) | (None, Failure::Transport) => {
+            StreamEnd::Unreachable
+        }
+        _ => StreamEnd::Refused,
+    }
+}
+
+/// The live control socket, while network actions are allowed (D6). Each run
+/// connects once: it never retries on its own timer. It ends with
+/// `Disconnected` naming why, and the connection host runs it again.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    if !state.is_authenticated || state.endpoint.draining() {
+    if !state.is_authenticated
+        || state.endpoint.draining()
+        || !state.connection.network_actions()
+    {
         return Subscription::none();
     }
+    let tick = iced::time::every(Duration::from_secs(1))
+        .map(|_| DomainMessage::LiveTarget(Message::Tick));
+    let Some(token) = state
+        .connection
+        .stream(crate::connection::Stream::LiveTarget)
+    else {
+        return tick;
+    };
     let owner = &state.live_target;
     let data = Connection {
         process_root: owner.process_root.clone(),
         run: owner.run,
         epoch: state.connection.epoch(),
+        token,
         api: owner.api.clone(),
         rx: owner.rx.clone(),
         overflow: owner.overflow.clone(),
@@ -206,17 +252,16 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         let data = data.clone();
         iced::stream::channel(128, async move |mut output| {
             let mut outgoing = data.rx.lock().await;
-            let mut backoff = 1u64;
             let mut negotiation = Negotiation::default();
-            loop {
+            let end = 'run: {
                 let Some(root) = data.process_root.clone() else { return; };
                 let lease = tokio::task::spawn_blocking(move || process_lifetime::acquire(root)).await;
                 let lease = match lease {
                     Ok(Ok(lease)) => lease,
                     _ => {
                         if output.send(Message::ProcessLeaseUnavailable { run: data.run, epoch: data.epoch }).await.is_err() { return; }
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        continue;
+                        // A local lock, not the server: nothing to check.
+                        break 'run StreamEnd::Refused;
                     }
                 };
                 let process_run_id = lease.process_run_id();
@@ -225,80 +270,67 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 data.overflow.store(false, std::sync::atomic::Ordering::Release);
                 let mut welcomed = false;
                 // Positive HTTP negotiation precedes Hello v3. A failed read is
-                // not evidence of an older server; retry without downgrading.
-                let session = data.api.companion_session().await;
-                let connection = match session {
-                    Ok(session) => {
-                        let capabilities = match session.connected_playback_capabilities() {
-                            Ok(request) => request.send().await,
-                            Err(error) => Err(error),
-                        };
-                        match capabilities {
-                            Ok(capabilities) => {
-                                negotiation.capabilities(capabilities.native_observation_version, capabilities.reliable_transfer_version);
-                                ferrex_player_api::companion::live::connect(session).await.ok()
-                            }
-                            Err(error) if error.code.as_deref() == Some("unsupported_protocol") => {
-                                negotiation.capabilities(None, None);
-                                ferrex_player_api::companion::live::connect(session).await.ok()
-                            }
-                            Err(_) => None,
-                        }
-                    }
-                    Err(_) => None,
+                // not evidence of an older server; it ends the run without
+                // downgrading.
+                let bearer = data.api.get_token().await.map(|t| t.access_token);
+                let session = match data.api.companion_session().await {
+                    Ok(session) => session,
+                    Err(error) => break 'run companion_end(&data.api, bearer.as_deref(), &error).await,
+                };
+                let capabilities = match session.connected_playback_capabilities() {
+                    Ok(request) => request.send().await,
+                    Err(error) => Err(error),
+                };
+                match capabilities {
+                    Ok(capabilities) => negotiation.capabilities(capabilities.native_observation_version, capabilities.reliable_transfer_version),
+                    Err(error) if error.code.as_deref() == Some("unsupported_protocol") => negotiation.capabilities(None, None),
+                    Err(error) => break 'run companion_end(&data.api, bearer.as_deref(), &error).await,
+                }
+                let (mut sender, mut receiver) = match ferrex_player_api::companion::live::connect(session).await {
+                    Ok(connection) => connection,
+                    Err(error) => break 'run companion_end(&data.api, bearer.as_deref(), &error).await,
                 };
                 let protocol_version = negotiation.next_version();
-                if let Some((mut sender, mut receiver)) = connection {
-                    let mut ping_started = Instant::now();
-                    if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version >= 2 { process_run_id } else { data.run } }).await.is_ok() {
-                        let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                        let mut pulse = tokio::time::interval(Duration::from_secs(10));
-                        loop {
-                            if data.overflow.load(std::sync::atomic::Ordering::Acquire) { break; }
-                            tokio::select! {
-                                received = receiver.next_event() => match received {
-                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(ServerMessage::Replaced)) => {
-                                        let _ = output.send(Message::Disconnected { run: data.run, epoch: data.epoch }).await;
-                                        // A newer application instance owns this device. Authentication
-                                        // or endpoint replacement creates a new subscription explicitly.
-                                        std::future::pending::<()>().await;
-                                        return;
-                                    },
-                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(message)) => {
-                                        if let ServerMessage::Welcome { version, .. } = &message {
-                                            // A legacy socket must never coexist with stamped HTTP recovery.
-                                            if *version != protocol_version { break; }
-                                            backoff = 1;
-                                            welcomed = true;
-                                        }
-                                        if output.send(Message::Wire { run: data.run, epoch: data.epoch, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
-                                    }
-                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Closed) => {
-                                        break;
-                                    },
-                                    Err(_) => break,
-                                },
-                                message = outgoing.recv() => match message {
-                                    Some(message) => if sender.send(&message).await.is_err() { break; },
-                                    None => return,
-                                },
-                                _ = tokio::time::sleep_until(handshake_deadline), if !welcomed => break,
-                                _ = pulse.tick() => { ping_started = Instant::now(); if sender.send(&ClientMessage::Ping).await.is_err() { break; } },
+                let mut ping_started = Instant::now();
+                if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version >= 2 { process_run_id } else { data.run } }).await.is_err() {
+                    break 'run StreamEnd::Unreachable;
+                }
+                let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let mut pulse = tokio::time::interval(Duration::from_secs(10));
+                loop {
+                    if data.overflow.load(std::sync::atomic::Ordering::Acquire) { break 'run StreamEnd::Refused; }
+                    tokio::select! {
+                        received = receiver.next_event() => match received {
+                            Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(ServerMessage::Replaced)) => {
+                                let _ = output.send(Message::Disconnected { run: data.run, epoch: data.epoch, end: None }).await;
+                                // A newer application instance owns this device. Authentication
+                                // or endpoint replacement creates a new subscription explicitly.
+                                std::future::pending::<()>().await;
+                                return;
+                            },
+                            Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(message)) => {
+                                if let ServerMessage::Welcome { version, .. } = &message {
+                                    // A legacy socket must never coexist with stamped HTTP recovery.
+                                    if *version != protocol_version { break 'run StreamEnd::Refused; }
+                                    welcomed = true;
+                                }
+                                if output.send(Message::Wire { run: data.run, epoch: data.epoch, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
                             }
-                        }
+                            Ok(ferrex_player_api::companion::live::ReceiverEvent::Closed) | Err(_) => break 'run StreamEnd::Unreachable,
+                        },
+                        message = outgoing.recv() => match message {
+                            Some(message) => if sender.send(&message).await.is_err() { break 'run StreamEnd::Unreachable; },
+                            None => return,
+                        },
+                        _ = tokio::time::sleep_until(handshake_deadline), if !welcomed => break 'run StreamEnd::Unreachable,
+                        _ = pulse.tick() => { ping_started = Instant::now(); if sender.send(&ClientMessage::Ping).await.is_err() { break 'run StreamEnd::Unreachable; } },
                     }
                 }
-                if output.send(Message::Disconnected { run: data.run, epoch: data.epoch }).await.is_err() { return; }
-                tokio::time::sleep(Duration::from_millis(backoff * 1000 + (data.run.as_u128() % 250) as u64)).await;
-                backoff = (backoff * 2).min(30);
-            }
+            };
+            let _ = output.send(Message::Disconnected { run: data.run, epoch: data.epoch, end: Some(end) }).await;
         })
     }).map(|message| DomainMessage::LiveTarget(message));
-    Subscription::batch([
-        events,
-        iced::time::every(Duration::from_secs(1))
-            .map(|_| DomainMessage::LiveTarget(Message::Tick)),
-    ])
+    Subscription::batch([events, tick])
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
@@ -362,14 +394,21 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             state.domains.ui.state.error_message = Some("Another Ferrex process owns playback on this device. Close it before enabling remote playback here.".into());
             return Task::none();
         }
-        Message::Disconnected { run, epoch }
+        Message::Disconnected { run, epoch, end }
             if run == state.live_target.run
                 && epoch == state.connection.epoch() =>
         {
             state.live_target.target = None;
             state.live_target.reliable = false;
             state.playback_runtime.disconnect();
-            return Task::none();
+            return end.map_or_else(Task::none, |end| {
+                Task::done(DomainMessage::Connection(
+                    crate::connection::Message::StreamEnded {
+                        stream: crate::connection::Stream::LiveTarget,
+                        end,
+                    },
+                ))
+            });
         }
         Message::Wire {
             run,
@@ -1091,6 +1130,7 @@ mod tests {
         let message = Message::Disconnected {
             run: app.live_target.run,
             epoch: app.connection.epoch(),
+            end: Some(StreamEnd::Unreachable),
         };
         drop(update(&mut app, message));
         assert!(!app.live_target.reliable_protocol());

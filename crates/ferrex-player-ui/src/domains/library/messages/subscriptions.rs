@@ -34,14 +34,20 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 
     Subscription::batch(plans.into_iter().map(|plan| {
         match plan {
+            // Runs while network actions are allowed, until it ends (D6).
             LibraryStreamPlan::MediaEvents {
                 server_url,
                 api_service,
-            } => super::media_events_subscription::media_events(
-                server_url,
-                api_service,
-            )
-            .map(DomainMessage::Library),
+            } => state
+                .connection
+                .stream(crate::connection::Stream::MediaEvents)
+                .map_or_else(Subscription::none, |token| {
+                    super::media_events_subscription::media_events(
+                        server_url,
+                        api_service,
+                        token,
+                    )
+                }),
             LibraryStreamPlan::ScanProgress {
                 server_url,
                 api_service,

@@ -1,3 +1,4 @@
+use crate::common::messages::DomainMessage;
 use crate::domains::metadata::messages::MetadataMessage;
 use crate::infra::services::api::ApiService;
 use base64::{
@@ -8,6 +9,7 @@ use ferrex_core::{
     player_prelude::ImageRequest,
     types::{ImageReadyEvent, events::ImageSseEventType},
 };
+use ferrex_player_api::api_client::StreamEnd;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use iced::Subscription;
@@ -23,6 +25,8 @@ struct ImageEventsId {
     api: Arc<dyn ApiService>,
     scope: crate::domains::library::startup::SessionScope,
     fence: ferrex_player_api::admin::AdminSession,
+    /// The host's run of this stream (D6): a new token runs it again.
+    token: u64,
 }
 
 impl PartialEq for ImageEventsId {
@@ -30,6 +34,7 @@ impl PartialEq for ImageEventsId {
         self.scope == other.scope
             && self.server_url == other.server_url
             && Arc::ptr_eq(&self.api, &other.api)
+            && self.token == other.token
     }
 }
 
@@ -40,22 +45,27 @@ impl Hash for ImageEventsId {
         self.scope.hash(state);
         self.server_url.hash(state);
         Arc::as_ptr(&self.api).hash(state);
+        self.token.hash(state);
     }
 }
 
-/// Subscribe to image readiness notifications (SSE).
+/// Subscribe to image readiness notifications (SSE). It never retries on its
+/// own timer: it ends on its first failure and reports it to the connection
+/// host, which runs it again (D6).
 pub fn image_events(
     server_url: String,
     api_service: Arc<dyn ApiService>,
     scope: crate::domains::library::startup::SessionScope,
     fence: ferrex_player_api::admin::AdminSession,
-) -> Subscription<MetadataMessage> {
+    token: u64,
+) -> Subscription<DomainMessage> {
     Subscription::run_with(
         ImageEventsId {
             server_url: server_url.clone(),
             api: Arc::clone(&api_service),
             scope,
             fence,
+            token,
         },
         build_image_events_stream,
     )
@@ -63,13 +73,33 @@ pub fn image_events(
 
 fn build_image_events_stream(
     id: &ImageEventsId,
-) -> BoxStream<'static, MetadataMessage> {
+) -> BoxStream<'static, DomainMessage> {
     let server_url = id.server_url.clone();
     let api = Arc::clone(&id.api);
     Box::pin(stream::unfold(
-        ImageEventState::new(server_url.to_owned(), api, id.fence.clone()),
-        |mut state| async move {
-            state.next_event().await.map(|message| (message, state))
+        Some(ImageEventState::new(
+            server_url.to_owned(),
+            api,
+            id.fence.clone(),
+        )),
+        |state| async move {
+            let mut state = state?;
+            match state.next_event().await {
+                Ok(message) => {
+                    Some((DomainMessage::Metadata(message), Some(state)))
+                }
+                Err(Some(end)) => Some((
+                    DomainMessage::Connection(
+                        crate::connection::Message::StreamEnded {
+                            stream: crate::connection::Stream::ImageEvents,
+                            end,
+                        },
+                    ),
+                    None,
+                )),
+                // The session it ran for ended: nothing to report.
+                Err(None) => None,
+            }
         },
     ))
 }
@@ -78,15 +108,13 @@ fn build_image_events_stream(
 enum ImageSseEvent {
     Open,
     Message(eventsource_stream::Event),
-    Error(String),
-    Closed,
+    Ended(StreamEnd),
 }
 
 struct ImageEventState {
     server_url: String,
     event_receiver: Option<mpsc::UnboundedReceiver<ImageSseEvent>>,
     task_handle: Option<tokio::task::JoinHandle<()>>,
-    retry_count: u32,
     fence: ferrex_player_api::admin::AdminSession,
     api_service: Arc<dyn ApiService>,
 }
@@ -101,68 +129,48 @@ impl ImageEventState {
             server_url,
             event_receiver: None,
             task_handle: None,
-            retry_count: 0,
             fence,
             api_service,
         }
     }
 
-    async fn next_event(&mut self) -> Option<MetadataMessage> {
+    /// The next readiness message, or how the stream ended (none once the
+    /// session it ran for is not current).
+    async fn next_event(
+        &mut self,
+    ) -> Result<MetadataMessage, Option<StreamEnd>> {
+        if !self.fence.is_current() {
+            return Err(None);
+        }
+        if self.event_receiver.is_none() {
+            self.create_event_source();
+        }
         loop {
-            if !self.fence.is_current() {
-                return None;
-            }
-            if self.event_receiver.is_none() {
-                self.create_event_source().await;
-            }
-
-            if let Some(receiver) = &mut self.event_receiver {
-                match receiver.recv().await {
-                    Some(ImageSseEvent::Open) => {
-                        log::info!("Image events SSE connection opened");
-                        self.retry_count = 0;
-                        continue;
+            let Some(receiver) = self.event_receiver.as_mut() else {
+                return Err(Some(StreamEnd::Refused));
+            };
+            match receiver.recv().await {
+                Some(ImageSseEvent::Open) => {
+                    log::info!("Image events SSE connection opened");
+                }
+                Some(ImageSseEvent::Message(msg)) => {
+                    if !self.fence.is_current() {
+                        return Err(None);
                     }
-                    Some(ImageSseEvent::Message(msg)) => {
-                        if !self.fence.is_current() {
-                            return None;
-                        }
-                        if let Some(message) = self.handle_sse_message(msg) {
-                            return Some(message);
-                        }
-                        continue;
-                    }
-                    Some(ImageSseEvent::Error(e)) => {
-                        log::error!("Image events SSE error: {}", e);
-                        if self.handle_connection_error() {
-                            return None;
-                        }
-                        continue;
-                    }
-                    Some(ImageSseEvent::Closed) | None => {
-                        log::warn!("Image events SSE stream ended");
-                        if let Some(handle) = self.task_handle.take() {
-                            handle.abort();
-                        }
-                        if self.handle_connection_error() {
-                            return None;
-                        }
-                        continue;
+                    if let Some(message) = self.handle_sse_message(msg) {
+                        return Ok(message);
                     }
                 }
-            } else {
-                return None;
+                Some(ImageSseEvent::Ended(end)) => {
+                    log::warn!("Image events SSE stream ended: {end:?}");
+                    return Err(self.fence.is_current().then_some(end));
+                }
+                None => return Err(Some(StreamEnd::Unreachable)),
             }
         }
     }
 
-    async fn create_event_source(&mut self) {
-        if self.retry_count > 0 {
-            let delay_secs = std::cmp::min(30, 2u64.pow(self.retry_count - 1));
-            tokio::time::sleep(std::time::Duration::from_secs(delay_secs))
-                .await;
-        }
-
+    fn create_event_source(&mut self) {
         let url = format!("{}{}", self.server_url, v1::images::EVENTS);
         log::info!("Creating image events SSE connection to: {}", url);
 
@@ -177,59 +185,46 @@ impl ImageEventState {
             }
             let client = reqwest::Client::new();
             let mut request = client.get(&url);
-            if let Some(token) = api.get_token().await {
-                request = request.bearer_auth(token.access_token);
+            let bearer = api.get_token().await.map(|t| t.access_token);
+            if let Some(token) = &bearer {
+                request = request.bearer_auth(token);
             }
 
-            match reqwest_eventsource::EventSource::new(request) {
-                Ok(mut event_source) => {
-                    while let Some(event) = event_source.next().await {
-                        let sse_event = match event {
-                            Ok(reqwest_eventsource::Event::Open) => {
-                                ImageSseEvent::Open
-                            }
-                            Ok(reqwest_eventsource::Event::Message(msg)) => {
-                                ImageSseEvent::Message(msg)
-                            }
-                            Err(e) => {
-                                // Refresh via the existing authenticated read path; the next
-                                // connection captures its current bearer, never reuses this one.
-                                if matches!(&e, reqwest_eventsource::Error::InvalidStatusCode(status, _) if *status == reqwest::StatusCode::UNAUTHORIZED)
-                                    && fence.is_current()
-                                {
-                                    let _ = api
-                                        .fetch_content_access_snapshot()
-                                        .await;
-                                }
-                                event_source.close();
-                                ImageSseEvent::Error(e.to_string())
-                            }
-                        };
-                        if tx.send(sse_event).is_err() {
-                            break;
-                        }
+            let Ok(mut event_source) =
+                reqwest_eventsource::EventSource::new(request)
+            else {
+                let _ = tx.send(ImageSseEvent::Ended(StreamEnd::Refused));
+                return;
+            };
+            while let Some(event) = event_source.next().await {
+                let sse_event = match event {
+                    Ok(reqwest_eventsource::Event::Open) => ImageSseEvent::Open,
+                    Ok(reqwest_eventsource::Event::Message(msg)) => {
+                        ImageSseEvent::Message(msg)
                     }
-                    let _ = tx.send(ImageSseEvent::Closed);
-                }
-                Err(err) => {
-                    let _ = tx.send(ImageSseEvent::Error(err.to_string()));
+                    // The first failure ends the stream: it never retries. A
+                    // 401 on the current token asks the lifecycle to refresh.
+                    Err(error) => {
+                        event_source.close();
+                        let end =
+                            ferrex_player_library::messages::media_events_subscription::sse_end(
+                                &error,
+                                api.as_ref(),
+                                bearer.as_deref(),
+                            )
+                            .await;
+                        let _ = tx.send(ImageSseEvent::Ended(end));
+                        return;
+                    }
+                };
+                if tx.send(sse_event).is_err() {
+                    return;
                 }
             }
+            let _ = tx.send(ImageSseEvent::Ended(StreamEnd::Unreachable));
         });
 
         self.task_handle = Some(task_handle);
-    }
-
-    fn handle_connection_error(&mut self) -> bool {
-        self.retry_count = self.retry_count.saturating_add(1).min(6);
-        if !self.fence.is_current() {
-            return true;
-        }
-        self.event_receiver = None;
-        if let Some(handle) = self.task_handle.take() {
-            handle.abort();
-        }
-        false
     }
 
     fn handle_sse_message(

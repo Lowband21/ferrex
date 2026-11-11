@@ -112,6 +112,20 @@ pub enum ConnectionSignal {
     },
 }
 
+/// How a server stream outside the connection lifecycle ended (D6). No
+/// stream retries on its own timer: it reports this and ends, and the host
+/// runs it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// No answer, a transient one (408, 429, 5xx), or the server closed the
+    /// stream.
+    Unreachable,
+    /// A 401 on the token the stream was opened with, still the current one.
+    Unauthorized,
+    /// Any other refusal or local failure: nothing for the lifecycle to check.
+    Refused,
+}
+
 type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 
 /// API client with authentication support
@@ -1972,7 +1986,10 @@ impl ApiClient {
     /// Publish the connection lifecycle's verified receipt for the current
     /// login (D6), or withdraw it. Readers take it with
     /// [`Self::content_access_receipt`]; nothing else verifies access.
-    pub fn publish_content_access(&self, receipt: Option<ContentAccessReceipt>) {
+    pub fn publish_content_access(
+        &self,
+        receipt: Option<ContentAccessReceipt>,
+    ) {
         let generation = self.session_generation.load(Ordering::SeqCst);
         *self.verified.write() = receipt.map(|receipt| (generation, receipt));
     }

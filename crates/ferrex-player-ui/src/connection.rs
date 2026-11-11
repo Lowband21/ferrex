@@ -21,6 +21,12 @@
 //! channel, stamped with the epoch they were sent under. An artwork search
 //! whose answer names a newer access policy reports `AccessStale` with the
 //! epoch of the authority it was launched under.
+//!
+//! **Streams.** The server streams (the live control socket, media and image
+//! events) never retry on their own timer: each runs while network actions
+//! are allowed, ends on its first failure and reports it here, under the
+//! epoch the root admitted it with (the one it ran under). [`Run`] says when
+//! one runs again.
 
 use std::time::Duration;
 
@@ -29,7 +35,7 @@ use ferrex_core::{
     player_prelude::{User, UserPermissions},
 };
 use ferrex_player_api::{
-    api_client::ConnectionSignal,
+    api_client::{ConnectionSignal, StreamEnd},
     content_access::{ContentAccessReceipt, VerifyReply},
 };
 use ferrex_player_auth::{
@@ -64,6 +70,32 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The ticker's period.
 const TICK: Duration = Duration::from_secs(1);
 
+/// A server stream outside the lifecycle (D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stream {
+    /// The live control socket (`live_target`).
+    LiveTarget,
+    /// Library media events.
+    MediaEvents,
+    /// Image readiness events.
+    ImageEvents,
+}
+
+/// One stream's run. An outage removes every stream, and Ready starts them
+/// fresh. One that failed alone runs again on the next server answer (the
+/// probe its report causes); restarted that way and ending again before the
+/// next periodic verification, it waits for that verification. So a stream
+/// the server keeps refusing costs one attempt per verification interval.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Run {
+    /// The subscription's identity: a new token runs the stream again.
+    token: u64,
+    /// It reported its end and is not subscribed.
+    ended: bool,
+    /// It ran again on an answer since the last periodic verification.
+    restarted: bool,
+}
+
 /// The desktop's connection lifecycle and the native facts it is fed from.
 #[derive(Debug, Default)]
 pub struct ConnectionHost {
@@ -95,6 +127,12 @@ pub struct ConnectionHost {
     /// Test support standing in for the server (`crate::testing`); none in
     /// the app.
     pub(crate) fixture: Option<crate::testing::connection::Fixture>,
+    /// The server streams, by [`Stream`].
+    pub(crate) streams: [Run; 3],
+    /// A `Tick` is being stepped: a verification it sends is periodic.
+    ticking: bool,
+    /// The periodic verification in flight.
+    periodic: Option<OpId>,
 }
 
 impl ConnectionHost {
@@ -146,6 +184,13 @@ impl ConnectionHost {
             .map_or(&[], |view| view.actions.as_slice())
     }
 
+    /// The token `stream`'s subscription runs under, while it may run:
+    /// network actions are allowed and it has not ended (D6).
+    pub fn stream(&self, stream: Stream) -> Option<u64> {
+        let run = self.streams[stream as usize];
+        (self.network_actions() && !run.ended).then_some(run.token)
+    }
+
     /// The view lists `kind`, enabled.
     pub fn offers(&self, kind: ConnectionActionKind) -> bool {
         self.actions().iter().any(|action| {
@@ -175,6 +220,8 @@ pub enum Message {
     AccessStale { epoch: u64 },
     /// The user took a recovery action on a native screen.
     Activate(ConnectionActionKind),
+    /// A server stream ended, reporting why (D6).
+    StreamEnded { stream: Stream, end: StreamEnd },
 }
 
 /// A native executor's result, before it is reported.
@@ -299,6 +346,44 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             step(state, ConnectionEvent::AccessStale { epoch })
         }
         Message::Activate(action) => activate(state, action),
+        Message::StreamEnded { stream, end } => {
+            stream_ended(state, stream, end)
+        }
+    }
+}
+
+/// A server stream ended (D6): it stays off until this host runs it again,
+/// and a failure the lifecycle can check is reported to it. The root
+/// admitted the report under the epoch the stream ran under, the current one.
+fn stream_ended(
+    state: &mut State,
+    stream: Stream,
+    end: StreamEnd,
+) -> DomainUpdateResult {
+    state.connection.streams[stream as usize].ended = true;
+    let epoch = state.connection.epoch();
+    match end {
+        StreamEnd::Unreachable => {
+            step(state, ConnectionEvent::Unreachable { epoch })
+        }
+        StreamEnd::Unauthorized => {
+            step(state, ConnectionEvent::Unauthorized { epoch })
+        }
+        StreamEnd::Refused => DomainUpdateResult::task(Task::none()),
+    }
+}
+
+/// The server answered one of the lifecycle's requests: an ended stream runs
+/// again, unless it already did since the last periodic verification. That
+/// verification lets every stream run again once more.
+fn answered(host: &mut ConnectionHost, periodic: bool) {
+    for run in &mut host.streams {
+        run.restarted &= !periodic;
+        if run.ended && !run.restarted {
+            run.ended = false;
+            run.restarted = true;
+            run.token += 1;
+        }
     }
 }
 
@@ -332,7 +417,10 @@ pub(crate) fn clock(
         .wake_at_us
         .is_some_and(|wake| boot_us >= wake)
     {
-        result = join(result, step_at(state, ConnectionEvent::Tick, now));
+        state.connection.ticking = true;
+        let tick = step_at(state, ConnectionEvent::Tick, now);
+        state.connection.ticking = false;
+        result = join(result, tick);
     }
     result
 }
@@ -390,7 +478,20 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
         }
         Outcome::Reported(result) => result,
     };
-    step(state, ConnectionEvent::Effect { op, result })
+    let answer = matches!(
+        result,
+        ConnectionResult::Reachable
+            | ConnectionResult::Validated { .. }
+            | ConnectionResult::Refreshed
+            | ConnectionResult::Verified { .. }
+    );
+    let periodic = matches!(result, ConnectionResult::Verified { .. })
+        && host.periodic.take_if(|periodic| *periodic == op).is_some();
+    let stepped = step(state, ConnectionEvent::Effect { op, result });
+    if answer && state.connection.network_actions() {
+        answered(&mut state.connection, periodic);
+    }
+    stepped
 }
 
 /// The server key the lifecycle names a server by: its normalized address.
@@ -412,6 +513,7 @@ fn step_at(
 ) -> DomainUpdateResult {
     let host = &mut state.connection;
     let before = host.state().cloned();
+    let (epoch, streaming) = (host.epoch(), host.network_actions());
     let step = host.controller.step(event, now);
     if let Some(view) = step.view {
         host.view = Some(view);
@@ -427,6 +529,17 @@ fn step_at(
     state
         .api_service
         .set_connection_epoch(state.connection.epoch());
+    let host = &mut state.connection;
+    if (streaming && !host.network_actions()) || epoch != host.epoch() {
+        // Every stream stops with network actions, or restarts under the
+        // new epoch: each runs fresh once allowed again.
+        for run in &mut host.streams {
+            *run = Run {
+                token: run.token + 1,
+                ..Run::default()
+            };
+        }
+    }
     let mut result = DomainUpdateResult::task(Task::none());
     for effect in step.effects {
         result = join(result, execute(state, effect));
@@ -464,6 +577,12 @@ fn failure(failure: SessionFailure) -> ConnectionFailure {
 }
 
 fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
+    // A verification a `Tick` sends is the periodic one (streams wait on it).
+    if let ConnectionEffect::VerifyAccess { op, .. } = &effect
+        && state.connection.ticking
+    {
+        state.connection.periodic = Some(*op);
+    }
     // Test support answers requests itself, and binds the sessions it set
     // up without their native consequences.
     let Some(effect) = crate::testing::connection::intercept(state, effect)
@@ -1192,6 +1311,119 @@ mod tests {
         ));
         assert!(state.connection.authority().is_none());
         assert!(state.content_access.is_none());
+    }
+
+    /// D6: a server stream never retries on its own timer. One that fails
+    /// alone runs again on the next server answer; failing again before the
+    /// next periodic verification, it waits for that verification, so it
+    /// cannot loop against the server. An outage removes every stream and
+    /// Ready brings them back.
+    #[tokio::test]
+    async fn a_failed_stream_runs_again_on_the_next_answer_then_waits_for_the_periodic_verification()
+     {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        // The session's access, on a grant checked again 0.6 s after each
+        // verification.
+        let base = state.content_access.as_deref().cloned().unwrap();
+        let short = || {
+            let mut snapshot = base.clone();
+            snapshot.verified_at = chrono::Utc::now();
+            snapshot.expires_at =
+                snapshot.verified_at + chrono::Duration::milliseconds(10_600);
+            snapshot
+        };
+        let verified = |state: &State| {
+            let Some(testing::Pending::Verify(_, nonce)) =
+                testing::pending(state).cloned()
+            else {
+                panic!("a verification: {:?}", testing::requested(state));
+            };
+            let snapshot = short();
+            Outcome::Verified(Box::new(VerifyReply {
+                lease: ferrex_presentation::access_lease::LeaseReply::Lease {
+                    version: 2,
+                    request_nonce: nonce,
+                    server_now: snapshot
+                        .verified_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                },
+                snapshot,
+                started_mono_us: crate::host_now().mono_us,
+            }))
+        };
+        let reachable = || {
+            Outcome::Reachable(Box::new(serde_json::from_str("{}").unwrap()))
+        };
+        let ended = |state: &mut State| {
+            let result = update(
+                state,
+                Message::StreamEnded {
+                    stream: Stream::MediaEvents,
+                    end: StreamEnd::Unreachable,
+                },
+            );
+            drop(settle(state, result));
+        };
+        let first = state.connection.stream(Stream::MediaEvents).unwrap();
+
+        // It fails alone: the lifecycle probes, and the answer runs it again.
+        ended(&mut state);
+        assert_eq!(state.connection.stream(Stream::MediaEvents), None);
+        assert_eq!(testing::requested(&state), Some("probe"));
+        deliver(&mut state, reachable());
+        let second = state.connection.stream(Stream::MediaEvents).unwrap();
+        assert_ne!(second, first);
+        let outcome = verified(&state);
+        deliver(&mut state, outcome);
+        assert!(state.connection.network_actions());
+
+        // It fails again at once: the probe and the verification it causes
+        // answer, and it stays off.
+        ended(&mut state);
+        assert_eq!(testing::requested(&state), Some("probe"));
+        deliver(&mut state, reachable());
+        let outcome = verified(&state);
+        deliver(&mut state, outcome);
+        assert!(state.connection.network_actions());
+        assert_eq!(state.connection.stream(Stream::MediaEvents), None);
+        assert!(state.connection.stream(Stream::ImageEvents).is_some());
+
+        // The periodic verification runs it again.
+        let wake = state.connection.wake_at_us().unwrap();
+        let wait = wake.saturating_sub(crate::host_now().mono_us);
+        tokio::time::sleep(Duration::from_micros(wait + 50_000)).await;
+        let sample = clock(
+            &mut state,
+            crate::host_now().mono_us,
+            ferrex_player_foundation::host_clock::monotonic_us(),
+        );
+        drop(settle(&mut state, sample));
+        let outcome = verified(&state);
+        deliver(&mut state, outcome);
+        let third = state.connection.stream(Stream::MediaEvents).unwrap();
+        assert_ne!(third, second);
+
+        // An outage removes every stream; Ready starts them fresh.
+        drop(testing::reverify(
+            &mut state,
+            Err(ConnectionFailure::Network),
+        ));
+        assert!(!state.connection.network_actions());
+        for stream in
+            [Stream::LiveTarget, Stream::MediaEvents, Stream::ImageEvents]
+        {
+            assert_eq!(state.connection.stream(stream), None);
+        }
+        drop(testing::reverify(&mut state, Ok(short())));
+        assert!(state.connection.network_actions());
+        assert!(
+            state
+                .connection
+                .stream(Stream::MediaEvents)
+                .is_some_and(|token| token > third)
+        );
+        assert!(state.connection.stream(Stream::LiveTarget).is_some());
     }
 
     #[tokio::test]
