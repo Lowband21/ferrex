@@ -5,8 +5,9 @@
 //! stored session, probes the server, validates the session and verifies
 //! content access, in that order, and only then shows Ready with
 //! `Authority { account, server, epoch, corpus_revision }`. With no stored
-//! session, or after choosing another server, it probes the server and shows
-//! SignedOut once it answers; an unreachable server shows Unavailable with no
+//! session, after choosing another server, or after the host cleared the
+//! stored credentials itself, it probes the server and shows SignedOut once
+//! it answers; an unreachable server shows Unavailable with no
 //! authority and backs off, so hosts keep no second reachability check for
 //! their login flow. The host runs each
 //! request on its own HTTP stack and reports the result; nothing else here
@@ -16,7 +17,9 @@
 //! ends or is replaced: another server, the host's server services replaced
 //! for the same server (`ServerChosen` naming the current one: the session
 //! starts over from what is stored), a new login ([`ConnectionEvent::SignedIn`]),
-//! sign-out, an expired login, a connection reset, and a verification whose
+//! sign-out, the host clearing the stored credentials
+//! ([`ConnectionEvent::CredentialsCleared`]), an expired login, a connection
+//! reset, and a verification whose
 //! access policy, permitted libraries or server identity differ from the
 //! session's (access changed, so results computed under the old access are
 //! fenced). A token refresh never bumps it, and neither does a new corpus
@@ -528,6 +531,15 @@ pub enum ConnectionEvent {
         /// The epoch the request was sent under.
         epoch: u64,
     },
+    /// The host is clearing this device's stored credentials itself,
+    /// outside a sign-out (desktop: a local auth reset, as after Clear All
+    /// Data). It is sent as the clear starts, once the native session has
+    /// ended, so the old session's requests are fenced from then on. As on
+    /// sign-out, the session, if any, ends under a new epoch, but nothing is
+    /// left to clear: no `ClearSession` is sent. As on a start with nothing
+    /// stored, the server is probed before `SignedOut { NoSession }`, so the
+    /// login flow reads the server's setup again. Ignored with no server.
+    CredentialsCleared,
 }
 
 /// Work for the host. Requests carry their operation and the epoch they run
@@ -1477,6 +1489,20 @@ impl ConnectionLifecycle {
         self.verify_now(now, fx);
     }
 
+    /// The host is clearing the stored credentials: end the session without
+    /// clearing anything, and probe before showing the login flow.
+    fn credentials_cleared(
+        &mut self,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
+        if self.server.is_none() {
+            return;
+        }
+        self.end_session(None, fx);
+        self.probe_signed_out(SignedOutReason::NoSession, now, fx);
+    }
+
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
         self.failures = 0;
         if matches!(self.phase, Phase::Unavailable(_)) {
@@ -1812,6 +1838,9 @@ impl Controller for ConnectionLifecycle {
             }
             ConnectionEvent::AccessStale { epoch } => {
                 self.access_stale(epoch, now, &mut fx)
+            }
+            ConnectionEvent::CredentialsCleared => {
+                self.credentials_cleared(now, &mut fx)
             }
         }
         let mut view = None;

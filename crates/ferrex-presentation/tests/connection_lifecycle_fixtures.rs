@@ -833,6 +833,60 @@ fn signed_out(f: &mut Fixtures) {
     t.send(ConnectionEvent::Tick);
     t.assert_quiet("the cancelled retry");
     t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_credentials_cleared_ends_the_session_and_probes",
+        "The host clears the stored credentials itself while Ready (a local reset): the authority is withdrawn and the lease requirement cleared under a new epoch, nothing is asked to clear (no ClearSession), and the server is probed before SignedOut(NoSession), so the login flow reads its setup again.",
+    );
+    t.ready();
+    t.send(ConnectionEvent::CredentialsCleared);
+    assert_eq!(t.kinds(), [Kind::Changed, Kind::Persist, Kind::Probe]);
+    assert_eq!(changed(&t.last().effects[0]), Some(None));
+    assert_eq!(t.life.epoch(), 2);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Connecting { server: Some(s) } if s.0 == SERVER
+    ));
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::SignedOut {
+            reason: SignedOutReason::NoSession,
+            ..
+        }
+    ));
+    assert_eq!(t.count(Kind::Clear), 0);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_credentials_cleared_after_sign_out_probes_again",
+        "After a sign-out, the host clears the stored credentials (a local reset from the login screen): no authority to withdraw, a new epoch, and the server is probed again before SignedOut(NoSession).",
+    );
+    t.ready();
+    t.activate(K::SignOut);
+    t.answer(Kind::Clear, ConnectionResult::Done);
+    t.send(ConnectionEvent::CredentialsCleared);
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    assert_eq!(t.life.epoch(), 3);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::SignedOut {
+            reason: SignedOutReason::NoSession,
+            ..
+        }
+    ));
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_credentials_cleared_without_a_server_is_ignored",
+        "With no server chosen (first run), the host clearing the stored credentials changes nothing: no epoch, no probe.",
+    );
+    t.answer(Kind::Read, stored(None, None));
+    t.send(ConnectionEvent::CredentialsCleared);
+    t.assert_quiet("credentials cleared with no server");
+    assert_eq!(t.life.epoch(), 1);
+    t.finish(f);
 }
 
 /// Pin 4: what bumps the epoch, and the corpus revision under one epoch.
