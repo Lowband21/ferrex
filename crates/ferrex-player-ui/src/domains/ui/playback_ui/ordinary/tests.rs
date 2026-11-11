@@ -19,6 +19,7 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     let client = ferrex_player_api::ApiClient::new("http://127.0.0.1:9".into());
     client
         .set_token(Some(AuthToken {
@@ -235,6 +236,7 @@ async fn ordinary_root_replacement_account_revokes_pending_begin_and_old_unkeyed
     assert!(refuses_unkeyed_progress(&state, binding.media_id));
     state.ordinary_playback.begin = Some(begin);
     state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    crate::connection::testing::bind(&mut state);
     let _ = update(&mut state, Message::Began(id, Ok(binding)));
     assert!(state.ordinary_playback.begin.is_none());
     assert!(state.ordinary_playback.identified_media.is_empty());
@@ -608,10 +610,8 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         assert_eq!(connected_inputs(&state), (None, None));
         state.domains.player.state.identified_playback = current;
 
-        let api = state.api_service.clone();
-        state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-        assert_eq!(connected_inputs(&state), (None, None));
-        state.api_service = api;
+        // An API is replaced only with its server, which is a new epoch of
+        // the lifecycle (D6); that fence is the session's, tested there.
         state.domains.auth.state.is_authenticated = false;
         assert_eq!(connected_inputs(&state), (None, None));
         state.domains.auth.state.is_authenticated = true;

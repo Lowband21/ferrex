@@ -21,14 +21,15 @@ use ferrex_player_library::{
 use iced::Task;
 use uuid::Uuid;
 
-/// UI session identity, distinct from renewable content authority.
-/// AuthenticationComplete changes the epoch even for the same account/API.
+/// UI session identity, distinct from renewable content authority: the
+/// connection lifecycle's session (D6). A new login, sign-out, another server
+/// or an access change is another epoch; a token refresh and a new corpus
+/// revision are not.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionScope {
     pub account_id: Uuid,
     pub server_url: String,
-    api_identity: usize,
-    epoch: Uuid,
+    epoch: u64,
 }
 impl SessionScope {
     pub fn capture(state: &State) -> Option<Self> {
@@ -36,8 +37,7 @@ impl SessionScope {
         Some(Self {
             account_id: login.account_id,
             server_url: login.server_url,
-            api_identity: login.api_identity,
-            epoch: controller(state).epoch,
+            epoch: login.authority.epoch,
         })
     }
     pub fn is_current(&self, state: &State) -> bool {
@@ -65,7 +65,6 @@ enum Rich {
 }
 #[derive(Debug, Default)]
 pub struct LibraryStartup {
-    epoch: Uuid,
     login: Option<ContentTaskAuthority>,
     authority: Option<ContentTaskAuthority>,
     phase: Phase,
@@ -106,13 +105,11 @@ fn same_login(
 ) -> bool {
     old.account_id == current.account_id
         && old.server_url == current.server_url
-        && old.api_identity == current.api_identity
+        && old.authority.epoch == current.authority.epoch
 }
 pub(crate) fn invalidate(state: &mut State) {
     let login = controller(state).login.clone();
-    let epoch = controller(state).epoch;
     *controller_mut(state) = LibraryStartup {
-        epoch,
         login,
         ..Default::default()
     };
@@ -142,7 +139,6 @@ pub(crate) fn fixture_rich_ready(state: &mut State) {
         verified(state).expect("current verified fixture authority");
     let libraries = state.domains.library.state.libraries.clone();
     *controller_mut(state) = LibraryStartup {
-        epoch: Uuid::new_v4(),
         login: Some(authority.clone()),
         authority: Some(authority.clone()),
         phase: Phase::Ready,
@@ -212,12 +208,9 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
         _ => false,
     };
     if replaced {
-        state.content_access = None;
+        // The receipt is the lifecycle's, already the new session's.
         crate::common::messages::cross_domain::clear_cached_content(state);
-        *controller_mut(state) = LibraryStartup {
-            epoch: Uuid::new_v4(),
-            ..Default::default()
-        };
+        *controller_mut(state) = LibraryStartup::default();
     }
     controller_mut(state).login = login.clone();
     let preferences = library_surface::load_preferences(state);
@@ -304,11 +297,10 @@ pub(crate) fn update(
 ) -> Task<DomainMessage> {
     match message {
         Message::Authenticated => {
-            // One successful login publication owns the session epoch. Token
-            // refresh and same-authority grant renewal do not emit this event.
+            // A new session bound by the connection lifecycle. Token refresh
+            // and same-session grant renewal do not emit this event.
             let replacing = controller(state).login.is_some()
                 || state.domains.library.state.repo_accessor.is_initialized();
-            state.content_access = None;
             if replacing {
                 crate::common::messages::cross_domain::clear_cached_content(
                     state,
@@ -318,7 +310,6 @@ pub(crate) fn update(
             }
             let login = ContentTaskAuthority::capture(state);
             *controller_mut(state) = LibraryStartup {
-                epoch: Uuid::new_v4(),
                 login,
                 ..Default::default()
             };

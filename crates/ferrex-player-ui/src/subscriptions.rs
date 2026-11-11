@@ -30,8 +30,8 @@ pub fn subscription_with_controller(
         crate::domains::settings::sections::theme::background::subscription(
             state,
         ),
-        // Auth domain subscriptions
-        crate::domains::auth::subscriptions::subscription(state),
+        // The connection lifecycle's ticker and signals (D6)
+        crate::connection::subscription(state),
         // Player domain subscriptions
         crate::domains::player::messages::subscriptions::subscription(state),
         // Library domain subscriptions

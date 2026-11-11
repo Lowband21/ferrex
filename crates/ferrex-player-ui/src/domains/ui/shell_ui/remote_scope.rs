@@ -291,7 +291,8 @@ fn detail_scene(
     if bound.epoch != channels.epoch
         || bound.account_id != authority.account_id
         || bound.server != authority.server_url
-        || bound.api_identity != authority.api_identity
+        || bound.api_identity
+            != std::sync::Arc::as_ptr(&state.api_service) as *const () as usize
     {
         return None;
     }
@@ -1873,6 +1874,7 @@ mod tests {
                 user,
                 mode: AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         for unnamed in [false, true] {
             let mut rows = column![].spacing(16);
             for index in 0..12 {

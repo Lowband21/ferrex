@@ -439,7 +439,11 @@ async fn unremembered_login_refresh_and_validation_never_create_token_cache() {
 }
 
 #[tokio::test]
-async fn temporary_refresh_failure_preserves_cache_but_rejection_clears_it() {
+async fn refresh_failures_are_classified_and_only_clear_session_clears_the_cache()
+{
+    // The connection lifecycle reads the failure (D6): a refused refresh is a
+    // 401 and shows the login expired, whose ClearSession forgets the stored
+    // session; a server error is transient and keeps it.
     for status in [500, 401, 403] {
         let server = Server::start().await;
         let tmp = TempDir::new().unwrap();
@@ -450,17 +454,26 @@ async fn temporary_refresh_failure_preserves_cache_but_rejection_clears_it() {
             .unwrap();
         server.expired.store(true, Ordering::SeqCst);
         server.refresh_status.store(status, Ordering::SeqCst);
-        assert!(fresh.apply_stored_auth(stored).await.is_err());
+        let error = fresh.apply_stored_auth(stored).await.unwrap_err();
         assert!(!fresh.auth_state.is_authenticated());
         assert!(fresh.api_client.get_token().await.is_none());
-        if status == 500 {
-            assert_eq!(
-                tokio::fs::read(fresh.auth_storage.cache_path())
-                    .await
-                    .unwrap(),
-                before
-            );
-        } else {
+        assert_eq!(
+            error.session_failure(),
+            crate::errors::SessionFailure::Status(if status == 500 {
+                500
+            } else {
+                401
+            })
+        );
+        assert_eq!(
+            tokio::fs::read(fresh.auth_storage.cache_path())
+                .await
+                .unwrap(),
+            before,
+            "the manager decides nothing about the stored session"
+        );
+        if status != 500 {
+            fresh.forget_session().await.unwrap();
             assert!(!fresh.auth_storage.cache_path().exists());
         }
     }

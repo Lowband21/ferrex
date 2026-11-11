@@ -43,15 +43,10 @@ pub enum ServerRecoveryMessage {
 #[derive(Clone)]
 pub enum AuthMessage {
     // Core auth flow
-    CheckAuthStatus,
-    AuthStatusConfirmedWithPin,
     CheckSetupStatus,
     SetupStatusChecked(ApiSetupStatus),
     SetupStatusFailed(String),
     ServerRecovery(ServerRecoveryMessage),
-    AutoLoginCheckComplete,
-    AutoLoginFailed(String),
-    AutoLoginSuccessful(User),
 
     // User management
     LoadUsers,
@@ -72,7 +67,6 @@ pub enum AuthMessage {
     Logout,
     LogoutComplete,
     LogoutFailed(String),
-    SessionEnded,
     RetireRevokedSession(
         ferrex_player_api::admin::AdminSession,
         Option<String>,
@@ -145,10 +139,6 @@ impl std::fmt::Debug for AuthMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             // Core auth flow
-            Self::CheckAuthStatus => write!(f, "CheckAuthStatus"),
-            Self::AuthStatusConfirmedWithPin => {
-                write!(f, "AuthStatusConfirmedWithPin")
-            }
             Self::CheckSetupStatus => write!(f, "CheckSetupStatus"),
             Self::SetupStatusFailed(_) => write!(f, "SetupStatusFailed(...)"),
             Self::ServerRecovery(_) => write!(f, "ServerRecovery(...)"),
@@ -158,11 +148,6 @@ impl std::fmt::Debug for AuthMessage {
                     "SetupStatusChecked(needs_setup={}, requires_token={})",
                     status.needs_setup, status.requires_setup_token
                 )
-            }
-            Self::AutoLoginFailed(_) => write!(f, "AutoLoginFailed(...)"),
-            Self::AutoLoginCheckComplete => write!(f, "AutoLoginCheckComplete"),
-            Self::AutoLoginSuccessful(_) => {
-                write!(f, "AutoLoginSuccessful(...)")
             }
 
             // User management
@@ -190,7 +175,6 @@ impl std::fmt::Debug for AuthMessage {
             Self::LoginSuccess(_, _) => write!(f, "LoginSuccess(...)"),
             Self::WatchStatusLoaded(_) => write!(f, "WatchStatusLoaded(...)"),
             Self::Logout => write!(f, "Logout"),
-            Self::SessionEnded => write!(f, "SessionEnded"),
             Self::LogoutFailed(_) => write!(f, "LogoutFailed(...)"),
             Self::LogoutComplete => write!(f, "LogoutComplete"),
             Self::RetireRevokedSession(..) => {
@@ -329,17 +313,10 @@ impl AuthMessage {
     pub fn name(&self) -> &'static str {
         match self {
             // Core auth flow
-            Self::CheckAuthStatus => "Auth::CheckAuthStatus",
-            Self::AuthStatusConfirmedWithPin => {
-                "Auth::AuthStatusConfirmedWithPin"
-            }
             Self::CheckSetupStatus => "Auth::CheckSetupStatus",
             Self::SetupStatusChecked(_) => "Auth::SetupStatusChecked",
             Self::SetupStatusFailed(_) => "Auth::SetupStatusFailed",
             Self::ServerRecovery(_) => "Auth::ServerRecovery",
-            Self::AutoLoginFailed(_) => "Auth::AutoLoginFailed",
-            Self::AutoLoginCheckComplete => "Auth::AutoLoginCheckComplete",
-            Self::AutoLoginSuccessful(_) => "Auth::AutoLoginSuccessful",
 
             // User management
             Self::LoadUsers => "Auth::LoadUsers",
@@ -360,7 +337,6 @@ impl AuthMessage {
             Self::LoginSuccess(_, _) => "Auth::LoginSuccess",
             Self::WatchStatusLoaded(_) => "Auth::WatchStatusLoaded",
             Self::Logout => "Auth::Logout",
-            Self::SessionEnded => "Auth::SessionEnded",
             Self::LogoutFailed(_) => "Auth::LogoutFailed",
             Self::LogoutComplete => "Auth::LogoutComplete",
             Self::RetireRevokedSession(..) => "Auth::RetireRevokedSession",

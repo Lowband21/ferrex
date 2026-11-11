@@ -417,6 +417,7 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
         verified_at: Utc::now(),
         expires_at: Utc::now() + chrono::Duration::hours(1),
     });
+    ferrex_player_ui::connection::testing::bind(&mut state);
     run(&mut state, &inbox, &binding, Action::NativeState).await;
     assert!(state.domains.ui.state.exploration.journal.is_some());
     let prepare = run(

@@ -451,6 +451,7 @@ mod tests {
                     expires_at: now + chrono::Duration::hours(1),
                 },
             ));
+        crate::connection::testing::bind(&mut state);
         state
             .windows
             .set(WindowKind::Main, iced::window::Id::unique());
@@ -786,6 +787,7 @@ mod tests {
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
         );
+        crate::connection::testing::bind(&mut state);
         drop(update(&mut state, personal::Message::Back));
         assert!(
             matches!(state.domains.ui.state.view, ViewState::Channels),
@@ -805,6 +807,7 @@ mod tests {
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
         );
+        crate::connection::testing::bind(&mut state);
         let _ = synchronize(&mut state);
         assert!(
             !state
@@ -833,6 +836,7 @@ mod tests {
             .presentation_return()
             .unwrap();
         state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        crate::connection::testing::bind(&mut state);
         let _ = synchronize(&mut state);
         assert!(
             !state

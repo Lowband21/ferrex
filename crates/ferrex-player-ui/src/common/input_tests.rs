@@ -379,6 +379,7 @@ async fn retired_session_tab_routes_input_to_password_and_back() {
             },
             mode: AuthenticationMode::Online,
         };
+    crate::connection::testing::bind(&mut field.app);
     field.app.focus.register_settings_fields(
         "profile-before-retirement".into(),
         vec![Id::from("profile-name"), Id::from("profile-password")],
@@ -675,6 +676,7 @@ async fn controller_keyboard_uses_the_retained_selection_through_root_dispatch()
             user,
             mode: crate::domains::auth::types::AuthenticationMode::Online,
         };
+    crate::connection::testing::bind(&mut field.app);
     field.app.interface_mode = crate::state::InterfaceMode::TenFoot;
     input_focus::synchronize(&mut field.app);
     field

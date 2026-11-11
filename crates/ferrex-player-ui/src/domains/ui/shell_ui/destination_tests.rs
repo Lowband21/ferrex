@@ -35,6 +35,7 @@ async fn fixture() -> State {
         user,
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state.domains.ui.state.channels.server_url = Some(state.server_url.clone());
     state.domains.ui.state.channels.epoch = Uuid::new_v4();
     state
@@ -1587,9 +1588,7 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         verified_at: now,
         expires_at: now + chrono::Duration::hours(1),
     };
-    state.content_access = Some(
-        ferrex_player_api::testing::stubs::api::access_receipt(grant.clone()),
-    );
+    drop(crate::connection::testing::reverify(&mut state, Ok(grant.clone())));
     let movie = MovieID(Uuid::new_v4());
     super::navigation::stack(
         &mut state,
@@ -1599,21 +1598,15 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         ],
     );
     assert_eq!(state.domains.ui.state.navigation.depth(), 2);
-    drop(crate::update::update(
+    // The same session, verified against a new corpus (D6).
+    drop(crate::connection::testing::reverify(
         &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            session,
-            snapshot: Some(
-                ferrex_player_api::testing::stubs::api::access_receipt(
-                    ContentAccessSnapshot {
-                        corpus_revision: 2,
-                        ..grant
-                    },
-                ),
-            ),
-            unreachable: false,
+        Ok(ContentAccessSnapshot {
+            corpus_revision: 2,
+            ..grant
         }),
     ));
+    drop(crate::update::update(&mut state, DomainMessage::NoOp));
     let host = &state.domains.ui.state.navigation;
     assert_eq!(
         host.depth(),

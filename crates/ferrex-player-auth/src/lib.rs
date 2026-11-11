@@ -75,8 +75,6 @@ pub struct AuthDomainState {
     pub user_permissions: Option<UserPermissions>,
     /// Whether device-bound automatic login is enabled locally.
     pub auto_login_enabled: bool,
-    /// Retry the saved session after a recoverable startup failure.
-    pub retry_saved_auth: bool,
     /// Tracks whether the active remember-device checkbox was changed by the user.
     pub remember_device_explicit_override: bool,
     /// Server-provided PIN policy used by login/setup UI.
@@ -100,7 +98,6 @@ impl AuthDomainState {
             setup_status_failed: false,
             user_permissions: None,
             auto_login_enabled: false,
-            retry_saved_auth: false,
             remember_device_explicit_override: false,
             pin_policy: PinPolicyResponse::default(),
             device_trust_policy: DeviceTrustPolicyResponse::default(),
@@ -115,7 +112,6 @@ impl AuthDomainState {
         self.auth_flow = AuthenticationFlow::default();
         self.setup_status_failed = false;
         self.auto_login_enabled = false;
-        self.retry_saved_auth = false;
         self.remember_device_explicit_override = false;
     }
 }

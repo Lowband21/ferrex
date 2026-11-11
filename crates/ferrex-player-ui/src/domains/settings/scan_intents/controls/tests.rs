@@ -157,6 +157,7 @@ pub(crate) async fn completed_fixture() -> (State, Target) {
                 expires_at: now + chrono::Duration::hours(1),
             },
         ));
+    crate::connection::testing::bind(&mut state);
     let mut intent = Intent::new(vec![]);
     intent.dispatched = true;
     let scan = Uuid::new_v4();

@@ -95,6 +95,65 @@ impl AuthService for AuthManagerAdapter {
         })
     }
 
+    async fn restore_session(
+        &self,
+        stored: StoredAuth,
+    ) -> Result<(User, UserPermissions), crate::errors::SessionFailure> {
+        if let Err(error) = self.manager.apply_stored_auth(stored).await {
+            // Invalid credentials against this server: the cached user list
+            // may belong to a previous server instance.
+            if matches!(
+                error,
+                crate::errors::AuthError::Network(
+                    crate::errors::NetworkError::InvalidCredentials
+                )
+            ) && let Err(clear) =
+                self.manager.clear_current_server_user_cache().await
+            {
+                warn!("[Auth] Failed to clear stale user cache: {}", clear);
+            }
+            return Err(error.session_failure());
+        }
+        let user = self
+            .manager
+            .get_current_user()
+            .await
+            .ok_or(crate::errors::SessionFailure::Invalid)?;
+        let permissions = self
+            .manager
+            .get_current_permissions()
+            .await
+            .unwrap_or_else(|| UserPermissions {
+                user_id: user.id,
+                roles: Vec::new(),
+                permissions: std::collections::HashMap::new(),
+                permission_details: None,
+            });
+        Ok((user, permissions))
+    }
+
+    async fn check_session(
+        &self,
+    ) -> Result<(User, UserPermissions), crate::errors::SessionFailure> {
+        self.manager
+            .validate_session()
+            .await
+            .map_err(|error| error.session_failure())
+    }
+
+    async fn refresh_session(&self) -> Result<(), crate::errors::SessionFailure> {
+        self.manager
+            .refresh_access_token()
+            .await
+            .map_err(|error| error.session_failure())
+    }
+
+    async fn forget_session(&self) -> RepositoryResult<()> {
+        self.manager.forget_session().await.map_err(|e| {
+            RepositoryError::QueryFailed(format!("Clear session failed: {}", e))
+        })
+    }
+
     async fn retire_revoked_session(
         &self,
         session: ferrex_player_api::admin::AdminSession,

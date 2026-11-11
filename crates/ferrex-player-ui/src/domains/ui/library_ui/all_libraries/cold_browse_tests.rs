@@ -771,6 +771,7 @@ async fn fixture_with_libraries(
     state.content_access = Some(
         ferrex_player_api::testing::stubs::api::access_receipt(grant),
     );
+    crate::connection::testing::bind(&mut state);
     state.disk_media_repo_cache = None;
     state.window_size = iced::Size::new(1280., 900.);
     state.domains.ui.state.scope = Scope::BrowseAll;
@@ -959,70 +960,50 @@ fn startup_inner(message: &DomainMessage) -> &DomainMessage {
 /// future. Over the v2 lease it is current as soon as it is read, nothing is
 /// refetched or rewritten, and a login replacement still drops it.
 #[tokio::test]
-async fn server_clock_ahead_receipt_is_current_at_once_and_cannot_survive_login_replacement()
+async fn server_clock_ahead_grant_is_current_at_once_and_cannot_survive_login_replacement()
  {
-    use crate::{
-        common::messages::CrossDomainEvent, domains::library::startup,
-    };
+    // The lifecycle judges the lease (D6): a server clock ahead is current at
+    // once, and a result for a replaced login is dropped (I2).
+    use crate::connection::testing;
     for retire in [false, true] {
-        let (mut state, server, _) = fixture().await;
-        let mut ahead = state.content_access.take().unwrap().snapshot().clone();
+        let (mut state, _server, _) = fixture().await;
+        let mut ahead = state.content_access.as_deref().cloned().unwrap();
         ahead.verified_at = chrono::Utc::now() + chrono::Duration::seconds(10);
         ahead.expires_at = ahead.verified_at + chrono::Duration::hours(1);
-        *server.access.lock().unwrap() = ahead.clone();
-        let receipt = state
-            .api_service
-            .fetch_content_access_snapshot()
-            .await
-            .unwrap();
-        assert!(receipt.grant().is_lease());
-        assert!(chrono::Utc::now() < ahead.verified_at);
-        assert!(receipt.is_current(crate::host_now()), "current at once");
-        let session = startup::SessionScope::capture(&state).unwrap();
+        let held = testing::hold_verification(&mut state).unwrap();
         if retire {
-            drop(crate::update::update(
-                &mut state,
-                DomainMessage::Event(CrossDomainEvent::AuthenticationComplete),
-            ));
+            let current = state.content_access.as_deref().cloned().unwrap();
+            for reply in startup_outputs(testing::relogin(&mut state, current)).await {
+                drop(crate::update::update(&mut state, reply));
+            }
         }
-        let task = crate::update::update(
-            &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session,
-                snapshot: Some(receipt),
-                unreachable: false,
-            }),
-        );
-        if !retire {
-            assert_eq!(
-                state.content_access.as_deref(),
-                Some(&ahead),
-                "granted before verified_at, timestamps and libraries unchanged"
-            );
-        }
+        let task = testing::deliver(&mut state, held, Ok(ahead.clone()));
         for reply in startup_outputs(task).await {
             drop(crate::update::update(&mut state, reply));
         }
         assert!(chrono::Utc::now() < ahead.verified_at, "nothing waited");
         if retire {
-            assert!(
-                state.content_access.is_none(),
+            assert_ne!(
+                state.content_access.as_deref(),
+                Some(&ahead),
                 "a receipt for the replaced login cannot enter the new one"
             );
         } else {
-            assert_eq!(state.content_access.as_deref(), Some(&ahead));
+            assert_eq!(
+                state.content_access.as_deref(),
+                Some(&ahead),
+                "granted before verified_at, timestamps and libraries unchanged"
+            );
             assert!(state.domains.ui.state.error_message.is_none());
         }
     }
 }
 #[tokio::test]
-async fn initial_verification_between_bootstrap_callbacks_does_not_strand_posters()
+async fn verification_between_bootstrap_callbacks_does_not_strand_posters()
  {
-    use crate::{
-        common::messages::CrossDomainEvent, domains::library::startup,
-    };
+    use crate::domains::library::startup;
     let (mut state, server, _) = fixture().await;
-    let grant = state.content_access.take().unwrap();
+    let grant = state.content_access.as_deref().cloned().unwrap();
     library_surface::retained_mut(&mut state).preference_load =
         library_surface::PreferenceLoadState::Idle;
     let initial = crate::update::update(
@@ -1032,45 +1013,34 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
         ),
     );
     let initial = startup_outputs(initial).await;
-    assert!(initial.iter().all(|message| !matches!(
-        startup_inner(message),
-        DomainMessage::LibraryStartup(
-            startup::Message::LibrariesLoaded { .. }
-                | startup::Message::Loaded { .. }
-        )
-    )));
+    // Nothing verifies access but the lifecycle.
     assert!(
         server
             .calls
             .lock()
             .unwrap()
             .iter()
-            .all(|(path, _)| path != "/api/v1/libraries"
-                && !path.contains("/content-access"))
+            .all(|(path, _)| !path.contains("/content-access"))
     );
     let capability_request =
         card_summaries::pending_capabilities(&state).unwrap();
-    let session = startup::SessionScope::capture(&state).unwrap();
-    let verified = crate::update::update(
-        &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            session,
-            snapshot: Some(grant),
-            unreachable: false,
-        }),
-    );
-    let mut pending = startup_outputs(verified).await;
+    // The lifecycle verifies again between the bootstrap's callbacks.
+    let verified = crate::connection::testing::reverify(&mut state, Ok(grant));
+    let (mut pending, initial): (Vec<_>, Vec<_>) =
+        initial.into_iter().partition(|message| {
+            matches!(
+                startup_inner(message),
+                DomainMessage::LibraryStartup(
+                    startup::Message::LibrariesLoaded { .. }
+                        | startup::Message::Loaded { .. }
+                )
+            )
+        });
+    pending.extend(startup_outputs(verified).await);
     assert_eq!(
         card_summaries::pending_capabilities(&state),
         Some(capability_request),
-        "the initial grant did not replace the pending capability request"
-    );
-    assert!(
-        initial.iter().all(|message| !matches!(
-            message,
-            DomainMessage::ContentScoped { .. }
-        )),
-        "preference/capability completion scopes do not depend on their UI trigger"
+        "the renewed grant did not replace the pending capability request"
     );
     for old in initial {
         drop(crate::update::update(&mut state, old));
@@ -1099,7 +1069,7 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
     }
     assert!(
         library_surface::retained(&state).preferences_ready(),
-        "initial verification must not lose the pending preference completion"
+        "a verification must not lose the pending preference completion"
     );
     assert_eq!(card_summaries::support(&state), Some(true));
     assert!(
@@ -1145,12 +1115,12 @@ async fn replacement_client(state: &State) -> ApiClient {
 #[tokio::test]
 async fn startup_session_replacement_and_logout_reject_queued_work() {
     use crate::{
-        common::messages::CrossDomainEvent,
+        connection::testing,
         domains::library::{messages::LibraryMessage, startup},
     };
     for metadata_pending in [false, true] {
         let (mut state, _server, _) = fixture().await;
-        let grant = state.content_access.clone().unwrap();
+        let grant = state.content_access.as_deref().cloned().unwrap();
         let old_session = startup::SessionScope::capture(&state).unwrap();
         let mut old = startup_reply(crate::update::update(
             &mut state,
@@ -1160,30 +1130,16 @@ async fn startup_session_replacement_and_logout_reject_queued_work() {
         if metadata_pending {
             old = startup_reply(crate::update::update(&mut state, old)).await;
         }
-        let client = replacement_client(&state).await;
-        state.api_service = Arc::new(ApiClientAdapter::new(Arc::new(client)));
-        drop(crate::update::update(&mut state, DomainMessage::NoOp));
-        assert!(state.content_access.is_none());
-        drop(crate::update::update(
-            &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: old_session.clone(),
-                snapshot: Some(grant.clone()),
-                unreachable: false,
-            }),
-        ));
-        assert!(
-            state.content_access.is_none(),
-            "old API's verification cannot release startup"
+        // A new login of the same account: the lifecycle mints a new epoch.
+        let relogin = testing::relogin(&mut state, grant.clone());
+        assert_ne!(
+            startup::SessionScope::capture(&state),
+            Some(old_session.clone())
         );
-        let current = startup::SessionScope::capture(&state).unwrap();
+        drop(relogin);
         let fresh = startup_reply(crate::update::update(
             &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: current,
-                snapshot: Some(grant.clone()),
-                unreachable: false,
-            }),
+            DomainMessage::Library(LibraryMessage::LoadLibraries),
         ))
         .await;
         drop(crate::update::update(&mut state, old));
@@ -1193,76 +1149,34 @@ async fn startup_session_replacement_and_logout_reject_queued_work() {
             startup_reply(crate::update::update(&mut state, fresh)).await;
         drop(crate::update::update(&mut state, fresh_metadata));
         assert!(state.domains.library.state.repo_accessor.is_initialized());
-        drop(crate::update::update(
+        // Signing out ends the lifecycle's session (D6).
+        let _ = crate::update::update(
             &mut state,
-            DomainMessage::Event(CrossDomainEvent::UserLoggedOut),
-        ));
+            DomainMessage::Auth(
+                crate::domains::auth::messages::AuthMessage::Logout,
+            ),
+        );
         assert!(!state.domains.library.state.repo_accessor.is_initialized());
         assert!(card_summaries::pending_capabilities(&state).is_none());
         assert!(card_summaries::has_no_published_data(&state));
-        drop(crate::update::update(
-            &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: old_session,
-                snapshot: Some(grant),
-                unreachable: false,
-            }),
-        ));
-        assert!(state.content_access.is_none());
     }
-    // A second login on the same account and API also changes the session fence.
-    let (mut state, _server, _) = fixture().await;
-    let grant = state.content_access.clone().unwrap();
-    let old_session = startup::SessionScope::capture(&state).unwrap();
-    drop(crate::update::update(
-        &mut state,
-        DomainMessage::Event(CrossDomainEvent::AuthenticationComplete),
-    ));
-    assert_ne!(
-        startup::SessionScope::capture(&state),
-        Some(old_session.clone())
-    );
-    assert!(state.content_access.is_none());
-    drop(crate::update::update(
-        &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            session: old_session,
-            snapshot: Some(grant),
-            unreachable: false,
-        }),
-    ));
-    assert!(state.content_access.is_none());
 }
 #[tokio::test]
 async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
 {
-    use crate::{
-        common::messages::CrossDomainEvent,
-        domains::library::{messages::LibraryMessage, startup},
-    };
+    use crate::{connection::testing, domains::library::messages::LibraryMessage};
     let (mut state, _server, _) = fixture().await;
     let list = startup_reply(crate::update::update(
         &mut state,
         DomainMessage::Library(LibraryMessage::LoadLibraries),
     ))
     .await;
-    let session = startup::SessionScope::capture(&state).unwrap();
-    let mut renewed = state.content_access.clone().unwrap();
-    ferrex_player_api::testing::stubs::api::edit_receipt(&mut renewed, |a| {
-        a.verified_at = chrono::Utc::now()
-    });
-    ferrex_player_api::testing::stubs::api::edit_receipt(&mut renewed, |a| {
-        a.expires_at += chrono::Duration::minutes(1)
-    });
-    let outputs = startup_outputs(crate::update::update(
-        &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            session: session.clone(),
-            snapshot: Some(renewed.clone()),
-            unreachable: false,
-        }),
-    ))
-    .await;
+    let mut renewed = state.content_access.as_deref().cloned().unwrap();
+    renewed.verified_at = chrono::Utc::now();
+    renewed.expires_at += chrono::Duration::minutes(1);
+    let outputs =
+        startup_outputs(testing::reverify(&mut state, Ok(renewed.clone())))
+            .await;
     assert!(
         outputs.iter().all(|message| !matches!(
             message,
@@ -1273,19 +1187,13 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
     let old_metadata =
         startup_reply(crate::update::update(&mut state, list)).await;
     let mut revoked = renewed;
-    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| {
-        a.policy_revision += 1
-    });
-    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| {
-        a.permitted_library_ids.clear()
-    });
+    revoked.policy_revision += 1;
+    revoked.permitted_library_ids.clear();
+    // A changed policy is a new epoch: the pending work is fenced.
+    drop(testing::reverify(&mut state, Ok(revoked)));
     let fresh_list = startup_reply(crate::update::update(
         &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            session,
-            snapshot: Some(revoked),
-            unreachable: false,
-        }),
+        DomainMessage::Library(LibraryMessage::LoadLibraries),
     ))
     .await;
     drop(crate::update::update(&mut state, old_metadata));
@@ -1293,18 +1201,12 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
     assert!(card_summaries::has_no_published_data(&state));
     let fresh_metadata =
         startup_reply(crate::update::update(&mut state, fresh_list)).await;
-    // The fixture still returns the original grant: strict installation rejects it.
+    // The bootstrap installs under the lifecycle's current grant (D6), not
+    // under a second verification of its own.
     drop(crate::update::update(&mut state, fresh_metadata));
-    assert!(!state.domains.library.state.repo_accessor.is_initialized());
-    assert!(catalogue_bootstrap::error(&state).is_some());
-    ferrex_player_api::testing::stubs::api::edit_receipt(
-        state.content_access.as_mut().unwrap(),
-        |a| a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1),
-    );
-    drop(crate::update::update(
-        &mut state,
-        DomainMessage::Event(CrossDomainEvent::ContentAccessExpiryCheck),
-    ));
+    assert!(state.domains.library.state.repo_accessor.is_initialized());
+    // The grant lapses on the suspend-inclusive clock: Ready ends at once.
+    drop(testing::lapse(&mut state, 1));
     assert!(state.content_access.is_none());
     assert!(card_summaries::has_no_published_data(&state));
 }
@@ -1320,7 +1222,9 @@ async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_autom
         if list_failure {
             server.list_available.store(false, Ordering::SeqCst);
         } else {
-            server.access_available.store(false, Ordering::SeqCst);
+            // The metadata read finds no verified access: the lifecycle
+            // withdrew its receipt (D6).
+            state.api_service.publish_content_access(None);
         }
         let mut reply = startup_reply(crate::update::update(
             &mut state,
@@ -1338,7 +1242,9 @@ async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_autom
             crate::domains::library::LibrariesLoadState::Failed { .. }
         ));
         server.list_available.store(true, Ordering::SeqCst);
-        server.access_available.store(true, Ordering::SeqCst);
+        state
+            .api_service
+            .publish_content_access(state.content_access.clone());
         let passive = startup_outputs(crate::update::update(
             &mut state,
             DomainMessage::NoOp,

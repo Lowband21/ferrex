@@ -87,6 +87,15 @@ pub fn update(
             state, *window, *focused,
         );
     }
+    // Most ticker samples find nothing due: skip the reconcilers for them.
+    if let DomainMessage::Connection(crate::connection::Message::Clock {
+        boot_us,
+        mono_us,
+    }) = &message
+        && !crate::connection::clock_acts(state, *boot_us, *mono_us)
+    {
+        return Task::none();
+    }
     let mut message = message;
     while let DomainMessage::ContentScoped {
         authority,
@@ -183,6 +192,9 @@ pub fn update(
         }
         DomainMessage::LiveTarget(message) => {
             DomainUpdateResult::task(crate::live_target::update(state, message))
+        }
+        DomainMessage::Connection(message) => {
+            crate::connection::update(state, message)
         }
         DomainMessage::CompanionBoundary(message) => DomainUpdateResult::task(
             crate::companion_receiver_root::normal::update(state, message),

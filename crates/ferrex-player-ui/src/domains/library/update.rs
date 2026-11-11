@@ -1363,7 +1363,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn catalogue_grant_timestamps_survive_bootstrap_and_root_renewal() {
-        use crate::common::messages::CrossDomainEvent;
         use crate::domains::library::{
             types::{LibrariesBootstrapPayload, MovieBatchInstallCart},
             update_handlers::library_loaded::install_libraries_bootstrap_payload,
@@ -1403,6 +1402,7 @@ mod tests {
             Some(ferrex_player_api::testing::stubs::api::access_receipt(
                 original.clone(),
             ));
+        crate::connection::testing::bind(&mut state);
         let mut bootstrap_grant = original.clone();
         bootstrap_grant.verified_at += chrono::Duration::minutes(1);
         bootstrap_grant.expires_at += chrono::Duration::minutes(1);
@@ -1460,24 +1460,13 @@ mod tests {
             initial.receipts[&library.id].authority.as_ref(),
             Some(&bootstrap_grant)
         );
-        let session =
-            crate::domains::library::startup::SessionScope::capture(&state)
-                .unwrap();
         let mut renewed = original.clone();
         renewed.verified_at = now;
         renewed.expires_at = now + chrono::Duration::hours(1);
-        let _ = crate::update::update(
+        drop(crate::connection::testing::reverify(
             &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: session.clone(),
-                snapshot: Some(
-                    ferrex_player_api::testing::stubs::api::access_receipt(
-                        renewed.clone(),
-                    ),
-                ),
-                unreachable: false,
-            }),
-        );
+            Ok(renewed.clone()),
+        ));
         assert_eq!(state.content_access.as_deref(), Some(&renewed));
         let after = state
             .domains
@@ -1497,18 +1486,10 @@ mod tests {
         );
         let mut revised = renewed.clone();
         revised.policy_revision += 1;
-        let _ = crate::update::update(
+        drop(crate::connection::testing::reverify(
             &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: session.clone(),
-                snapshot: Some(
-                    ferrex_player_api::testing::stubs::api::access_receipt(
-                        revised.clone(),
-                    ),
-                ),
-                unreachable: false,
-            }),
-        );
+            Ok(revised.clone()),
+        ));
         assert!(!state.domains.library.state.repo_accessor.is_initialized());
         install(&mut state, &revised);
         assert_eq!(
@@ -1528,14 +1509,13 @@ mod tests {
                 .len(),
             1
         );
-        let _ = crate::update::update(
+        // The server refuses access: the access-error path clears content.
+        drop(crate::connection::testing::reverify(
             &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session: session.clone(),
-                snapshot: None,
-                unreachable: false,
+            Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Http {
+                status: 403,
             }),
-        );
+        ));
         assert!(state.content_access.is_none());
         assert!(!state.domains.library.state.repo_accessor.is_initialized());
     }
@@ -1809,6 +1789,7 @@ mod tests {
                     expires_at: now + chrono::Duration::hours(1),
                 },
             ));
+        crate::connection::testing::bind(&mut state);
         *state.media_repo.write() = Some(MediaRepo::new_empty());
         state.tab_manager.register_library(a, LibraryType::Movies);
         state.tab_manager.register_library(b, LibraryType::Series);

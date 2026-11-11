@@ -851,7 +851,9 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
         let server = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut paths = Vec::new();
-            for _ in 0..6 {
+            // The lifecycle verifies access (D6): the replay and the readback
+            // are this owner's only reads, with no content-access read.
+            for _ in 0..2 {
                 let (mut socket, _) = loop {
                     match listener.accept() {
                         Ok(socket) => break socket,
@@ -967,6 +969,9 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
             .bootstrap = Default::default();
         state.server_url = url;
         state.api_service = Arc::new(ferrex_player_api::adapters::api_client_adapter::ApiClientAdapter::new(client));
+        // Another server is a new session of the lifecycle, verified anew
+        // on this connection (D6).
+        crate::connection::testing::bind(&mut state);
         let epoch = state.domains.ui.state.exploration.epoch;
         // Install a verified running operation using the existing reducer; its
         // queued next poll is dropped so this test executes exactly one owner.

@@ -196,7 +196,7 @@ impl Hash for Context {
         self.root.hash(h);
         self.scope.account_id.hash(h);
         self.scope.server_url.hash(h);
-        self.scope.api_identity.hash(h);
+        self.scope.authority.epoch.hash(h);
         if let Some(s) = &self.scope.snapshot {
             s.server_id.hash(h);
             s.policy_revision.hash(h);

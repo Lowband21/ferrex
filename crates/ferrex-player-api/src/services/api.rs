@@ -128,8 +128,52 @@ pub trait ApiService: Send + Sync + Debug {
         None
     }
 
-    /// Read fresh server-owned account cache authority. Unsupported adapters
-    /// deliberately disable cached catalog restoration.
+    /// The connection lifecycle's probe (D6): the unauthenticated
+    /// setup-status read, classified for the lifecycle.
+    async fn probe_server(
+        &self,
+    ) -> Result<
+        crate::SetupStatus,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        self.check_setup_status().await.map_err(|_| {
+            ferrex_presentation::connection_lifecycle::ConnectionFailure::Network
+        })
+    }
+
+    /// The connection lifecycle's `VerifyAccess` (D6): the snapshot read with
+    /// the lease headers and the lifecycle's nonce, decoded and not judged.
+    async fn verify_content_access(
+        &self,
+        _nonce: String,
+    ) -> Result<
+        crate::content_access::VerifyReply,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Invalid)
+    }
+
+    /// Publish the lifecycle's verified receipt, or withdraw it (D6).
+    fn publish_content_access(
+        &self,
+        _receipt: Option<crate::content_access::ContentAccessReceipt>,
+    ) {
+    }
+
+    /// Stamp later connection signals with the lifecycle's epoch.
+    fn set_connection_epoch(&self, _epoch: u64) {}
+
+    /// The 401s and unanswered requests outside the lifecycle (D6).
+    fn connection_signals(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>>
+    {
+        None
+    }
+
+    /// The connection lifecycle's current verified receipt (D6). Nothing is
+    /// requested. Unsupported adapters deliberately disable cached catalog
+    /// restoration.
     async fn fetch_content_access_snapshot(
         &self,
     ) -> RepositoryResult<crate::content_access::ContentAccessReceipt> {

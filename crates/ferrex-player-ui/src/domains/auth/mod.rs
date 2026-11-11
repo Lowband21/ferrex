@@ -8,7 +8,6 @@
 
 pub mod permissions;
 pub mod server_recovery;
-pub mod subscriptions;
 pub mod update;
 pub mod update_handlers;
 

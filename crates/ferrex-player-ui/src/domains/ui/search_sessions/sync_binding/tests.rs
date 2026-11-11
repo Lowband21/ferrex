@@ -198,6 +198,7 @@ pub(crate) async fn fixture(http: &Http) -> (State, Arc<ApiClient>) {
         Some(ferrex_player_api::testing::stubs::api::access_receipt(
             serde_json::from_value(access()).unwrap(),
         ));
+    crate::connection::testing::bind(&mut state);
     state.domains.ui.state.search_sessions.active = Uuid::new_v4();
     (state, client)
 }
@@ -379,6 +380,7 @@ async fn history_b2_root_rejects_expired_api_and_policy_completions() {
                     Arc::new(ApiClientAdapter::new(client.clone()))
             }
         }
+        crate::connection::testing::bind(&mut state);
         let task = crate::update::update(&mut state, scoped_message);
         assert!(outputs(task).await.is_empty());
         assert!(

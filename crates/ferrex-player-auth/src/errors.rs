@@ -110,6 +110,10 @@ pub enum NetworkError {
     #[error("Request failed: {0}")]
     RequestFailed(String),
 
+    /// The server answered with a status the request did not expect.
+    #[error("Request failed: {status} {detail}")]
+    Status { status: u16, detail: String },
+
     #[error("Invalid response: {0}")]
     InvalidResponse(String),
 
@@ -210,5 +214,45 @@ impl From<std::io::Error> for AuthError {
 impl From<serde_json::Error> for AuthError {
     fn from(_err: serde_json::Error) -> Self {
         AuthError::Storage(StorageError::CorruptedData)
+    }
+}
+
+/// How a session request failed, as the shared connection lifecycle reads it
+/// (D6): the host maps it onto `ConnectionFailure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFailure {
+    /// The server answered with this status. A rejected or missing token is
+    /// a 401.
+    Status(u16),
+    /// No answer arrived.
+    Network,
+    /// An answer arrived that could not be used, or local storage failed.
+    Invalid,
+}
+
+impl AuthError {
+    /// The lifecycle's reading of this failure.
+    pub fn session_failure(&self) -> SessionFailure {
+        match self {
+            AuthError::NotAuthenticated
+            | AuthError::Network(NetworkError::InvalidCredentials)
+            | AuthError::Token(
+                TokenError::RefreshTokenMissing
+                | TokenError::Revoked
+                | TokenError::Expired,
+            ) => SessionFailure::Status(401),
+            AuthError::Network(NetworkError::RateLimited) => {
+                SessionFailure::Status(429)
+            }
+            AuthError::Network(NetworkError::Status { status, .. }) => {
+                SessionFailure::Status(*status)
+            }
+            AuthError::Network(
+                NetworkError::RequestFailed(_)
+                | NetworkError::Timeout
+                | NetworkError::ServerUnavailable,
+            ) => SessionFailure::Network,
+            _ => SessionFailure::Invalid,
+        }
     }
 }

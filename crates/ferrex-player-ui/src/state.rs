@@ -90,6 +90,8 @@ impl InterfaceMode {
 #[derive(Debug)]
 pub struct State {
     pub endpoint: crate::endpoint::Lifetime,
+    /// The connection lifecycle: the only source of the session's authority.
+    pub connection: crate::connection::ConnectionHost,
     pub(crate) companion_api: ApiClient,
     pub(crate) remote: crate::remote::Owner,
     pub(crate) live_target: crate::live_target::Dormant,
@@ -118,10 +120,8 @@ pub struct State {
     pub disk_image_cache: Option<Arc<PlayerDiskImageCache>>,
     pub disk_media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     pub scan_monitor: crate::domains::library::update_handlers::scan_monitor::ScanMonitorState,
+    /// The connection lifecycle's verified receipt, while access may be used.
     pub content_access: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
-    /// The latest access check could not reach the server while the retained
-    /// grant was still current: connection health for the launch gate (D8).
-    pub content_access_unreachable: bool,
     pub image_receiver:
         Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
     /// Top-level application state
@@ -422,6 +422,7 @@ impl State {
 
         let mut state = Self {
             endpoint: Default::default(),
+            connection: Default::default(),
             companion_api: api_client.clone(),
             remote: Default::default(),
             live_target: crate::live_target::Dormant::new(api_client.clone()),
@@ -439,7 +440,6 @@ impl State {
             disk_media_repo_cache,
             scan_monitor: Default::default(),
             content_access: None,
-            content_access_unreachable: false,
             image_receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
             loading: true,
             is_authenticated: false,

@@ -106,14 +106,6 @@ pub fn update_auth(
 ) -> DomainUpdateResult {
     match message {
         // Core auth flow
-        auth::AuthMessage::CheckAuthStatus => {
-            wrap_task!(handle_check_auth_status(state))
-        }
-
-        auth::AuthMessage::AuthStatusConfirmedWithPin => {
-            wrap_task!(handle_auth_status_confirmed_with_pin(state))
-        }
-
         auth::AuthMessage::CheckSetupStatus => {
             wrap_task!(handle_check_setup_status(state))
         }
@@ -130,18 +122,6 @@ pub fn update_auth(
 
         auth::AuthMessage::ServerRecovery(message) => {
             super::server_recovery::update(state, message)
-        }
-
-        auth::AuthMessage::AutoLoginCheckComplete => {
-            wrap_task!(handle_auto_login_check_complete(state))
-        }
-
-        auth::AuthMessage::AutoLoginFailed(error) => {
-            wrap_task!(handle_auto_login_failed(state, error))
-        }
-
-        auth::AuthMessage::AutoLoginSuccessful(user) => {
-            wrap_task!(handle_auto_login_successful(state, user))
         }
 
         // User management
@@ -169,29 +149,19 @@ pub fn update_auth(
             wrap_task!(handle_select_user(state, user_id))
         }
 
+        // The create-user buttons have no flow behind them.
         auth::AuthMessage::ShowCreateUser => {
-            wrap_task!(handle_show_create_user(state))
+            DomainUpdateResult::task(Task::none())
         }
 
         auth::AuthMessage::BackToUserSelection => {
             wrap_task!(handle_back_to_user_selection(state))
         }
 
-        // Login results
+        // Login results: a new login, which the connection lifecycle
+        // verifies before the session counts as signed in (D6).
         auth::AuthMessage::LoginSuccess(user, permissions) => {
-            // Handle login success with cross-domain events
-            let task =
-                handle_login_success(state, user.clone(), permissions.clone());
-            let events = vec![
-                CrossDomainEvent::UserAuthenticated(user, permissions),
-                CrossDomainEvent::AuthenticationComplete,
-            ];
-            let focus_clear =
-                Task::done(DomainMessage::Focus(FocusMessage::Clear));
-            DomainUpdateResult::with_events(
-                Task::batch(vec![task.map(DomainMessage::Auth), focus_clear]),
-                events,
-            )
+            crate::connection::login_succeeded(state, user, permissions)
         }
 
         auth::AuthMessage::WatchStatusLoaded(result) => {
@@ -201,9 +171,12 @@ pub fn update_auth(
             DomainUpdateResult::task(task.map(DomainMessage::Auth))
         }
 
-        auth::AuthMessage::Logout => {
-            wrap_task!(handle_logout(state))
-        }
+        // Signing out ends the lifecycle's session; its `ClearSession`
+        // runs the server sign-out (D6).
+        auth::AuthMessage::Logout => crate::connection::activate(
+            state,
+            ferrex_presentation::connection_lifecycle::ConnectionActionKind::SignOut,
+        ),
 
         auth::AuthMessage::RetireRevokedSession(session, notice) => {
             wrap_task!(handle_retire_session(state, session, notice, true))
@@ -240,35 +213,6 @@ pub fn update_auth(
                     remote_cleanup,
                     focus_task_for_current_auth_flow(state),
                 ]),
-                vec![
-                    CrossDomainEvent::ClearMediaStore,
-                    CrossDomainEvent::ClearLibraries,
-                    CrossDomainEvent::ClearCurrentShowData,
-                    CrossDomainEvent::UserLoggedOut,
-                ],
-            )
-        }
-
-        auth::AuthMessage::SessionEnded => {
-            if state
-                .domains
-                .auth
-                .state
-                .auth_service
-                .session_changes()
-                .is_some_and(|receiver| receiver.borrow().is_authenticated())
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            if !state.is_authenticated {
-                return DomainUpdateResult::task(Task::none());
-            }
-            let task = handle_logout_failed(
-                state,
-                "Your session has ended. Sign in again to continue.".into(),
-            );
-            DomainUpdateResult::with_events(
-                task.map(DomainMessage::Auth),
                 vec![
                     CrossDomainEvent::ClearMediaStore,
                     CrossDomainEvent::ClearLibraries,

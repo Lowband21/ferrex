@@ -199,6 +199,7 @@ async fn succeeded_same_session_ignores_duplicate_load() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
+    ferrex_player::connection::testing::bind(&mut state);
 
     // Simulate a previous successful load for this session
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
@@ -235,6 +236,7 @@ async fn succeeded_different_server_triggers_reload() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
+    ferrex_player::connection::testing::bind(&mut state);
 
     // Mark success on original server
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
@@ -269,6 +271,7 @@ async fn succeeded_different_user_triggers_reload() {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
+    ferrex_player::connection::testing::bind(&mut state);
     state.domains.library.state.load_state = LibrariesLoadState::Succeeded {
         user_id: Some(user_a),
         server_url: state.server_url.clone(),
@@ -281,6 +284,7 @@ async fn succeeded_different_user_triggers_reload() {
         user: user2,
         mode: AuthenticationMode::Online,
     };
+    ferrex_player::connection::testing::bind(&mut state);
 
     let _ = update_library(&mut state, LibraryMessage::LoadLibraries);
     match &state.domains.library.state.load_state {

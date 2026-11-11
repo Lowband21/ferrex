@@ -1,0 +1,1172 @@
+//! The desktop host of the shared connection lifecycle (D6, user plan 2.5).
+//!
+//! One [`ConnectionLifecycle`] decides the connection: it reads the stored
+//! session, probes the server, validates the session, verifies content access
+//! and only then mints the [`Authority`] every desktop controller runs under.
+//! This host keeps the native half: it runs each effect on the existing
+//! clients (the keychain, the setup-status read, the auth manager's
+//! single-flight refresh, the lease request), reports each result, and does
+//! what an authority change means natively (sign-in and sign-out cleanup, the
+//! access-loss path, the content-access receipt the caches check).
+//!
+//! **Time.** One 1 s ticker reads `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`
+//! together. It delivers `Tick` once the boot clock reaches the last step's
+//! `wake_at_us`, and `Resumed` when the gap between the clocks grew by
+//! [`RESUME_GAP_US`] or more since the last sample: the device was
+//! suspended. No deadline is ever turned into a sleep, so a lapse or an
+//! immediate recheck is never late by a suspend.
+//!
+//! **Signals.** Requests outside the lifecycle report a 401 on the current
+//! token and a request that got no answer through the API client's signal
+//! channel, stamped with the epoch they were sent under.
+
+use std::time::Duration;
+
+use ferrex_core::{
+    domain::content_access::ContentAccessSnapshot,
+    player_prelude::{User, UserPermissions},
+};
+use ferrex_player_api::{
+    api_client::ConnectionSignal,
+    content_access::{ContentAccessReceipt, VerifyReply},
+};
+use ferrex_player_auth::{
+    errors::SessionFailure, storage::StoredAuth, types::AuthenticationMode,
+};
+use ferrex_presentation::{
+    AccountKey, Authority, Controller, Now, OpId, ServerKey,
+    access_lease::AccessReceipt,
+    connection_lifecycle::{
+        ClearScope, ConnectionActionKind, ConnectionCapabilities,
+        ConnectionEffect, ConnectionEvent, ConnectionFailure,
+        ConnectionLifecycle, ConnectionResult, ConnectionState,
+        ConnectionView, PERSIST_SLOT, SignedOutReason,
+    },
+};
+use iced::{Subscription, Task};
+
+use crate::{
+    common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
+    domains::ui::collection_save::SaveStore,
+    state::State,
+};
+
+/// The shared presentation core, for crates that host this one.
+pub use ferrex_presentation as presentation;
+
+/// How much the gap between the suspend-inclusive and the monotonic clock
+/// must grow between two samples to count as a suspend.
+pub const RESUME_GAP_US: u64 = 2_000_000;
+/// The longest any lifecycle request may take; it then reports `Network`.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The ticker's period.
+const TICK: Duration = Duration::from_secs(1);
+
+/// The desktop's connection lifecycle and the native facts it is fed from.
+#[derive(Debug, Default)]
+pub struct ConnectionHost {
+    pub(crate) controller: ConnectionLifecycle,
+    pub(crate) view: Option<ConnectionView>,
+    pub(crate) wake_at_us: Option<u64>,
+    /// `CLOCK_BOOTTIME - CLOCK_MONOTONIC` at the last ticker sample.
+    pub(crate) gap_us: Option<u64>,
+    /// The stored session `ReadStoredSession` found, restored by the next
+    /// `ValidateSession`.
+    pub(crate) stored: Option<Box<StoredAuth>>,
+    /// The identity the last validation or login confirmed, and how.
+    pub(crate) identity: Option<(User, UserPermissions, AuthenticationMode)>,
+    /// The typed snapshot of the verification just reported.
+    pub(crate) verified: Option<ContentAccessSnapshot>,
+    /// The typed snapshot of the access the lifecycle accepted last.
+    pub(crate) accepted: Option<ContentAccessSnapshot>,
+    /// The open server picker's operation.
+    pub(crate) picker: Option<OpId>,
+    /// The authority every controller is bound to.
+    pub(crate) authority: Option<Authority>,
+    /// Where the lifecycle's persisted slot lives (I5); none in isolated runs.
+    pub(crate) store: Option<SaveStore>,
+    /// A fixture session: requests are answered by [`install_session`], never
+    /// sent.
+    pub(crate) fixture: bool,
+    /// The request a fixture session must answer next.
+    pub(crate) pending: Option<Pending>,
+    /// The fixture's first bind runs no sign-in: the fixture set it up.
+    pub(crate) quiet_bind: bool,
+    /// A fixture re-describes its session: no native consequences run.
+    pub(crate) quiet: bool,
+}
+
+/// A request a fixture session answers in place of the server.
+#[derive(Debug, Clone)]
+pub(crate) enum Pending {
+    Read(OpId),
+    Probe(OpId),
+    Validate(OpId),
+    Verify(OpId, String),
+}
+
+impl ConnectionHost {
+    /// The lifecycle's latest view; none until it starts.
+    pub fn view(&self) -> Option<&ConnectionView> {
+        self.view.as_ref()
+    }
+
+    /// The lifecycle's state; none until it starts.
+    pub fn state(&self) -> Option<&ConnectionState> {
+        self.view.as_ref().map(|view| &view.state)
+    }
+
+    /// The authority every controller is bound to, if any.
+    pub fn authority(&self) -> Option<&Authority> {
+        self.authority.as_ref()
+    }
+
+    /// The current session epoch.
+    pub fn epoch(&self) -> u64 {
+        self.controller.epoch()
+    }
+
+    /// When the host must deliver the next `Tick`, on the boot clock.
+    pub fn wake_at_us(&self) -> Option<u64> {
+        self.wake_at_us
+    }
+
+    /// Network actions (playback, watch updates, saves) may start (D8).
+    pub fn network_actions(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| view.network_actions)
+    }
+
+    /// A server picker opened by the lifecycle is waiting for a choice.
+    pub fn picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// Persist the lifecycle's slot in the player's state directory.
+    pub fn use_default_store(&mut self) {
+        self.store = SaveStore::default_location_for("connection", "lease-floor.bin");
+    }
+}
+
+/// Host messages: the ticker, effect results and outside signals.
+#[derive(Clone)]
+pub enum Message {
+    /// The 1 s ticker: both clocks, read together.
+    Clock { boot_us: u64, mono_us: u64 },
+    /// An effect finished.
+    Done { op: OpId, outcome: Outcome },
+    /// A request outside the lifecycle saw a 401 or no answer.
+    Signal(ConnectionSignal),
+    /// The user took a recovery action on a native screen.
+    Activate(ConnectionActionKind),
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Clock { boot_us, mono_us } => f
+                .debug_struct("Clock")
+                .field("boot_us", boot_us)
+                .field("mono_us", mono_us)
+                .finish(),
+            // Results carry tokens and identities: name them only.
+            Self::Done { op, outcome } => f
+                .debug_struct("Done")
+                .field("op", op)
+                .field("outcome", &outcome.name())
+                .finish(),
+            Self::Signal(signal) => f.debug_tuple("Signal").field(signal).finish(),
+            Self::Activate(action) => {
+                f.debug_tuple("Activate").field(action).finish()
+            }
+        }
+    }
+}
+
+/// A native executor's result, before it is reported.
+#[derive(Clone)]
+pub enum Outcome {
+    /// `ReadStoredSession`: the usable stored session, if any.
+    Stored(Option<Box<StoredAuth>>),
+    /// `ProbeServer`: the server answered its setup status.
+    Reachable(Box<ferrex_player_api::SetupStatus>),
+    /// `ValidateSession`: the server named this identity.
+    Validated(Box<(User, UserPermissions)>),
+    /// `Refresh`: done.
+    Refreshed,
+    /// `VerifyAccess`: the decoded reply.
+    Verified(Box<VerifyReply>),
+    /// `ClearSession`: done.
+    Cleared,
+    /// The request failed.
+    Failed(ConnectionFailure),
+}
+
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Results carry tokens and identities: name them only.
+        f.write_str(self.name())
+    }
+}
+
+impl Outcome {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Stored(_) => "Stored",
+            Self::Reachable(_) => "Reachable",
+            Self::Validated(_) => "Validated",
+            Self::Refreshed => "Refreshed",
+            Self::Verified(_) => "Verified",
+            Self::Cleared => "Cleared",
+            Self::Failed(_) => "Failed",
+        }
+    }
+}
+
+fn message(message: Message) -> DomainMessage {
+    DomainMessage::Connection(message)
+}
+
+/// What the desktop can execute (I4): Quit and the server editor. It has no
+/// connection reset, diagnostics export or scoped cache clear.
+pub fn capabilities() -> ConnectionCapabilities {
+    ConnectionCapabilities {
+        can_quit: true,
+        can_change_server: true,
+        can_reset_connection: false,
+        can_export_diagnostics: false,
+        can_clear_cache: false,
+    }
+}
+
+/// Start the lifecycle: `Start` with the host's only randomness, then the
+/// persisted slot, before the stored session's read can report.
+pub fn start(state: &mut State) -> Task<DomainMessage> {
+    // OS randomness (getrandom, through the v4 UUID generator).
+    let seed = uuid::Uuid::new_v4().as_u64_pair().0;
+    let started = step(
+        state,
+        ConnectionEvent::Start {
+            seed,
+            capabilities: capabilities(),
+        },
+    );
+    let bytes = state
+        .connection
+        .store
+        .as_ref()
+        .map(SaveStore::load)
+        .unwrap_or_default();
+    let restored = step(
+        state,
+        ConnectionEvent::Restored {
+            slot: PERSIST_SLOT.to_owned(),
+            bytes,
+        },
+    );
+    settle(state, join(started, restored))
+}
+
+/// Run a result's cross-domain events outside the root update.
+pub fn settle(state: &mut State, result: DomainUpdateResult) -> Task<DomainMessage> {
+    let mut tasks = vec![result.task];
+    for event in result.events {
+        tasks.push(crate::common::messages::cross_domain::handle_event(
+            state, event,
+        ));
+    }
+    Task::batch(tasks)
+}
+
+fn join(a: DomainUpdateResult, b: DomainUpdateResult) -> DomainUpdateResult {
+    DomainUpdateResult::with_events(
+        Task::batch([a.task, b.task]),
+        a.events.into_iter().chain(b.events).collect(),
+    )
+}
+
+/// Route a host message.
+pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
+    match message {
+        Message::Clock { boot_us, mono_us } => clock(state, boot_us, mono_us),
+        Message::Done { op, outcome } => done(state, op, outcome),
+        Message::Signal(ConnectionSignal::Unauthorized { epoch }) => {
+            step(state, ConnectionEvent::Unauthorized { epoch })
+        }
+        Message::Signal(ConnectionSignal::Unreachable { epoch }) => {
+            step(state, ConnectionEvent::Unreachable { epoch })
+        }
+        Message::Activate(action) => activate(state, action),
+    }
+}
+
+/// One ticker sample: a grown clock gap is a suspend (`Resumed`), and a due
+/// wake delivers `Tick`. The sample's boot clock is the step's `now`.
+pub(crate) fn clock(
+    state: &mut State,
+    boot_us: u64,
+    mono_us: u64,
+) -> DomainUpdateResult {
+    let now = Now {
+        mono_us: boot_us,
+        unix_ms: ferrex_player_foundation::host_clock::unix_ms(),
+    };
+    let gap = boot_us.saturating_sub(mono_us);
+    let host = &mut state.connection;
+    let slept = host
+        .gap_us
+        .filter(|last| gap >= last.saturating_add(RESUME_GAP_US))
+        .map(|last| gap - last);
+    host.gap_us = Some(gap);
+    let mut result = DomainUpdateResult::task(Task::none());
+    if let Some(slept_us) = slept {
+        result = join(
+            result,
+            step_at(state, ConnectionEvent::Resumed { slept_us }, now),
+        );
+    }
+    if state
+        .connection
+        .wake_at_us
+        .is_some_and(|wake| boot_us >= wake)
+    {
+        result = join(result, step_at(state, ConnectionEvent::Tick, now));
+    }
+    result
+}
+
+/// Whether a ticker sample would act; the root skips the rest otherwise.
+pub(crate) fn clock_acts(state: &State, boot_us: u64, mono_us: u64) -> bool {
+    let host = &state.connection;
+    let gap = boot_us.saturating_sub(mono_us);
+    host.gap_us.is_none_or(|last| gap >= last.saturating_add(RESUME_GAP_US))
+        || host.wake_at_us.is_some_and(|wake| boot_us >= wake)
+}
+
+fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
+    let host = &mut state.connection;
+    let result = match outcome {
+        Outcome::Stored(stored) => {
+            let server = server_key(&state.server_url);
+            let account = stored
+                .as_ref()
+                .map(|stored| AccountKey(stored.user.id.to_string()));
+            host.stored = stored;
+            ConnectionResult::StoredSession { server, account }
+        }
+        Outcome::Reachable(status) => {
+            let auth = &mut state.domains.auth.state;
+            auth.pin_policy = status.pin_policy.clone();
+            auth.device_trust_policy = status.device_trust_policy.clone();
+            ConnectionResult::Reachable
+        }
+        Outcome::Validated(identity) => {
+            let account = AccountKey(identity.0.id.to_string());
+            let restored = host.stored.take().is_some();
+            let (user, permissions) = *identity;
+            // A restored session signed in automatically; a later validation
+            // keeps how the session began.
+            let mode = match &host.identity {
+                Some((_, _, mode)) if !restored => mode.clone(),
+                _ if restored => AuthenticationMode::AutoLogin,
+                _ => AuthenticationMode::Online,
+            };
+            host.identity = Some((user, permissions, mode));
+            ConnectionResult::Validated { account }
+        }
+        Outcome::Refreshed => ConnectionResult::Refreshed,
+        Outcome::Verified(reply) => {
+            let result = ConnectionResult::Verified {
+                snapshot: reply.shared(),
+                lease: reply.lease.clone(),
+                started_mono_us: reply.started_mono_us,
+            };
+            host.verified = Some(reply.snapshot);
+            result
+        }
+        Outcome::Cleared => ConnectionResult::Done,
+        Outcome::Failed(failure) => ConnectionResult::Failed { failure },
+    };
+    step(state, ConnectionEvent::Effect { op, result })
+}
+
+/// The server key the lifecycle names a server by: its normalized address.
+pub fn server_key(url: &str) -> Option<ServerKey> {
+    ferrex_player_api::ApiClient::normalize_endpoint(url)
+        .ok()
+        .map(ServerKey)
+}
+
+/// Step the lifecycle at host time and run its effects.
+pub fn step(state: &mut State, event: ConnectionEvent) -> DomainUpdateResult {
+    step_at(state, event, crate::host_now())
+}
+
+fn step_at(
+    state: &mut State,
+    event: ConnectionEvent,
+    now: Now,
+) -> DomainUpdateResult {
+    let host = &mut state.connection;
+    let before = host.state().cloned();
+    let step = host.controller.step(event, now);
+    if let Some(view) = step.view {
+        host.view = Some(view);
+    }
+    host.wake_at_us = step.wake_at_us;
+    // A verification the lifecycle accepted: keep its typed snapshot.
+    if let (Some(ConnectionState::Ready { access, .. }), Some(verified)) =
+        (host.state(), host.verified.as_ref())
+        && *access == ferrex_player_api::content_access::shared(verified)
+    {
+        host.accepted = host.verified.take();
+    }
+    state.api_service.set_connection_epoch(state.connection.epoch());
+    let mut result = DomainUpdateResult::task(Task::none());
+    for effect in step.effects {
+        result = join(result, execute(state, effect));
+    }
+    join(result, reflect(state, before.as_ref()))
+}
+
+fn timed<T: Send + 'static>(
+    request: impl std::future::Future<Output = Result<T, ConnectionFailure>>
+    + Send
+    + 'static,
+    op: OpId,
+    outcome: impl Fn(T) -> Outcome + Send + 'static,
+) -> Task<DomainMessage> {
+    Task::perform(
+        async move {
+            match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+                Ok(Ok(value)) => outcome(value),
+                Ok(Err(failure)) => Outcome::Failed(failure),
+                Err(_) => Outcome::Failed(ConnectionFailure::Network),
+            }
+        },
+        move |outcome| message(Message::Done { op, outcome }),
+    )
+}
+
+fn failure(failure: SessionFailure) -> ConnectionFailure {
+    match failure {
+        SessionFailure::Status(status) => ConnectionFailure::Http { status },
+        SessionFailure::Network => ConnectionFailure::Network,
+        SessionFailure::Invalid => ConnectionFailure::Invalid,
+    }
+}
+
+fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
+    if state.connection.fixture {
+        let pending = match &effect {
+            ConnectionEffect::ReadStoredSession { op } => Some(Pending::Read(*op)),
+            ConnectionEffect::ProbeServer { op, .. } => Some(Pending::Probe(*op)),
+            ConnectionEffect::ValidateSession { op, .. } => {
+                Some(Pending::Validate(*op))
+            }
+            ConnectionEffect::VerifyAccess { op, nonce, .. } => {
+                Some(Pending::Verify(*op, nonce.clone()))
+            }
+            _ => None,
+        };
+        if let Some(pending) = pending {
+            state.connection.pending = Some(pending);
+            return DomainUpdateResult::task(Task::none());
+        }
+    }
+    let task = match effect {
+        ConnectionEffect::ReadStoredSession { op } => {
+            let auth = state.domains.auth.state.auth_service.clone();
+            let server = state.server_url.clone();
+            timed(
+                async move {
+                    let stored = auth
+                        .load_from_keychain()
+                        .await
+                        .map_err(|_| ConnectionFailure::Invalid)?;
+                    let Some(stored) = stored else {
+                        return Ok(None);
+                    };
+                    // Only a session stored for this server, with automatic
+                    // sign-in allowed on this device and by the account.
+                    let same_server =
+                        ferrex_player_api::ApiClient::normalize_endpoint(
+                            &stored.server_url,
+                        )
+                        .ok()
+                            == ferrex_player_api::ApiClient::normalize_endpoint(
+                                &server,
+                            )
+                            .ok();
+                    let allowed = stored.user.preferences.auto_login_enabled
+                        && auth
+                            .is_auto_login_enabled(&stored.user.id)
+                            .await
+                            .unwrap_or(false);
+                    Ok((same_server && allowed).then(|| Box::new(stored)))
+                },
+                op,
+                Outcome::Stored,
+            )
+        }
+        ConnectionEffect::ProbeServer { op, .. } => {
+            let api = state.api_service.clone();
+            timed(async move { api.probe_server().await }, op, |status| {
+                Outcome::Reachable(Box::new(status))
+            })
+        }
+        ConnectionEffect::ValidateSession { op, .. } => {
+            let auth = state.domains.auth.state.auth_service.clone();
+            let stored = state.connection.stored.clone();
+            timed(
+                async move {
+                    match stored {
+                        Some(stored) => auth.restore_session(*stored).await,
+                        None => auth.check_session().await,
+                    }
+                    .map_err(failure)
+                },
+                op,
+                |identity| Outcome::Validated(Box::new(identity)),
+            )
+        }
+        ConnectionEffect::Refresh { op, .. } => {
+            let auth = state.domains.auth.state.auth_service.clone();
+            timed(
+                async move { auth.refresh_session().await.map_err(failure) },
+                op,
+                |()| Outcome::Refreshed,
+            )
+        }
+        ConnectionEffect::VerifyAccess { op, nonce, .. } => {
+            let api = state.api_service.clone();
+            timed(
+                async move { api.verify_content_access(nonce).await },
+                op,
+                |reply| Outcome::Verified(Box::new(reply)),
+            )
+        }
+        ConnectionEffect::ClearSession { .. } if state.connection.quiet => {
+            Task::none()
+        }
+        ConnectionEffect::ClearSession { op, scope, .. } => {
+            clear_session(state, op, scope)
+        }
+        ConnectionEffect::OpenServerPicker { op, .. } => {
+            // The editor that asked opens itself once this op is recorded.
+            state.connection.picker = Some(op);
+            Task::none()
+        }
+        // Not offered on the desktop (see `capabilities`).
+        ConnectionEffect::OpenDiagnostics | ConnectionEffect::ClearCache { .. } => {
+            Task::none()
+        }
+        ConnectionEffect::QuitApp => state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            .map_or_else(Task::none, |window| {
+                Task::done(DomainMessage::QuitRequested { window })
+            }),
+        ConnectionEffect::Persist { slot, bytes } => {
+            match (slot == PERSIST_SLOT, state.connection.store.as_ref()) {
+                (true, Some(store)) => store.persist(bytes),
+                _ => Task::none(),
+            }
+        }
+        ConnectionEffect::AuthorityChanged { authority } => {
+            return authority_changed(state, authority);
+        }
+        ConnectionEffect::AuthorityRestored { authority }
+        | ConnectionEffect::Foregrounded { authority } => {
+            // 3a routes both to Save only; the read refresh follows (D24).
+            state.connection.authority = Some(authority);
+            resumed()
+        }
+    };
+    DomainUpdateResult::task(task)
+}
+
+fn resumed() -> Task<DomainMessage> {
+    Task::done(DomainMessage::Ui(
+        crate::domains::ui::collection_save::CollectionSaveMessage::Resumed
+            .into(),
+    ))
+}
+
+/// `ClearSession`: a sign-out runs the native sign-out (the server is told,
+/// and its completion shows the login flow); an expired or replaced login is
+/// only forgotten on this device. The lifecycle accepts any result.
+fn clear_session(
+    state: &mut State,
+    op: OpId,
+    scope: ClearScope,
+) -> Task<DomainMessage> {
+    let cleared = Task::done(message(Message::Done {
+        op,
+        outcome: Outcome::Cleared,
+    }));
+    let signing_out = matches!(
+        state.connection.state(),
+        Some(ConnectionState::SignedOut {
+            reason: SignedOutReason::SignedOut,
+            ..
+        })
+    ) && scope == ClearScope::Session;
+    if signing_out {
+        let logout = crate::domains::auth::update_handlers::handle_logout(state)
+            .map(DomainMessage::Auth);
+        return Task::batch([logout, cleared]);
+    }
+    let auth = state.domains.auth.state.auth_service.clone();
+    Task::future(async move {
+        if let Err(error) = auth.forget_session().await {
+            log::warn!("[Connection] Clearing the session failed: {error}");
+        }
+    })
+    .discard()
+    .chain(cleared)
+}
+
+/// A new session, or none: bind it and do what it means natively.
+fn authority_changed(
+    state: &mut State,
+    authority: Option<Authority>,
+) -> DomainUpdateResult {
+    use crate::common::messages::cross_domain;
+    let previous = std::mem::replace(
+        &mut state.connection.authority,
+        authority.clone(),
+    );
+    publish_access(state);
+    if state.connection.quiet {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let same_login = |a: &Authority, b: &Authority| {
+        a.account == b.account && a.server == b.server
+    };
+    match (previous, authority) {
+        // Access changed within the login (policy, libraries or server id):
+        // a new epoch fences every result computed under the old access.
+        (Some(previous), Some(current)) if same_login(&previous, &current) => {
+            let kept = cross_domain::clear_cached_content_keeping_frames(state);
+            let scan =
+                crate::domains::library::update_handlers::scan_monitor::fetch(
+                    state,
+                )
+                .map(DomainMessage::Library);
+            let startup = crate::domains::library::startup::update(
+                state,
+                crate::domains::library::startup::Message::AccessChanged,
+            );
+            DomainUpdateResult::task(Task::batch([
+                kept,
+                scan,
+                Task::done(DomainMessage::Player(
+                    crate::domains::player::messages::PlayerMessage::Stop,
+                )),
+                startup,
+            ]))
+        }
+        // A fixture set its signed-in state up itself.
+        (None, Some(_)) if std::mem::take(&mut state.connection.quiet_bind) => {
+            DomainUpdateResult::task(Task::none())
+        }
+        (_, Some(_)) => signed_in(state),
+        (Some(_), None) => DomainUpdateResult::with_events(
+            Task::none(),
+            vec![
+                CrossDomainEvent::ClearMediaStore,
+                CrossDomainEvent::ClearLibraries,
+                CrossDomainEvent::ClearCurrentShowData,
+                CrossDomainEvent::UserLoggedOut,
+            ],
+        ),
+        (None, None) => DomainUpdateResult::task(Task::none()),
+    }
+}
+
+/// The session is verified: show it signed in, as a login always did.
+fn signed_in(state: &mut State) -> DomainUpdateResult {
+    use crate::domains::auth::update_handlers::handle_login_success;
+    let Some((user, permissions, mode)) = state.connection.identity.clone()
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    state.domains.auth.state.auto_login_enabled =
+        user.preferences.auto_login_enabled;
+    state.domains.settings.preferences.auto_login_enabled =
+        user.preferences.auto_login_enabled;
+    let watch =
+        handle_login_success(state, user.clone(), permissions.clone(), mode);
+    DomainUpdateResult::with_events(
+        Task::batch([
+            watch.map(DomainMessage::Auth),
+            Task::done(DomainMessage::Focus(
+                crate::common::focus::FocusMessage::Clear,
+            )),
+        ]),
+        vec![
+            CrossDomainEvent::UserAuthenticated(user, permissions),
+            CrossDomainEvent::AuthenticationComplete,
+        ],
+    )
+}
+
+/// The lifecycle's verified receipt, while access may be used: Ready, or
+/// Unavailable on a grant still current (browse only).
+fn receipt(host: &ConnectionHost) -> Option<ContentAccessReceipt> {
+    let usable = matches!(
+        host.state(),
+        Some(ConnectionState::Ready { .. })
+            | Some(ConnectionState::Unavailable {
+                authority: Some(_),
+                cached: true,
+                ..
+            })
+    );
+    let grant = host.controller.grant()?;
+    (usable && host.authority.is_some())
+        .then(|| host.accepted.clone())
+        .flatten()
+        .map(|snapshot| AccessReceipt::new(snapshot, grant))
+}
+
+/// Keep the native receipt and the API client's copy on the lifecycle's.
+fn publish_access(state: &mut State) {
+    let receipt = receipt(&state.connection);
+    state.api_service.publish_content_access(receipt.clone());
+    state.content_access = receipt;
+}
+
+/// After every step: mirror access, take the access-loss path, and show the
+/// native screen for the state the lifecycle entered.
+fn reflect(
+    state: &mut State,
+    before: Option<&ConnectionState>,
+) -> DomainUpdateResult {
+    let had_access = state.content_access.is_some();
+    let previous = state.content_access.clone();
+    publish_access(state);
+    let mut tasks = Vec::new();
+    // Renewed within the session: the disk cache keeps its grant current.
+    let same_access = |old: &ContentAccessReceipt, new: &ContentAccessReceipt| {
+        old.account_id == new.account_id
+            && old.server_id == new.server_id
+            && old.policy_revision == new.policy_revision
+            && old.corpus_revision == new.corpus_revision
+            && old.permitted_library_ids == new.permitted_library_ids
+    };
+    if let (Some(old), Some(current), Some(cache)) = (
+        previous.as_ref(),
+        state.content_access.as_ref(),
+        state.disk_media_repo_cache.as_ref(),
+    ) && same_access(old, current)
+    {
+        cache.renew(current.clone());
+    } else if let (Some(current), Some(cache)) = (
+        state.content_access.as_ref(),
+        state.disk_media_repo_cache.as_ref(),
+    ) {
+        cache.observe(current);
+    }
+    // Access lost while the session stays bound (a lapse, a refusal, a clock
+    // mismatch): leave what can no longer be drawn.
+    if had_access
+        && state.content_access.is_none()
+        && state.connection.authority.is_some()
+    {
+        let home = crate::domains::ui::shell_ui::navigation::home(state);
+        crate::common::messages::cross_domain::clear_cached_content(state);
+        state.domains.ui.state.error_message = Some(
+            "Content access could not be verified. Reconnect to refresh your libraries."
+                .into(),
+        );
+        tasks.push(home);
+        tasks.push(Task::done(DomainMessage::Player(
+            crate::domains::player::messages::PlayerMessage::Stop,
+        )));
+    }
+    let entered = state.connection.state().cloned();
+    let kind = |s: Option<&ConnectionState>| s.map(std::mem::discriminant);
+    if kind(before) != kind(entered.as_ref()) && !state.connection.quiet {
+        tasks.push(entered_screen(state, entered.as_ref()));
+    }
+    DomainUpdateResult::task(Task::batch(tasks))
+}
+
+/// The native screen for a state the lifecycle just entered.
+fn entered_screen(
+    state: &mut State,
+    entered: Option<&ConnectionState>,
+) -> Task<DomainMessage> {
+    use crate::domains::auth::{
+        security::secure_credential::SecureCredential,
+        types::AuthenticationFlow,
+    };
+    match entered {
+        // A sign-out's own completion shows the login flow.
+        Some(ConnectionState::SignedOut {
+            reason: SignedOutReason::SignedOut,
+            ..
+        }) => {
+            state.connection.identity = None;
+            Task::none()
+        }
+        // No session, or another server: the native login flow.
+        Some(ConnectionState::SignedOut { .. }) => {
+            state.connection.identity = None;
+            crate::domains::auth::update_handlers::handle_load_users(state)
+                .map(DomainMessage::Auth)
+        }
+        Some(ConnectionState::LoginExpired { .. }) => {
+            state.connection.identity = None;
+            state.domains.auth.state.auth_flow =
+                AuthenticationFlow::PreAuthLogin {
+                    username: String::new(),
+                    password: SecureCredential::new(String::new()),
+                    show_password: false,
+                    remember_device: false,
+                    error: Some(
+                        "Your session has ended. Sign in again to continue."
+                            .into(),
+                    ),
+                    loading: false,
+                };
+            crate::domains::auth::update::focus_task_for_current_auth_flow(
+                state,
+            )
+        }
+        _ => Task::none(),
+    }
+}
+
+/// The host's login flow signed `user` in (D6 `SignedIn`): the lifecycle
+/// verifies access before the session counts as signed in.
+pub fn login_succeeded(
+    state: &mut State,
+    user: User,
+    permissions: UserPermissions,
+) -> DomainUpdateResult {
+    let Some(server) = server_key(&state.server_url) else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let account = AccountKey(user.id.to_string());
+    state.connection.stored = None;
+    state.connection.identity =
+        Some((user, permissions, AuthenticationMode::Online));
+    step(state, ConnectionEvent::SignedIn { server, account })
+}
+
+/// Take a recovery action; anything not listed and enabled is ignored.
+pub fn activate(
+    state: &mut State,
+    action: ConnectionActionKind,
+) -> DomainUpdateResult {
+    step(state, ConnectionEvent::Activate { action })
+}
+
+/// Ask the lifecycle for the server picker (`Change server`). True when it
+/// opened one: the caller's editor is that picker.
+pub fn open_picker(state: &mut State) -> (bool, DomainUpdateResult) {
+    if state.connection.picker.is_some() {
+        return (true, DomainUpdateResult::task(Task::none()));
+    }
+    let result = activate(state, ConnectionActionKind::ChangeServer);
+    (state.connection.picker.is_some(), result)
+}
+
+/// The picker closed without a choice.
+pub fn picker_cancelled(state: &mut State) -> DomainUpdateResult {
+    let Some(op) = state.connection.picker.take() else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    step(
+        state,
+        ConnectionEvent::Effect {
+            op,
+            result: ConnectionResult::Cancelled,
+        },
+    )
+}
+
+/// The picker's server is stored and its services are in place: report it.
+pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
+    let (Some(op), Some(server)) =
+        (state.connection.picker.take(), server_key(&state.server_url))
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    step(
+        state,
+        ConnectionEvent::Effect {
+            op,
+            result: ConnectionResult::ServerChosen { server },
+        },
+    )
+}
+
+/// The ticker and the outside signals: one subscription each, whatever the
+/// lifecycle's state.
+pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    Subscription::batch([
+        iced::time::every(TICK).map(|_| {
+            message(Message::Clock {
+                boot_us: ferrex_player_foundation::host_clock::suspend_inclusive_us(),
+                mono_us: ferrex_player_foundation::host_clock::monotonic_us(),
+            })
+        }),
+        signals(state),
+    ])
+}
+
+#[derive(Clone)]
+struct Signals {
+    api: std::sync::Arc<dyn ferrex_player_api::services::api::ApiService>,
+}
+impl std::hash::Hash for Signals {
+    fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
+        (std::sync::Arc::as_ptr(&self.api) as *const () as usize).hash(hasher);
+    }
+}
+
+fn signals(state: &State) -> Subscription<DomainMessage> {
+    let data = Signals {
+        api: state.api_service.clone(),
+    };
+    Subscription::run_with(data, |data| {
+        let receiver = data.api.connection_signals();
+        futures::stream::unfold(receiver, |receiver| async move {
+            let mut receiver = receiver?;
+            loop {
+                match receiver.recv().await {
+                    Ok(signal) => {
+                        return Some((
+                            message(Message::Signal(signal)),
+                            Some(receiver),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        return None;
+                    }
+                }
+            }
+        })
+    })
+}
+
+/// Fixture helpers that drive the real lifecycle (test support).
+pub use crate::testing::connection as testing;
+pub use crate::testing::connection::install_session;
+
+#[cfg(test)]
+mod tests {
+    //! The host wiring the lifecycle's fixtures cannot see: startup through
+    //! the native executors' results, the epoch fence across a server
+    //! change, and the boot-clock ticker. The lifecycle's own decisions are
+    //! its fixtures' (C1-C8).
+    use super::*;
+    use crate::common::messages::ContentTaskAuthority;
+    use ferrex_presentation::connection_lifecycle::OutageCause;
+
+    fn user() -> User {
+        let now = chrono::Utc::now();
+        User {
+            id: uuid::Uuid::from_u128(0xacc0),
+            username: "viewer".into(),
+            display_name: "Viewer".into(),
+            avatar_url: None,
+            created_at: now,
+            updated_at: now,
+            last_login: None,
+            is_active: true,
+            email: None,
+            preferences: Default::default(),
+        }
+    }
+
+    fn permissions(user: &User) -> UserPermissions {
+        UserPermissions {
+            user_id: user.id,
+            roles: Vec::new(),
+            permissions: std::collections::HashMap::new(),
+            permission_details: None,
+        }
+    }
+
+    fn pending_op(state: &State) -> OpId {
+        match state.connection.pending.as_ref().expect("a request") {
+            Pending::Read(op)
+            | Pending::Probe(op)
+            | Pending::Validate(op)
+            | Pending::Verify(op, _) => *op,
+        }
+    }
+
+    fn deliver(state: &mut State, outcome: Outcome) {
+        let op = pending_op(state);
+        state.connection.pending = None;
+        let result = update(state, Message::Done { op, outcome });
+        drop(settle(state, result));
+    }
+
+    #[tokio::test]
+    async fn startup_reaches_ready_through_the_executors_and_mints_the_epoch() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        // Requests are answered here, in place of the server.
+        state.connection.fixture = true;
+        drop(start(&mut state));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Connecting { server: None })
+        ));
+        let user = user();
+        let now = chrono::Utc::now();
+        let server_url = state.server_url.clone();
+        deliver(
+            &mut state,
+            Outcome::Stored(Some(Box::new(StoredAuth {
+                token: ferrex_core::player_prelude::AuthToken {
+                    access_token: "stored".into(),
+                    refresh_token: "refresh".into(),
+                    expires_in: 900,
+                    session_id: None,
+                    device_session_id: None,
+                    user_id: Some(user.id),
+                    scope: Default::default(),
+                },
+                user: user.clone(),
+                server_url,
+                permissions: None,
+                stored_at: now,
+                device_trust_expires_at: None,
+                refresh_token: None,
+            }))),
+        );
+        assert!(state.connection.stored.is_some());
+        deliver(
+            &mut state,
+            Outcome::Reachable(Box::new(serde_json::from_str("{}").unwrap())),
+        );
+        // No authority exists before access is verified.
+        assert!(ContentTaskAuthority::capture(&state).is_none());
+        assert!(!state.is_authenticated);
+        deliver(
+            &mut state,
+            Outcome::Validated(Box::new((user.clone(), permissions(&user)))),
+        );
+        let Some(Pending::Verify(_, nonce)) = state.connection.pending.clone()
+        else {
+            panic!("access is verified next");
+        };
+        let snapshot = testing::snapshot_for(user.id);
+        deliver(
+            &mut state,
+            Outcome::Verified(Box::new(VerifyReply {
+                lease: ferrex_presentation::access_lease::LeaseReply::Lease {
+                    version: 2,
+                    request_nonce: nonce,
+                    server_now: snapshot.verified_at.to_rfc3339_opts(
+                        chrono::SecondsFormat::Nanos,
+                        true,
+                    ),
+                },
+                snapshot: snapshot.clone(),
+                started_mono_us: crate::host_now().mono_us,
+            })),
+        );
+        let Some(ConnectionState::Ready { authority, .. }) =
+            state.connection.state().cloned()
+        else {
+            panic!("Ready: {:?}", state.connection.state());
+        };
+        assert_eq!(authority.account, AccountKey(user.id.to_string()));
+        assert_eq!(authority.epoch, state.connection.epoch());
+        // Every reader takes the lifecycle's authority, and the session is
+        // signed in natively, restored automatically.
+        assert_eq!(state.connection.authority(), Some(&authority));
+        assert_eq!(
+            ContentTaskAuthority::capture(&state).unwrap().authority,
+            authority
+        );
+        assert_eq!(
+            crate::domains::ui::shell_ui::navigation::authority(&state),
+            Some(authority)
+        );
+        assert_eq!(state.content_access.as_deref(), Some(&snapshot));
+        assert!(state.is_authenticated && state.connection.network_actions());
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            crate::domains::auth::types::AuthenticationFlow::Authenticated {
+                mode: AuthenticationMode::AutoLogin,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_server_change_bumps_the_epoch_and_fences_a_late_result() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        let before = state.connection.epoch();
+        let captured = ContentTaskAuthority::capture(&state).unwrap();
+        assert!(captured.is_current(&state));
+        let late = testing::hold_verification(&mut state).unwrap();
+        // The server editor is the lifecycle's picker; it stores the new
+        // server (here: the replacement state's address) before reporting.
+        let (opened, _) = open_picker(&mut state);
+        assert!(opened);
+        state.server_url = "http://127.0.0.1:10".into();
+        let chosen = server_chosen(&mut state);
+        drop(settle(&mut state, chosen));
+        assert!(state.connection.epoch() > before);
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::SignedOut {
+                reason: SignedOutReason::ChangedServer,
+                ..
+            })
+        ));
+        assert!(state.connection.authority().is_none());
+        assert!(!captured.is_current(&state));
+        // The old session's verification arrives late: dropped (I2).
+        let snapshot = testing::snapshot_for(user().id);
+        drop(testing::deliver(&mut state, late, Ok(snapshot)));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::SignedOut { .. })
+        ));
+        assert!(state.connection.authority().is_none());
+        assert!(state.content_access.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_boot_clock_ticker_delivers_the_lapse_after_a_suspend() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        assert!(state.content_access.is_some());
+        let boot = crate::host_now().mono_us;
+        let mono = ferrex_player_foundation::host_clock::monotonic_us();
+        let first = clock(&mut state, boot, mono);
+        drop(settle(&mut state, first));
+        // A second later, nothing is due: the root skips the sample.
+        assert!(!clock_acts(&state, boot + 1_000_000, mono + 1_000_000));
+        // Two hours suspended: the monotonic clock stood still while the
+        // boot clock counted, so the hour-long grant lapsed meanwhile.
+        let slept = 2 * 3_600 * 1_000_000;
+        assert!(clock_acts(&state, boot + slept, mono + 1_000_000));
+        let woke = clock(&mut state, boot + slept, mono + 1_000_000);
+        drop(settle(&mut state, woke));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Unavailable {
+                cause: OutageCause::AccessLapsed,
+                cached: false,
+                ..
+            })
+        ));
+        assert!(state.content_access.is_none());
+        // The recheck went out at once (C5), not after a sleep.
+        assert!(matches!(state.connection.pending, Some(Pending::Verify(..))));
+    }
+}

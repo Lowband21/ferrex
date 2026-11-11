@@ -1402,7 +1402,6 @@ impl PersonalChannelApi {
         let authority = self
             .client
             .native_content_access(&self.lineage, account_id)
-            .await
             .map_err(|_| {
                 PersonalChannelError::protocol(PersonalDelivery::ReadOnly)
             })?;

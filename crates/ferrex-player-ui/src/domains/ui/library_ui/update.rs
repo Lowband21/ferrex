@@ -580,6 +580,7 @@ mod filter_contract_tests {
                     expires_at: now + chrono::Duration::hours(1),
                 },
             ));
+        crate::connection::testing::bind(&mut state);
         state.tab_manager.register_library(id, kind);
         state.tab_manager.set_active_tab(TabId::Library(id));
         (state, api, id)
@@ -710,6 +711,7 @@ mod filter_contract_tests {
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
         );
+        crate::connection::testing::bind(&mut state);
         let _ = update_library_ui(&mut state, reply);
         let TabState::Library(tab) = state.tab_manager.active_tab() else {
             panic!()
@@ -823,6 +825,7 @@ mod filter_contract_tests {
         );
         assert_eq!(state.domains.ui.state.scope, Scope::Library(id));
         state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        crate::connection::testing::bind(&mut state);
         assert!(
             query_state::capture_browse_save(&state).is_none(),
             "API replacement must fence captured query"

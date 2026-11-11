@@ -14,6 +14,10 @@ pub(crate) use ferrex_player_api::content_access::now as host_now;
 
 pub mod common;
 pub mod companion_receiver_root;
+/// The desktop host of the shared connection lifecycle (D6).
+pub mod connection;
+/// Fixtures that drive the real connection lifecycle (test support).
+pub mod testing;
 /// UI-facing domain modules and compatibility surfaces.
 pub mod domains;
 /// Single app endpoint lifetime and original receiver composition.

@@ -211,6 +211,7 @@ async fn state() -> State {
                 expires_at: now + chrono::Duration::hours(1),
             },
         ));
+    crate::connection::testing::bind(&mut s);
     s
 }
 fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
@@ -597,6 +598,7 @@ async fn stale_search_detail_callbacks_cannot_install_or_navigate() {
             }
             _ => unreachable!(),
         }
+        crate::connection::testing::bind(&mut s);
         if matches!(replacement, "route" | "account" | "closed") {
             reconcile_detail_request(&mut s);
             assert!(

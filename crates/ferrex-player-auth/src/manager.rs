@@ -609,10 +609,10 @@ impl AuthManager {
                     .text()
                     .await
                     .unwrap_or_else(|_| "<unavailable>".to_string());
-                Err(AuthError::Network(NetworkError::RequestFailed(format!(
-                    "{} {}",
-                    status, body
-                ))))
+                Err(AuthError::Network(NetworkError::Status {
+                    status: status.as_u16(),
+                    detail: body,
+                }))
             }
         }
     }
@@ -651,10 +651,10 @@ impl AuthManager {
                     .text()
                     .await
                     .unwrap_or_else(|_| "<unavailable>".to_string());
-                Err(AuthError::Network(NetworkError::RequestFailed(format!(
-                    "{} {}",
-                    status, body
-                ))))
+                Err(AuthError::Network(NetworkError::Status {
+                    status: status.as_u16(),
+                    detail: body,
+                }))
             }
         }
     }
@@ -965,18 +965,14 @@ impl AuthManager {
                 .await?;
                 Ok(())
             }
-            Err(err) => {
-                let _commit = self.session_commit.lock().await;
-                self.check_epoch(epoch)?;
-                if Self::is_rejected(&err) {
-                    self.clear_keychain().await?;
-                }
-                Err(err)
-            }
+            // A rejected session is the connection lifecycle's to end: it
+            // reports the login expired and clears it (D6).
+            Err(err) => Err(err),
         }
     }
 
-    /// Validate current identity, refreshing expired access without extending local expiry guesses.
+    /// Validate current identity with the current token; a rejected token is
+    /// the caller's to refresh.
     pub async fn validate_session(
         &self,
     ) -> AuthResult<(User, UserPermissions)> {
@@ -985,15 +981,10 @@ impl AuthManager {
             .auth_state
             .with_state(|s| s.token().cloned())
             .ok_or(AuthError::NotAuthenticated)?;
-        let mut result = self.fetch_user_with_token(&token).await;
-        if matches!(
-            result,
-            Err(AuthError::Network(NetworkError::InvalidCredentials))
-        ) {
-            let refreshed = self.refresh_access_token_internal().await?;
-            result = self.fetch_user_with_token(&refreshed).await;
-        }
-        let (mut user, permissions) = result?;
+        // A 401 is reported, not refreshed here: the connection lifecycle
+        // runs the refresh through the single-flight and validates again (D6).
+        let (mut user, permissions) =
+            self.fetch_user_with_token(&token).await?;
         let _commit = self.session_commit.lock().await;
         self.check_epoch(epoch)?;
         let token = self
@@ -1043,18 +1034,6 @@ impl AuthManager {
                 AuthError::Network(NetworkError::RequestFailed(e.to_string()))
             })?;
         self.parse_api_response(path, response).await
-    }
-
-    fn is_rejected(err: &AuthError) -> bool {
-        matches!(
-            err,
-            AuthError::Network(NetworkError::InvalidCredentials)
-                | AuthError::Token(
-                    TokenError::RefreshTokenMissing
-                        | TokenError::Revoked
-                        | TokenError::Expired
-                )
-        )
     }
 
     /// Save authentication to encrypted storage
@@ -1124,17 +1103,9 @@ impl AuthManager {
         let result = self.request_refresh(&current).await;
         let _commit = self.session_commit.lock().await;
         self.check_epoch(epoch)?;
-        let response = match result {
-            Ok(token) => token,
-            Err(err) => {
-                if Self::is_rejected(&err) {
-                    self.api_client.set_token(None).await;
-                    self.auth_state.logout();
-                    self.clear_keychain().await?;
-                }
-                return Err(err);
-            }
-        };
+        // A refused refresh is reported: the connection lifecycle shows the
+        // login expired and clears the session (D6).
+        let response = result?;
         let AuthState::Authenticated {
             user,
             permissions,
@@ -1388,6 +1359,16 @@ impl AuthManager {
         }
     }
 
+    /// Forget the stored session on this device without a server sign-out:
+    /// the login expired, or another server was chosen (D6 `ClearSession`).
+    pub async fn forget_session(&self) -> AuthResult<()> {
+        let _commit = self.session_commit.lock().await;
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
+        self.api_client.set_token(None).await;
+        self.auth_state.logout();
+        self.clear_keychain().await
+    }
+
     /// Switch to a different user account without app restart
     /// This will log out the current user and prompt for authentication
     pub async fn switch_user(&self) -> AuthResult<()> {
@@ -1433,10 +1414,10 @@ impl AuthManager {
                     .text()
                     .await
                     .unwrap_or_else(|_| "<unavailable>".to_string());
-                Err(AuthError::Network(NetworkError::RequestFailed(format!(
-                    "{} {}",
-                    status, body
-                ))))
+                Err(AuthError::Network(NetworkError::Status {
+                    status: status.as_u16(),
+                    detail: body,
+                }))
             }
         }
     }

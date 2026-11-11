@@ -23,7 +23,20 @@ use iced::{
 
 pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    let retry = DomainMessage::Auth(AuthMessage::CheckSetupStatus);
+    // The lifecycle's outage retries through the lifecycle; the login flow's
+    // own status read retries itself.
+    let retry = if matches!(
+        state.connection.state(),
+        Some(
+            ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. }
+        )
+    ) {
+        DomainMessage::Connection(crate::connection::Message::Activate(
+            ferrex_presentation::connection_lifecycle::ConnectionActionKind::Retry,
+        ))
+    } else {
+        DomainMessage::Auth(AuthMessage::CheckSetupStatus)
+    };
     let change = message(ServerRecoveryMessage::Open {
         endpoint: state.endpoint.generation,
     });

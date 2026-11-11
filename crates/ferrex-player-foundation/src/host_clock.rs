@@ -33,6 +33,24 @@ pub fn suspend_inclusive_us() -> u64 {
     }
 }
 
+/// Microseconds on the clock that stops during suspend (Linux
+/// `CLOCK_MONOTONIC`). Only the gap between this and
+/// [`suspend_inclusive_us`] means anything: it grows by the time suspended.
+pub fn monotonic_us() -> u64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        (time.tv_sec as u64)
+            .saturating_mul(1_000_000)
+            .saturating_add(time.tv_nsec as u64 / 1_000)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // No suspend-exclusive clock is wired here: the gap never grows.
+        suspend_inclusive_us()
+    }
+}
+
 /// Wall-clock Unix milliseconds, for display and legacy expiry only.
 pub fn unix_ms() -> i64 {
     std::time::SystemTime::now()

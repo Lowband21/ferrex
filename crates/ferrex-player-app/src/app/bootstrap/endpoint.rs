@@ -30,7 +30,13 @@ pub fn update_staged(
                 return Task::none();
             }
             state.endpoint.finish_retirement();
-            endpoint::fence(super::authentication_task(state), generation)
+            // The picker's server is stored and served: the lifecycle ends
+            // the old session and shows the login flow for this one (D6).
+            let chosen = ferrex_player_ui::connection::server_chosen(state);
+            endpoint::fence(
+                ferrex_player_ui::connection::settle(state, chosen),
+                generation,
+            )
         }
         Message::DrainProgress { generation } => {
             if state.endpoint.generation != generation
@@ -160,6 +166,8 @@ fn replace_endpoint(
         .map(|_| "Server changed. Address not saved.".into());
     replacement.endpoint.retiring = true;
     replacement.background = std::mem::take(&mut state.background);
+    // One lifecycle for the whole run: it learns of the new server next.
+    replacement.connection = std::mem::take(&mut state.connection);
     replacement.runtime_config = std::mem::take(&mut state.runtime_config);
     replacement.window_size = state.window_size;
     replacement.window_position = state.window_position;
@@ -325,6 +333,7 @@ mod tests {
                     expires_at: now + chrono::Duration::hours(1),
                 },
             ));
+        ferrex_player_ui::connection::testing::bind(&mut state);
         state
     }
 

@@ -18,7 +18,12 @@ fn pending(
     let authority = ContentTaskAuthority {
         account_id: account,
         server_url: "http://qa.invalid".into(),
-        api_identity: 1,
+        authority: ferrex_presentation::Authority {
+            account: ferrex_presentation::AccountKey(account.to_string()),
+            server: ferrex_presentation::ServerKey("http://qa.invalid".into()),
+            epoch: 1,
+            corpus_revision: 1,
+        },
         snapshot: Some(ferrex_player_api::testing::stubs::api::access_receipt(ContentAccessSnapshot {
             account_id: account,
             server_id: server,

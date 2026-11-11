@@ -9,7 +9,6 @@ use crate::{
     infra::services::auth::AuthService, state::State,
 };
 use ferrex_core::player_prelude as core;
-use ferrex_core::player_prelude::{User, UserPermissions};
 use ferrex_player_api::auth::DeviceAuthStatus;
 use iced::Task;
 
@@ -49,74 +48,6 @@ pub fn handle_load_users(state: &mut State) -> Task<AuthMessage> {
                 AuthMessage::CheckSetupStatus
             }
         },
-    )
-}
-
-/// Transition into the auto-login check flow when setup is not required.
-pub fn transition_to_auto_login_check(state: &mut State) -> Task<AuthMessage> {
-    state.domains.auth.state.retry_saved_auth = false;
-    log::info!("[Auth] No setup needed, checking for auto-login");
-    state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingAutoLogin;
-
-    let auth_service = &state.domains.auth.state.auth_service;
-    let svc: Arc<dyn AuthService> = Arc::clone(auth_service);
-
-    Task::perform(
-        async move {
-            log::info!("[Auth] Checking for cached auth and auto-login");
-
-            match svc.load_from_keychain().await {
-                Ok(Some(stored_auth)) => {
-                    let device_auto_login = svc
-                        .is_auto_login_enabled(&stored_auth.user.id)
-                        .await
-                        .unwrap_or(false);
-
-                    let auto_login_enabled =
-                        stored_auth.user.preferences.auto_login_enabled
-                            && device_auto_login;
-
-                    log::info!(
-                        "[Auth] Auto-login check - Server: {}, Device: {}, Combined: {}",
-                        stored_auth.user.preferences.auto_login_enabled,
-                        device_auto_login,
-                        auto_login_enabled
-                    );
-
-                    if auto_login_enabled {
-                        match svc.apply_stored_auth(stored_auth.clone()).await {
-                            Ok(_) => {
-                                log::info!("[Auth] Auto-login successful");
-                                return match svc.get_current_user().await {
-                                    Ok(Some(user)) => {
-                                        AuthMessage::AutoLoginSuccessful(user)
-                                    }
-                                    _ => AuthMessage::AutoLoginCheckComplete,
-                                };
-                            }
-                            Err(e) => {
-                                return AuthMessage::AutoLoginFailed(
-                                    e.to_string(),
-                                );
-                            }
-                        }
-                    } else {
-                        log::info!(
-                            "[Auth] Auto-login disabled, proceeding to user selection"
-                        );
-                    }
-                }
-                Ok(None) => {
-                    log::info!("[Auth] No cached auth found");
-                }
-                Err(e) => {
-                    return AuthMessage::AutoLoginFailed(e.to_string());
-                }
-            }
-
-            AuthMessage::AutoLoginCheckComplete
-        },
-        |msg| msg,
     )
 }
 
@@ -388,8 +319,9 @@ pub fn handle_login_success(
     state: &mut State,
     user: core::User,
     permissions: core::UserPermissions,
+    auth_mode: crate::domains::auth::types::AuthenticationMode,
 ) -> Task<AuthMessage> {
-    use crate::domains::auth::types::{AuthenticationFlow, AuthenticationMode};
+    use crate::domains::auth::types::AuthenticationFlow;
 
     log::info!("Login successful for user: {}", user.username);
 
@@ -400,12 +332,6 @@ pub fn handle_login_success(
 
     // Store permissions
     state.domains.auth.state.user_permissions = Some(permissions.clone());
-
-    // Determine authentication mode based on current flow
-    let auth_mode = match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::CheckingAutoLogin => AuthenticationMode::AutoLogin,
-        _ => AuthenticationMode::Online,
-    };
 
     // Set authenticated state with proper mode
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
@@ -531,205 +457,23 @@ pub fn handle_session_retired(
 
 // Legacy password login handlers removed - replaced by AuthFlow handlers
 
-/// Handle auth status check (when stored auth is loaded from keychain)
-pub fn handle_check_auth_status(state: &mut State) -> Task<AuthMessage> {
-    use crate::domains::auth::types::AuthenticationFlow;
-
-    log::info!(
-        "[Auth] handle_check_auth_status called - auto-login successful"
-    );
-
-    state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingAutoLogin;
-
-    let auth_service = &state.domains.auth.state.auth_service;
-    let svc: Arc<dyn AuthService> = Arc::clone(auth_service);
-
-    Task::perform(
-        async move { svc.validate_session().await.map_err(|e| e.to_string()) },
-        |result| match result {
-            Ok((user, permissions)) => {
-                AuthMessage::LoginSuccess(user, permissions)
-            }
-            Err(err) => {
-                log::warn!("[Auth] Auto-login validation failed: {}", err);
-                AuthMessage::AutoLoginFailed(err)
-            }
-        },
-    )
-}
-
-/// Handle auth status confirmed with PIN (user has valid stored auth and PIN)
-pub fn handle_auth_status_confirmed_with_pin(
-    state: &mut State,
-) -> Task<AuthMessage> {
-    log::info!(
-        "[Auth] User has valid stored auth and PIN, proceeding to load libraries"
-    );
-
-    // Mark as authenticated (both top-level and domain state)
-    state.is_authenticated = true;
-    state.domains.auth.state.is_authenticated = true;
-
-    // Unify completion signaling with the LoginSuccess path so that
-    // AuthenticationComplete is always emitted from a single branch.
-    // We synchronously fetch the current user and permissions and
-    // immediately dispatch LoginSuccess; the LoginSuccess handler
-    // will take care of watch-state fetching and further initialization.
-
-    // Obtain current identity synchronously in this non-async context
-    let auth_service = &state.domains.auth.state.auth_service;
-    let svc: Arc<dyn AuthService> = std::sync::Arc::clone(auth_service);
-
-    let (maybe_user, maybe_perms) = tokio::task::block_in_place(move || {
-        tokio::runtime::Handle::current().block_on(async move {
-            let user = svc.get_current_user().await.ok().flatten();
-            let perms = svc.get_current_permissions().await.ok().flatten();
-            (user, perms)
-        })
-    });
-
-    // Fallbacks in case the service doesn't return identity immediately
-    let user =
-        maybe_user.or_else(|| match &state.domains.auth.state.auth_flow {
-            AuthenticationFlow::EnteringCredentials { user, .. } => {
-                Some(user.clone())
-            }
-            AuthenticationFlow::Authenticated { user, .. } => {
-                Some(user.clone())
-            }
-            _ => None,
-        });
-
-    // Update cached permissions if available
-    if let Some(perms) = maybe_perms.clone() {
-        state.domains.auth.state.user_permissions = Some(perms);
-    }
-
-    match (user, maybe_perms) {
-        (Some(user), Some(perms)) => {
-            Task::done(AuthMessage::LoginSuccess(user, perms))
-        }
-        // If permissions are unavailable, synthesize an empty set so we can still
-        // drive the unified LoginSuccess path and emit AuthenticationComplete.
-        (Some(user), None) => {
-            let perms = ferrex_core::player_prelude::UserPermissions {
-                user_id: user.id,
-                roles: Vec::new(),
-                permissions: std::collections::HashMap::new(),
-                permission_details: None,
-            };
-            Task::done(AuthMessage::LoginSuccess(user, perms))
-        }
-        // If the user can't be determined (shouldn't happen in this path),
-        // fall back to previous behavior: proceed with watch-state only.
-        (None, _) => {
-            let api_service = &state.domains.auth.state.api_service;
-            let api_service = api_service.clone();
-            Task::perform(
-                async move { api_service.get_watch_state().await },
-                |result| match result {
-                    Ok(watch_state) => {
-                        AuthMessage::WatchStatusLoaded(Ok(watch_state))
-                    }
-                    Err(e) => {
-                        AuthMessage::WatchStatusLoaded(Err(e.to_string()))
-                    }
-                },
-            )
-        }
-    }
-}
-
-/// Handle auto-login check complete - proceed to load users
-pub fn handle_auto_login_check_complete(
-    state: &mut State,
-) -> Task<AuthMessage> {
-    log::info!("[Auth] Auto-login check complete, loading users");
-
-    // Reset auth state and reuse the existing user-loading flow logic
-    state.is_authenticated = false;
-    state.domains.auth.state.is_authenticated = false;
-    state.domains.auth.state.user_permissions = None;
-
-    handle_load_users(state)
-}
-
-/// Keep failed restoration visible and allow retry without discarding saved credentials.
-pub fn handle_auto_login_failed(
+/// A sign-out the server could not confirm: show the login flow with why.
+pub fn handle_logout_failed(
     state: &mut State,
     error: String,
 ) -> Task<AuthMessage> {
     state.is_authenticated = false;
     state.domains.auth.state.is_authenticated = false;
     state.domains.auth.state.user_permissions = None;
-    state.domains.auth.state.retry_saved_auth = true;
     state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
         username: String::new(),
         password: SecureCredential::new(String::new()),
         show_password: false,
         remember_device: false,
-        error: Some(format!(
-            "Could not restore your sign-in: {error}. Retry when the server is available, or sign in with your password."
-        )),
+        error: Some(error),
         loading: false,
     };
     Task::none()
-}
-
-pub fn handle_logout_failed(
-    state: &mut State,
-    error: String,
-) -> Task<AuthMessage> {
-    let _ = handle_auto_login_failed(state, error.clone());
-    state.domains.auth.state.retry_saved_auth = false;
-    if let AuthenticationFlow::PreAuthLogin { error: message, .. } =
-        &mut state.domains.auth.state.auth_flow
-    {
-        *message = Some(error);
-    }
-    Task::none()
-}
-
-/// Handle successful auto-login
-pub fn handle_auto_login_successful(
-    state: &mut State,
-    user: User,
-) -> Task<AuthMessage> {
-    log::info!("[Auth] Auto-login successful for user: {}", user.username);
-
-    state.domains.auth.state.auto_login_enabled =
-        user.preferences.auto_login_enabled;
-    state.domains.settings.preferences.auto_login_enabled =
-        user.preferences.auto_login_enabled;
-
-    // Query permissions from auth service
-    let auth_service = &state.domains.auth.state.auth_service;
-    let svc: Arc<dyn AuthService> = std::sync::Arc::clone(auth_service);
-    let user_clone = user.clone();
-    Task::perform(
-        async move {
-            (
-                user_clone,
-                svc.get_current_permissions().await.ok().flatten(),
-            )
-        },
-        |(user, permissions)| {
-            if let Some(perms) = permissions {
-                AuthMessage::LoginSuccess(user, perms)
-            } else {
-                let user_id = user.id;
-                AuthMessage::LoginSuccess(
-                    user,
-                    UserPermissions {
-                        user_id,
-                        roles: Vec::new(),
-                        permissions: std::collections::HashMap::new(),
-                        permission_details: None,
-                    },
-                )
-            }
-        },
-    )
 }
 
 /// Handle watch status loaded
@@ -1024,7 +768,6 @@ pub fn handle_auth_flow_auth_result(
                 state.domains.ui.state.error_message = Some(
                     "Signed in, but this device could not save your sign-in. Check that the app can write to its data folder, then enable remembering again.".into());
             }
-            state.domains.auth.state.retry_saved_auth = false;
 
             if let AuthenticationFlow::EnteringCredentials {
                 remember_device,
@@ -1526,9 +1269,6 @@ pub fn handle_local_auth_state_reset(
 pub fn handle_auth_flow_retry(state: &mut State) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
 
-    if state.domains.auth.state.retry_saved_auth {
-        return transition_to_auto_login_check(state);
-    }
     match &state.domains.auth.state.auth_flow {
         AuthenticationFlow::LoadingUsers
         | AuthenticationFlow::SelectingUser { .. } => handle_load_users(state),
@@ -1575,14 +1315,11 @@ pub fn handle_auth_flow_back(state: &mut State) -> Task<AuthMessage> {
     }
 }
 
-pub fn handle_show_create_user(_state: &mut State) -> Task<AuthMessage> {
-    // Legacy handler - replaced by AuthFlow
-    Task::none()
-}
 
 #[cfg(test)]
 mod remembered_transition_tests {
     use super::*;
+    use ferrex_core::player_prelude::UserPermissions;
     use ferrex_player_api::{
         auth::PlayerAuthResult, services::api::ApiService,
         testing::TestApiService,
@@ -1651,7 +1388,12 @@ mod remembered_transition_tests {
             panic!("Skip PIN must complete through LoginSuccess")
         };
         assert!(stream.next().await.is_none());
-        let _ = handle_login_success(&mut state, user, permissions);
+        let _ = handle_login_success(
+            &mut state,
+            user,
+            permissions,
+            crate::domains::auth::types::AuthenticationMode::Online,
+        );
         assert!(
             state.is_authenticated && state.domains.auth.state.is_authenticated
         );

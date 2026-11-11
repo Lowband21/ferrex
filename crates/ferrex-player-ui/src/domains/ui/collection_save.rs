@@ -137,19 +137,24 @@ impl SaveStore {
     }
 
     fn default_location() -> Option<Self> {
+        Self::default_location_for("collection-save", "pending.bin")
+    }
+
+    /// A store in the player's state directory.
+    pub(crate) fn default_location_for(dir: &str, file: &str) -> Option<Self> {
         let dirs =
             directories::ProjectDirs::from("", "ferrex", "ferrex-player")?;
         Some(Self::at(
             dirs.state_dir()
                 .unwrap_or(dirs.data_local_dir())
-                .join("collection-save")
-                .join("pending.bin"),
+                .join(dir)
+                .join(file),
         ))
     }
 
     /// The stored bytes, read once per sign-in. The file holds at most a few
     /// dozen records.
-    fn load(&self) -> Vec<u8> {
+    pub(crate) fn load(&self) -> Vec<u8> {
         let small = std::fs::metadata(&self.path)
             .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_STORED_BYTES);
         if !small {
@@ -185,7 +190,7 @@ impl SaveStore {
 
     /// Replace the stored bytes off the UI thread; a newer write supersedes
     /// an older one that has not started.
-    fn persist(&self, bytes: Vec<u8>) -> Task<DomainMessage> {
+    pub(crate) fn persist(&self, bytes: Vec<u8>) -> Task<DomainMessage> {
         let generation = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let store = self.clone();
         Task::future(async move {
@@ -535,7 +540,7 @@ fn account(state: &State) -> Option<Account> {
 fn binding(state: &mut State) -> Option<SaveBinding> {
     let admin = account(state)?.admin;
     Some(SaveBinding {
-        authority: intent::authority(state),
+        authority: super::shell_ui::navigation::authority(state)?,
         admin,
     })
 }
@@ -1873,6 +1878,7 @@ mod tests {
                 },
                 mode: AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         state.domains.auth.state.user_permissions = Some(UserPermissions {
             user_id: user,
             ..Default::default()
@@ -2251,6 +2257,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
+            crate::connection::testing::bind(&mut state);
             let session = state.domains.ui.state.search_sessions.active;
             let presentation = state.domains.search.state.presentation;
             drop(ui(&mut state, CollectionSaveMessage::OpenFromSearch(media)));
@@ -2604,6 +2611,10 @@ mod tests {
                     |a| a.expires_at = now - Duration::seconds(1),
                 ),
                 _ => {}
+            }
+            if variant != 0 {
+                // The changed session is a new one of the lifecycle (D6).
+                crate::connection::testing::bind(&mut state);
             }
             let id = summary.identity.id;
             let queued = DomainMessage::ContentScoped {
@@ -3378,8 +3389,6 @@ mod tests {
     /// reads 404 and settles without Try again.
     #[tokio::test]
     async fn d24_focus_and_reconnect_resume_unresolved_saves() {
-        use crate::common::messages::CrossDomainEvent;
-        use ferrex_core::domain::content_access::ContentAccessSnapshot;
         /// A save whose reply is lost and whose read-back fails offline.
         async fn unresolved(
             state: &mut State,
@@ -3421,38 +3430,21 @@ mod tests {
 
         // A second save whose check fails, then the collection is deleted.
         let (mut state, api, summary, media) = fixture().await;
-        let now = Utc::now();
-        state.content_access =
-            Some(ferrex_player_api::testing::stubs::api::access_receipt(
-                ContentAccessSnapshot {
-                    account_id: account(&state).unwrap().user,
-                    server_id: Uuid::new_v4(),
-                    policy_revision: 1,
-                    corpus_revision: 1,
-                    permitted_library_ids: Vec::new(),
-                    verified_at: now,
-                    expires_at: now + chrono::Duration::hours(1),
-                },
-            ));
         unresolved(&mut state, &api, &summary, media).await;
         drop(
             api.delete_collection(summary.identity.id, Default::default())
                 .await,
         );
-        // The connection health source of the D8 launch gate recovers.
-        state.content_access_unreachable = true;
-        let session =
-            crate::domains::library::startup::SessionScope::capture(&state)
-                .unwrap();
-        let snapshot = state.content_access.clone();
-        let checked = crate::common::messages::cross_domain::handle_event(
+        // The server stops answering, then answers again: the lifecycle
+        // reports the same session restored (D6, D24).
+        let snapshot = state.content_access.as_deref().cloned().unwrap();
+        drop(crate::connection::testing::reverify(
             &mut state,
-            CrossDomainEvent::ContentAccessChecked {
-                session,
-                snapshot,
-                unreachable: false,
-            },
-        );
+            Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Network),
+        ));
+        assert!(!state.connection.network_actions());
+        let checked =
+            crate::connection::testing::reverify(&mut state, Ok(snapshot));
         let mut resumed = None;
         if let Some(mut actions) = iced_runtime::task::into_stream(checked) {
             while let Some(action) = actions.next().await {
@@ -3527,6 +3519,7 @@ mod tests {
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
         );
+        crate::connection::testing::bind(&mut state);
         let rebound = sync_account(&mut state);
         assert!(
             state
@@ -3572,6 +3565,7 @@ mod tests {
         let held = run_once(&mut state, read).await;
         assert_eq!(layer(&state).state, LayerState::Saving);
         state.server_url = "https://replacement-server.test".into();
+        crate::connection::testing::bind(&mut state);
         let switched = sync_account(&mut state);
         assert!(
             state

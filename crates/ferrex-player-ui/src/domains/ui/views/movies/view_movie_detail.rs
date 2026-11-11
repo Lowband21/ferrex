@@ -715,7 +715,7 @@ mod tests {
         let movie = MovieID(Uuid::from_u128(0x78));
         let media = MediaID::Movie(movie);
         let mut state = State::new("http://127.0.0.1:9".into());
-        state.is_authenticated = true;
+        crate::connection::testing::sign_in(&mut state);
         let mut watch = UserWatchState::new();
         watch.in_progress.insert(
             movie.to_uuid(),
@@ -753,7 +753,7 @@ mod tests {
         let movie = MovieID(Uuid::from_u128(0x77));
         let media = MediaID::Movie(movie);
         let mut state = State::new("http://127.0.0.1:9".into());
-        state.is_authenticated = true;
+        crate::connection::testing::sign_in(&mut state);
         let mut watch = UserWatchState::new();
         watch.in_progress.insert(
             movie.to_uuid(),
@@ -787,7 +787,10 @@ mod tests {
         assert_eq!(more.menu_items[0].label, "Play in MPV");
 
         // D8: with the server unreachable every start explains itself.
-        state.content_access_unreachable = true;
+        drop(crate::connection::testing::reverify(
+            &mut state,
+            Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Network),
+        ));
         let actions = movie_actions(&state, media);
         assert!(actions[0].on_press.is_none());
         assert_eq!(

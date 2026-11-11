@@ -205,14 +205,13 @@ pub enum TransitionDirection {
     Backward, // Sliding right (previous step)
 }
 
-/// Authentication flow state
+/// The native login flow's state. Whether the connection is being restored,
+/// is unavailable or is signed in is the connection lifecycle's (D6); this
+/// holds the login screens and the signed-in identity they produce.
 #[derive(Debug, Clone, Default)]
 pub enum AuthenticationFlow {
-    /// Initial state, checking if server needs setup
-    #[default]
-    CheckingSetup,
-
-    /// Setup/account status is unknown after an unsuccessful current-endpoint read.
+    /// The login flow's setup/account read is unknown after an unsuccessful
+    /// current-endpoint read.
     SetupStatusUnavailable,
 
     /// First-run admin setup wizard
@@ -249,10 +248,8 @@ pub enum AuthenticationFlow {
         transition_progress: f32,
     },
 
-    /// Checking for cached auth and auto-login
-    CheckingAutoLogin,
-
     /// Loading users from server
+    #[default]
     LoadingUsers,
 
     /// Pre-auth login screen collecting username/password when no user list is available

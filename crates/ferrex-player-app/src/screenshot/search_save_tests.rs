@@ -868,8 +868,11 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
         if change_api {
             state.api_service =
                 Arc::new(TestApiService::new("http://127.0.0.1:9"));
+            // Another API is another session of the lifecycle (D6).
+            crate::connection::testing::bind(&mut state);
         } else {
             state.is_authenticated = false;
+            crate::connection::testing::unbind(&mut state);
         }
         drop(crate::domains::ui::collection_save::update(
             &mut state,

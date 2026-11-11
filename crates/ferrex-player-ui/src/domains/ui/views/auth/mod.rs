@@ -42,10 +42,39 @@ pub fn view_auth<'a>(
     user_permissions: Option<&'a UserPermissions>,
 ) -> Element<'a, DomainMessage> {
     use AuthenticationFlow::*;
+    use ferrex_presentation::connection_lifecycle::ConnectionState as Connection;
 
-    let content: Element<'a, DomainMessage> = match auth_flow {
-        CheckingSetup => view_loading_users(state), // Show loading while checking
-
+    // The connection lifecycle decides what shows before a login: restoring
+    // the session, or the server being unavailable (D6). Its signed-out
+    // states show the native login flow.
+    let connection: Option<Element<'a, DomainMessage>> =
+        match state.connection.state() {
+            Some(Connection::Connecting { .. }) => {
+                Some(view_loading_users(state))
+            }
+            Some(
+                Connection::NoServer { .. }
+                | Connection::Unavailable {
+                    authority: None, ..
+                },
+            ) => {
+                let sizes = &state.domains.ui.state.size_provider;
+                Some(
+                    auth_container(
+                        auth_card(server_recovery::status(state), sizes),
+                        sizes,
+                    )
+                    .into(),
+                )
+            }
+            _ => None,
+        };
+    let content: Element<'a, DomainMessage> = if let Some(connection) =
+        connection
+    {
+        connection
+    } else {
+        match auth_flow {
         SetupStatusUnavailable => {
             let sizes = &state.domains.ui.state.size_provider;
             auth_container(
@@ -54,8 +83,6 @@ pub fn view_auth<'a>(
             )
             .into()
         }
-
-        CheckingAutoLogin => view_loading_users(state), // Show loading while checking auto-login
 
         PreAuthLogin {
             username,
@@ -172,6 +199,7 @@ pub fn view_auth<'a>(
             // This state should not render auth views - the app should show main content
             view_loading_users(state) // Fallback
         }
+    }
     };
     let content = if !state.interface_mode.is_tenfoot()
         && state.domains.auth.state.setup_status_failed

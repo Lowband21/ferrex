@@ -52,6 +52,60 @@ pub trait AuthService: Send + Sync {
     /// Logout the current user
     async fn logout(&self) -> RepositoryResult<()>;
 
+    /// The connection lifecycle's `ValidateSession` for a stored session
+    /// (D6): restore it and read its identity.
+    async fn restore_session(
+        &self,
+        stored: StoredAuth,
+    ) -> Result<(User, UserPermissions), crate::errors::SessionFailure> {
+        use crate::errors::SessionFailure;
+        self.apply_stored_auth(stored)
+            .await
+            .map_err(|_| SessionFailure::Invalid)?;
+        let user = self
+            .get_current_user()
+            .await
+            .ok()
+            .flatten()
+            .ok_or(SessionFailure::Invalid)?;
+        let permissions = self
+            .get_current_permissions()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| UserPermissions {
+                user_id: user.id,
+                roles: Vec::new(),
+                permissions: std::collections::HashMap::new(),
+                permission_details: None,
+            });
+        Ok((user, permissions))
+    }
+
+    /// The connection lifecycle's `ValidateSession` for the current token
+    /// (D6). A rejected token is reported, not refreshed.
+    async fn check_session(
+        &self,
+    ) -> Result<(User, UserPermissions), crate::errors::SessionFailure> {
+        self.validate_session()
+            .await
+            .map_err(|_| crate::errors::SessionFailure::Invalid)
+    }
+
+    /// The connection lifecycle's `Refresh` (D6), through the native
+    /// single-flight that the HTTP 401 hook shares.
+    async fn refresh_session(&self) -> Result<(), crate::errors::SessionFailure> {
+        self.refresh_access_token()
+            .await
+            .map_err(|_| crate::errors::SessionFailure::Status(401))
+    }
+
+    /// The connection lifecycle's `ClearSession` for a login that expired or
+    /// whose server was replaced (D6): forget it on this device only.
+    async fn forget_session(&self) -> RepositoryResult<()> {
+        Ok(())
+    }
+
     /// Clear the originating login after a server operation revoked it.
     /// Stale/foreign sessions return None; this must not send remote logout.
     async fn retire_revoked_session(

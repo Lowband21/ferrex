@@ -780,6 +780,13 @@ impl ConnectionLifecycle {
         self.bound.as_ref()
     }
 
+    /// The grant of the session's last accepted verification, if any. Hosts
+    /// pair it with their own typed copy of that snapshot for native caches
+    /// that check currency themselves; it decides nothing here.
+    pub fn grant(&self) -> Option<AccessGrant> {
+        self.access.as_ref().map(|(_, grant)| *grant)
+    }
+
     fn mint(&mut self) -> OpId {
         self.next_op += 1;
         OpId(self.next_op)

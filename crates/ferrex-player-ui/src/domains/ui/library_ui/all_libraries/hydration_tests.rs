@@ -192,6 +192,7 @@ async fn invalid_authority_index_and_typed_owner_responses_never_install() {
                     Some(first.request.authority.permitted_library_ids[1])
             }
         }
+        crate::connection::testing::bind(&mut state);
         drop(loaded(&mut state, first.clone(), Ok(result)));
         // Query with the original grant directly: stale application must have
         // performed no writes, even when the response was already decoded.

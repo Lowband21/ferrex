@@ -69,6 +69,7 @@ async fn fixture(
             user: user.clone(),
             mode: ferrex_player_auth::types::AuthenticationMode::Online,
         };
+    crate::connection::testing::bind(&mut state);
     state.domains.auth.state.user_permissions =
         Some(api.fetch_my_permissions().await.unwrap());
     ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.account_id = user.id);
@@ -326,6 +327,8 @@ async fn mixed_scope_keeps_same_uuid_movie_and_series_and_rejects_wrong_scope_ow
         .unwrap()
         .generation;
     ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
+    // A changed policy is a new session of the lifecycle (D6).
+    crate::connection::testing::bind(&mut state);
     let _ = loaded(
         &mut state,
         id,

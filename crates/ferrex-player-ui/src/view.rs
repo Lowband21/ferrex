@@ -107,15 +107,15 @@ fn view_content(
     {
         return crate::domains::ui::views::tenfoot::access::view(state);
     }
-    // Rendering also checks the deadline; queued timer cleanup cannot extend
-    // the offline browsing allowance or expose a previous account's content.
-    if state.is_authenticated
-        && state.content_access.as_ref().is_none_or(|snapshot| {
-            !snapshot.is_current(crate::host_now())
-                || !matches!(&state.domains.auth.state.auth_flow,
-                    ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. }
-                    if user.id == snapshot.account_id)
-        })
+    // The access-error path: the lifecycle refused access or cannot show it
+    // (a lapse, a clock mismatch), so no content is drawn (D6).
+    if matches!(
+        state.connection.state(),
+        Some(
+            ferrex_presentation::connection_lifecycle::ConnectionState::AccessRejected { .. }
+                | ferrex_presentation::connection_lifecycle::ConnectionState::ClockMismatch { .. }
+        )
+    ) || (state.is_authenticated && state.content_access.is_none())
     {
         return container(column![
             text("Reconnecting to your library…"),

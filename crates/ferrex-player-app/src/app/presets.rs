@@ -2063,8 +2063,8 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
         user,
         mode: AuthenticationMode::Online,
     };
-    // The immediate production auth subscription renews via this API. Seed the
-    // same bounded grant, rather than only passing the initial render gate.
+    // The connection lifecycle re-verifies through this API. Seed the same
+    // bounded grant, rather than only passing the initial render gate.
     let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
         "http://127.0.0.1:9",
     ));
@@ -2073,6 +2073,8 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
         state.content_access.as_ref().unwrap(),
     ));
     state.api_service = api;
+    // The lifecycle binds the fixture session it verifies (D6).
+    crate::connection::testing::bind(&mut state);
     state.loading = false;
 
     state
@@ -2939,63 +2941,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn detail_fixture_survives_immediate_authority_subscription_renewal()
-    {
-        use crate::common::messages::CrossDomainEvent;
-        use iced::futures::{self, StreamExt};
+    async fn detail_fixture_survives_an_immediate_reverification() {
+        // The lifecycle verifies again at once (a wake): the fixture's grant
+        // is renewed under the same session and the screen is unchanged.
         for scenario in [
             PlayerScenario::DesktopMovieDetail,
             PlayerScenario::DesktopMovieDetailScrolled,
         ] {
             let mut state = scenario.build(&test_config());
+            let _ = crate::update::update(&mut state, DomainMessage::NoOp);
+            let view = format!("{:?}", state.domains.ui.state.view);
+            let authority = state.connection.authority().cloned();
             let grant = state.content_access.clone().unwrap();
-            let recipes = iced::advanced::subscription::into_recipes(
-                crate::domains::auth::subscriptions::subscription(&state),
-            );
-            let mut events = futures::stream::select_all(
-                recipes.into_iter().map(|recipe| {
-                    recipe.stream(Box::pin(futures::stream::pending()))
-                }),
-            );
-            let renewal = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                async {
-                    loop {
-                        let event =
-                            events.next().await.expect("subscription event");
-                        if matches!(
-                            event,
-                            DomainMessage::Event(
-                                CrossDomainEvent::ContentAccessChecked { .. }
-                            )
-                        ) {
-                            break event;
-                        }
-                    }
-                },
-            )
-            .await
-            .expect("immediate grant renewal");
-            if let DomainMessage::Event(
-                CrossDomainEvent::ContentAccessChecked {
-                    snapshot,
-                    unreachable,
-                    session,
-                },
-            ) = &renewal
-            {
-                assert!(!unreachable);
-                assert_eq!(session.account_id, grant.account_id);
-                // A renewal is a fresh lease over the same snapshot.
-                assert_eq!(snapshot.as_deref(), Some(grant.snapshot()));
-            }
-            let _ = crate::update::update(&mut state, renewal);
-            assert_eq!(state.content_access.as_deref(), Some(grant.snapshot()));
-            assert!(state.is_authenticated);
-            assert!(matches!(
-                state.domains.ui.state.view,
-                ViewState::MovieDetail { .. }
+            drop(crate::connection::testing::reverify(
+                &mut state,
+                Ok(grant.snapshot().clone()),
             ));
+            let _ = crate::update::update(&mut state, DomainMessage::NoOp);
+            assert_eq!(state.content_access.as_deref(), Some(grant.snapshot()));
+            assert_eq!(state.connection.authority().cloned(), authority);
+            assert!(state.is_authenticated);
+            assert_eq!(format!("{:?}", state.domains.ui.state.view), view);
         }
     }
 

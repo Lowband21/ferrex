@@ -239,6 +239,7 @@ async fn state() -> State {
                 expires_at: now + chrono::Duration::hours(1),
             },
         ));
+    crate::connection::testing::bind(&mut s);
     s
 }
 #[tokio::test]
@@ -298,6 +299,7 @@ async fn fresh_tab_navigation_and_back_keep_distinct_session_ownership() {
         s.content_access.as_mut().unwrap(),
         |a| a.policy_revision += 1,
     );
+    crate::connection::testing::bind(&mut s);
     assert!(!activate_memory(&mut s, foreground));
 }
 #[tokio::test]

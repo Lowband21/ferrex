@@ -7535,6 +7535,7 @@ mod tests {
                 user,
                 mode: AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         state.window_size = iced::Size::new(1920.0, 1080.0);
         state.domains.ui.state.size_provider =
             SizeProvider::new(ScalingContext::new().with_user_scale(1.0));

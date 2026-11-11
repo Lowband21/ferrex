@@ -629,7 +629,14 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
     synchronize(state);
     match input {
         Message::OpenServer => {
+            let mut picker = DomainUpdateResult::task(Task::none());
             if !server_editing(state) {
+                // This editor is the lifecycle's server picker (D6).
+                let (opened, result) = crate::connection::open_picker(state);
+                if !opened {
+                    return result;
+                }
+                picker = result;
                 let retained = &mut state.domains.ui.state.tenfoot_shell.access;
                 retained.server = Some(ServerDraft {
                     value: state.server_url.clone(),
@@ -640,11 +647,18 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             }
             synchronize(state);
             input_focus::synchronize(state);
-            DomainUpdateResult::task(input_focus::main(
-                Field::Server.id(&state.domains.auth.state.auth_flow),
-            ))
+            DomainUpdateResult::with_events(
+                Task::batch([
+                    picker.task,
+                    input_focus::main(Field::Server.id(
+                        &state.domains.auth.state.auth_flow,
+                    )),
+                ]),
+                picker.events,
+            )
         }
         Message::CloseServer => {
+            let picker = crate::connection::picker_cancelled(state);
             let retained = &mut state.domains.ui.state.tenfoot_shell.access;
             retained.server = None;
             retained.keyboard = None;
@@ -666,11 +680,17 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                     .focus(opener);
             }
             input_focus::synchronize(state);
-            DomainUpdateResult::task(if state.is_authenticated {
-                Task::none()
-            } else {
-                reveal_focus(state)
-            })
+            DomainUpdateResult::with_events(
+                Task::batch([
+                    picker.task,
+                    if state.is_authenticated {
+                        Task::none()
+                    } else {
+                        reveal_focus(state)
+                    },
+                ]),
+                picker.events,
+            )
         }
         Message::ServerTyped { visit, value } => {
             if server_visit(state) == Some(visit) {
@@ -1173,15 +1193,31 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let retained = &state.domains.ui.state.tenfoot_shell.access;
     let fields = fields(state);
     let focused = retained.focus.focused().cloned();
+    use ferrex_presentation::connection_lifecycle::ConnectionState as Connection;
     let title = if server_editing(state) {
         "Server".to_owned()
+    } else if matches!(
+        state.connection.state(),
+        Some(Connection::Connecting { .. })
+    ) {
+        // The connection lifecycle restores the session (D6).
+        "Signing in…".to_owned()
+    } else if matches!(
+        state.connection.state(),
+        Some(
+            Connection::NoServer { .. }
+                | Connection::Unavailable {
+                    authority: None,
+                    ..
+                }
+        )
+    ) {
+        "Could not check server".to_owned()
     } else {
         match &state.domains.auth.state.auth_flow {
             AuthenticationFlow::SetupStatusUnavailable => {
                 "Could not check server".to_owned()
             }
-            AuthenticationFlow::CheckingSetup => "Checking server…".to_owned(),
-            AuthenticationFlow::CheckingAutoLogin => "Signing in…".to_owned(),
             AuthenticationFlow::LoadingUsers => "Loading accounts…".to_owned(),
             AuthenticationFlow::CheckingDevice { .. } => {
                 "Checking device…".to_owned()

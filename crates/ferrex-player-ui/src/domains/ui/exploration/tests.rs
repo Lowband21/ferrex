@@ -26,7 +26,14 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
     };
     let now = chrono::Utc::now();
     let snapshot = ferrex_core::domain::content_access::ContentAccessSnapshot {
-        account_id: ContentTaskAuthority::capture(&state).unwrap().account_id,
+        account_id: state
+            .domains
+            .auth
+            .state
+            .user_permissions
+            .as_ref()
+            .unwrap()
+            .user_id,
         server_id: Uuid::new_v4(),
         policy_revision: 1,
         corpus_revision: 1,
@@ -37,6 +44,7 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
     api.set_content_access_snapshot(Some(snapshot.clone()));
     api.set_discovery_pipeline_capabilities(model_recovery::capabilities());
     state.content_access = Some(ferrex_player_api::testing::stubs::api::access_receipt(snapshot));
+    crate::connection::testing::bind(&mut state);
     let (scope, grant) = authority(&state).unwrap();
     let task =
         restore_from_store(&mut state, scope, grant, Store::at(path.into()));
@@ -939,7 +947,10 @@ async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_resul
     let (scope, grant) = authority(&state).unwrap();
     let task = restore_from_store(&mut state, scope, grant, Store::at(path));
     let late = outputs(task).await;
-    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.corpus_revision += 1);
+    // A new corpus under the same session (D6): earlier results are fenced.
+    let mut changed = state.content_access.as_deref().cloned().unwrap();
+    changed.corpus_revision += 1;
+    drop(crate::connection::testing::reverify(&mut state, Ok(changed)));
     for message in late {
         let task = crate::update::update(&mut state, message);
         drain(&mut state, task).await;

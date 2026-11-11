@@ -1,11 +1,11 @@
 //! The v2 content-access lease on the desktop (D6, user plan section 2.5).
 //!
-//! Every request for the content-access snapshot sends a fresh nonce with
-//! `x-ferrex-content-lease: 2`, and every response is judged by the validator
-//! Android shares (`ferrex_presentation::access_lease`). Its grant, counted on
-//! the suspend-inclusive clock, decides whether a receipt is current, so a
-//! client wall clock minutes off the server's cannot refuse or extend access.
-//! Only a server without leases is judged by the wall clock, as on Android.
+//! The shared connection lifecycle (`ferrex_presentation::connection_lifecycle`)
+//! owns verification: it mints each request's nonce, tracks whether the login
+//! already holds a lease, and judges the reply with the validator Android
+//! shares. This module only sends the lease headers with the lifecycle's nonce
+//! and decodes the envelope; its grant, counted on the suspend-inclusive
+//! clock, then decides whether a receipt is current.
 
 use crate::api_client::decode_api_response;
 use ferrex_core::{
@@ -14,14 +14,9 @@ use ferrex_core::{
 use ferrex_player_foundation::host_clock;
 use ferrex_presentation::{
     Now,
-    access_lease::{
-        AccessReceipt, AccessSnapshot, AccessVerdict, LeaseReply,
-        RequestReceipt, SessionCheck, VerificationFailure,
-        validate_verification,
-    },
+    access_lease::{AccessReceipt, AccessSnapshot, LeaseReply},
 };
 use serde::Deserialize;
-use uuid::Uuid;
 
 /// The snapshot route.
 pub const CONTENT_ACCESS_PATH: &str = "/api/v1/users/me/content-access";
@@ -37,15 +32,12 @@ pub fn now() -> Now {
     }
 }
 
-/// Why a verification response admits nothing.
+/// Why a verification response could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LeaseError {
     /// The body is not a successful snapshot envelope.
     #[error("content access response could not be decoded: {0}")]
     Decode(String),
-    /// The shared validator refused the response.
-    #[error("content access verification rejected: {0:?}")]
-    Rejected(VerificationFailure),
 }
 
 #[derive(Deserialize)]
@@ -55,44 +47,52 @@ struct LeaseWire {
     server_now: String,
 }
 
-/// One verification request: its nonce, its start on the suspend-inclusive
-/// clock, and whether its login already holds a lease.
+/// A decoded verification reply, not yet judged: the lifecycle runs the
+/// validator on it.
+#[derive(Debug, Clone)]
+pub struct VerifyReply {
+    /// The typed snapshot.
+    pub snapshot: ContentAccessSnapshot,
+    /// The response's `lease` field.
+    pub lease: LeaseReply,
+    /// The suspend-inclusive clock just before the request was sent.
+    pub started_mono_us: u64,
+}
+
+impl VerifyReply {
+    /// The snapshot as the shared validator reads it.
+    pub fn shared(&self) -> AccessSnapshot {
+        shared(&self.snapshot)
+    }
+}
+
+/// One verification request: the lifecycle's nonce and the request's start
+/// on the suspend-inclusive clock.
 #[derive(Debug)]
-pub(crate) struct LeaseRequest(RequestReceipt);
+pub(crate) struct LeaseRequest {
+    nonce: String,
+    started_mono_us: u64,
+}
 
 impl LeaseRequest {
     /// Read the start just before sending.
-    pub(crate) fn begin(requires_v2: bool) -> Self {
-        Self(RequestReceipt {
-            nonce: Uuid::new_v4().simple().to_string(),
+    pub(crate) fn begin(nonce: String) -> Self {
+        Self {
+            nonce,
             started_mono_us: now().mono_us,
-            requires_v2,
-        })
-    }
-
-    /// The request's nonce.
-    pub(crate) fn nonce(&self) -> &str {
-        &self.0.nonce
+        }
     }
 
     /// The headers the server reads.
     pub(crate) fn headers(&self) -> [(&'static str, String); 2] {
         [
             ("x-ferrex-content-lease", "2".to_owned()),
-            ("x-ferrex-verification-nonce", self.0.nonce.clone()),
+            ("x-ferrex-verification-nonce", self.nonce.clone()),
         ]
     }
 
-    /// Decode a successful response body and judge it. `account` is the
-    /// signed-in account when the session knows it (otherwise the snapshot's
-    /// own is taken, as before leases); `current` reports whether the
-    /// session's fences still hold and is read after decoding, beside `now`.
-    pub(crate) fn finish(
-        &self,
-        body: &[u8],
-        account: Option<Uuid>,
-        current: impl FnOnce() -> bool,
-    ) -> Result<ContentAccessReceipt, LeaseError> {
+    /// Decode a successful response body.
+    pub(crate) fn decode(&self, body: &[u8]) -> Result<VerifyReply, LeaseError> {
         let decode =
             |error: serde_json::Error| LeaseError::Decode(error.to_string());
         let mut value: serde_json::Value =
@@ -115,31 +115,17 @@ impl LeaseRequest {
             serde_json::from_value(value).map_err(decode)?;
         let snapshot = decode_api_response(envelope)
             .map_err(|error| LeaseError::Decode(error.to_string()))?;
-        let now = now();
-        let session = SessionCheck {
-            account_id: account.unwrap_or(snapshot.account_id).to_string(),
-            current: current(),
-        };
-        match validate_verification(
-            &shared(&snapshot),
-            &lease,
-            &self.0,
-            &session,
-            now,
-        ) {
-            AccessVerdict::Accepted { grant } => {
-                Ok(AccessReceipt::new(snapshot, grant))
-            }
-            AccessVerdict::Rejected { reason } => {
-                Err(LeaseError::Rejected(reason))
-            }
-        }
+        Ok(VerifyReply {
+            snapshot,
+            lease,
+            started_mono_us: self.started_mono_us,
+        })
     }
 }
 
 /// The snapshot as the shared validator reads it; date-times keep every
 /// nanosecond the server sent.
-fn shared(snapshot: &ContentAccessSnapshot) -> AccessSnapshot {
+pub fn shared(snapshot: &ContentAccessSnapshot) -> AccessSnapshot {
     let at = |time: &chrono::DateTime<chrono::Utc>| {
         time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
     };

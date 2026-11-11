@@ -37,6 +37,7 @@ pub(super) async fn state() -> State {
         user,
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state.domains.ui.state.scope = Scope::BrowseAll;
     drop(library_surface::card_summaries::reconcile(&mut state));
     let request =
@@ -228,6 +229,7 @@ async fn account_api_grant_revision_scope_and_expiry_invalidate_retained_ids() {
                 },
             ),
         }
+        crate::connection::testing::bind(&mut state);
         assert!(applied(&state).is_none());
         drop(reconcile(&mut state));
         assert!(retained(&state).applied.is_none());

@@ -280,7 +280,7 @@ pub fn synchronize_controller(state: &mut State) {
         (
             a.account_id,
             a.server_url,
-            a.api_identity,
+            a.authority.epoch,
             a.snapshot.map(|s| {
                 (
                     s.server_id,
@@ -1904,7 +1904,9 @@ mod polish_tests {
         {
             user.id = Uuid::new_v4();
         }
+        crate::connection::testing::bind(&mut state);
         state.content_access = None;
+        crate::connection::testing::bind(&mut state);
         drop(super::super::navigation::synchronize(&mut state));
         drop(return_from_editor(&mut state));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));

@@ -39,56 +39,38 @@ pub type DomainUpdateResult =
         CrossDomainEvent,
     >;
 
-/// Authority captured when a native content task is launched. Response decoding
-/// and reducer application are distinct asynchronous boundaries.
+/// Authority captured when a native content task is launched: the connection
+/// lifecycle's (D6), with the receipt it verified. Response decoding and
+/// reducer application are distinct asynchronous boundaries.
 #[derive(Clone, Debug)]
 pub struct ContentTaskAuthority {
+    /// The lifecycle's authority the task was launched under.
+    pub authority: ferrex_presentation::Authority,
     pub account_id: uuid::Uuid,
     pub server_url: String,
-    pub api_identity: usize,
     pub snapshot: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
 }
 impl ContentTaskAuthority {
+    /// The lifecycle's bound authority, if a session is bound.
     pub fn capture(state: &crate::state::State) -> Option<Self> {
-        let crate::domains::auth::types::AuthenticationFlow::Authenticated {
-            user,
-            ..
-        } = &state.domains.auth.state.auth_flow
-        else {
-            return None;
-        };
-        state.is_authenticated.then(|| Self {
-            account_id: user.id,
+        let authority = state.connection.authority()?.clone();
+        let account_id = uuid::Uuid::parse_str(&authority.account.0).ok()?;
+        Some(Self {
+            account_id,
             server_url: state.server_url.clone(),
-            api_identity: std::sync::Arc::as_ptr(&state.api_service)
-                as *const () as usize,
             snapshot: state.content_access.clone(),
+            authority,
         })
     }
 
+    /// The same session and corpus revision, with access as usable as at
+    /// launch. A corpus change keeps the session but still fences results
+    /// computed against the old corpus.
     pub fn is_current(&self, state: &crate::state::State) -> bool {
-        let Some(current) = Self::capture(state) else {
-            return false;
-        };
-        if current.account_id != self.account_id
-            || current.server_url != self.server_url
-            || current.api_identity != self.api_identity
-        {
-            return false;
-        }
-        match (&self.snapshot, &current.snapshot) {
-            (None, None) => true,
-            (Some(old), Some(current)) => {
-                current.is_current(crate::host_now())
-                    && old.account_id == current.account_id
-                    && old.server_id == current.server_id
-                    && old.policy_revision == current.policy_revision
-                    && old.corpus_revision == current.corpus_revision
-                    && old.permitted_library_ids
-                        == current.permitted_library_ids
-            }
-            _ => false,
-        }
+        Self::capture(state).is_some_and(|current| {
+            current.authority == self.authority
+                && current.snapshot.is_some() == self.snapshot.is_some()
+        })
     }
 }
 
@@ -96,6 +78,8 @@ impl ContentTaskAuthority {
 #[derive(Clone)]
 pub enum DomainMessage {
     Endpoint(crate::endpoint::Message),
+    /// The connection lifecycle's ticker, effect results and signals (D6).
+    Connection(crate::connection::Message),
     EndpointScoped {
         generation: uuid::Uuid,
         message: Box<DomainMessage>,
@@ -246,6 +230,8 @@ impl DomainMessage {
         matches!(
             self,
             Self::LibraryStartup(_)
+                // The connection lifecycle fences its own results (I2).
+                | Self::Connection(_)
                 | Self::CompanionReceiver(_)
                 | Self::CompanionReceiverTick
                 | Self::Remote(_)
@@ -269,6 +255,7 @@ impl DomainMessage {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Endpoint(_) => "Endpoint",
+            Self::Connection(_) => "Connection",
             Self::EndpointScoped { message, .. } => message.name(),
             Self::CompanionReceiver(_) => "CompanionReceiver",
             Self::CompanionReceiverTick => "CompanionReceiverTick",
@@ -304,6 +291,9 @@ impl std::fmt::Debug for DomainMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Endpoint(_) => f.write_str("Endpoint"),
+            Self::Connection(message) => {
+                f.debug_tuple("Connection").field(message).finish()
+            }
             Self::EndpointScoped { generation, .. } => {
                 f.debug_tuple("EndpointScoped").field(generation).finish()
             }
@@ -373,12 +363,6 @@ pub enum CrossDomainEvent {
     // Auth events
     UserAuthenticated(User, UserPermissions),
     UserLoggedOut,
-    ContentAccessChecked {
-        session: crate::domains::library::startup::SessionScope,
-        snapshot: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
-        unreachable: bool,
-    },
-    ContentAccessExpiryCheck,
     AuthenticationComplete, // Signals auth flow is complete and app should proceed
     AuthConfigurationChanged, // Auth settings/configuration was changed
     AuthCommandRequested(crate::domains::auth::messages::AuthCommand), // Request to execute auth command

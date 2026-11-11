@@ -547,6 +547,7 @@ mod tests {
                 user,
                 mode: AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         state.domains.ui.state.view = ViewState::UserSettings;
         let main = iced::window::Id::unique();
         state
@@ -615,6 +616,7 @@ mod tests {
                 user,
                 mode: AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         state.domains.ui.state.view = ViewState::UserSettings;
         drop(input(
             &mut state,

@@ -66,7 +66,7 @@ impl ApiClient {
                 return Err(HistoryError::read(HistoryFailure::Unsupported));
             };
             let identity =
-                client.native_content_access(&lineage, account_id).await?;
+                client.native_identity(&lineage, account_id).await?;
             if identity.server_id != server_id {
                 return Err(HistoryError::read(
                     HistoryFailure::IdentityChanged,

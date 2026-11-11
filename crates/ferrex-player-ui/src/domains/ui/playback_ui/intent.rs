@@ -104,18 +104,28 @@ pub(crate) struct DesktopPlayIntent {
 /// Host time for `step`, on the suspend-inclusive clock (user plan, 2.5).
 pub(crate) use crate::host_now as now;
 
-/// The current authority, minted with the navigation host's (until D6).
-pub(crate) fn authority(state: &mut State) -> Authority {
-    crate::domains::ui::shell_ui::navigation::authority(state)
+/// The lifecycle's bound authority (D6). With no session bound, the
+/// controller is told none is signed in under the lifecycle's current epoch;
+/// the epoch is the lifecycle's, never a host count.
+pub(crate) fn authority(state: &State) -> Authority {
+    crate::domains::ui::shell_ui::navigation::authority(state).unwrap_or_else(
+        || Authority {
+            account: ferrex_presentation::AccountKey(String::new()),
+            server: ferrex_presentation::ServerKey(state.server_url.clone()),
+            epoch: state.connection.epoch(),
+            corpus_revision: 0,
+        },
+    )
 }
 
-/// Launch gate inputs from the desktop's connection health (D8): a signed-in
-/// session whose latest access check reached the server. The playback
-/// transport is always configured on the desktop.
+/// Launch gate inputs from the connection lifecycle (D8): network actions
+/// start only while it is Ready. The playback transport is always configured
+/// on the desktop.
 pub(crate) fn readiness(state: &State) -> Readiness {
     Readiness {
-        network_actions: state.is_authenticated
-            && !state.content_access_unreachable,
+        network_actions: state.connection.network_actions(),
+        // The controller's own Blocked copy until the lifecycle's surfaces
+        // replace it (stage 3b).
         network_message: None,
         substrate: true,
     }

@@ -393,6 +393,7 @@ async fn native_browse_naming_component_states() {
         },
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state.domains.auth.state.user_permissions =
         Some(ferrex_core::domain::users::rbac::UserPermissions {
             user_id: ACCOUNT,

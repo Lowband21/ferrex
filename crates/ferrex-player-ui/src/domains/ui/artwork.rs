@@ -538,11 +538,6 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         }
                         Err(error) => {
                             e.search.error = Some(error.message().into());
-                            if matches!(error, candidates::Failure::NewPolicy) {
-                                if let Some(session) = crate::domains::library::startup::SessionScope::capture(state) {
-                                    work = Task::done(DomainMessage::Event(crate::common::messages::CrossDomainEvent::ContentAccessChecked { session, snapshot: None, unreachable: false }));
-                                }
-                            }
                         }
                     }
                 }

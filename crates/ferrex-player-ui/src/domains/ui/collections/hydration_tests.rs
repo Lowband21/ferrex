@@ -100,6 +100,7 @@ pub(crate) async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
     state.content_access = Some(
         ferrex_player_api::testing::stubs::api::access_receipt(grant),
     );
+    crate::connection::testing::bind(&mut state);
     state.window_size = iced::Size::new(1280.0, 900.0);
     collections::sync_collection_account(&mut state);
     let mut workspace = CollectionWorkspace::default();
@@ -705,7 +706,9 @@ async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_ne
     ferrex_player_api::testing::stubs::api::edit_receipt(grant, |a| {
         a.policy_revision += 1
     });
-    let grant = grant.clone();
+    // A changed policy is a new session of the lifecycle (D6).
+    crate::connection::testing::bind(&mut state);
+    let grant = state.content_access.clone().unwrap();
     state
         .media_repo
         .write()

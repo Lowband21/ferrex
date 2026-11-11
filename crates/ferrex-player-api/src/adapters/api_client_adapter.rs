@@ -603,11 +603,47 @@ impl ApiService for ApiClientAdapter {
     async fn fetch_content_access_snapshot(
         &self,
     ) -> RepositoryResult<crate::content_access::ContentAccessReceipt> {
-        self.client.content_access_receipt().await.map_err(|error| {
-            if error.downcast_ref::<reqwest::Error>().is_some_and(|cause| cause.is_connect() || cause.is_timeout()) {
-                RepositoryError::StorageError("Server is temporarily unreachable for content access verification".into())
-            } else { map_collection_query_error(error) }
-        })
+        self.client
+            .content_access_receipt()
+            .await
+            .map_err(|error| RepositoryError::QueryFailed(error.to_string()))
+    }
+
+    async fn probe_server(
+        &self,
+    ) -> Result<
+        SetupStatus,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        self.client.probe_setup_status().await
+    }
+
+    async fn verify_content_access(
+        &self,
+        nonce: String,
+    ) -> Result<
+        crate::content_access::VerifyReply,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        self.client.verify_content_access(nonce).await
+    }
+
+    fn publish_content_access(
+        &self,
+        receipt: Option<crate::content_access::ContentAccessReceipt>,
+    ) {
+        self.client.publish_content_access(receipt);
+    }
+
+    fn set_connection_epoch(&self, epoch: u64) {
+        self.client.set_connection_epoch(epoch);
+    }
+
+    fn connection_signals(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>>
+    {
+        Some(self.client.connection_signals())
     }
 
     fn hydrate_media_references(&self, request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {

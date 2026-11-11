@@ -3424,6 +3424,7 @@ mod landing_tests {
                 },
                 mode: ferrex_player_auth::types::AuthenticationMode::Online,
             };
+        crate::connection::testing::bind(&mut state);
         sync_collection_account(&mut state);
         let tab = collections_tab_mut(&mut state);
         tab.summaries.push(summary);

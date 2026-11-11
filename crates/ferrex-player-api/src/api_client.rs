@@ -96,6 +96,24 @@ pub(crate) fn decode_api_response<T>(response: ApiResponse<T>) -> Result<T> {
     data.ok_or_else(|| anyhow::anyhow!("Empty response from server"))
 }
 
+/// What a request outside the connection lifecycle saw, for the lifecycle
+/// (D6). Each names the lifecycle epoch current when the request was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionSignal {
+    /// A 401 answered the current token.
+    Unauthorized {
+        /// The lifecycle epoch.
+        epoch: u64,
+    },
+    /// No answer arrived.
+    Unreachable {
+        /// The lifecycle epoch.
+        epoch: u64,
+    },
+}
+
+type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
+
 /// API client with authentication support
 #[derive(Clone)]
 pub struct ApiClient {
@@ -106,8 +124,13 @@ pub struct ApiClient {
     refresh_callback: RefreshTokenCallback,
     refresh_gate: Arc<Mutex<()>>,
     session_generation: Arc<AtomicU64>,
-    /// `session_generation + 1` once that login held a content-access lease.
-    lease_generation: Arc<AtomicU64>,
+    /// The connection lifecycle's verified receipt and the login it was
+    /// verified for (D6). Every other reader of content access takes it here.
+    verified: Arc<parking_lot::RwLock<Option<(u64, ContentAccessReceipt)>>>,
+    /// The connection lifecycle's epoch, stamped on every signal below.
+    connection_epoch: Arc<AtomicU64>,
+    /// 401s on the current token and requests that got no answer (D6).
+    signals: tokio::sync::broadcast::Sender<ConnectionSignal>,
     companion_epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
     /// Shared by every clone; keyed by login generation (see catalog_indices).
@@ -212,7 +235,9 @@ impl ApiClient {
             refresh_callback: Arc::new(parking_lot::RwLock::new(None)),
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
-            lease_generation: Arc::new(AtomicU64::new(0)),
+            verified: Arc::new(parking_lot::RwLock::new(None)),
+            connection_epoch: Arc::new(AtomicU64::new(0)),
+            signals: tokio::sync::broadcast::channel(64).0,
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             index_capabilities: Default::default(),
@@ -652,6 +677,7 @@ impl ApiClient {
         } else {
             Delivery::ReadOnly
         };
+        let epoch = self.connection_epoch.load(Ordering::SeqCst);
         for attempt in 0..2 {
             // Token and generation publication share this lock. The request owns
             // this bearer afterward, even if logout occurs before execute polls.
@@ -691,6 +717,7 @@ impl ApiClient {
             drop(store);
             let mut response =
                 lineage.client.execute(request).await.map_err(|_| {
+                    self.signal(ConnectionSignal::Unreachable { epoch });
                     HistoryError::new(
                         HistoryFailure::Unavailable,
                         after_dispatch,
@@ -720,6 +747,7 @@ impl ApiClient {
                     store.as_ref().is_some_and(|t| t.access_token == access);
                 drop(store);
                 if unchanged {
+                    self.signal(ConnectionSignal::Unauthorized { epoch });
                     let callback = self.refresh_callback.read().clone();
                     if let Some(callback) = callback {
                         let refreshed = callback(access).await;
@@ -929,6 +957,7 @@ impl ApiClient {
             .cloned();
         let store = self.token_store.read().await;
         let generation = self.session_generation.load(Ordering::SeqCst);
+        let epoch = self.connection_epoch.load(Ordering::SeqCst);
         // A caller may supply an already-built request from an older session.
         // Its lineage is unknown unless its bearer still matches the store.
         let known_session = store.as_ref().is_some_and(|token| {
@@ -937,7 +966,13 @@ impl ApiClient {
         });
         drop(store);
         let retry = request.try_clone();
-        let response = self.client.execute(request).await?;
+        let response = match self.client.execute(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.signal(ConnectionSignal::Unreachable { epoch });
+                return Err(error.into());
+            }
+        };
         if response.status().is_success()
             && ((failed_header.is_some() && !known_session)
                 || generation != self.session_generation.load(Ordering::SeqCst))
@@ -961,6 +996,7 @@ impl ApiClient {
         if current.as_deref()
             == failed_header.as_ref().and_then(|v| v.to_str().ok())
         {
+            self.signal(ConnectionSignal::Unauthorized { epoch });
             let callback = self.refresh_callback.read().clone();
             let Some(callback) = callback else {
                 return Ok(response);
@@ -1861,106 +1897,173 @@ impl ApiClient {
             .await
     }
 
-    /// Verify content access with a fresh v2 lease (D6). The receipt is
-    /// current for as long as its grant: the lease's deadline on the
-    /// suspend-inclusive clock or, from a server without leases, the wall.
-    pub async fn content_access_receipt(
+    /// The connection lifecycle's `VerifyAccess` (D6): read the snapshot with
+    /// the lease headers and the lifecycle's nonce. It bypasses the 401 hook,
+    /// so the lifecycle sees a 401 itself and runs the refresh; the reply is
+    /// decoded, not judged.
+    pub async fn verify_content_access(
         &self,
-    ) -> Result<crate::content_access::ContentAccessReceipt> {
-        use crate::content_access::CONTENT_ACCESS_PATH;
-        let generation = self.session_generation.load(Ordering::SeqCst);
-        let lease = self.lease_request(generation);
+        nonce: String,
+    ) -> std::result::Result<
+        crate::content_access::VerifyReply,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        use crate::content_access::{CONTENT_ACCESS_PATH, LeaseRequest};
+        use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        let token = self
+            .get_token()
+            .await
+            .ok_or(ConnectionFailure::Http { status: 401 })?;
         let mut request = self
             .client
             .get(self.build_url(CONTENT_ACCESS_PATH))
+            .bearer_auth(&token.access_token)
             .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store");
+        let lease = LeaseRequest::begin(nonce);
         for (name, value) in lease.headers() {
             request = request.header(name, value);
         }
-        let request = self.build_request(request).await;
-        let response = self.send_authenticated(request).await?;
-        if !response.status().is_success() {
-            return Err(Self::response_error(response).await);
+        let response = request
+            .send()
+            .await
+            .map_err(|_| ConnectionFailure::Network)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ConnectionFailure::Http {
+                status: status.as_u16(),
+            });
         }
-        let body = response.bytes().await?;
-        let account = self.token_store.read().await.as_ref().map(|t| t.user_id);
-        let Some(account) = account else {
-            anyhow::bail!(
-                "Authentication required for content access verification"
-            );
-        };
-        let receipt = lease.finish(&body, account, || {
-            !self.is_retired()
-                && generation == self.session_generation.load(Ordering::SeqCst)
-        })?;
-        self.note_lease(generation, &receipt);
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| ConnectionFailure::Network)?;
+        lease.decode(&body).map_err(|_| ConnectionFailure::Invalid)
+    }
+
+    /// The connection lifecycle's `ProbeServer` (D6): the unauthenticated
+    /// setup-status read, with its failure classified for the lifecycle.
+    pub async fn probe_setup_status(
+        &self,
+    ) -> std::result::Result<
+        crate::auth::SetupStatus,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        let response = self
+            .client
+            .get(self.build_url(v1::setup::STATUS))
+            .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store")
+            .send()
+            .await
+            .map_err(|_| ConnectionFailure::Network)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ConnectionFailure::Http {
+                status: status.as_u16(),
+            });
+        }
+        let envelope: ApiResponse<crate::auth::SetupStatus> = response
+            .json()
+            .await
+            .map_err(|_| ConnectionFailure::Invalid)?;
+        decode_api_response(envelope).map_err(|_| ConnectionFailure::Invalid)
+    }
+
+    /// Publish the connection lifecycle's verified receipt for the current
+    /// login (D6), or withdraw it. Readers take it with
+    /// [`Self::content_access_receipt`]; nothing else verifies access.
+    pub fn publish_content_access(&self, receipt: Option<ContentAccessReceipt>) {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        *self.verified.write() = receipt.map(|receipt| (generation, receipt));
+    }
+
+    /// The lifecycle's current receipt for this login. Nothing is requested.
+    pub async fn content_access_receipt(&self) -> Result<ContentAccessReceipt> {
+        self.published(self.session_generation.load(Ordering::SeqCst))
+            .ok_or_else(|| anyhow::anyhow!("Content access is not verified"))
+    }
+
+    /// The content-access receipt for a captured native lineage (D6): the
+    /// lifecycle's, while it is current for that login and account. Nothing
+    /// is requested.
+    pub(crate) fn native_content_access(
+        &self,
+        lineage: &NativeLineage,
+        account_id: uuid::Uuid,
+    ) -> std::result::Result<ContentAccessReceipt, crate::history::HistoryError>
+    {
+        use crate::history::{Delivery, HistoryError, HistoryFailure};
+        self.check_native_lineage(lineage, Delivery::ReadOnly)?;
+        let receipt = self
+            .published(lineage.generation())
+            .ok_or_else(|| HistoryError::read(HistoryFailure::Unavailable))?;
+        if receipt.account_id != account_id {
+            return Err(HistoryError::read(HistoryFailure::IdentityChanged));
+        }
         Ok(receipt)
     }
 
-    /// The content-access receipt for a captured native lineage (D6): a
-    /// changed login or a refused verification is an identity change.
-    pub(crate) async fn native_content_access(
+    /// The server's account and corpus identity for a captured native
+    /// lineage: a plain read that qualifies a native session against the
+    /// server it talks to. It sends no lease and judges no currency; only
+    /// the connection lifecycle verifies access (D6).
+    pub(crate) async fn native_identity(
         &self,
         lineage: &NativeLineage,
         account_id: uuid::Uuid,
     ) -> std::result::Result<
-        crate::content_access::ContentAccessReceipt,
+        ferrex_core::domain::content_access::ContentAccessSnapshot,
         crate::history::HistoryError,
     > {
         use crate::{
-            content_access::{CONTENT_ACCESS_PATH, LeaseError},
-            history::{Delivery, HistoryError, HistoryFailure},
+            content_access::CONTENT_ACCESS_PATH,
+            history::{HistoryError, HistoryFailure},
         };
-        let lease = self.lease_request(lineage.generation());
-        let body = self
-            .native_request_bytes(
+        let snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot =
+            self.native_request(
                 lineage,
                 reqwest::Method::GET,
                 CONTENT_ACCESS_PATH,
                 &[],
                 None,
                 false,
-                1024 * 1024,
-                "application/json",
-                &lease.headers(),
             )
             .await?;
-        let receipt = lease
-            .finish(&body, Some(account_id), || {
-                self.check_native_lineage(lineage, Delivery::ReadOnly)
-                    .is_ok()
-            })
-            .map_err(|error| {
-                HistoryError::read(match error {
-                    LeaseError::Decode(_) => HistoryFailure::Protocol,
-                    LeaseError::Rejected(_) => HistoryFailure::IdentityChanged,
-                })
-            })?;
-        self.note_lease(lineage.generation(), &receipt);
-        Ok(receipt)
-    }
-
-    /// A verification request for login `generation`. Once that login held a
-    /// lease, a lease-less answer is a downgrade and is refused.
-    fn lease_request(
-        &self,
-        generation: u64,
-    ) -> crate::content_access::LeaseRequest {
-        crate::content_access::LeaseRequest::begin(
-            self.lease_generation.load(Ordering::SeqCst)
-                == generation.wrapping_add(1),
-        )
-    }
-
-    fn note_lease(
-        &self,
-        generation: u64,
-        receipt: &crate::content_access::ContentAccessReceipt,
-    ) {
-        if receipt.grant().is_lease() {
-            self.lease_generation
-                .store(generation.wrapping_add(1), Ordering::SeqCst);
+        if snapshot.account_id != account_id {
+            return Err(HistoryError::read(HistoryFailure::IdentityChanged));
         }
+        Ok(snapshot)
+    }
+
+    fn published(&self, generation: u64) -> Option<ContentAccessReceipt> {
+        if self.is_retired() {
+            return None;
+        }
+        self.verified
+            .read()
+            .as_ref()
+            .filter(|(login, receipt)| {
+                *login == generation
+                    && receipt.is_current(crate::content_access::now())
+            })
+            .map(|(_, receipt)| receipt.clone())
+    }
+
+    /// Stamp later signals with the lifecycle's current epoch.
+    pub fn set_connection_epoch(&self, epoch: u64) {
+        self.connection_epoch.store(epoch, Ordering::SeqCst);
+    }
+
+    /// A receiver of the signals requests outside the lifecycle raise.
+    pub fn connection_signals(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<ConnectionSignal> {
+        self.signals.subscribe()
+    }
+
+    fn signal(&self, signal: ConnectionSignal) {
+        // No receiver is fine: nothing is listening yet.
+        let _ = self.signals.send(signal);
     }
 
     pub async fn refine_discovery(

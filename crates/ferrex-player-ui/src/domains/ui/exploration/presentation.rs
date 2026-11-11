@@ -18,7 +18,8 @@ pub struct SessionBinding {
     pub epoch: Uuid,
     pub session_id: Uuid,
     pub authority: DiscoveryAuthority,
-    api_identity: usize,
+    /// The connection lifecycle's session epoch.
+    session_epoch: u64,
     server_url: String,
 }
 impl SessionBinding {
@@ -28,7 +29,7 @@ impl SessionBinding {
             epoch: state.domains.ui.state.exploration.epoch,
             session_id: state.domains.ui.state.search_sessions.active,
             authority,
-            api_identity: scope.api_identity,
+            session_epoch: scope.authority.epoch,
             server_url: scope.server_url,
         })
     }

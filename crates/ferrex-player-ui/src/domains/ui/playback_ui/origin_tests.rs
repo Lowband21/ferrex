@@ -61,6 +61,7 @@ async fn fixture() -> State {
         user,
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state
         .tab_manager
         .register_library(LIBRARY, LibraryType::Series);
@@ -539,6 +540,7 @@ async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
                     Arc::new(TestApiService::new("http://127.0.0.1:9"))
             }
         }
+        crate::connection::testing::bind(&mut state);
         // The top-level update binds the new authority after every message.
         drop(navigation::synchronize(&mut state));
         assert!(!state.domains.ui.state.navigation.playing());
@@ -734,9 +736,13 @@ async fn late_next_up_after_any_abandoning_transition_never_starts() {
             channels.ordinary_selected = false;
             channels.epoch = Uuid::new_v4();
         }),
-        ("sign-out", |state| state.is_authenticated = false),
+        ("sign-out", |state| {
+            state.is_authenticated = false;
+            crate::connection::testing::unbind(state);
+        }),
         ("server change", |state| {
-            state.server_url = "http://127.0.0.1:10".into()
+            state.server_url = "http://127.0.0.1:10".into();
+            crate::connection::testing::bind(state);
         }),
         ("newer play", |state| {
             drop(update_playback_ui(
@@ -789,7 +795,11 @@ async fn late_next_up_after_any_abandoning_transition_never_starts() {
 #[tokio::test]
 async fn unreachable_server_blocks_play_with_rust_copy() {
     let mut state = fixture().await;
-    state.content_access_unreachable = true;
+    // The server stops answering: Unavailable, browsing on the grant.
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Network),
+    ));
     let attempt = state.domains.player.state.playback_attempt;
     assert_inert(update_playback_ui(
         &mut state,
@@ -926,7 +936,12 @@ async fn desktop_start_decisions_match_every_play_intent_fixture() {
             continue;
         }
         let mut state = fixture().await;
-        state.content_access_unreachable = !request.readiness.network_actions;
+        if !request.readiness.network_actions {
+            drop(crate::connection::testing::reverify(
+                &mut state,
+                Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Network),
+            ));
+        }
         let id = MediaID::Movie(MovieID(media.0));
         let mut watch = UserWatchState {
             in_progress: Default::default(),

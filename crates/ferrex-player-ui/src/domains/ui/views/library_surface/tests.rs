@@ -42,6 +42,7 @@ async fn signed_in() -> crate::state::State {
         user,
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state.domains.ui.state.library_surfaces.preference_load =
         PreferenceLoadState::Ready;
     state

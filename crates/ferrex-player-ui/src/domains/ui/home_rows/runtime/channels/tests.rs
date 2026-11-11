@@ -848,6 +848,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
         );
+        crate::connection::testing::bind(&mut state);
         assert!(!play_capture.current(&state));
         drop(reconcile(&mut state));
         assert!(entries(&state).is_empty() && card(&state, keys[0]).is_none());

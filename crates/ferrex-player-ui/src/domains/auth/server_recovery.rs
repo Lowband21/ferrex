@@ -80,15 +80,29 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     if !pre_auth(state) || state.endpoint.retiring {
         return DomainUpdateResult::task(Task::none());
     }
+    let mut picker = DomainUpdateResult::task(Task::none());
     let task = match message {
         Message::Open { endpoint }
             if endpoint == state.endpoint.generation
                 && (state.domains.auth.state.setup_status_failed
                     || matches!(
+                        state.connection.state(),
+                        Some(
+                            ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. }
+                                | ferrex_presentation::connection_lifecycle::ConnectionState::NoServer { .. }
+                        )
+                    )
+                    || matches!(
                         state.domains.auth.state.auth_flow,
                         AuthenticationFlow::PreAuthLogin { loading: false, .. }
                     )) =>
         {
+            // This editor is the lifecycle's server picker (D6).
+            let (opened, result) = crate::connection::open_picker(state);
+            picker = result;
+            if !opened {
+                return picker;
+            }
             if current(state).is_none() {
                 state.domains.auth.server_editor = Some(Draft {
                     value: state.server_url.clone(),
@@ -111,6 +125,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Cancel { visit }
             if current(state).is_some_and(|draft| draft.visit == visit) =>
         {
+            picker = crate::connection::picker_cancelled(state);
             close(state)
         }
         Message::Connect { visit }
@@ -122,10 +137,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 .zip(ApiClient::normalize_endpoint(&state.server_url).ok())
                 .is_some_and(|(draft, current)| draft == current);
             if same_address {
-                // Reconnecting the current address is the existing status read,
-                // never a second connection controller or service replacement.
+                // The current address: no choice was made. The login flow
+                // reads its status again; the lifecycle retries itself.
                 state.domains.auth.server_editor = None;
                 state.focus.clear();
+                picker = crate::connection::picker_cancelled(state);
                 Task::done(DomainMessage::Auth(AuthMessage::CheckSetupStatus))
             } else {
                 // Validation, retirement and replacement all remain with Select.
@@ -139,5 +155,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         _ => Task::none(),
     };
-    DomainUpdateResult::task(task)
+    DomainUpdateResult::with_events(
+        Task::batch([task, picker.task]),
+        picker.events,
+    )
 }

@@ -18,7 +18,7 @@ use ferrex_core::{
     },
 };
 use ferrex_presentation::{
-    AccountKey, Authority, Controller, OpId, ServerKey,
+    Authority, Controller, OpId,
     collection_save::{CollectionKey, LibraryKey},
     navigation::{
         BackContext, BackSource, CallerToken, FormFactor, FrameId, ItemKey,
@@ -36,7 +36,6 @@ use super::Scope;
 use crate::{
     common::messages::DomainMessage,
     domains::{
-        library::startup::SessionScope,
         ui::{
             collection_save::OriginContext,
             playback_ui::origin::PlaybackOrigin,
@@ -72,14 +71,6 @@ const MAX_VISUALS: usize = 64;
 /// The most player attempts whose playback layer is remembered.
 const MAX_ATTEMPTS: usize = 8;
 
-/// Everything whose change mints a new session epoch (until D6 mints it):
-/// the session and the endpoint generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SessionKey {
-    session: Option<SessionScope>,
-    endpoint: uuid::Uuid,
-}
-
 /// The desktop's navigation controller, its view and the visual cache.
 #[derive(Debug)]
 pub struct NavigationHost {
@@ -111,10 +102,6 @@ pub struct NavigationHost {
     backing: bool,
     bound: Option<Authority>,
     permitted: Option<Vec<LibraryKey>>,
-    session: Option<SessionKey>,
-    epoch: u64,
-    corpus_key: Option<(i64, i64)>,
-    corpus: u64,
 }
 
 impl Default for NavigationHost {
@@ -145,10 +132,6 @@ impl Default for NavigationHost {
             backing: false,
             bound: None,
             permitted: None,
-            session: None,
-            epoch: 0,
-            corpus_key: None,
-            corpus: 0,
         }
     }
 }
@@ -219,44 +202,15 @@ impl NavigationHost {
     }
 }
 
-/// The current authority, minting a new epoch when the session or the
-/// endpoint changed, and a new corpus revision when the access policy or the
-/// verified corpus changed (the host folds both into `corpus_revision`).
-/// Signed out, the account is empty. Every desktop controller takes its
-/// authority from here until D6 mints it.
-pub(crate) fn authority(state: &mut State) -> Authority {
-    let key = SessionKey {
-        session: SessionScope::capture(state),
-        endpoint: state.endpoint.generation,
-    };
-    let corpus = state
-        .content_access
-        .as_ref()
-        .map(|access| (access.policy_revision, access.corpus_revision));
-    let host = &mut state.domains.ui.state.navigation;
-    if host.session.as_ref() != Some(&key) {
-        host.epoch += 1;
-        host.session = Some(key.clone());
-    }
-    if host.corpus_key != corpus {
-        host.corpus += 1;
-        host.corpus_key = corpus;
-    }
-    Authority {
-        account: AccountKey(
-            key.session
-                .map(|session| session.account_id.to_string())
-                .unwrap_or_default(),
-        ),
-        server: ServerKey(state.server_url.clone()),
-        epoch: host.epoch,
-        corpus_revision: host.corpus,
-    }
+/// The authority the connection lifecycle bound (D6), if any. Every desktop
+/// controller takes its authority from here.
+pub(crate) fn authority(state: &State) -> Option<Authority> {
+    state.connection.authority().cloned()
 }
 
-/// The session epoch actions are taken under.
+/// The session epoch actions are taken under: the lifecycle's.
 pub(crate) fn epoch(state: &State) -> u64 {
-    state.domains.ui.state.navigation.epoch
+    state.connection.epoch()
 }
 
 /// The destination a root view shows.
@@ -838,9 +792,7 @@ fn restore_origin(
 /// Bind the current authority and permitted libraries; expire search frames
 /// whose session was replaced. Runs after every update.
 pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
-    let authority = (state.is_authenticated
-        && SessionScope::capture(state).is_some())
-    .then(|| authority(state));
+    let authority = authority(state);
     let mut tasks = Vec::new();
     let previous = state.domains.ui.state.navigation.bound.clone();
     if previous != authority {

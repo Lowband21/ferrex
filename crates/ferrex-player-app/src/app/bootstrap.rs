@@ -6,9 +6,9 @@ use iced::Task;
 use uuid::Uuid;
 
 use crate::common::messages::DomainMessage;
-use crate::domains::auth::{
-    messages as auth_messages, types::AuthenticationFlow,
-};
+#[cfg(feature = "demo")]
+use crate::domains::auth::messages as auth_messages;
+use crate::domains::auth::types::AuthenticationFlow;
 use crate::infra::service_registry::init_registry;
 use crate::state::{InterfaceMode, State};
 
@@ -185,9 +185,11 @@ pub fn base_state(config: &AppConfig) -> State {
         state.background.start(path);
     }
 
-    // Pending collection saves survive a restart (S8); isolated runs keep none.
+    // Pending collection saves and the lease requirement survive a restart
+    // (S8, I5); isolated runs keep none.
     if !config.use_test_stubs() {
         state.domains.ui.state.collection_save.use_default_store();
+        state.connection.use_default_store();
     }
 
     init_registry(state.image_service.clone());
@@ -287,189 +289,43 @@ fn apply_test_stubs(state: &mut State) {
         SearchDomain::new_with_metrics(Some(api_stub.clone()), None);
 }
 
-/// Run the ordinary stored-auth/login bootstrap for the current factory bundle.
-pub(super) fn authentication_task(state: &State) -> Task<DomainMessage> {
-    let auth_service = state.domains.auth.state.auth_service.clone();
-
-    let auth_task = Task::perform(
-        async move {
-            log::info!("[Auth] Checking for stored authentication...");
-
-            match auth_service.load_from_keychain().await {
-                Ok(Some(stored_auth)) => {
-                    log::info!(
-                        "[Auth] Found stored auth for user: {}",
-                        stored_auth.user.username
-                    );
-
-                    let auto_login_enabled = auth_service
-                        .is_auto_login_enabled(&stored_auth.user.id)
-                        .await
-                        .unwrap_or(false)
-                        && stored_auth.user.preferences.auto_login_enabled;
-
-                    log::info!(
-                        "[Auth] Auto-login enabled: {}",
-                        auto_login_enabled
-                    );
-
-                    if auto_login_enabled {
-                        match auth_service.apply_stored_auth(stored_auth).await
-                        {
-                            Ok(()) => {
-                                log::info!("[Auth] Auto-login successful");
-                                Ok::<Option<bool>, String>(Some(true))
-                            }
-                            Err(e) => {
-                                log::error!(
-                                    "[Auth] Failed to apply stored auth: {}",
-                                    e
-                                );
-                                Err::<Option<bool>, String>(e.to_string())
-                            }
-                        }
-                    } else {
-                        log::info!("[Auth] Auto-login disabled");
-                        Ok::<Option<bool>, String>(Some(false))
-                    }
-                }
-                Ok(None) => {
-                    log::info!("[Auth] No stored auth found");
-                    Ok::<Option<bool>, String>(None)
-                }
-                Err(e) => {
-                    log::error!("[Auth] Error loading stored auth: {}", e);
-                    Err::<Option<bool>, String>(e.to_string())
-                }
-            }
-        },
-        authentication_result,
-    );
-
-    auth_task
-}
-
-fn authentication_result(
-    result: Result<Option<bool>, String>,
-) -> DomainMessage {
-    match result {
-        Ok(Some(true)) => {
-            log::info!("[Auth] Auto-login enabled, sending CheckAuthStatus");
-            DomainMessage::Auth(auth_messages::AuthMessage::CheckAuthStatus)
-        }
-        Ok(Some(false)) | Ok(None) => {
-            log::info!(
-                "[Auth] Auto-login disabled or no stored auth, sending LoadUsers"
-            );
-            DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
-        }
-        Err(e) => {
-            log::error!("[Auth] Error during auth check: {}", e);
-            DomainMessage::Auth(auth_messages::AuthMessage::AutoLoginFailed(e))
-        }
-    }
-}
-
 /// Boot logic for the running application, returning the initial state and task batch.
 pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
-    let state = base_state(config);
+    let mut state = base_state(config);
 
-    let auth_task = authentication_task(&state);
+    // The connection lifecycle reads the stored session, restores it and
+    // verifies access; with none, it shows the login flow (D6).
+    let auth_task = ferrex_player_ui::connection::start(&mut state);
 
     #[cfg(feature = "demo")]
     let tasks = {
         if config.demo_mode {
             // In demo mode, prefer stored auth when available and permitted, else
             // fall back to authenticating with the configured demo credentials.
+            // The lifecycle restores a stored session; the demo account
+            // signs in through the native login flow otherwise.
             let auth_service = state.domains.auth.state.auth_service.clone();
             let (username, password) = config.demo_credentials.clone();
-            vec![Task::perform(
-                async move {
-                    log::info!(
-                        "[Demo] Demo mode boot: checking stored auth first"
-                    );
-                    match auth_service.load_from_keychain().await {
-                        Ok(Some(stored_auth)) => {
-                            let enabled = auth_service
-                                .is_auto_login_enabled(&stored_auth.user.id)
-                                .await
-                                .unwrap_or(false)
-                                && stored_auth
-                                    .user
-                                    .preferences
-                                    .auto_login_enabled;
-                            if enabled {
-                                match auth_service
-                                    .apply_stored_auth(stored_auth)
-                                    .await
-                                {
-                                    Ok(()) => {
-                                        log::info!(
-                                            "[Demo] Applied stored auth; proceeding to CheckAuthStatus"
-                                        );
-                                        DomainMessage::Auth(
-                                            auth_messages::AuthMessage::CheckAuthStatus,
-                                        )
-                                    }
-                                    Err(e) => {
-                                        log::warn!(
-                                            "[Demo] Failed to apply stored auth: {} — trying demo credentials",
-                                            e
-                                        );
-                                        let result = auth_service
-                                            .authenticate_device(
-                                                username.to_string(),
-                                                password.to_string(),
-                                                true,
-                                            )
-                                            .await
-                                            .map_err(|err| err.to_string());
-                                        DomainMessage::Auth(
-                                            auth_messages::AuthMessage::AuthResult(
-                                                result,
-                                            ),
-                                        )
-                                    }
-                                }
-                            } else {
-                                log::info!(
-                                    "[Demo] Auto-login disabled; authenticating demo user"
-                                );
-                                let result = auth_service
-                                    .authenticate_device(
-                                        username.to_string(),
-                                        password.to_string(),
-                                        true,
-                                    )
-                                    .await
-                                    .map_err(|err| err.to_string());
-                                DomainMessage::Auth(
-                                    auth_messages::AuthMessage::AuthResult(
-                                        result,
-                                    ),
-                                )
-                            }
-                        }
-                        Ok(None) | Err(_) => {
-                            log::info!(
-                                "[Demo] No valid stored auth; authenticating demo user"
-                            );
-                            let result = auth_service
-                                .authenticate_device(
-                                    username.to_string(),
-                                    password.to_string(),
-                                    true,
-                                )
-                                .await
-                                .map_err(|err| err.to_string());
-                            DomainMessage::Auth(
-                                auth_messages::AuthMessage::AuthResult(result),
+            vec![
+                auth_task,
+                Task::perform(
+                    async move {
+                        auth_service
+                            .authenticate_device(
+                                username.to_string(),
+                                password.to_string(),
+                                true,
                             )
-                        }
-                    }
-                },
-                |msg| msg,
-            )]
+                            .await
+                            .map_err(|err| err.to_string())
+                    },
+                    |result| {
+                        DomainMessage::Auth(
+                            auth_messages::AuthMessage::AuthResult(result),
+                        )
+                    },
+                ),
+            ]
         } else {
             vec![auth_task]
         }
@@ -490,30 +346,12 @@ pub fn reset_to_first_run(state: &mut State) {
     state.is_authenticated = false;
     state.domains.auth.state.is_authenticated = false;
     state.domains.auth.state.user_permissions = None;
-    state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingSetup;
+    state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn saved_auth_transport_failure_routes_to_retry_instead_of_user_loading() {
-        assert!(matches!(
-            authentication_result(Err("transport unavailable".into())),
-            DomainMessage::Auth(auth_messages::AuthMessage::AutoLoginFailed(_))
-        ));
-        assert!(matches!(
-            authentication_result(Ok(Some(true))),
-            DomainMessage::Auth(auth_messages::AuthMessage::CheckAuthStatus)
-        ));
-        for absent_or_disabled in [None, Some(false)] {
-            assert!(matches!(
-                authentication_result(Ok(absent_or_disabled)),
-                DomainMessage::Auth(auth_messages::AuthMessage::LoadUsers)
-            ));
-        }
-    }
 
     #[test]
     fn app_config_defaults_to_desktop_mode() {

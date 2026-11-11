@@ -35,7 +35,7 @@ pub(crate) mod tests {
                     policy_revision: 1,
                     corpus_revision: 1,
                 },
-                api_identity: 1,
+                session_epoch: 1,
                 server_url: "fixture".into(),
             },
             request_id: Uuid::new_v4(),

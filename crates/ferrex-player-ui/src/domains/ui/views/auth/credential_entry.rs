@@ -372,12 +372,6 @@ pub fn view_pre_auth_login<'a>(
     };
 
     content = content.push(submit_button);
-    if state.domains.auth.state.retry_saved_auth && !loading {
-        content = content.push(
-            secondary_button("Retry saved sign-in", fonts.body)
-                .on_press(DomainMessage::Auth(auth::AuthMessage::Retry)),
-        );
-    }
     content = content.push(Space::new().height(Length::Fixed(12.0)));
     content = content.push(
         secondary_button("Reset local auth state", fonts.body).on_press(

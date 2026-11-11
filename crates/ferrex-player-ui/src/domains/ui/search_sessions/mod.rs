@@ -1198,6 +1198,7 @@ mod tenfoot_session_tests {
                 verified_at: now,
                 expires_at: now + chrono::Duration::hours(1),
             }));
+        crate::connection::testing::bind(&mut state);
         state
     }
 
@@ -1357,6 +1358,7 @@ mod tenfoot_session_tests {
         assert_ne!(state.focus.input_generation(), input_generation);
         let fresh_id = state.domains.ui.state.search_sessions.active;
         ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
+        crate::connection::testing::bind(&mut state);
         let _ = update(&mut state, Message::Resume(old));
         assert_eq!(state.domains.ui.state.search_sessions.active, fresh_id);
         assert!(state.domains.search.state.query.is_empty());

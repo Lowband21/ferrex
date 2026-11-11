@@ -35,6 +35,7 @@ async fn state() -> State {
         user,
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state
 }
 
@@ -116,6 +117,7 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
         Arc::new(ferrex_player_api::adapters::ApiClientAdapter::new(
             Arc::new(ferrex_player_api::ApiClient::new(url)),
         ));
+        crate::connection::testing::bind(&mut state);
     assert!(iced_runtime::task::into_stream(fetch(&mut state)).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     allow(&mut state);
@@ -139,6 +141,7 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
         state.content_access.as_mut().unwrap(),
         |a| a.policy_revision += 1,
     );
+    crate::connection::testing::bind(&mut state);
     let message = response(fetch(&mut state)).await;
     assert!(matches!(
         &message,
@@ -187,6 +190,7 @@ async fn scan_monitor_late_results_cannot_cross_grants_or_permissions() {
         state.content_access.as_mut().unwrap(),
         |a| a.policy_revision += 1,
     );
+    crate::connection::testing::bind(&mut state);
     let current = fetch(&mut state);
     let request = state.scan_monitor.request_id;
     apply(&mut state, old);
@@ -209,6 +213,7 @@ async fn scan_monitor_late_results_cannot_cross_grants_or_permissions() {
     allow(&mut state);
     let old = response(fetch(&mut state)).await;
     state.server_url = "http://different-server.invalid".into();
+    crate::connection::testing::bind(&mut state);
     apply(&mut state, old);
     assert!(state.scan_monitor.request_id.is_none());
     assert!(state.domains.ui.state.error_message.is_none());
@@ -324,6 +329,7 @@ async fn scan_monitor_authority_loss_clears_resident_data_and_rejects_late_resul
             }
             _ => unreachable!(),
         }
+        crate::connection::testing::bind(&mut state);
         apply(&mut state, late);
         assert!(
             state.domains.library.state.active_scans.is_empty(),

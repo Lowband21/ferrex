@@ -43,6 +43,7 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
         user: user.clone(),
         mode: AuthenticationMode::Online,
     };
+    crate::connection::testing::bind(&mut state);
     state
         .windows
         .set(WindowKind::Main, iced::window::Id::unique());

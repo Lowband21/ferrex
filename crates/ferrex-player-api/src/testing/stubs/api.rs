@@ -853,23 +853,55 @@ fn collection_detail_from_create(
 }
 
 /// What a fixture server answers for `snapshot` with a lease read at
-/// `server_now`, or without a lease, judged by the shared validator.
+/// `server_now`, or without a lease, judged by the shared validator as the
+/// connection lifecycle judges it.
 fn fixture_verification(
     snapshot: &ferrex_core::domain::content_access::ContentAccessSnapshot,
     server_now: Option<chrono::DateTime<Utc>>,
 ) -> Result<
     crate::content_access::ContentAccessReceipt,
-    crate::content_access::LeaseError,
+    ferrex_presentation::access_lease::VerificationFailure,
 > {
-    let lease = crate::content_access::LeaseRequest::begin(false);
-    let mut body = serde_json::json!({ "status": "success", "data": snapshot });
-    if let Some(server_now) = server_now {
-        body["lease"] = serde_json::json!({
-            "version": 2, "request_nonce": lease.nonce(), "server_now": server_now,
-        });
+    use ferrex_presentation::access_lease::{
+        AccessReceipt, AccessVerdict, LeaseReply, RequestReceipt,
+        SessionCheck, validate_verification,
+    };
+    let nonce = FIXTURE_NONCE.to_owned();
+    let now = crate::content_access::now();
+    let lease = match server_now {
+        Some(server_now) => LeaseReply::Lease {
+            version: 2,
+            request_nonce: nonce.clone(),
+            server_now: server_now
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        },
+        None => LeaseReply::Absent,
+    };
+    let receipt = RequestReceipt {
+        nonce,
+        started_mono_us: now.mono_us,
+        requires_v2: false,
+    };
+    let session = SessionCheck {
+        account_id: snapshot.account_id.to_string(),
+        current: true,
+    };
+    match validate_verification(
+        &crate::content_access::shared(snapshot),
+        &lease,
+        &receipt,
+        &session,
+        now,
+    ) {
+        AccessVerdict::Accepted { grant } => {
+            Ok(AccessReceipt::new(snapshot.clone(), grant))
+        }
+        AccessVerdict::Rejected { reason } => Err(reason),
     }
-    lease.finish(body.to_string().as_bytes(), Some(snapshot.account_id), || true)
 }
+
+/// The nonce fixture receipts are judged with.
+const FIXTURE_NONCE: &str = "0123456789abcdef0123456789abcdef";
 
 /// A test receipt for `snapshot`: what a leased server whose clock reads this
 /// process's wall clock grants now. When `verified_at <= now < expires_at` it
@@ -941,7 +973,44 @@ impl ApiService for TestApiService {
             )
         })?;
         fixture_verification(&snapshot, (!legacy).then_some(snapshot.verified_at))
-            .map_err(|error| RepositoryError::QueryFailed(error.to_string()))
+            .map_err(|error| RepositoryError::QueryFailed(format!("{error:?}")))
+    }
+
+    async fn verify_content_access(
+        &self,
+        nonce: String,
+    ) -> Result<
+        crate::content_access::VerifyReply,
+        ferrex_presentation::connection_lifecycle::ConnectionFailure,
+    > {
+        // The fixture server echoes the lifecycle's nonce with its clock read
+        // at verified_at, unless it is set up as a server without leases.
+        let started_mono_us = crate::content_access::now().mono_us;
+        let (snapshot, legacy) = {
+            let state = self.inner.read().unwrap();
+            (state.content_access.clone(), state.content_access_legacy)
+        };
+        let snapshot = snapshot.ok_or(
+            ferrex_presentation::connection_lifecycle::ConnectionFailure::Http {
+                status: 403,
+            },
+        )?;
+        let lease = if legacy {
+            ferrex_presentation::access_lease::LeaseReply::Absent
+        } else {
+            ferrex_presentation::access_lease::LeaseReply::Lease {
+                version: 2,
+                request_nonce: nonce,
+                server_now: snapshot
+                    .verified_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            }
+        };
+        Ok(crate::content_access::VerifyReply {
+            snapshot,
+            lease,
+            started_mono_us,
+        })
     }
     fn personal_channel_api(
         &self,

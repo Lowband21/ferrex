@@ -31,7 +31,7 @@ pub fn handle_check_setup_status(state: &mut State) -> Task<auth::AuthMessage> {
         | AuthenticationFlow::SettingUpPin { .. } => {}
         _ => {
             state.domains.auth.state.auth_flow =
-                AuthenticationFlow::CheckingSetup
+                AuthenticationFlow::LoadingUsers
         }
     }
     info!(

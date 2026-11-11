@@ -852,6 +852,7 @@ mod tail_tests {
             verified_at: now,
             expires_at: now + chrono::Duration::hours(1),
         }));
+        crate::connection::testing::bind(&mut state);
         state.domains.ui.state.scope = Scope::BrowseAll;
         state.domains.ui.state.view = ViewState::Library;
         state.window_size = iced::Size::new(1280., 900.);

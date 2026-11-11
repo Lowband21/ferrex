@@ -263,6 +263,7 @@ pub(crate) async fn fixture_transport(
     state.content_access = Some(
         ferrex_player_api::testing::stubs::api::access_receipt(grant),
     );
+    crate::connection::testing::bind(&mut state);
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
@@ -974,6 +975,7 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
         state.content_access.as_mut().unwrap(),
         |a| a.policy_revision += 1,
     );
+    crate::connection::testing::bind(&mut state);
     assert!(snapshot(&state).is_none());
     assert!(begin(&mut state).is_some());
 }

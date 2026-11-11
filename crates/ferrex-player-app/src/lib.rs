@@ -48,6 +48,9 @@ pub mod state {
     pub use ferrex_player_ui::state::*;
 }
 
+/// The desktop host of the shared connection lifecycle (D6).
+pub use ferrex_player_ui::connection;
+
 pub use app::{
     AppConfig, application, application_with_presets, init_runtime_hooks, run,
     run_with_config,

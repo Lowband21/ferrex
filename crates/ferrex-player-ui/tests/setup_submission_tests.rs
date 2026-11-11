@@ -355,7 +355,9 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
 
     assert_isolated_process();
     let mut state = State::new("http://127.0.0.1:39999".into());
-    state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingSetup;
+    // No stored session: the lifecycle shows the login flow (D6).
+    ferrex_player_ui::connection::testing::signed_out(&mut state);
+    state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
     drop(update_auth(
         &mut state,
         AuthMessage::SetupStatusFailed("refused".into()),

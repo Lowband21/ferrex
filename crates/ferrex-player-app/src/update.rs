@@ -200,9 +200,18 @@ mod quit_tests {
                 generation: uuid::Uuid::new_v4(),
                 message: Box::new(DomainMessage::ContentScoped {
                     authority: crate::common::messages::ContentTaskAuthority {
+                        authority: ferrex_player_ui::connection::presentation::Authority {
+                            account: ferrex_player_ui::connection::presentation::AccountKey(
+                                uuid::Uuid::new_v4().to_string(),
+                            ),
+                            server: ferrex_player_ui::connection::presentation::ServerKey(
+                                "http://127.0.0.1:9".into(),
+                            ),
+                            epoch: 0,
+                            corpus_revision: 0,
+                        },
                         account_id: uuid::Uuid::new_v4(),
                         server_url: "http://127.0.0.1:9".into(),
-                        api_identity: 0,
                         snapshot: None,
                     },
                     message: Box::new(DomainMessage::QuitRequested { window }),
