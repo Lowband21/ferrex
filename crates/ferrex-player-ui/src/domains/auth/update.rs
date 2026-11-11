@@ -177,6 +177,11 @@ pub fn update_auth(
             wrap_task!(handle_retire_session(state, session, notice, false))
         }
 
+        // The native sign-out ended the session: the lifecycle ends its own
+        // (D6). Its AuthorityChanged(none) runs the sign-out cleanup (the
+        // root update ends the remote link once it signed out), and its
+        // probe starts the login flow: the password form, with the
+        // retirement notice.
         auth::AuthMessage::SessionRetired {
             session,
             notice,
@@ -190,7 +195,6 @@ pub fn update_auth(
                 }
                 _ => return DomainUpdateResult::task(Task::none()),
             };
-            let remote_cleanup = crate::remote::revoke(state);
             let messages: Vec<String> = notice
                 .into_iter()
                 .chain(retirement.cleanup_error().map(str::to_owned))
@@ -199,18 +203,14 @@ pub fn update_auth(
                 state,
                 (!messages.is_empty()).then(|| messages.join(" ")),
             );
+            let cleared = crate::connection::credentials_cleared(state);
             DomainUpdateResult::with_events(
-                Task::batch(vec![
+                Task::batch([
                     task.map(DomainMessage::Auth),
-                    remote_cleanup,
+                    cleared.task,
                     focus_task_for_current_auth_flow(state),
                 ]),
-                vec![
-                    CrossDomainEvent::ClearMediaStore,
-                    CrossDomainEvent::ClearLibraries,
-                    CrossDomainEvent::ClearCurrentShowData,
-                    CrossDomainEvent::UserLoggedOut,
-                ],
+                cleared.events,
             )
         }
 

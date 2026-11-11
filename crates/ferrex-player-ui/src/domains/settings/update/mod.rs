@@ -129,12 +129,6 @@ pub(crate) fn apply_settings_update(
                     )),
                 )));
             }
-            SettingsEffect::Logout => {
-                events.push(CrossDomainEvent::UserLoggedOut)
-            }
-            SettingsEffect::SwitchUser => {
-                events.push(CrossDomainEvent::UserLoggedOut)
-            }
         }
     }
 

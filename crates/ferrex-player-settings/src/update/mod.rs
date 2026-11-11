@@ -84,10 +84,6 @@ pub enum SettingsEffect {
     },
     /// Submit profile changes through an app-provided profile service.
     SubmitProfileChanges,
-    /// Request logout from the shell/auth boundary.
-    Logout,
-    /// Request a user-switch flow from the shell/auth boundary.
-    SwitchUser,
 }
 
 /// Reducer result containing side effects for the app shell to run.

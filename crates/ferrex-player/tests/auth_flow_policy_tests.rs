@@ -463,6 +463,94 @@ async fn reset_local_auth_completion_reconciles_server_setup_state() {
     ));
 }
 
+fn account(username: &str) -> ferrex_player_auth::UserListItemDto {
+    ferrex_player_auth::UserListItemDto {
+        id: uuid::Uuid::now_v7(),
+        username: username.to_string(),
+        display_name: format!("{} display", username),
+        avatar_url: None,
+        has_pin: false,
+        last_login: None,
+    }
+}
+
+/// Signed in, then Clear All Data, whose probe the server answers at once:
+/// the lifecycle is signed out and the account list is being read.
+fn reset_until_the_accounts_are_read(state: &mut State) {
+    use ferrex_player::connection::presentation::connection_lifecycle::ConnectionState;
+    use ferrex_player::connection::testing;
+    testing::sign_in(state);
+    let _ = update_auth(state, AuthMessage::ResetLocalAuthState);
+    assert_eq!(testing::requested(state), Some("probe"));
+    drop(testing::answer_probe(state, SetupStatus::default()));
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::SignedOut { .. })
+    ));
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::LoadingUsers
+    ));
+}
+
+#[tokio::test]
+async fn reset_error_before_the_accounts_load_shows_on_the_login_flow() {
+    let mut state = State::default();
+    reset_until_the_accounts_are_read(&mut state);
+    // The reset could not clear everything; the account list is still
+    // being read, so no login flow shows the error yet.
+    let _ = update_auth(
+        &mut state,
+        AuthMessage::LocalAuthStateReset(Err("keychain locked".into())),
+    );
+    let _ = update_auth(
+        &mut state,
+        AuthMessage::UsersLoaded(Ok(vec![account("hana")])),
+    );
+    match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::SelectingUser { users, error } => {
+            assert_eq!(users.len(), 1);
+            assert!(
+                error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("keychain locked")
+            );
+        }
+        other => panic!("unexpected flow: {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn reset_error_after_the_accounts_load_shows_at_once() {
+    let mut state = State::default();
+    reset_until_the_accounts_are_read(&mut state);
+    let _ = update_auth(
+        &mut state,
+        AuthMessage::UsersLoaded(Ok(vec![account("ivo")])),
+    );
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::SelectingUser { error: None, .. }
+    ));
+    // The login flow is shown: the error shows on the password form now.
+    let _ = update_auth(
+        &mut state,
+        AuthMessage::LocalAuthStateReset(Err("keychain locked".into())),
+    );
+    match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::PreAuthLogin { error, .. } => {
+            assert!(
+                error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("keychain locked")
+            );
+        }
+        other => panic!("unexpected flow: {:?}", other),
+    }
+}
+
 #[tokio::test]
 async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
     let mut state = State::default();

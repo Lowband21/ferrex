@@ -103,6 +103,16 @@ pub(crate) struct Run {
     restarted: bool,
 }
 
+/// What the login flow the next `SignedOut` starts shows first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoginNotice {
+    /// Shown on that flow.
+    pub(crate) message: Option<String>,
+    /// That flow is the password form, whatever accounts the server lists:
+    /// a retired session needs a fresh password.
+    pub(crate) password_form: bool,
+}
+
 /// The desktop's connection lifecycle and the native facts it is fed from.
 #[derive(Debug, Default)]
 pub struct ConnectionHost {
@@ -121,9 +131,9 @@ pub struct ConnectionHost {
     /// change or a local reset, so it is the current server's when the login
     /// flow starts.
     pub(crate) setup: Option<Box<ferrex_player_api::SetupStatus>>,
-    /// A message for the login flow the next `SignedOut` starts: a local
-    /// reset that could not clear everything.
-    pub(crate) notice: Option<String>,
+    /// What the login flow the next `SignedOut` starts shows: a local reset
+    /// that could not clear everything, or a retired session.
+    pub(crate) notice: Option<LoginNotice>,
     /// The typed snapshot of the verification just reported.
     pub(crate) verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
@@ -1036,10 +1046,11 @@ pub fn login_succeeded(
     result
 }
 
-/// The host cleared the stored credentials itself, in a local auth reset
-/// (D6 `CredentialsCleared`): the session ends, its `AuthorityChanged(none)`
-/// runs the sign-out cleanup, and the lifecycle probes the server, so its
-/// `SignedOut` starts the login flow from the server's current setup status.
+/// The host cleared the stored credentials itself, in a local auth reset or
+/// a session retirement (D6 `CredentialsCleared`): the session ends, its
+/// `AuthorityChanged(none)` runs the sign-out cleanup, and the lifecycle
+/// probes the server, so its `SignedOut` starts the login flow from the
+/// server's current setup status.
 pub fn credentials_cleared(state: &mut State) -> DomainUpdateResult {
     step(state, ConnectionEvent::CredentialsCleared)
 }

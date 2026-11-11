@@ -2,13 +2,13 @@
 
 use super::messages::ProfileMessage;
 use crate::{
-    common::messages::{CrossDomainEvent, DomainUpdateResult},
+    common::messages::DomainUpdateResult,
     domains::settings::{messages::SettingsMessage, update::update_settings},
     state::State,
 };
 use iced::Task;
 
-/// Route profile section messages through the settings reducer or shell events.
+/// Route profile section messages through the settings reducer.
 pub fn handle_message(
     state: &mut State,
     message: ProfileMessage,
@@ -43,12 +43,6 @@ pub fn handle_message(
             state.domains.settings.profile.error = None;
             state.domains.settings.profile.success_message = None;
             DomainUpdateResult::task(Task::none())
-        }
-        ProfileMessage::Logout | ProfileMessage::SwitchUser => {
-            DomainUpdateResult::with_events(
-                Task::none(),
-                vec![CrossDomainEvent::UserLoggedOut],
-            )
         }
     }
 }

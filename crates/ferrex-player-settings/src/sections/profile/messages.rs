@@ -21,12 +21,6 @@ pub enum ProfileMessage {
     ChangeResult(Result<(), String>),
     /// Cancel and revert changes
     Cancel,
-
-    // Authentication actions
-    /// Trigger logout
-    Logout,
-    /// Switch to different user (for multi-user households)
-    SwitchUser,
 }
 
 impl ProfileMessage {
@@ -39,8 +33,6 @@ impl ProfileMessage {
             Self::SubmitChanges => "Profile::SubmitChanges",
             Self::ChangeResult(_) => "Profile::ChangeResult",
             Self::Cancel => "Profile::Cancel",
-            Self::Logout => "Profile::Logout",
-            Self::SwitchUser => "Profile::SwitchUser",
         }
     }
 }

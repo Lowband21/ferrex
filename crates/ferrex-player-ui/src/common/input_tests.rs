@@ -99,6 +99,19 @@ fn view(
     draft: Draft,
     window: iced::window::Id,
 ) -> Element<'_, DomainMessage, iced::Theme, ()> {
+    // The sign-in form shows once the login flow is the password form;
+    // while the lifecycle starts it (a probe, the account list) the login
+    // screen has no field.
+    if matches!(draft, Draft::Login)
+        && !matches!(
+            app.domains.auth.state.auth_flow,
+            ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin { .. }
+        )
+    {
+        return container(column![])
+            .id(input_focus::scope_id(window, app.focus.input_generation()))
+            .into();
+    }
     let value = draft.value(app);
     let input = TextInput::new("", value)
         .id(draft.id())
@@ -393,6 +406,29 @@ async fn retired_session_tab_routes_input_to_password_and_back() {
             notice: None,
             result: Ok(Some(retirement)),
         }))
+        .await;
+    // The lifecycle ended the session and probes the server; its answer
+    // starts the login flow, whose account list is delivered here.
+    assert!(field.app.connection.authority().is_none());
+    assert_eq!(
+        crate::connection::testing::requested(&field.app),
+        Some("probe")
+    );
+    drop(crate::connection::testing::answer_probe(
+        &mut field.app,
+        Default::default(),
+    ));
+    field
+        .message(DomainMessage::Auth(AuthMessage::UsersLoaded(Ok(vec![
+            ferrex_player_auth::UserListItemDto {
+                id: user_id,
+                username: "synthetic-user".into(),
+                display_name: "Synthetic user".into(),
+                avatar_url: None,
+                has_pin: false,
+                last_login: None,
+            },
+        ]))))
         .await;
 
     // A pointer click can focus username without repairing the traversal group.

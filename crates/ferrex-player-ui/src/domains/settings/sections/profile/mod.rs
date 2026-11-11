@@ -1,8 +1,7 @@
 //! Profile settings sub-domain
 //!
-//! Handles user profile management including:
-//! - Account: Display name, email, avatar
-//! - Authentication: Logout, switch user
+//! Handles user profile management: the account's display name, email and
+//! avatar.
 
 pub mod messages;
 pub mod state;

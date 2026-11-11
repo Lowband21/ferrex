@@ -35,14 +35,19 @@ pub fn handle_users_loaded(
     state: &mut State,
     result: Result<Vec<crate::domains::auth::dto::UserListItemDto>, String>,
 ) -> Task<AuthMessage> {
-    let notice = state.connection.notice.take();
+    let notice = state.connection.notice.take().unwrap_or_default();
     match result {
+        // A retired session needs a fresh password: the password form,
+        // whatever accounts the server lists.
+        _ if notice.password_form => {
+            state.domains.auth.state.auth_flow = password_form(notice.message);
+        }
         Ok(users) if !users.is_empty() => {
             log::info!("[Auth] Successfully loaded {} users", users.len());
             state.domains.auth.state.auth_flow =
                 AuthenticationFlow::SelectingUser {
                     users,
-                    error: notice,
+                    error: notice.message,
                 };
         }
         // No account to pick, or the list could not be read: the setup
@@ -60,11 +65,23 @@ pub fn handle_users_loaded(
             | AuthenticationFlow::PreAuthLogin { error, .. } =
                 &mut state.domains.auth.state.auth_flow
             {
-                *error = notice;
+                *error = notice.message;
             }
         }
     }
     Task::none()
+}
+
+/// The empty password form, showing `error`.
+fn password_form(error: Option<String>) -> AuthenticationFlow {
+    AuthenticationFlow::PreAuthLogin {
+        username: String::new(),
+        password: SecureCredential::new(String::new()),
+        show_password: false,
+        remember_device: false,
+        error,
+        loading: false,
+    }
 }
 
 /// Handle user selection
@@ -392,21 +409,19 @@ pub fn handle_logout_complete(state: &mut State) -> Task<AuthMessage> {
     handle_load_users(state)
 }
 
-/// The ended login requires a fresh password; its operation outcome stays visible.
+/// The ended login requires a fresh password; its operation outcome stays
+/// visible. The native sign-out already ended it; the caller tells the
+/// lifecycle (D6 `CredentialsCleared`), whose `SignedOut` starts the login
+/// flow: the password form, showing `cleanup_error`.
 pub fn handle_session_retired(
     state: &mut State,
     cleanup_error: Option<String>,
 ) -> Task<AuthMessage> {
-    state.is_authenticated = false;
     state.domains.auth.state.reset_runtime_auth_state();
-    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
-        username: String::new(),
-        password: SecureCredential::new(String::new()),
-        show_password: false,
-        remember_device: false,
-        error: cleanup_error,
-        loading: false,
-    };
+    state.connection.notice = Some(crate::connection::LoginNotice {
+        message: cleanup_error,
+        password_form: true,
+    });
     Task::none()
 }
 
@@ -1204,22 +1219,29 @@ pub fn handle_local_auth_state_reset(
         "Could not clear all local auth state: {}. You can still sign in with your password.",
         error
     );
-    // The login flow the probe starts shows it; one already shown shows it
-    // now.
-    if matches!(
+    // A login flow the lifecycle started is shown: it shows the error now.
+    // Before that (the probe or the account list is still being read, or a
+    // flow from before the reset is left) the flow it starts shows it.
+    let signed_out = matches!(
         state.connection.state(),
-        Some(ConnectionState::Connecting { .. })
-    ) {
-        state.connection.notice = Some(error);
+        Some(
+            ConnectionState::SignedOut { .. }
+                | ConnectionState::LoginExpired { .. }
+        )
+    );
+    let shown = matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::SelectingUser { .. }
+            | AuthenticationFlow::FirstRunSetup { .. }
+            | AuthenticationFlow::PreAuthLogin { .. }
+    );
+    if signed_out && shown {
+        state.domains.auth.state.auth_flow = password_form(Some(error));
     } else {
-        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
-            username: String::new(),
-            password: SecureCredential::new(String::new()),
-            show_password: false,
-            remember_device: false,
-            error: Some(error),
-            loading: false,
-        };
+        state.connection.notice = Some(crate::connection::LoginNotice {
+            message: Some(error),
+            password_form: false,
+        });
     }
     Task::none()
 }
@@ -1359,5 +1381,113 @@ mod remembered_transition_tests {
             state.domains.auth.state.auth_flow,
             AuthenticationFlow::Authenticated { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod session_retirement_tests {
+    use crate::common::messages::CrossDomainEvent;
+    use crate::connection::testing;
+    use crate::domains::auth::{messages::AuthMessage, update::update_auth};
+    use crate::{domains::auth::AuthenticationFlow, state::State};
+    use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
+    use ferrex_core::player_prelude::AuthToken;
+    use ferrex_player_auth::{manager::AuthManager, storage::AuthStorage};
+    use std::sync::Arc;
+
+    /// Settings › Sessions retires the signed-in session (D6): the native
+    /// sign-out ends it, then the lifecycle ends its own, runs the sign-out
+    /// cleanup once and probes the server. The login flow its `SignedOut`
+    /// starts is the password form with the retirement notice, though the
+    /// server lists accounts.
+    #[tokio::test]
+    async fn a_retired_session_signs_out_through_the_lifecycle_to_the_password_form()
+     {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        assert!(state.connection.authority().is_some());
+        let user_id = match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::Authenticated { user, .. } => user.id,
+            other => panic!("signed in expected, got {other:?}"),
+        };
+
+        // The login Settings manages, retired natively on its own client.
+        let temporary = tempfile::tempdir().unwrap();
+        let client =
+            ferrex_player_api::ApiClient::new(state.server_url.clone());
+        let manager = AuthManager::with_context(
+            client.clone(),
+            Arc::new(AuthStorage::with_cache_path(
+                temporary.path().join("auth.enc"),
+            )),
+            temporary.path().join("device.json"),
+        );
+        client
+            .set_token(Some(AuthToken {
+                access_token: "synthetic-retired-login".into(),
+                refresh_token: "synthetic-refresh".into(),
+                expires_in: 900,
+                session_id: Some(uuid::Uuid::now_v7()),
+                device_session_id: None,
+                user_id: Some(user_id),
+                scope: SessionScope::Full,
+            }))
+            .await;
+        let session = client.admin_session().unwrap();
+        let retirement = manager
+            .retire_revoked_session(&session)
+            .await
+            .expect("the retired login is current");
+        assert!(client.get_token().await.is_none());
+
+        let notice = "This session was signed out on the server.";
+        let retired = update_auth(
+            &mut state,
+            AuthMessage::SessionRetired {
+                session,
+                notice: Some(notice.into()),
+                result: Ok(Some(retirement)),
+            },
+        );
+        let cleanups = retired
+            .events
+            .iter()
+            .filter(|event| matches!(event, CrossDomainEvent::UserLoggedOut))
+            .count();
+        assert_eq!(cleanups, 1, "the lifecycle's sign-out cleanup, once");
+        drop(crate::connection::settle(&mut state, retired));
+        assert!(!state.is_authenticated);
+        assert!(state.connection.authority().is_none());
+        assert_eq!(testing::requested(&state), Some("probe"));
+
+        // The server answers; the account list it reads names an account.
+        drop(testing::answer_probe(&mut state, Default::default()));
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::LoadingUsers
+        ));
+        let _ = update_auth(
+            &mut state,
+            AuthMessage::UsersLoaded(Ok(vec![
+                ferrex_player_auth::UserListItemDto {
+                    id: user_id,
+                    username: "fixture".into(),
+                    display_name: "Fixture".into(),
+                    avatar_url: None,
+                    has_pin: false,
+                    last_login: None,
+                },
+            ])),
+        );
+        let AuthenticationFlow::PreAuthLogin { error, .. } =
+            &state.domains.auth.state.auth_flow
+        else {
+            panic!(
+                "the password form expected, got {:?}",
+                state.domains.auth.state.auth_flow
+            );
+        };
+        assert_eq!(error.as_deref(), Some(notice));
+        assert!(state.connection.notice.is_none());
     }
 }
