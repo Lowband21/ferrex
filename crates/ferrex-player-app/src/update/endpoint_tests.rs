@@ -21,11 +21,16 @@ fn isolated_root() {
     }
 }
 async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
-    let before = state.connection.epoch();
     // The server editor is the lifecycle's server picker (D6).
     let (opened, picker) = ferrex_player_ui::connection::open_picker(state);
     assert!(opened, "the lifecycle offers Change server");
     drop(ferrex_player_ui::connection::settle(state, picker));
+    select_picked(state, destination, lose_focus).await;
+}
+/// Select `destination` in the lifecycle's open picker and drain to the
+/// service swap through the actual root.
+async fn select_picked(state: &mut State, destination: &str, lose_focus: bool) {
+    let before = state.connection.epoch();
     let task = update(
         state,
         DomainMessage::Endpoint(endpoint::Message::Select(destination.into())),
@@ -74,6 +79,139 @@ async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
     assert!(!state.endpoint.draining());
     assert!(state.connection.epoch() > before);
     assert_eq!(state.server_url, destination);
+}
+
+/// D6, first run: nothing stored, so the lifecycle shows NoServer and offers
+/// Choose server. The editor it opens is the lifecycle's picker, so its
+/// Connect selects the address; the swap reports `ServerChosen`, the chosen
+/// server is probed, and its login flow starts on the new State.
+#[tokio::test]
+#[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and fresh isolated XDG paths"]
+async fn completion_first_run_choose_server_probes_it_and_starts_the_login_flow_on_the_new_state()
+ {
+    use ferrex_player_ui::{
+        connection::{
+            presentation::connection_lifecycle::{
+                ConnectionActionKind, ConnectionState, NoServerReason,
+            },
+            testing,
+        },
+        domains::auth::{
+            messages::{AuthMessage, ServerRecoveryMessage as Server},
+            server_recovery,
+            types::AuthenticationFlow,
+        },
+    };
+    isolated_root();
+    // The chosen address refuses connections: the login flow's own read
+    // fails there, and no running service is used.
+    let destination = "http://127.0.0.1:9";
+    assert!(
+        std::net::TcpStream::connect_timeout(
+            &"127.0.0.1:9".parse().unwrap(),
+            std::time::Duration::from_millis(200)
+        )
+        .is_err()
+    );
+    let mut state = Box::new(State::new("http://127.0.0.1:3030".into()));
+    testing::no_server(&mut state);
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::NoServer {
+            reason: NoServerReason::FirstRun
+        })
+    ));
+    let choose = state
+        .connection
+        .actions()
+        .iter()
+        .find(|action| action.kind == ConnectionActionKind::ChangeServer)
+        .cloned()
+        .expect("NoServer lists Choose server");
+    assert_eq!(choose.label.en, "Choose server");
+    assert!(state.connection.offers(ConnectionActionKind::ChangeServer));
+    let original = state.api_service.clone();
+    let epoch = state.connection.epoch();
+    drop(update(
+        &mut state,
+        DomainMessage::Auth(AuthMessage::ServerRecovery(Server::Open {
+            epoch,
+        })),
+    ));
+    assert!(state.connection.picker_open());
+    let visit = server_recovery::current(&state)
+        .expect("the recovery card's Choose server opens the editor")
+        .visit;
+    drop(update(
+        &mut state,
+        DomainMessage::Auth(AuthMessage::ServerRecovery(Server::Edit {
+            visit,
+            value: destination.into(),
+        })),
+    ));
+    let connect = update(
+        &mut state,
+        DomainMessage::Auth(AuthMessage::ServerRecovery(Server::Connect {
+            visit,
+        })),
+    );
+    let mut select = None;
+    let mut stream = iced_runtime::task::into_stream(connect).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action
+            && let Some(DomainMessage::Endpoint(endpoint::Message::Select(
+                value,
+            ))) = endpoint::admit(message, epoch)
+        {
+            select = Some(value);
+        }
+    }
+    assert_eq!(select.as_deref(), Some(destination));
+    select_picked(&mut state, destination, false).await;
+    // New services, a new epoch, and the chosen server probed before any
+    // login flow shows.
+    assert!(!Arc::ptr_eq(&original, &state.api_service));
+    assert!(state.connection.epoch() > epoch);
+    assert_eq!(testing::requested(&state), Some("probe"));
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::Connecting { server: Some(_) })
+    ));
+    let login = testing::answer_probe(
+        &mut state,
+        ferrex_player_ui::infra::api_client::SetupStatus::default(),
+    );
+    assert!(matches!(
+        state.connection.state(),
+        Some(ConnectionState::SignedOut { .. })
+    ));
+    assert!(state.connection.setup_status().is_some());
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::LoadingUsers
+    ));
+    // The login flow runs on the new State: its account read finds nothing
+    // at the refused address, so the probe's status shows the sign-in form.
+    let mut stream = iced_runtime::task::into_stream(login)
+        .expect("the login flow's account read");
+    let mut loaded = false;
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action
+            && let Some(message) =
+                endpoint::admit(message, state.connection.epoch())
+        {
+            loaded |= matches!(
+                message,
+                DomainMessage::Auth(AuthMessage::UsersLoaded(_))
+            );
+            drop(update(&mut state, message));
+        }
+    }
+    assert!(loaded);
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin { .. }
+    ));
 }
 
 #[tokio::test]

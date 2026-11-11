@@ -140,6 +140,13 @@ struct ServerDraft {
 pub fn server_editing(state: &State) -> bool {
     state.domains.ui.state.tenfoot_shell.access.server.is_some()
 }
+/// This screen owns the controller: signed out, the server editor, or the
+/// lifecycle's access-error screen (D6).
+pub fn active(state: &State) -> bool {
+    !state.is_authenticated
+        || server_editing(state)
+        || crate::domains::ui::views::auth::access_error_shown(state)
+}
 pub(crate) fn server_visit(state: &State) -> Option<uuid::Uuid> {
     state
         .domains
@@ -291,6 +298,9 @@ fn fields(state: &State) -> Vec<Field> {
     if server_editing(state) {
         return vec![Field::Server];
     }
+    if lifecycle_screen(state) {
+        return vec![];
+    }
     match state.domains.auth.state.auth_flow {
         AuthenticationFlow::PreAuthLogin { .. } => {
             vec![Field::Username, Field::Credential]
@@ -304,10 +314,55 @@ fn fields(state: &State) -> Vec<Field> {
         _ => vec![],
     }
 }
+/// One access action; a disabled one shows why and does nothing.
 struct Action {
     key: String,
     label: String,
-    message: DomainMessage,
+    message: Option<DomainMessage>,
+}
+/// Connecting, the recovery card or an access error: the connection
+/// lifecycle's own view shows instead of the login flow (D6).
+fn lifecycle_screen(state: &State) -> bool {
+    matches!(
+        state.connection.state(),
+        Some(ferrex_presentation::connection_lifecycle::ConnectionState::Connecting { .. })
+    ) || crate::domains::auth::update::lifecycle_screen(state)
+}
+/// The recovery actions the lifecycle's view lists, enabled exactly when it
+/// says; Change server opens this screen's address editor.
+fn lifecycle_actions(state: &State) -> Vec<Action> {
+    use ferrex_presentation::{
+        Availability, connection_lifecycle::ConnectionActionKind as Kind,
+    };
+    let mut actions = Vec::new();
+    for action in state.connection.actions() {
+        let key = match action.kind {
+            Kind::Retry => "retry-server-status",
+            Kind::SignOut => "sign-out",
+            Kind::ChangeServer => "server",
+            Kind::Quit => "quit",
+            // Not offered on the desktop (`connection::capabilities`).
+            _ => continue,
+        };
+        let (label, press) = match &action.availability {
+            Availability::Enabled => (
+                action.label.en.clone(),
+                Some(crate::connection::action_message(
+                    action.kind,
+                    message(Message::OpenServer),
+                )),
+            ),
+            Availability::Disabled { reason } => {
+                (format!("{} · {}", action.label.en, reason.en), None)
+            }
+        };
+        actions.push(Action {
+            key: key.into(),
+            label,
+            message: press,
+        });
+    }
+    actions
 }
 fn actions(state: &State) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -315,7 +370,7 @@ fn actions(state: &State) -> Vec<Action> {
         actions.push(Action {
             key,
             label,
-            message,
+            message: Some(message),
         })
     };
     if let Some(draft) =
@@ -333,29 +388,20 @@ fn actions(state: &State) -> Vec<Action> {
             "Cancel".into(),
             message(Message::CloseServer),
         );
-        if let Some(window) = state
-            .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
-        {
-            push(
-                "quit".into(),
-                "Quit Ferrex".into(),
-                DomainMessage::QuitRequested { window },
-            );
-        }
+        actions.extend(
+            lifecycle_actions(state)
+                .into_iter()
+                .filter(|action| action.key == "quit"),
+        );
         return actions;
     }
-    if crate::domains::ui::views::auth::recovery_shown(state) {
-        push(
-            "retry-server-status".into(),
-            "Retry".into(),
-            DomainMessage::Connection(crate::connection::Message::Activate(
-                ferrex_presentation::connection_lifecycle::ConnectionActionKind::Retry,
-            )),
-        );
-    }
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::SelectingUser { users, .. } => {
+    let flow = if lifecycle_screen(state) {
+        None
+    } else {
+        Some(&state.domains.auth.state.auth_flow)
+    };
+    match flow {
+        Some(AuthenticationFlow::SelectingUser { users, .. }) => {
             for user in users {
                 push(
                     user.id.to_string(),
@@ -364,11 +410,11 @@ fn actions(state: &State) -> Vec<Action> {
                 );
             }
         }
-        AuthenticationFlow::PreAuthLogin {
+        Some(AuthenticationFlow::PreAuthLogin {
             loading,
             remember_device,
             ..
-        } => {
+        }) => {
             if !loading {
                 push(
                     "remember".into(),
@@ -387,12 +433,12 @@ fn actions(state: &State) -> Vec<Action> {
                 );
             }
         }
-        AuthenticationFlow::EnteringCredentials {
+        Some(AuthenticationFlow::EnteringCredentials {
             loading,
             input_type,
             remember_device,
             ..
-        } => {
+        }) => {
             if !loading {
                 push(
                     "remember".into(),
@@ -421,7 +467,7 @@ fn actions(state: &State) -> Vec<Action> {
                 );
             }
         }
-        AuthenticationFlow::SettingUpPin { .. } => {
+        Some(AuthenticationFlow::SettingUpPin { .. }) => {
             push(
                 "save-pin".into(),
                 "Save PIN".into(),
@@ -436,25 +482,20 @@ fn actions(state: &State) -> Vec<Action> {
         _ => {}
     }
     push(
-        "server".into(),
-        "Change server".into(),
-        message(Message::OpenServer),
-    );
-    push(
         "desktop".into(),
         "Desktop mode".into(),
         shell(UiShellMessage::ToggleInterfaceMode),
     );
-    if let Some(window) = state
-        .windows
-        .get(crate::domains::ui::windows::WindowKind::Main)
-    {
-        push(
-            "quit".into(),
-            "Quit Ferrex".into(),
-            DomainMessage::QuitRequested { window },
-        );
-    }
+    // The lifecycle's recovery actions (D6), with Desktop mode before Quit.
+    let desktop = actions.pop();
+    let mut listed = lifecycle_actions(state);
+    let quit = listed
+        .iter()
+        .position(|action| action.key == "quit")
+        .map(|index| listed.remove(index));
+    actions.extend(listed);
+    actions.extend(desktop);
+    actions.extend(quit);
     actions
 }
 fn action_key(action: &Action) -> SemanticFocusKey {
@@ -463,6 +504,12 @@ fn action_key(action: &Action) -> SemanticFocusKey {
 fn scene(state: &State) -> String {
     if let Some(visit) = server_visit(state) {
         return format!("server-selection:{visit}");
+    }
+    if lifecycle_screen(state) {
+        return format!(
+            "connection:{:?}",
+            state.connection.state().map(std::mem::discriminant)
+        );
     }
     match &state.domains.auth.state.auth_flow {
         AuthenticationFlow::EnteringCredentials {
@@ -624,9 +671,7 @@ fn reveal_editor(state: &State, field: Field) -> Task<DomainMessage> {
 
 pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
     if !state.interface_mode.is_tenfoot()
-        || (state.is_authenticated
-            && !server_editing(state)
-            && !matches!(input, Message::OpenServer))
+        || (!active(state) && !matches!(input, Message::OpenServer))
     {
         return DomainUpdateResult::task(Task::none());
     }
@@ -885,15 +930,16 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            let Some(action) = actions(state)
+            let Some(press) = actions(state)
                 .into_iter()
                 .find(|action| action_key(action) == key)
+                .and_then(|action| action.message)
             else {
                 return DomainUpdateResult::task(Task::none());
             };
             let _ = update(state, Message::CloseKeyboard);
             state.domains.ui.state.tenfoot_shell.access.focus.focus(key);
-            DomainUpdateResult::task(Task::done(action.message))
+            DomainUpdateResult::task(Task::done(press))
         }
         Message::Key(key) => {
             let Some(field) =
@@ -1070,8 +1116,8 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                     actions(state)
                         .into_iter()
                         .find(|action| action_key(action) == key)
-                        .map(|action| Task::done(action.message))
-                        .unwrap_or_else(Task::none),
+                        .and_then(|action| action.message)
+                        .map_or_else(Task::none, Task::done),
                 )
             }
             SpatialAction::Back => {
@@ -1112,6 +1158,7 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let short =
         sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
     if !server_editing(state)
+        && !lifecycle_screen(state)
         && matches!(
             state.domains.auth.state.auth_flow,
             AuthenticationFlow::FirstRunSetup { .. }
@@ -1137,10 +1184,12 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                         sizes.spacing.sm
                     })
                     .width(Length::Fill)
-                    .on_press(message(Message::ActivateAction {
-                        scene: scene(state),
-                        generation: state.focus.input_generation(),
-                        key: key.clone(),
+                    .on_press_maybe(action.message.is_some().then(|| {
+                        message(Message::ActivateAction {
+                            scene: scene(state),
+                            generation: state.focus.input_generation(),
+                            key: key.clone(),
+                        })
                     }))
                     .style(control_style(
                         retained.focus.focused() == Some(&key),
@@ -1197,26 +1246,15 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let retained = &state.domains.ui.state.tenfoot_shell.access;
     let fields = fields(state);
     let focused = retained.focus.focused().cloned();
-    use ferrex_presentation::connection_lifecycle::ConnectionState as Connection;
+    // Connecting, the recovery card or an access error: the connection
+    // lifecycle's own copy (D6).
+    let lifecycle = (!server_editing(state) && lifecycle_screen(state))
+        .then(|| state.connection.view())
+        .flatten();
     let title = if server_editing(state) {
         "Server".to_owned()
-    } else if matches!(
-        state.connection.state(),
-        Some(Connection::Connecting { .. })
-    ) {
-        // The connection lifecycle restores the session (D6).
-        "Signing in…".to_owned()
-    } else if matches!(
-        state.connection.state(),
-        Some(
-            Connection::NoServer { .. }
-                | Connection::Unavailable {
-                    authority: None,
-                    ..
-                }
-        )
-    ) {
-        "Could not check server".to_owned()
+    } else if let Some(view) = lifecycle {
+        view.status.short.clone()
     } else {
         match &state.domains.auth.state.auth_flow {
             AuthenticationFlow::LoadingUsers => "Loading accounts…".to_owned(),
@@ -1243,6 +1281,11 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     if !server_editing(state) {
         form = form
             .push(text(state.server_url.as_str()).size(sizes.scale_font(22.0)));
+        if let Some(view) = lifecycle {
+            form = form.push(
+                text(view.status.detail.as_str()).size(sizes.scale_font(22.0)),
+            );
+        }
     }
     let error = if server_editing(state) {
         state.endpoint.error.as_deref()
@@ -1311,10 +1354,12 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             button(text(action.label).size(sizes.scale_font(26.0)))
                 .padding(16.0 * scale)
                 .width(Length::Fill)
-                .on_press(message(Message::ActivateAction {
-                    scene: scene(state),
-                    generation: state.focus.input_generation(),
-                    key: action_focus.clone(),
+                .on_press_maybe(action.message.is_some().then(|| {
+                    message(Message::ActivateAction {
+                        scene: scene(state),
+                        generation: state.focus.input_generation(),
+                        key: action_focus.clone(),
+                    })
                 }))
                 .style(control_style(has_focus, sizes)),
         )

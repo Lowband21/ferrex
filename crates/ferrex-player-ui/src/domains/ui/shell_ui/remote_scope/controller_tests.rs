@@ -752,12 +752,15 @@ async fn d6_setup_native_tab_reverse_draft_and_resize_reveal() {
         frame.state.window_size = frame.size;
         frame.state.domains.ui.state.size_provider =
             SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
-        // The lifecycle's probe read a server that needs setup (D6), and
-        // the login flow lists no account.
-        frame.state.connection.setup = Some(Box::new(SetupStatus {
-            needs_setup: true,
-            ..Default::default()
-        }));
+        // Signed out on a server whose probe read that it needs setup (D6),
+        // and the login flow lists no account.
+        crate::connection::testing::signed_out_with(
+            &mut frame.state,
+            SetupStatus {
+                needs_setup: true,
+                ..Default::default()
+            },
+        );
         let task = frame.output(DomainMessage::Auth(AuthMessage::UsersLoaded(
             Ok(Vec::new()),
         )));
@@ -3198,6 +3201,10 @@ async fn controller_quit_is_visible_during_connection_and_in_account_settings()
         } else {
             let mut state = State::new("http://127.0.0.1:9".into());
             state.interface_mode = crate::state::InterfaceMode::TenFoot;
+            // Connecting: the lifecycle reads the stored session, which
+            // the fixture holds back. Its view lists Quit (D6).
+            crate::connection::testing::fixture(&mut state);
+            drop(crate::connection::start(&mut state));
             state
         };
         let quit = SemanticFocusKey::new(

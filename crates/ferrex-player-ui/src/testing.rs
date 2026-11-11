@@ -379,6 +379,20 @@ pub mod connection {
         }
     }
 
+    /// Start with nothing stored, as on a first run: no server is chosen,
+    /// and the lifecycle offers Choose server.
+    pub fn no_server(state: &mut State) {
+        drop(started(state));
+        if let Some(Pending::Read(op)) = take_pending(state) {
+            let result = ConnectionResult::StoredSession {
+                server: None,
+                account: None,
+            };
+            let stepped = step(state, ConnectionEvent::Effect { op, result });
+            drop(settle(state, stepped));
+        }
+    }
+
     /// Start with no stored session and a server that does not answer its
     /// probe: unavailable with no session, the recovery card.
     pub fn unreachable(state: &mut State) {

@@ -29,19 +29,33 @@ impl std::fmt::Debug for Draft {
     }
 }
 
-fn pre_auth(state: &State) -> bool {
+/// The editor serves the login flow and the lifecycle's access-error
+/// screen, on the desktop.
+fn editable(state: &State) -> bool {
     !state.interface_mode.is_tenfoot()
-        && !state.is_authenticated
-        && !state.domains.auth.state.is_authenticated
-        && !matches!(
-            state.domains.auth.state.auth_flow,
-            AuthenticationFlow::Authenticated { .. }
-        )
+        && (crate::domains::ui::views::auth::access_error_shown(state)
+            || (!state.is_authenticated
+                && !state.domains.auth.state.is_authenticated
+                && !matches!(
+                    state.domains.auth.state.auth_flow,
+                    AuthenticationFlow::Authenticated { .. }
+                )))
+}
+
+/// A sign-in or setup request is in flight.
+fn signing_in(state: &State) -> bool {
+    matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin { loading: true, .. }
+            | AuthenticationFlow::EnteringCredentials { loading: true, .. }
+            | AuthenticationFlow::FirstRunSetup { loading: true, .. }
+            | AuthenticationFlow::CheckingDevice { .. }
+    )
 }
 
 pub fn current(state: &State) -> Option<&Draft> {
     state.domains.auth.server_editor.as_ref().filter(|draft| {
-        pre_auth(state) && draft.epoch == state.connection.epoch()
+        editable(state) && draft.epoch == state.connection.epoch()
     })
 }
 
@@ -77,23 +91,19 @@ fn close(state: &mut State) -> Task<DomainMessage> {
 
 pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     synchronize(state);
-    if !pre_auth(state) || state.endpoint.draining() {
+    if !editable(state) || state.endpoint.draining() {
         return DomainUpdateResult::task(Task::none());
     }
     let mut picker = DomainUpdateResult::task(Task::none());
     let task = match message {
+        // The lifecycle's view offers Change server (D6), and no sign-in
+        // that could still land is in flight.
         Message::Open { epoch }
             if epoch == state.connection.epoch()
-                && (matches!(
-                        state.connection.state(),
-                        Some(
-                            ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. }
-                                | ferrex_presentation::connection_lifecycle::ConnectionState::NoServer { .. }
-                        )
-                    )
-                    || matches!(
-                        state.domains.auth.state.auth_flow,
-                        AuthenticationFlow::PreAuthLogin { loading: false, .. }
+                && !signing_in(state)
+                && (state.connection.picker_open()
+                    || state.connection.offers(
+                        ferrex_presentation::connection_lifecycle::ConnectionActionKind::ChangeServer,
                     )) =>
         {
             // This editor is the lifecycle's server picker (D6).
@@ -150,7 +160,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 ))
             }
         }
-        _ => Task::none(),
+        // A stale visit or an unoffered action is refused with no work.
+        _ => return DomainUpdateResult::task(Task::none()),
     };
     DomainUpdateResult::with_events(
         Task::batch([task, picker.task]),

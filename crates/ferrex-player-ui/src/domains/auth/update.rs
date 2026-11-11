@@ -23,9 +23,7 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
     if super::server_recovery::current(state).is_some() {
         return Some(FocusArea::AuthServerEditor);
     }
-    if crate::domains::ui::views::auth::recovery_shown(state)
-        && !state.interface_mode.is_tenfoot()
-    {
+    if lifecycle_screen(state) && !state.interface_mode.is_tenfoot() {
         return Some(FocusArea::AuthServerRecovery);
     }
     match &state.domains.auth.state.auth_flow {
@@ -53,6 +51,13 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
         } => Some(FocusArea::AuthFirstRunPinSetup),
         _ => None,
     }
+}
+
+/// The lifecycle's own view shows in place of the login flow or content:
+/// its recovery card, or the access-error screen (D6).
+pub(crate) fn lifecycle_screen(state: &State) -> bool {
+    crate::domains::ui::views::auth::recovery_shown(state)
+        || crate::domains::ui::views::auth::access_error_shown(state)
 }
 
 pub(crate) fn focus_task_for_current_auth_flow(

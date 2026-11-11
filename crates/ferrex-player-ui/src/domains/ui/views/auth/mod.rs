@@ -61,7 +61,7 @@ pub fn view_auth<'a>(
             state.connection.state(),
             Some(Connection::Connecting { .. })
         ) {
-            Some(view_loading_users(state))
+            Some(loading_users::view_connecting(state))
         } else {
             None
         };
@@ -194,6 +194,42 @@ pub fn view_auth<'a>(
     } else {
         server_recovery::with_editor(state, content)
     }
+}
+
+/// The lifecycle refuses or cannot verify access (a refusal, a clock
+/// mismatch, a lapse while the server is unreachable, or a retry of either
+/// with the session still bound): its view shows in place of content, and
+/// on ten-foot its actions take the controller (D6).
+pub fn access_error_shown(state: &crate::state::State) -> bool {
+    use ferrex_presentation::connection_lifecycle::ConnectionState as Connection;
+    match state.connection.state() {
+        Some(
+            Connection::AccessRejected { .. }
+            | Connection::ClockMismatch { .. }
+            | Connection::Unavailable {
+                authority: Some(_),
+                cached: false,
+                ..
+            },
+        ) => true,
+        Some(Connection::Connecting { .. }) => {
+            state.connection.authority().is_some()
+        }
+        _ => false,
+    }
+}
+
+/// [`access_error_shown`]'s screen on the desktop, with the address editor
+/// its Change server opens.
+pub fn view_access_error(
+    state: &crate::state::State,
+) -> Element<'_, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    server_recovery::with_editor(
+        state,
+        auth_container(auth_card(server_recovery::status(state), sizes), sizes)
+            .into(),
+    )
 }
 
 /// The lifecycle has no server to sign in to, or cannot reach it with no

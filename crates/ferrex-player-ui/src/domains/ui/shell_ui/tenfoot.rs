@@ -1314,8 +1314,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return super::update_shell_ui(state, target.message());
         }
         Message::Input(action) => {
-            if !state.is_authenticated || tenfoot::access::server_editing(state)
-            {
+            if tenfoot::access::active(state) {
                 return tenfoot::access::update(
                     state,
                     tenfoot::access::Message::Input(action),
@@ -1682,6 +1681,11 @@ pub fn synchronize(state: &mut State) {
         if state.interface_mode.is_tenfoot() {
             tenfoot::access::synchronize(state);
         }
+    } else if state.interface_mode.is_tenfoot()
+        && crate::domains::ui::views::auth::access_error_shown(state)
+    {
+        // The lifecycle's access-error screen (D6) owns the controller.
+        tenfoot::access::synchronize(state);
     }
 }
 

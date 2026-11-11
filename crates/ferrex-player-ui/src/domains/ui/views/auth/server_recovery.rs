@@ -1,4 +1,5 @@
-//! Current-address status and the desktop's local server form.
+//! The connection lifecycle's recovery view and the desktop's local server
+//! form.
 use super::components::{auth_card, auth_container, error_message};
 use crate::{
     common::{
@@ -21,37 +22,59 @@ use iced::{
     widget::{Space, button, column, row, text, text_input},
 };
 
+/// The lifecycle's view (D6): its status, the server, and each listed
+/// recovery action, enabled exactly when the view says.
 pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
+    use ferrex_presentation::{
+        Availability, connection_lifecycle::ConnectionActionKind as Kind,
+    };
     let sizes = &state.domains.ui.state.size_provider;
-    let retry =
-        DomainMessage::Connection(crate::connection::Message::Activate(
-            ferrex_presentation::connection_lifecycle::ConnectionActionKind::Retry,
-        ));
-    let change = message(ServerRecoveryMessage::Open {
+    let Some(view) = state.connection.view() else {
+        return Space::new().into();
+    };
+    let open = message(ServerRecoveryMessage::Open {
         epoch: state.connection.epoch(),
     });
+    let mut actions = row![].spacing(sizes.spacing.md);
+    let mut reasons = column![].spacing(sizes.spacing.xs);
+    for action in &view.actions {
+        let label = text(action.label.en.as_str()).size(sizes.font.body);
+        let id = match action.kind {
+            Kind::Retry => ids::auth_server_retry(),
+            Kind::SignOut => ids::auth_server_sign_out(),
+            Kind::ChangeServer => ids::auth_server_change(),
+            Kind::Quit => ids::auth_server_quit(),
+            // Not offered on the desktop (`connection::capabilities`).
+            _ => continue,
+        };
+        actions = actions.push(match &action.availability {
+            Availability::Enabled => {
+                let press = crate::connection::action_message(
+                    action.kind,
+                    open.clone(),
+                );
+                keyboard_action_with_id(
+                    button(label).on_press(press.clone()),
+                    press,
+                    sizes.scale,
+                    id,
+                )
+            }
+            Availability::Disabled { reason } => {
+                reasons = reasons
+                    .push(text(reason.en.as_str()).size(sizes.font.caption));
+                button(label).into()
+            }
+        });
+    }
     column![
-        text("Could not check server.").size(sizes.font.body_lg),
+        text(view.status.short.as_str()).size(sizes.font.body_lg),
+        text(view.status.detail.as_str()).size(sizes.font.body),
         text(state.server_url.as_str())
-            .size(sizes.font.body)
+            .size(sizes.font.caption)
             .wrapping(text::Wrapping::WordOrGlyph),
-        row![
-            keyboard_action_with_id(
-                button(text("Retry").size(sizes.font.body))
-                    .on_press(retry.clone()),
-                retry,
-                sizes.scale,
-                ids::auth_server_retry(),
-            ),
-            keyboard_action_with_id(
-                button(text("Change server").size(sizes.font.body))
-                    .on_press(change.clone()),
-                change,
-                sizes.scale,
-                ids::auth_server_change(),
-            ),
-        ]
-        .spacing(sizes.spacing.md),
+        actions,
+        reasons,
     ]
     .spacing(sizes.spacing.md)
     .width(Length::Fill)

@@ -1242,6 +1242,12 @@ pub mod ids {
         "auth.server.change"
     );
     define_focus_id!(
+        auth_server_sign_out,
+        AUTH_SERVER_SIGN_OUT,
+        "auth.server.sign_out"
+    );
+    define_focus_id!(auth_server_quit, AUTH_SERVER_QUIT, "auth.server.quit");
+    define_focus_id!(
         auth_server_address,
         AUTH_SERVER_ADDRESS,
         "auth.server.address"
@@ -1288,12 +1294,17 @@ use ids::{
     AUTH_FIRST_RUN_USERNAME, AUTH_PASSWORD_ENTRY, AUTH_PIN_ENTRY,
     AUTH_PIN_SETUP_CONFIRM_PIN, AUTH_PIN_SETUP_PIN, AUTH_PRE_AUTH_PASSWORD,
     AUTH_PRE_AUTH_USERNAME, AUTH_SERVER_ADDRESS, AUTH_SERVER_CANCEL,
-    AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT, AUTH_SERVER_RETRY,
-    LIBRARY_FORM_NAME, LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
+    AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT, AUTH_SERVER_QUIT,
+    AUTH_SERVER_RETRY, AUTH_SERVER_SIGN_OUT, LIBRARY_FORM_NAME,
+    LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
 };
 
-static AUTH_SERVER_RECOVERY_FIELDS: &[FocusId] =
-    &[&AUTH_SERVER_RETRY, &AUTH_SERVER_CHANGE];
+static AUTH_SERVER_RECOVERY_FIELDS: &[FocusId] = &[
+    &AUTH_SERVER_RETRY,
+    &AUTH_SERVER_SIGN_OUT,
+    &AUTH_SERVER_CHANGE,
+    &AUTH_SERVER_QUIT,
+];
 
 static AUTH_SERVER_EDITOR_FIELDS: &[FocusId] = &[
     &AUTH_SERVER_ADDRESS,

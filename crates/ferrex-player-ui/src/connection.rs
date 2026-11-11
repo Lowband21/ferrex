@@ -36,13 +36,13 @@ use ferrex_player_auth::{
     errors::SessionFailure, storage::StoredAuth, types::AuthenticationMode,
 };
 use ferrex_presentation::{
-    AccountKey, Authority, Controller, Now, OpId, ServerKey,
+    AccountKey, Authority, Availability, Controller, Now, OpId, ServerKey,
     access_lease::AccessReceipt,
     connection_lifecycle::{
-        ClearScope, ConnectionActionKind, ConnectionCapabilities,
-        ConnectionEffect, ConnectionEvent, ConnectionFailure,
-        ConnectionLifecycle, ConnectionResult, ConnectionState,
-        ConnectionView, PERSIST_SLOT, SignedOutReason,
+        ClearScope, ConnectionAction, ConnectionActionKind,
+        ConnectionCapabilities, ConnectionEffect, ConnectionEvent,
+        ConnectionFailure, ConnectionLifecycle, ConnectionResult,
+        ConnectionState, ConnectionView, PERSIST_SLOT, SignedOutReason,
     },
 };
 use iced::{Subscription, Task};
@@ -139,9 +139,24 @@ impl ConnectionHost {
         self.picker.is_some()
     }
 
+    /// The recovery actions the lifecycle's view lists, in display order.
+    pub fn actions(&self) -> &[ConnectionAction] {
+        self.view
+            .as_ref()
+            .map_or(&[], |view| view.actions.as_slice())
+    }
+
+    /// The view lists `kind`, enabled.
+    pub fn offers(&self, kind: ConnectionActionKind) -> bool {
+        self.actions().iter().any(|action| {
+            action.kind == kind && action.availability == Availability::Enabled
+        })
+    }
+
     /// Persist the lifecycle's slot in the player's state directory.
     pub fn use_default_store(&mut self) {
-        self.store = SaveStore::default_location_for("connection", "lease-floor.bin");
+        self.store =
+            SaveStore::default_location_for("connection", "lease-floor.bin");
     }
 }
 
@@ -195,6 +210,19 @@ fn message(message: Message) -> DomainMessage {
     DomainMessage::Connection(message)
 }
 
+/// The message that takes a listed recovery action on a native screen: the
+/// lifecycle's own, except Change server, which opens that screen's address
+/// editor (`open_editor`); the editor asks the lifecycle for its picker.
+pub fn action_message(
+    kind: ConnectionActionKind,
+    open_editor: DomainMessage,
+) -> DomainMessage {
+    match kind {
+        ConnectionActionKind::ChangeServer => open_editor,
+        kind => message(Message::Activate(kind)),
+    }
+}
+
 /// What the desktop can execute (I4): Quit and the server editor. It has no
 /// connection reset, diagnostics export or scoped cache clear.
 pub fn capabilities() -> ConnectionCapabilities {
@@ -236,7 +264,10 @@ pub fn start(state: &mut State) -> Task<DomainMessage> {
 }
 
 /// Run a result's cross-domain events outside the root update.
-pub fn settle(state: &mut State, result: DomainUpdateResult) -> Task<DomainMessage> {
+pub fn settle(
+    state: &mut State,
+    result: DomainUpdateResult,
+) -> Task<DomainMessage> {
     let mut tasks = vec![result.task];
     for event in result.events {
         tasks.push(crate::common::messages::cross_domain::handle_event(
@@ -310,7 +341,8 @@ pub(crate) fn clock(
 pub(crate) fn clock_acts(state: &State, boot_us: u64, mono_us: u64) -> bool {
     let host = &state.connection;
     let gap = boot_us.saturating_sub(mono_us);
-    host.gap_us.is_none_or(|last| gap >= last.saturating_add(RESUME_GAP_US))
+    host.gap_us
+        .is_none_or(|last| gap >= last.saturating_add(RESUME_GAP_US))
         || host.wake_at_us.is_some_and(|wake| boot_us >= wake)
 }
 
@@ -392,7 +424,9 @@ fn step_at(
     {
         host.accepted = host.verified.take();
     }
-    state.api_service.set_connection_epoch(state.connection.epoch());
+    state
+        .api_service
+        .set_connection_epoch(state.connection.epoch());
     let mut result = DomainUpdateResult::task(Task::none());
     for effect in step.effects {
         result = join(result, execute(state, effect));
@@ -517,9 +551,8 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
             Task::none()
         }
         // Not offered on the desktop (see `capabilities`).
-        ConnectionEffect::OpenDiagnostics | ConnectionEffect::ClearCache { .. } => {
-            Task::none()
-        }
+        ConnectionEffect::OpenDiagnostics
+        | ConnectionEffect::ClearCache { .. } => Task::none(),
         ConnectionEffect::QuitApp => state
             .windows
             .get(crate::domains::ui::windows::WindowKind::Main)
@@ -572,8 +605,9 @@ fn clear_session(
         })
     ) && scope == ClearScope::Session;
     if signing_out {
-        let logout = crate::domains::auth::update_handlers::handle_logout(state)
-            .map(DomainMessage::Auth);
+        let logout =
+            crate::domains::auth::update_handlers::handle_logout(state)
+                .map(DomainMessage::Auth);
         return Task::batch([logout, cleared]);
     }
     let auth = state.domains.auth.state.auth_service.clone();
@@ -592,10 +626,8 @@ fn authority_changed(
     authority: Option<Authority>,
 ) -> DomainUpdateResult {
     use crate::common::messages::cross_domain;
-    let previous = std::mem::replace(
-        &mut state.connection.authority,
-        authority.clone(),
-    );
+    let previous =
+        std::mem::replace(&mut state.connection.authority, authority.clone());
     publish_access(state);
     let same_login = |a: &Authority, b: &Authority| {
         a.account == b.account && a.server == b.server
@@ -701,7 +733,8 @@ fn reflect(
     publish_access(state);
     let mut tasks = Vec::new();
     // Renewed within the session: the disk cache keeps its grant current.
-    let same_access = |old: &ContentAccessReceipt, new: &ContentAccessReceipt| {
+    let same_access = |old: &ContentAccessReceipt,
+                       new: &ContentAccessReceipt| {
         old.account_id == new.account_id
             && old.server_id == new.server_id
             && old.policy_revision == new.policy_revision
@@ -789,6 +822,15 @@ fn entered_screen(
                 state,
             )
         }
+        // The desktop's recovery card or access-error screen: its actions
+        // take the keyboard focus.
+        _ if !state.interface_mode.is_tenfoot()
+            && crate::domains::auth::update::lifecycle_screen(state) =>
+        {
+            crate::domains::auth::update::focus_task_for_current_auth_flow(
+                state,
+            )
+        }
         _ => Task::none(),
     }
 }
@@ -853,9 +895,10 @@ pub fn picker_cancelled(state: &mut State) -> DomainUpdateResult {
 /// for the address they replace: report it. The lifecycle starts a new epoch,
 /// which fences every output of the replaced services.
 pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
-    let (Some(op), Some(server)) =
-        (state.connection.picker.take(), server_key(&state.server_url))
-    else {
+    let (Some(op), Some(server)) = (
+        state.connection.picker.take(),
+        server_key(&state.server_url),
+    ) else {
         return DomainUpdateResult::task(Task::none());
     };
     step(
@@ -907,8 +950,9 @@ fn signals(state: &State) -> Subscription<DomainMessage> {
                             Some(receiver),
                         ));
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(
+                        _,
+                    )) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         return None;
                     }
@@ -1019,10 +1063,9 @@ mod tests {
                 lease: ferrex_presentation::access_lease::LeaseReply::Lease {
                     version: 2,
                     request_nonce: nonce,
-                    server_now: snapshot.verified_at.to_rfc3339_opts(
-                        chrono::SecondsFormat::Nanos,
-                        true,
-                    ),
+                    server_now: snapshot
+                        .verified_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
                 },
                 snapshot: snapshot.clone(),
                 started_mono_us: crate::host_now().mono_us,

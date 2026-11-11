@@ -102,24 +102,19 @@ fn view_content(
         return crate::domains::ui::views::tenfoot::access::view(state);
     }
     // The access-error path: the lifecycle refused access or cannot show it
-    // (a lapse, a clock mismatch), so no content is drawn (D6).
-    if matches!(
-        state.connection.state(),
-        Some(
-            ferrex_presentation::connection_lifecycle::ConnectionState::AccessRejected { .. }
-                | ferrex_presentation::connection_lifecycle::ConnectionState::ClockMismatch { .. }
-        )
-    ) || (state.is_authenticated && state.content_access.is_none())
-    {
-        return container(column![
-            text("Reconnecting to your library…"),
-            button(text("Sign out"))
-                .on_press(DomainMessage::Auth(ferrex_player_auth::messages::AuthMessage::Logout))
-                .style(theme::Button::Secondary.style()),
-        ].spacing(16).align_x(iced::Alignment::Center))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
+    // (a lapse, a clock mismatch), so no content is drawn; its view and
+    // recovery actions show instead (D6).
+    if crate::domains::ui::views::auth::access_error_shown(state) {
+        return if state.interface_mode.is_tenfoot()
+            && state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                == Some(window_id)
+        {
+            crate::domains::ui::views::tenfoot::access::view(state)
+        } else {
+            crate::domains::ui::views::auth::view_access_error(state)
+        };
     }
 
     // Dedicated Search window content
@@ -285,7 +280,9 @@ fn view_content(
 
     let content = if matches!(
         state.domains.ui.state.view,
-        ViewState::Player | ViewState::LoadingVideo { .. } | ViewState::VideoError { .. }
+        ViewState::Player
+            | ViewState::LoadingVideo { .. }
+            | ViewState::VideoError { .. }
     ) {
         crate::domains::ui::channels::with_player_recovery(state, content)
     } else {
