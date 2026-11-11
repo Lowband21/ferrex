@@ -8,6 +8,10 @@
 // Linking the core crate keeps its exported scaffolding symbols in the cdylib.
 pub use ferrex_presentation;
 
+use ferrex_presentation::access_lease::{
+    self, AccessSnapshot, AccessVerdict, LeaseReply, RequestReceipt,
+    SessionCheck,
+};
 use ferrex_presentation::collection_save::{
     CollectionSave, CollectionSaveEffect, CollectionSaveEvent,
     CollectionSaveView, MAX_PAGE, PERSIST_SLOT,
@@ -70,6 +74,22 @@ impl PlayIntentHandle {
             wake_at_us: step.wake_at_us,
         }
     }
+}
+
+/// Judge one content-access verification response (D6): the v2 lease, or a
+/// lease-less response by the wall clock. The host reads `now` after decoding
+/// the body and evaluates `session.current` with it.
+#[uniffi::export]
+pub fn validate_access_verification(
+    snapshot: AccessSnapshot,
+    lease: LeaseReply,
+    receipt: RequestReceipt,
+    session: SessionCheck,
+    now: Now,
+) -> AccessVerdict {
+    access_lease::validate_verification(
+        &snapshot, &lease, &receipt, &session, now,
+    )
 }
 
 /// One collection-save step, as the host receives it.

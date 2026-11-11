@@ -1,0 +1,37 @@
+{
+  "checks": [],
+  "description": "An invalid interval is reported before a missing v2 lease.",
+  "kind": "verification",
+  "lease": "absent",
+  "now": {
+    "mono_us": 5000040000,
+    "unix_ms": 1794312000163
+  },
+  "receipt": {
+    "nonce": "0123456789abcdef0123456789abcdef",
+    "requires_v2": true,
+    "started_mono_us": 5000000000
+  },
+  "session": {
+    "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+    "current": true
+  },
+  "snapshot": {
+    "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+    "corpus_revision": 0,
+    "expires_at": "2026-11-11T12:00:00.123456789Z",
+    "permitted_library_ids": [
+      "0195f1c2-7a00-7000-8000-0000000000b1",
+      "0195f1c2-7a00-7000-8000-0000000000b2"
+    ],
+    "policy_revision": 3,
+    "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
+    "verified_at": "2026-11-10T12:00:00.123456789Z"
+  },
+  "verdict": {
+    "rejected": {
+      "reason": "interval"
+    }
+  },
+  "version": 1
+}

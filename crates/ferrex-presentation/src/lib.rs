@@ -5,6 +5,7 @@
 //! Desktop uses it as a plain Rust dependency. Mobile hosts reach it through
 //! `ferrex-presentation-ffi` with the `uniffi` feature enabled.
 
+pub mod access_lease;
 pub mod collection_save;
 pub mod core;
 pub mod detail_page;
