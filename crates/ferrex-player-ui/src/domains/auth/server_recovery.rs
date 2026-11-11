@@ -19,7 +19,7 @@ pub struct Draft {
     pub value: String,
     pub visit: Uuid,
     pub submitted: bool,
-    endpoint: Uuid,
+    epoch: u64,
 }
 impl std::fmt::Debug for Draft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -41,7 +41,7 @@ fn pre_auth(state: &State) -> bool {
 
 pub fn current(state: &State) -> Option<&Draft> {
     state.domains.auth.server_editor.as_ref().filter(|draft| {
-        pre_auth(state) && draft.endpoint == state.endpoint.generation
+        pre_auth(state) && draft.epoch == state.connection.epoch()
     })
 }
 
@@ -77,13 +77,13 @@ fn close(state: &mut State) -> Task<DomainMessage> {
 
 pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     synchronize(state);
-    if !pre_auth(state) || state.endpoint.retiring {
+    if !pre_auth(state) || state.endpoint.draining() {
         return DomainUpdateResult::task(Task::none());
     }
     let mut picker = DomainUpdateResult::task(Task::none());
     let task = match message {
-        Message::Open { endpoint }
-            if endpoint == state.endpoint.generation
+        Message::Open { epoch }
+            if epoch == state.connection.epoch()
                 && (state.domains.auth.state.setup_status_failed
                     || matches!(
                         state.connection.state(),
@@ -108,7 +108,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     value: state.server_url.clone(),
                     visit: Uuid::new_v4(),
                     submitted: false,
-                    endpoint,
+                    epoch,
                 });
             }
             state.focus.activate(FocusArea::AuthServerEditor);

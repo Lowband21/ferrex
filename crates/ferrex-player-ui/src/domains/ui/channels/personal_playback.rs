@@ -1688,7 +1688,7 @@ pub(crate) fn submit_connected(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     use crate::companion_receiver_root::normal::{self, Owner, Response};
-    if state.endpoint.retiring {
+    if state.endpoint.draining() {
         return Task::none();
     }
     let channels = &mut state.domains.ui.state.channels;
@@ -1895,7 +1895,7 @@ pub(crate) fn connected_ack_returned(
     let Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::PersonalChannel{request})=b.observation.clone()else{return Task::none()};
     let current = crate::companion_receiver_root::normal::continuation_current(
         state, fence,
-    ) && !state.endpoint.retiring;
+    ) && !state.endpoint.draining();
     let c = &mut state.domains.ui.state.channels.personal_playback;
     c.connected = None;
     c.connected_factual_prepared = None;

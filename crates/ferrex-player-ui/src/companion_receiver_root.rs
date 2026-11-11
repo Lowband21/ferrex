@@ -119,7 +119,7 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
         &mut state.domains.ui.state.error_message,
     );
     let mut tasks = Vec::new();
-    if !state.endpoint.retiring {
+    if !state.endpoint.draining() {
         let capability_current = state
             .domains
             .ui
@@ -436,7 +436,7 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
             }
         }
     }
-    if !state.endpoint.retiring {
+    if !state.endpoint.draining() {
         if let Some(continuation) =
             receiver.take_normal_eof_continuation(&state.domains.player.state)
         {
@@ -537,7 +537,7 @@ pub(crate) fn channel_read(
     state: &mut State,
     value: normal::ChannelRead,
 ) -> Task<DomainMessage> {
-    if state.endpoint.retiring || value.api.check_current().is_err() {
+    if state.endpoint.draining() || value.api.check_current().is_err() {
         return Task::none();
     }
     let c = &state.domains.ui.state.channels;

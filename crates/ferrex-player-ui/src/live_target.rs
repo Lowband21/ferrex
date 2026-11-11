@@ -29,7 +29,7 @@ use uuid::Uuid;
 pub enum Message {
     Authority {
         run: Uuid,
-        endpoint: Uuid,
+        epoch: u64,
         incarnation: Uuid,
         revision: u64,
         result:
@@ -37,23 +37,23 @@ pub enum Message {
     },
     ProcessLease {
         run: Uuid,
-        endpoint: Uuid,
+        epoch: u64,
         lease: Arc<ProcessLease>,
     },
     ProcessLeaseUnavailable {
         run: Uuid,
-        endpoint: Uuid,
+        epoch: u64,
     },
     Wire {
         run: Uuid,
-        endpoint: Uuid,
+        epoch: u64,
         received: Instant,
         round_trip: Duration,
         message: ServerMessage,
     },
     Disconnected {
         run: Uuid,
-        endpoint: Uuid,
+        epoch: u64,
     },
     Tick,
 }
@@ -151,7 +151,7 @@ impl Owner {
 struct Connection {
     process_root: Option<std::path::PathBuf>,
     run: Uuid,
-    endpoint: Uuid,
+    epoch: u64,
     api: ApiClient,
     rx: Arc<Mutex<mpsc::Receiver<ClientMessage>>>,
     overflow: Arc<std::sync::atomic::AtomicBool>,
@@ -159,7 +159,7 @@ struct Connection {
 impl Hash for Connection {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.run.hash(h);
-        self.endpoint.hash(h);
+        self.epoch.hash(h);
     }
 }
 /// Only an authoritative HTTP capability response chooses the wire protocol.
@@ -190,14 +190,14 @@ impl Negotiation {
 }
 
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    if !state.is_authenticated || state.endpoint.retiring {
+    if !state.is_authenticated || state.endpoint.draining() {
         return Subscription::none();
     }
     let owner = &state.live_target;
     let data = Connection {
         process_root: owner.process_root.clone(),
         run: owner.run,
-        endpoint: state.endpoint.generation,
+        epoch: state.connection.epoch(),
         api: owner.api.clone(),
         rx: owner.rx.clone(),
         overflow: owner.overflow.clone(),
@@ -214,13 +214,13 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 let lease = match lease {
                     Ok(Ok(lease)) => lease,
                     _ => {
-                        if output.send(Message::ProcessLeaseUnavailable { run: data.run, endpoint: data.endpoint }).await.is_err() { return; }
+                        if output.send(Message::ProcessLeaseUnavailable { run: data.run, epoch: data.epoch }).await.is_err() { return; }
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         continue;
                     }
                 };
                 let process_run_id = lease.process_run_id();
-                if output.send(Message::ProcessLease { run: data.run, endpoint: data.endpoint, lease }).await.is_err() { return; }
+                if output.send(Message::ProcessLease { run: data.run, epoch: data.epoch, lease }).await.is_err() { return; }
                 while outgoing.try_recv().is_ok() {} // no old command/result crosses a connection
                 data.overflow.store(false, std::sync::atomic::Ordering::Release);
                 let mut welcomed = false;
@@ -258,7 +258,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                             tokio::select! {
                                 received = receiver.next_event() => match received {
                                     Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(ServerMessage::Replaced)) => {
-                                        let _ = output.send(Message::Disconnected { run: data.run, endpoint: data.endpoint }).await;
+                                        let _ = output.send(Message::Disconnected { run: data.run, epoch: data.epoch }).await;
                                         // A newer application instance owns this device. Authentication
                                         // or endpoint replacement creates a new subscription explicitly.
                                         std::future::pending::<()>().await;
@@ -271,7 +271,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                                             backoff = 1;
                                             welcomed = true;
                                         }
-                                        if output.send(Message::Wire { run: data.run, endpoint: data.endpoint, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
+                                        if output.send(Message::Wire { run: data.run, epoch: data.epoch, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
                                     }
                                     Ok(ferrex_player_api::companion::live::ReceiverEvent::Closed) => {
                                         break;
@@ -288,7 +288,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                         }
                     }
                 }
-                if output.send(Message::Disconnected { run: data.run, endpoint: data.endpoint }).await.is_err() { return; }
+                if output.send(Message::Disconnected { run: data.run, epoch: data.epoch }).await.is_err() { return; }
                 tokio::time::sleep(Duration::from_millis(backoff * 1000 + (data.run.as_u128() % 250) as u64)).await;
                 backoff = (backoff * 2).min(30);
             }
@@ -302,19 +302,19 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 }
 
 pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
-    if !state.is_authenticated || state.endpoint.retiring {
+    if !state.is_authenticated || state.endpoint.draining() {
         return Task::none();
     }
     let (message, received, round_trip) = match message {
         Message::Tick => return refresh_authority(state),
         Message::Authority {
             run,
-            endpoint,
+            epoch,
             incarnation,
             revision,
             result,
         } if run == state.live_target.run
-            && endpoint == state.endpoint.generation
+            && epoch == state.connection.epoch()
             && state.playback_runtime.authority_read_current(revision)
             && state
                 .live_target
@@ -348,26 +348,23 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             return Task::none();
         }
-        Message::ProcessLease {
-            run,
-            endpoint,
-            lease,
-        } if run == state.live_target.run
-            && endpoint == state.endpoint.generation =>
+        Message::ProcessLease { run, epoch, lease }
+            if run == state.live_target.run
+                && epoch == state.connection.epoch() =>
         {
             state.live_target.process_lease = Some(lease);
             return Task::none();
         }
-        Message::ProcessLeaseUnavailable { run, endpoint }
+        Message::ProcessLeaseUnavailable { run, epoch }
             if run == state.live_target.run
-                && endpoint == state.endpoint.generation =>
+                && epoch == state.connection.epoch() =>
         {
             state.domains.ui.state.error_message = Some("Another Ferrex process owns playback on this device. Close it before enabling remote playback here.".into());
             return Task::none();
         }
-        Message::Disconnected { run, endpoint }
+        Message::Disconnected { run, epoch }
             if run == state.live_target.run
-                && endpoint == state.endpoint.generation =>
+                && epoch == state.connection.epoch() =>
         {
             state.live_target.target = None;
             state.live_target.reliable = false;
@@ -376,12 +373,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         }
         Message::Wire {
             run,
-            endpoint,
+            epoch,
             received,
             round_trip,
             message,
         } if run == state.live_target.run
-            && endpoint == state.endpoint.generation =>
+            && epoch == state.connection.epoch() =>
         {
             (message, received, round_trip)
         }
@@ -629,7 +626,7 @@ fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
         runtime.next_capability = Instant::now() + Duration::from_secs(60);
     }
     let run = owner.run;
-    let endpoint = state.endpoint.generation;
+    let epoch = state.connection.epoch();
     let api = owner.api.clone();
     Task::perform(
         async move {
@@ -678,7 +675,7 @@ fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
             .await;
             Message::Authority {
                 run,
-                endpoint,
+                epoch,
                 incarnation,
                 revision,
                 result,
@@ -1093,7 +1090,7 @@ mod tests {
         app.live_target.reliable = true;
         let message = Message::Disconnected {
             run: app.live_target.run,
-            endpoint: app.endpoint.generation,
+            epoch: app.connection.epoch(),
         };
         drop(update(&mut app, message));
         assert!(!app.live_target.reliable_protocol());
@@ -1207,7 +1204,7 @@ mod tests {
     fn wire(state: &State, message: ServerMessage) -> DomainMessage {
         DomainMessage::LiveTarget(Message::Wire {
             run: state.live_target.run,
-            endpoint: state.endpoint.generation,
+            epoch: state.connection.epoch(),
             received: Instant::now(),
             round_trip: Duration::ZERO,
             message,

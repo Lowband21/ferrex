@@ -12,24 +12,24 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 #[derive(Clone)]
 struct Connection {
-    endpoint: Uuid,
+    epoch: u64,
     run: Uuid,
     api: ferrex_player_api::ApiClient,
     rx: Arc<Mutex<mpsc::Receiver<ClientFrame>>>,
 }
 impl Hash for Connection {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.endpoint.hash(h);
+        self.epoch.hash(h);
         self.run.hash(h);
     }
 }
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    if !state.is_authenticated || state.endpoint.retiring {
+    if !state.is_authenticated || state.endpoint.draining() {
         return Subscription::none();
     }
     let Owner { run, rx, .. } = &state.remote;
     let data = Connection {
-        endpoint: state.endpoint.generation,
+        epoch: state.connection.epoch(),
         run: *run,
         api: state.companion_api.clone(),
         rx: rx.clone(),

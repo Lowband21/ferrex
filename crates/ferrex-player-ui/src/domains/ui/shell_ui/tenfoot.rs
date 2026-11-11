@@ -1691,7 +1691,7 @@ pub(crate) fn current_detail_context(state: &State) -> Option<MediaID> {
     use crate::domains::ui::windows::{PlayerOverlayWindowState, WindowKind};
     if !state.is_authenticated
         || !state.domains.auth.state.is_authenticated
-        || state.endpoint.retiring
+        || state.endpoint.draining()
         || state.windows.get(WindowKind::Main).is_none()
         || state.windows.player_overlay_state()
             != PlayerOverlayWindowState::Closed

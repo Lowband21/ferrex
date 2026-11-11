@@ -249,20 +249,13 @@ impl IcedProgram for CompositedProgram {
                 return self.host.lock().unwrap().update(state, host_message);
             }
         };
-        let smoke_tick = {
-            let mut candidate = &message;
-            while let DomainMessage::EndpointScoped {
-                generation,
-                message,
-            } = candidate
-            {
-                if *generation != state.endpoint.generation {
-                    break;
-                }
-                candidate = message;
-            }
-            matches!(candidate, DomainMessage::Tick)
-        };
+        let smoke_tick = matches!(
+            ferrex_player_ui::endpoint::admitted(
+                &message,
+                state.connection.epoch()
+            ),
+            Some(DomainMessage::Tick)
+        );
         let qa_update = native_service_qa::Probe::before_update(
             &self.native_qa,
             state,

@@ -10,6 +10,8 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 }
 
 /// Preserve endpoint fencing while the desktop host gates controller input.
+/// Every subscription is keyed by the connection epoch it reports under, so
+/// a new epoch restarts them and a stale stream's outputs are dropped.
 pub fn subscription_with_controller(
     state: &State,
     controller_active: bool,
@@ -19,9 +21,9 @@ pub fn subscription_with_controller(
         return Subscription::none();
     }
     subscription_inner(state, controller_active)
-        .with(state.endpoint.generation)
-        .map(|(generation, message)| DomainMessage::EndpointScoped {
-            generation,
+        .with(state.connection.epoch())
+        .map(|(epoch, message)| DomainMessage::EndpointScoped {
+            epoch,
             message: Box::new(message),
         })
 }
@@ -29,10 +31,8 @@ fn subscription_inner(
     state: &State,
     controller_active: bool,
 ) -> Subscription<DomainMessage> {
-    if state.endpoint.retiring {
-        let drain = if state.endpoint.draining()
-            && state.playback_runtime.has_receiver()
-        {
+    if state.endpoint.draining() {
+        let drain = if state.playback_runtime.has_receiver() {
             iced::time::every(std::time::Duration::from_millis(250))
                 .map(|_| DomainMessage::CompanionReceiverTick)
         } else {

@@ -155,7 +155,8 @@ pub fn synchronize(state: &mut State) {
     );
     let signature = format!(
         "{:?}:{}:{signature}",
-        state.interface_mode, state.endpoint.generation
+        state.interface_mode,
+        state.connection.epoch()
     );
     let e = &state.domains.ui.state.exploration;
     let signature = format!(

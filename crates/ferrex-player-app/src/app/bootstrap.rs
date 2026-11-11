@@ -334,10 +334,10 @@ pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
     #[cfg(not(feature = "demo"))]
     let tasks = vec![auth_task];
 
-    let generation = state.endpoint.generation;
+    let epoch = state.connection.epoch();
     (
         state,
-        ferrex_player_ui::endpoint::fence(Task::batch(tasks), generation),
+        ferrex_player_ui::endpoint::fence(Task::batch(tasks), epoch),
     )
 }
 

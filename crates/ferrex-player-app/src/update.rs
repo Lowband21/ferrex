@@ -21,21 +21,32 @@ pub fn update(
             Task::none()
         };
     }
+    // One fence (D6): the connection lifecycle's epoch. An output of a task
+    // started under another epoch is dropped; this update's outputs carry the
+    // epoch it ends with, so the lifecycle's own effects for a new epoch
+    // (and the new services' first requests) are admitted.
     let Some(message) =
-        ferrex_player_ui::endpoint::admit(message, state.endpoint.generation)
+        ferrex_player_ui::endpoint::admit(message, state.connection.epoch())
     else {
         return Task::none();
     };
-    if let DomainMessage::Endpoint(message) = message {
-        return update_endpoint(state, message);
-    }
     if let DomainMessage::WindowFocusObserved { window, focused } = message {
         return ferrex_player_ui::domains::ui::windows::observe_window_focus(
             state, window, focused,
         );
     }
+    let task = route(state, message);
+    ferrex_player_ui::endpoint::fence(task, state.connection.epoch())
+}
+
+fn route(state: &mut State, message: DomainMessage) -> Task<DomainMessage> {
+    if let DomainMessage::Endpoint(message) = message {
+        return update_endpoint(state, message);
+    }
     if state.endpoint.draining() {
-        let generation = state.endpoint.generation;
+        // The receiver's work belongs to the services being drained: fence
+        // it by their epoch, which ends if this progress replaces them.
+        let epoch = state.connection.epoch();
         let Some(task) =
             ferrex_player_ui::companion_receiver_root::endpoint_drain_message(
                 state, message,
@@ -45,17 +56,13 @@ pub fn update(
         };
         let progress = update_endpoint(
             state,
-            ferrex_player_ui::endpoint::Message::DrainProgress { generation },
+            ferrex_player_ui::endpoint::Message::DrainProgress,
         );
         return Task::batch([
-            ferrex_player_ui::endpoint::fence(task, generation),
+            ferrex_player_ui::endpoint::fence(task, epoch),
             progress,
         ]);
     }
-    if state.endpoint.retiring {
-        return Task::none();
-    }
-    let endpoint_generation = state.endpoint.generation;
     #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
     if crate::evaluation_transport::requested() {
         state.domains.ui.state.exploration.diagnostics.enabled = true;
@@ -79,29 +86,26 @@ pub fn update(
         return Task::none();
     }
     if let DomainMessage::DesignPreview(message) = message {
-        return ferrex_player_ui::endpoint::fence(
-            crate::design_preview::update(state, message),
-            endpoint_generation,
-        );
+        return crate::design_preview::update(state, message);
     }
     if let Some(task) =
         crate::collection_continuation_preview::before_navigation(
             state, &message,
         )
     {
-        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
+        return task;
     }
     let continuation_return =
         crate::collection_continuation_preview::return_ticket(state, &message);
     if let Some(task) = crate::pair_preview::before_navigation(state, &message)
     {
-        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
+        return task;
     }
     let pair_return = crate::pair_preview::return_ticket(state, &message);
     if let Some(task) =
         crate::curation_preview::observe_navigation(state, &message)
     {
-        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
+        return task;
     }
     let atmosphere_return = matches!(
         message,
@@ -125,19 +129,18 @@ pub fn update(
         crate::atmosphere_preview::after_navigation(state, atmosphere_return);
     let task =
         Task::batch([task, pair_task, continuation_task, atmosphere_task]);
-    let task = if let Some(generation) = generation {
+    if let Some(generation) = generation {
         crate::design_preview::fence(task, generation)
     } else {
         task
-    };
-    ferrex_player_ui::endpoint::fence(task, endpoint_generation)
+    }
 }
 
 fn update_endpoint(
     state: &mut State,
     message: ferrex_player_ui::endpoint::Message,
 ) -> Task<DomainMessage> {
-    let original_generation = state.endpoint.generation;
+    let original_epoch = state.connection.epoch();
     let input_generation = state.focus.input_generation();
     let focused_window = state.windows.focused;
     let task = crate::app::bootstrap::endpoint::update_staged(
@@ -148,7 +151,8 @@ fn update_endpoint(
         ferrex_player_ui::endpoint::close_local_presentations,
         crate::app::bootstrap::endpoint::preserve_local_shell,
     );
-    if state.endpoint.generation != original_generation {
+    if state.connection.epoch() != original_epoch {
+        // The services were replaced (`ServerChosen` started a new epoch).
         // Native focus remains a fact of the retained window. Keep only an ID
         // still registered by the new factory, never a closed search/overlay.
         state.windows.focused =
@@ -193,11 +197,18 @@ mod quit_tests {
         state
             .windows
             .set(crate::domains::ui::windows::WindowKind::Main, window);
-        state.endpoint.retiring = true;
+        state.endpoint.stage_selection(
+            ferrex_player_ui::endpoint::PendingSelection {
+                destination: "http://127.0.0.1:10".into(),
+                original_endpoint: "http://127.0.0.1:9".into(),
+                original_account: None,
+            },
+        );
+        let retired = state.connection.epoch() - 1;
         let task = update(
             &mut state,
             DomainMessage::EndpointScoped {
-                generation: uuid::Uuid::new_v4(),
+                epoch: retired,
                 message: Box::new(DomainMessage::ContentScoped {
                     authority: crate::common::messages::ContentTaskAuthority {
                         authority: ferrex_player_ui::connection::presentation::Authority {

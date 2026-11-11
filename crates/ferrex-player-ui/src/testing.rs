@@ -168,7 +168,7 @@ pub mod connection {
     /// Answer the fixture session's pending requests as the server would, until
     /// none is pending: the stored session, the probe, the validation and the
     /// verification with `Ok`'s snapshot; or fail the first with `Err`'s failure.
-    pub(crate) fn answer_pending(
+    pub fn answer_pending(
         state: &mut State,
         server: &ServerKey,
         account: &AccountKey,

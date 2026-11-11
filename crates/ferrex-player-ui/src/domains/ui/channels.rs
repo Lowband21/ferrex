@@ -3670,7 +3670,7 @@ pub(crate) fn submit_connected(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     use crate::companion_receiver_root::normal::{self, Owner, Response};
-    if state.endpoint.retiring {
+    if state.endpoint.draining() {
         return Task::none();
     }
     let c = &mut state.domains.ui.state.channels;
@@ -3827,7 +3827,7 @@ pub(crate) fn connected_ack_returned(
     let request=match b.observation.clone(){Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::FiniteChannel{request})=>request,_=>return Task::none()};
     let current = crate::companion_receiver_root::normal::continuation_current(
         state, fence,
-    ) && !state.endpoint.retiring;
+    ) && !state.endpoint.draining();
     let c = &mut state.domains.ui.state.channels;
     c.connected_finite = None;
     c.connected_finite_prepared = None;

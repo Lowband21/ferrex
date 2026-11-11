@@ -72,17 +72,11 @@ fn view_content(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage> {
-    if state.endpoint.retiring {
+    if state.endpoint.draining() {
         let sizes = &state.domains.ui.state.size_provider;
-        let mut content = column![
-            text(if state.endpoint.draining() {
-                "Changing server…"
-            } else {
-                "Connecting…"
-            })
-            .size(sizes.scale_font(28.0))
-        ]
-        .spacing(16.0 * sizes.scale);
+        let mut content =
+            column![text("Changing server…").size(sizes.scale_font(28.0))]
+                .spacing(16.0 * sizes.scale);
         if let Some(error) = state
             .endpoint
             .error

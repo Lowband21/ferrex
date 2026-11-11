@@ -78,7 +78,7 @@ pub fn update(
     }
 
     let Some(message) =
-        crate::endpoint::admit(message, state.endpoint.generation)
+        crate::endpoint::admit(message, state.connection.epoch())
     else {
         return Task::none();
     };

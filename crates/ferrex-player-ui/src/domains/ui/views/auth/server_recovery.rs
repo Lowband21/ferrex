@@ -38,7 +38,7 @@ pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
         DomainMessage::Auth(AuthMessage::CheckSetupStatus)
     };
     let change = message(ServerRecoveryMessage::Open {
-        endpoint: state.endpoint.generation,
+        epoch: state.connection.epoch(),
     });
     column![
         text("Could not check server.").size(sizes.font.body_lg),
@@ -79,7 +79,7 @@ pub(super) fn login_server(
     }
     let sizes = &state.domains.ui.state.size_provider;
     let change = message(ServerRecoveryMessage::Open {
-        endpoint: state.endpoint.generation,
+        epoch: state.connection.epoch(),
     });
     let change_button = button(text("Change server").size(sizes.font.body))
         .style(button::text)

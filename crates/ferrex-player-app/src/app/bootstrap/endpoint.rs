@@ -21,27 +21,8 @@ pub fn update_staged(
     preserve_local_shell: impl FnOnce(&mut State, &mut State),
 ) -> Task<DomainMessage> {
     match message {
-        Message::Retired { generation } => {
-            if state.endpoint.generation != generation
-                || !state.endpoint.retiring
-                || state.endpoint.draining()
-                || !state.endpoint.retirement_complete()
-            {
-                return Task::none();
-            }
-            state.endpoint.finish_retirement();
-            // The picker's server is stored and served: the lifecycle ends
-            // the old session and shows the login flow for this one (D6).
-            let chosen = ferrex_player_ui::connection::server_chosen(state);
-            endpoint::fence(
-                ferrex_player_ui::connection::settle(state, chosen),
-                generation,
-            )
-        }
-        Message::DrainProgress { generation } => {
-            if state.endpoint.generation != generation
-                || !state.endpoint.draining()
-            {
+        Message::DrainProgress => {
+            if !state.endpoint.draining() {
                 return Task::none();
             }
             match drain_status(state) {
@@ -96,6 +77,14 @@ pub fn update_staged(
             {
                 return Task::none();
             }
+            // Only the lifecycle's server picker chooses a server (D6): the
+            // replacement reports the choice, and that report starts the
+            // epoch that fences every output of the replaced services.
+            if !state.connection.picker_open() {
+                state.endpoint.error =
+                    Some("Open Change server to choose a server.".into());
+                return Task::none();
+            }
             let original_endpoint = state.server_url.clone();
             let original_account = match &state.domains.auth.state.auth_flow {
                 crate::domains::auth::types::AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
@@ -124,35 +113,33 @@ pub fn update_staged(
             if let Some(cache) = &state.disk_media_repo_cache {
                 cache.revoke();
             }
-            Task::batch([
-                endpoint::fence(drain, state.endpoint.generation),
-                publication_progress(state),
-            ])
+            Task::batch([drain, publication_progress(state)])
         }
     }
 }
 
+/// The drain progresses once every prior publication finished. The root
+/// fences it by the current epoch, which a drain never changes.
 fn publication_progress(state: &State) -> Task<DomainMessage> {
     let Some(retirement) = state.endpoint.retirement_barrier() else {
         return Task::none();
     };
-    let generation = state.endpoint.generation;
-    endpoint::fence(
-        Task::perform(retirement, move |_| {
-            DomainMessage::Endpoint(Message::DrainProgress { generation })
-        }),
-        generation,
-    )
+    Task::perform(retirement, |_| {
+        DomainMessage::Endpoint(Message::DrainProgress)
+    })
 }
 
 /// The existing single State/service factory, after both positive barriers.
+/// The services are new, even for the address they replace, so the lifecycle
+/// is told `ServerChosen` here (D6): its new epoch fences every output of the
+/// replaced State before any of them can arrive.
 fn replace_endpoint(
     state: &mut State,
     selection: endpoint::PendingSelection,
     before_rebind: impl FnOnce(&mut State) -> Task<DomainMessage>,
     preserve_local_shell: impl FnOnce(&mut State, &mut State),
 ) -> Task<DomainMessage> {
-    let previous_generation = state.endpoint.generation;
+    let previous_epoch = state.connection.epoch();
     let teardown = before_rebind(state);
     let mut replacement = State::new_with_interface_mode(
         selection.destination.clone(),
@@ -164,9 +151,8 @@ fn replace_endpoint(
         })
         .err()
         .map(|_| "Server changed. Address not saved.".into());
-    replacement.endpoint.retiring = true;
     replacement.background = std::mem::take(&mut state.background);
-    // One lifecycle for the whole run: it learns of the new server next.
+    // One lifecycle for the whole run: it learns of the new services below.
     replacement.connection = std::mem::take(&mut state.connection);
     replacement.runtime_config = std::mem::take(&mut state.runtime_config);
     replacement.window_size = state.window_size;
@@ -181,10 +167,8 @@ fn replace_endpoint(
             .set(crate::domains::ui::windows::WindowKind::Main, main);
     }
     preserve_local_shell(state, &mut replacement);
-    let generation = replacement.endpoint.generation;
     let mut history = std::mem::take(&mut state.endpoint);
-    history.generation = generation;
-    history.retiring = true;
+    history.finish_retirement();
     history.error = replacement.endpoint.error.take();
     let retired = std::mem::replace(state, replacement);
     history.retain(
@@ -194,15 +178,12 @@ fn replace_endpoint(
     );
     state.endpoint = history;
     crate::infra::service_registry::init_registry(state.image_service.clone());
-    Task::batch([
-        endpoint::fence(teardown, previous_generation),
-        endpoint::fence(
-            Task::done(DomainMessage::Endpoint(Message::Retired {
-                generation,
-            })),
-            generation,
-        ),
-    ])
+    // Another server ends the session and probes it; the same server starts
+    // the session over from what is stored. Either way the new State's
+    // login flow or sign-in follows from the lifecycle's next states.
+    let chosen = ferrex_player_ui::connection::server_chosen(state);
+    let chosen = ferrex_player_ui::connection::settle(state, chosen);
+    Task::batch([endpoint::fence(teardown, previous_epoch), chosen])
 }
 
 /// Preserve device-local presentation/performance values, never account settings
@@ -216,7 +197,7 @@ pub fn preserve_local_shell(old: &mut State, replacement: &mut State) {
     replacement.focus.clear();
     replacement.focus.synchronize_input_scene(format!(
         "endpoint:{}",
-        replacement.endpoint.generation
+        replacement.connection.epoch()
     ));
     #[cfg(feature = "mpv-vulkan-composited")]
     {
@@ -228,6 +209,7 @@ pub fn preserve_local_shell(old: &mut State, replacement: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::messages::ContentTaskAuthority;
     use crate::domains::auth::{
         messages::AuthMessage,
         types::{AuthenticationFlow, AuthenticationMode},
@@ -236,6 +218,7 @@ mod tests {
     use ferrex_core::{
         domain::content_access::ContentAccessSnapshot, player_prelude::User,
     };
+    use ferrex_player_ui::connection::{self, testing};
     use iced::futures::{FutureExt, StreamExt};
     use std::sync::{
         Arc,
@@ -285,18 +268,25 @@ mod tests {
         )
     }
 
-    async fn output(task: Task<DomainMessage>, generation: Uuid) -> Message {
+    async fn output(task: Task<DomainMessage>, epoch: u64) -> Message {
         let mut stream = iced_runtime::task::into_stream(task)
             .expect("endpoint output Task");
         while let Some(action) = stream.next().await {
             if let iced_runtime::Action::Output(message) = action
                 && let Some(DomainMessage::Endpoint(message)) =
-                    endpoint::admit(message, generation)
+                    endpoint::admit(message, epoch)
             {
                 return message;
             }
         }
         panic!("typed endpoint output");
+    }
+
+    /// The server editor is the lifecycle's server picker (D6): open it.
+    fn pick(state: &mut State) {
+        let (opened, result) = connection::open_picker(state);
+        assert!(opened, "the lifecycle offers Change server");
+        drop(connection::settle(state, result));
     }
 
     fn authenticated_state(origin: &str, owner: Uuid) -> State {
@@ -333,7 +323,7 @@ mod tests {
                     expires_at: now + chrono::Duration::hours(1),
                 },
             ));
-        ferrex_player_ui::connection::testing::bind(&mut state);
+        testing::bind(&mut state);
         state
     }
 
@@ -353,10 +343,25 @@ mod tests {
         let main = iced::window::Id::unique();
         state.windows.set(WindowKind::Main, main);
         state.domains.ui.state.size_provider.scale = 1.5;
-        let original_generation = state.endpoint.generation;
+        let original_epoch = state.connection.epoch();
         let original_api = state.api_service.clone();
         let begun = AtomicUsize::new(0);
         let closed = AtomicUsize::new(0);
+        // Only the lifecycle's picker chooses a server: its report is what
+        // starts the epoch that fences the replaced services.
+        assert_eq!(
+            step(
+                &mut state,
+                Message::Select("127.0.0.1:10/api/v1".into()),
+                endpoint::DrainStatus::NoExecutorJoined,
+                &begun,
+                &closed,
+            )
+            .units(),
+            0
+        );
+        assert!(!state.endpoint.draining());
+        pick(&mut state);
         let progress = step(
             &mut state,
             Message::Select("127.0.0.1:10/api/v1".into()),
@@ -369,14 +374,14 @@ mod tests {
         assert!(Arc::ptr_eq(&original_api, &state.api_service));
         assert!(!state.is_authenticated);
         assert!(state.content_access.is_none());
-        let progress = output(progress, original_generation).await;
-        let ready = step(
+        let progress = output(progress, original_epoch).await;
+        drop(step(
             &mut state,
             progress,
             endpoint::DrainStatus::NoExecutorJoined,
             &begun,
             &closed,
-        );
+        ));
         assert_eq!(state.server_url, "http://127.0.0.1:10");
         assert!(!state.domains.auth.state.is_authenticated);
         assert!(!state.endpoint.draining());
@@ -408,14 +413,18 @@ mod tests {
         );
         assert_eq!(begun.load(Ordering::SeqCst), 1);
         assert_eq!(closed.load(Ordering::SeqCst), 1);
+        // The new services started a new epoch: the old ones' completions
+        // are dropped, the session ended and the new server is probed.
+        assert!(state.connection.epoch() > original_epoch);
         let stale = DomainMessage::EndpointScoped {
-            generation: original_generation,
+            epoch: original_epoch,
             message: Box::new(DomainMessage::Auth(AuthMessage::LogoutComplete)),
         };
-        assert!(endpoint::admit(stale, state.endpoint.generation).is_none());
-        let replacement_generation = state.endpoint.generation;
-        let ready = output(ready, replacement_generation).await;
-        let old_ready = ready.clone();
+        assert!(endpoint::admit(stale, state.connection.epoch()).is_none());
+        assert!(state.connection.authority().is_none());
+        assert_eq!(testing::requested(&state), Some("probe"));
+        let replacement_epoch = state.connection.epoch();
+        pick(&mut state);
         let next = step(
             &mut state,
             Message::Select("127.0.0.1:11".into()),
@@ -423,19 +432,7 @@ mod tests {
             &begun,
             &closed,
         );
-        // Even a queued same-generation Retired cannot bootstrap a bundle now draining.
-        assert_eq!(
-            step(
-                &mut state,
-                old_ready.clone(),
-                endpoint::DrainStatus::NoExecutorJoined,
-                &begun,
-                &closed
-            )
-            .units(),
-            0
-        );
-        let progress = output(next, replacement_generation).await;
+        let progress = output(next, replacement_epoch).await;
         drop(step(
             &mut state,
             progress,
@@ -444,11 +441,12 @@ mod tests {
             &closed,
         ));
         assert_eq!(state.endpoint.retained_count(), 2);
-        assert_ne!(replacement_generation, state.endpoint.generation);
+        assert!(state.connection.epoch() > replacement_epoch);
+        // A finished drain's late progress changes nothing.
         assert_eq!(
             step(
                 &mut state,
-                old_ready,
+                Message::DrainProgress,
                 endpoint::DrainStatus::NoExecutorJoined,
                 &begun,
                 &closed
@@ -456,7 +454,7 @@ mod tests {
             .units(),
             0
         );
-        let before = state.endpoint.generation;
+        let before = state.connection.epoch();
         assert_eq!(
             step(
                 &mut state,
@@ -468,7 +466,7 @@ mod tests {
             .units(),
             0
         );
-        assert_eq!(state.endpoint.generation, before);
+        assert_eq!(state.connection.epoch(), before);
         assert_eq!(state.server_url, "http://127.0.0.1:11");
     }
 
@@ -478,7 +476,9 @@ mod tests {
         isolated_root();
         let original = "http://127.0.0.1:9";
         let mut state = State::new(original.into());
-        let generation = state.endpoint.generation;
+        testing::signed_out(&mut state);
+        pick(&mut state);
+        let epoch = state.connection.epoch();
         let original_api = state.api_service.clone();
         let begun = AtomicUsize::new(0);
         let closed = AtomicUsize::new(0);
@@ -515,7 +515,7 @@ mod tests {
             state.endpoint.pending_selection().unwrap().destination,
             original
         );
-        assert_eq!(state.endpoint.generation, generation);
+        assert_eq!(state.connection.epoch(), epoch);
         assert!(Arc::ptr_eq(&original_api, &state.api_service));
         let mut stream = iced_runtime::task::into_stream(latest).unwrap();
         assert!(stream.next().now_or_never().is_none());
@@ -523,18 +523,7 @@ mod tests {
         assert_eq!(
             step(
                 &mut state,
-                Message::DrainProgress { generation },
-                endpoint::DrainStatus::NoExecutorJoined,
-                &begun,
-                &closed
-            )
-            .units(),
-            0
-        );
-        assert_eq!(
-            step(
-                &mut state,
-                Message::Retired { generation },
+                Message::DrainProgress,
                 endpoint::DrainStatus::NoExecutorJoined,
                 &begun,
                 &closed
@@ -553,35 +542,27 @@ mod tests {
             b"original A commit finished"
         );
         let Some(DomainMessage::Endpoint(progress)) =
-            endpoint::admit(progress, generation)
+            endpoint::admit(progress, epoch)
         else {
             panic!("typed progress");
         };
-        let ready = step(
+        drop(step(
             &mut state,
             progress,
             endpoint::DrainStatus::NoExecutorJoined,
             &begun,
             &closed,
-        );
-        assert_ne!(state.endpoint.generation, generation);
+        ));
+        assert!(state.connection.epoch() > epoch);
         assert_eq!(state.server_url, original);
         assert!(!Arc::ptr_eq(&original_api, &state.api_service));
         // B was never constructed or archived; only the actual original A was retired.
         assert_eq!(state.endpoint.retained_count(), 1);
         assert_eq!(begun.load(Ordering::SeqCst), 1);
         assert_eq!(closed.load(Ordering::SeqCst), 1);
-        let ready = output(ready, state.endpoint.generation).await;
-        let bootstrap = step(
-            &mut state,
-            ready,
-            endpoint::DrainStatus::NoExecutorJoined,
-            &begun,
-            &closed,
-        );
-        assert!(!state.endpoint.retiring);
-        assert!(bootstrap.units() > 0);
-        drop(bootstrap); // No new authentication/network task is executed.
+        // New services for the original address: the lifecycle starts the
+        // session over from what is stored, on the new State.
+        assert_eq!(testing::requested(&state), Some("read"));
         assert!(stream.next().await.is_none());
     }
 
@@ -598,10 +579,11 @@ mod tests {
         state.domains.player.state.current_media_id = Some(media);
         let operation = Uuid::new_v4();
         state.domains.ui.state.channels.save_command_id = Some(operation);
-        let generation = state.endpoint.generation;
+        let epoch = state.connection.epoch();
         let original_api = state.api_service.clone();
         let begun = AtomicUsize::new(0);
         let closed = AtomicUsize::new(0);
+        pick(&mut state);
         let first = step(
             &mut state,
             Message::Select("127.0.0.1:10".into()),
@@ -609,7 +591,7 @@ mod tests {
             &begun,
             &closed,
         );
-        let progress = output(first, generation).await;
+        let progress = output(first, epoch).await;
         assert_eq!(
             step(
                 &mut state,
@@ -630,7 +612,7 @@ mod tests {
         let library_before = format!("{:?}", state.domains.library.state);
         for message in [DomainMessage::Auth(AuthMessage::LogoutComplete),
             DomainMessage::Library(crate::domains::library::messages::LibraryMessage::UpdateLibraryFormName("stale-catalog".into()))] {
-            let stale = DomainMessage::EndpointScoped { generation, message: Box::new(message) };
+            let stale = DomainMessage::EndpointScoped { epoch, message: Box::new(message) };
             assert_eq!(crate::update::update(&mut state, stale).units(), 0);
         }
         assert_eq!(
@@ -664,7 +646,7 @@ mod tests {
         assert_eq!(
             step(
                 &mut state,
-                Message::DrainProgress { generation },
+                Message::DrainProgress,
                 endpoint::DrainStatus::Refused,
                 &begun,
                 &closed
@@ -673,30 +655,19 @@ mod tests {
             0
         );
         assert!(state.endpoint.error.is_some());
-        assert_eq!(state.endpoint.generation, generation);
+        assert_eq!(state.connection.epoch(), epoch);
         assert!(Arc::ptr_eq(&original_api, &state.api_service));
         assert_eq!(state.domains.player.state.current_media_id, Some(media));
         assert_eq!(begun.load(Ordering::SeqCst), 1);
         assert_eq!(closed.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            step(
-                &mut state,
-                Message::Retired { generation },
-                endpoint::DrainStatus::ExecutorDrained,
-                &begun,
-                &closed
-            )
-            .units(),
-            0
-        );
-        let ready = step(
+        drop(step(
             &mut state,
-            Message::DrainProgress { generation },
+            Message::DrainProgress,
             endpoint::DrainStatus::ExecutorDrained,
             &begun,
             &closed,
-        );
-        assert_ne!(state.endpoint.generation, generation);
+        ));
+        assert!(state.connection.epoch() > epoch);
         assert!(!Arc::ptr_eq(&original_api, &state.api_service));
         assert_eq!(state.endpoint.retained_count(), 1);
         assert_eq!(
@@ -715,19 +686,10 @@ mod tests {
         );
         assert_eq!(begun.load(Ordering::SeqCst), 1);
         assert_eq!(closed.load(Ordering::SeqCst), 1);
-        let ready = output(ready, state.endpoint.generation).await;
-        drop(step(
-            &mut state,
-            ready,
-            endpoint::DrainStatus::ExecutorDrained,
-            &begun,
-            &closed,
-        ));
-        assert!(!state.endpoint.retiring);
         assert_eq!(
             step(
                 &mut state,
-                Message::DrainProgress { generation },
+                Message::DrainProgress,
                 endpoint::DrainStatus::ExecutorDrained,
                 &begun,
                 &closed
@@ -735,5 +697,128 @@ mod tests {
             .units(),
             0
         );
+    }
+
+    /// Stage C's live bug (D6): a drain retargeted back to the original
+    /// address builds fresh services for it, unauthenticated. The host
+    /// reports `ServerChosen` for the same server, so the lifecycle starts
+    /// the session over under a new epoch: nothing of the old State lands,
+    /// and the new State restores the stored session, or starts the login
+    /// flow when none is stored.
+    #[tokio::test]
+    #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]
+    async fn endpoint_retarget_to_the_original_starts_the_session_over_on_the_new_services()
+     {
+        use crate::domains::library::messages::LibraryMessage;
+        isolated_root();
+        let original = "http://127.0.0.1:9";
+        for stored in [true, false] {
+            let owner = Uuid::new_v4();
+            let mut state = authenticated_state(original, owner);
+            let epoch = state.connection.epoch();
+            let authority = ContentTaskAuthority::capture(&state).unwrap();
+            let snapshot = state.content_access.as_deref().cloned().unwrap();
+            let original_api = state.api_service.clone();
+            let begun = AtomicUsize::new(0);
+            let closed = AtomicUsize::new(0);
+            pick(&mut state);
+            let first = step(
+                &mut state,
+                Message::Select("127.0.0.1:10".into()),
+                endpoint::DrainStatus::Pending,
+                &begun,
+                &closed,
+            );
+            let progress = output(first, epoch).await;
+            drop(step(
+                &mut state,
+                Message::Select(original.into()),
+                endpoint::DrainStatus::Pending,
+                &begun,
+                &closed,
+            ));
+            drop(step(
+                &mut state,
+                progress,
+                endpoint::DrainStatus::ExecutorDrained,
+                &begun,
+                &closed,
+            ));
+            // Fresh services for the same address, and a new epoch.
+            assert_eq!(state.server_url, original);
+            assert!(!Arc::ptr_eq(&original_api, &state.api_service));
+            assert!(state.connection.epoch() > epoch);
+            assert!(state.connection.authority().is_none());
+            assert!(!authority.is_current(&state));
+            assert_eq!(testing::requested(&state), Some("read"));
+            // The old State's outputs, endpoint- or content-scoped, are dropped.
+            let stale = |name: &str| {
+                DomainMessage::Library(LibraryMessage::UpdateLibraryFormName(
+                    name.into(),
+                ))
+            };
+            let content = |message| DomainMessage::ContentScoped {
+                authority: authority.clone(),
+                message: Box::new(message),
+            };
+            let before = format!("{:?}", state.domains.library.state);
+            for message in [
+                DomainMessage::EndpointScoped {
+                    epoch,
+                    message: Box::new(DomainMessage::Auth(
+                        AuthMessage::LogoutComplete,
+                    )),
+                },
+                content(stale("content-scoped")),
+                DomainMessage::EndpointScoped {
+                    epoch,
+                    message: Box::new(content(stale("both"))),
+                },
+            ] {
+                assert_eq!(
+                    crate::update::update(&mut state, message).units(),
+                    0
+                );
+            }
+            assert_eq!(before, format!("{:?}", state.domains.library.state));
+            if stored {
+                // A usable stored session: probed, validated, verified, Ready.
+                let server = connection::server_key(original).unwrap();
+                let account = authority.authority.account.clone();
+                drop(testing::answer_pending(
+                    &mut state,
+                    &server,
+                    &account,
+                    Ok(snapshot),
+                ));
+                let Some(connection::presentation::connection_lifecycle::ConnectionState::Ready {
+                    authority: restored,
+                    ..
+                }) = state.connection.state().cloned()
+                else {
+                    panic!("Ready: {:?}", state.connection.state());
+                };
+                assert_eq!(restored.epoch, state.connection.epoch());
+                assert_eq!(restored.account, account);
+                assert!(state.is_authenticated);
+                assert!(matches!(
+                    state.domains.auth.state.auth_flow,
+                    AuthenticationFlow::Authenticated { .. }
+                ));
+            } else {
+                // None stored: the server is probed, then the login flow
+                // starts on the new State.
+                testing::signed_out(&mut state);
+                assert!(matches!(
+                    state.connection.state(),
+                    Some(connection::presentation::connection_lifecycle::ConnectionState::SignedOut { .. })
+                ));
+                assert!(!state.is_authenticated);
+                assert!(matches!(
+                    state.domains.auth.state.auth_flow,
+                    AuthenticationFlow::LoadingUsers
+                ));
+            }
+        }
     }
 }

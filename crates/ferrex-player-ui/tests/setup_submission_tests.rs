@@ -26,6 +26,22 @@ fn assert_isolated_process() {
     }
 }
 
+/// The server services were replaced for the same server: the lifecycle's
+/// pick starts a new epoch (D6), which fences every callback of the old one.
+fn replace_services(state: &mut State) {
+    use ferrex_player_ui::connection;
+    let flow = state.domains.auth.state.auth_flow.clone();
+    if state.connection.state().is_none() {
+        connection::testing::signed_out(state);
+    }
+    let (opened, picked) = connection::open_picker(state);
+    assert!(opened, "the lifecycle offers Change server");
+    drop(connection::settle(state, picked));
+    let chosen = connection::server_chosen(state);
+    drop(connection::settle(state, chosen));
+    state.domains.auth.state.auth_flow = flow;
+}
+
 fn ready_state(url: String) -> State {
     assert_isolated_process();
     let mut state = State::new(url);
@@ -257,7 +273,7 @@ async fn healthy_login_server_selection_preserves_cancel_draft_and_fences_visits
     {
         *loading = false;
     }
-    state.endpoint.generation = uuid::Uuid::new_v4();
+    replace_services(&mut state);
     drop(update_auth(&mut state, open));
     assert!(
         server_recovery::current(&state).is_none(),
@@ -365,7 +381,7 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
     let original = state.server_url.clone();
     let api = state.api_service.clone();
     let auth = state.domains.auth.state.auth_service.clone();
-    let endpoint = state.endpoint.generation;
+    let epoch = state.connection.epoch();
     let mut ui = iced_test::simulator(view_auth(
         &state,
         &state.domains.auth.state.auth_flow,
@@ -400,7 +416,7 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
         ))) if value == destination));
     assert!(output.next().await.is_none());
     assert_eq!(state.server_url, original);
-    assert_eq!(state.endpoint.generation, endpoint);
+    assert_eq!(state.connection.epoch(), epoch);
     assert!(Arc::ptr_eq(&state.api_service, &api));
     assert!(Arc::ptr_eq(&state.domains.auth.state.auth_service, &auth));
     assert!(
@@ -452,7 +468,7 @@ async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
         &mut state,
         AuthMessage::SetupStatusFailed("refused".into()),
     ));
-    let original_endpoint = state.endpoint.generation;
+    let original_epoch = state.connection.epoch();
     let open = click(&state, "Change server");
     drop(update_auth(&mut state, open.clone()));
     let old_visit = server_recovery::current(&state).unwrap().visit;
@@ -511,8 +527,8 @@ async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
     let cancel = click(&state, "Cancel");
     drop(update_auth(&mut state, cancel));
     assert!(server_recovery::current(&state).is_none());
-    state.endpoint.generation = uuid::Uuid::new_v4();
-    assert_ne!(state.endpoint.generation, original_endpoint);
+    replace_services(&mut state);
+    assert_ne!(state.connection.epoch(), original_epoch);
     drop(update_auth(&mut state, open));
     assert!(
         server_recovery::current(&state).is_none(),

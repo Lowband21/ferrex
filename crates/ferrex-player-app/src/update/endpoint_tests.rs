@@ -21,7 +21,11 @@ fn isolated_root() {
     }
 }
 async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
-    let before = state.endpoint.generation;
+    let before = state.connection.epoch();
+    // The server editor is the lifecycle's server picker (D6).
+    let (opened, picker) = ferrex_player_ui::connection::open_picker(state);
+    assert!(opened, "the lifecycle offers Change server");
+    drop(ferrex_player_ui::connection::settle(state, picker));
     let task = update(
         state,
         DomainMessage::Endpoint(endpoint::Message::Select(destination.into())),
@@ -30,7 +34,7 @@ async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
         state.endpoint.draining(),
         "actual original coordinator remains in staged State"
     );
-    assert_eq!(state.endpoint.generation, before);
+    assert_eq!(state.connection.epoch(), before);
     assert_eq!(
         ferrex_player_ui::companion_receiver_root::endpoint_drain_status(state),
         endpoint::DrainStatus::NoExecutorJoined,
@@ -53,45 +57,23 @@ async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
     let mut stream = iced_runtime::task::into_stream(task)
         .expect("real original publication barrier");
     let mut progress = 0;
-    let mut retirement_completions = 0;
     while let Some(action) = stream.next().await {
         let iced_runtime::Action::Output(message) = action else {
             panic!("unexpected pre-swap effect");
         };
-        let original_factory_task = update(state, message);
-        let mut retirement =
-            iced_runtime::task::into_stream(original_factory_task)
-                .expect("original factory returns its retirement completion");
-        while let Some(action) = retirement.next().await {
-            let iced_runtime::Action::Output(message) = action else {
-                panic!("unexpected factory teardown effect in idle fixture");
-            };
-            let DomainMessage::EndpointScoped {
-                generation,
-                message: inner,
-            } = &message
-            else {
-                panic!("original retirement must retain its endpoint fence");
-            };
-            assert_eq!(*generation, state.endpoint.generation);
-            assert!(
-                matches!(inner.as_ref(), DomainMessage::Endpoint(endpoint::Message::Retired {
-                generation: completed,
-            }) if completed == generation)
-            );
-            // Consume the observed original completion only. Its newly returned
-            // auth/network task is dropped, never polled by this fixture.
-            drop(update(state, message));
-            retirement_completions += 1;
-        }
+        assert!(
+            matches!(&message, DomainMessage::EndpointScoped { epoch, .. } if *epoch == before),
+            "the drain's progress carries the drained services' epoch"
+        );
+        // The replacement reports ServerChosen to the lifecycle; the new
+        // services' first requests are returned, never polled here.
+        drop(update(state, message));
         progress += 1;
     }
     assert_eq!(progress, 1);
-    assert_eq!(retirement_completions, 1);
     assert!(!state.endpoint.draining());
-    assert_ne!(state.endpoint.generation, before);
+    assert!(state.connection.epoch() > before);
     assert_eq!(state.server_url, destination);
-    assert!(!state.endpoint.retiring);
 }
 
 #[tokio::test]
@@ -105,6 +87,7 @@ async fn completion_composed_endpoint_login_change_clears_password_and_rejects_o
     };
     isolated_root();
     let mut state = Box::new(State::new("http://127.0.0.1:3030".into()));
+    ferrex_player_ui::connection::testing::signed_out(&mut state);
     state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
         username: "old-server-user".into(),
         password: SecureCredential::new("unsubmitted-fixture".into()),
@@ -113,11 +96,11 @@ async fn completion_composed_endpoint_login_change_clears_password_and_rejects_o
         error: None,
         loading: false,
     };
-    let generation = state.endpoint.generation;
+    let epoch = state.connection.epoch();
     drop(update(
         &mut state,
         DomainMessage::Auth(AuthMessage::ServerRecovery(Server::Open {
-            endpoint: generation,
+            epoch,
         })),
     ));
     let visit =
@@ -142,7 +125,7 @@ async fn completion_composed_endpoint_login_change_clears_password_and_rejects_o
         drop(update(
             &mut state,
             DomainMessage::EndpointScoped {
-                generation,
+                epoch,
                 message: Box::new(DomainMessage::Auth(message)),
             },
         ));
@@ -169,6 +152,7 @@ async fn completion_composed_endpoint_idle_aba_retains_windows_and_rejects_old_c
         "http://127.0.0.1:3030".into(),
         InterfaceMode::TenFoot,
     ));
+    ferrex_player_ui::connection::testing::signed_out(&mut state);
     let main = iced::window::Id::unique();
     state.windows.set(
         ferrex_player_ui::domains::ui::windows::WindowKind::Main,
@@ -187,7 +171,7 @@ async fn completion_composed_endpoint_idle_aba_retains_windows_and_rejects_old_c
             &state,
         )
         .unwrap();
-    let original_generation = state.endpoint.generation;
+    let original_epoch = state.connection.epoch();
     let original_input = state.focus.input_generation();
     let original_api = state.api_service.clone();
     select_idle(&mut state, "http://127.0.0.1:3031", false).await;
@@ -211,7 +195,7 @@ async fn completion_composed_endpoint_idle_aba_retains_windows_and_rejects_old_c
     drop(update(
         &mut state,
         DomainMessage::EndpointScoped {
-            generation: original_generation,
+            epoch: original_epoch,
             message: Box::new(DomainMessage::WindowFocusObserved {
                 window: main,
                 focused: false,
@@ -250,18 +234,22 @@ async fn completion_composed_endpoint_idle_aba_retains_windows_and_rejects_old_c
         state.focus.input_generation() > middle_input,
         "A -> B -> A never reuses the original deferred widget scope"
     );
-    let before = state.endpoint.generation;
+    let before = state.connection.epoch();
     drop(update(&mut state, DomainMessage::EndpointScoped {
-        generation: original_generation,
+        epoch: original_epoch,
         message: Box::new(DomainMessage::Ui(ferrex_player_ui::domains::ui::shell_ui::UiShellMessage::ToggleInterfaceMode.into())),
     }));
     assert_eq!(state.interface_mode, InterfaceMode::TenFoot);
-    assert_eq!(state.endpoint.generation, before);
+    assert_eq!(state.connection.epoch(), before);
     drop(update(
         &mut state,
-        DomainMessage::Endpoint(endpoint::Message::Retired {
-            generation: original_generation,
-        }),
+        DomainMessage::EndpointScoped {
+            epoch: original_epoch,
+            message: Box::new(DomainMessage::Endpoint(
+                endpoint::Message::DrainProgress,
+            )),
+        },
     ));
-    assert_eq!(state.endpoint.generation, before);
+    assert_eq!(state.connection.epoch(), before);
+    assert_eq!(state.server_url, "http://127.0.0.1:3030");
 }

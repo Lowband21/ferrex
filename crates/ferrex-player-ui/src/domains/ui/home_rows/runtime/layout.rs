@@ -242,7 +242,7 @@ fn home_scene(
     (super::active(state)
         && state.is_authenticated
         && state.domains.auth.state.is_authenticated
-        && !state.endpoint.retiring
+        && !state.endpoint.draining()
         && !state.domains.search.state.presentation.is_open()
         && !state.domains.ui.state.collection_save.visible
         && !crate::domains::ui::collections::authoring::browse_save_visible(

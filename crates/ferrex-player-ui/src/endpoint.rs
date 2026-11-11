@@ -1,5 +1,11 @@
 //! Lifetime data for the single application endpoint coordinator.
 //! UI emits Select; only ordinary app bootstrap may replace services.
+//!
+//! **One fence (D6).** Messages are fenced by the connection lifecycle's
+//! epoch, the session fence: [`fence`] stamps a task's outputs with it and
+//! [`admit`] drops an output stamped with another. Replacing the server
+//! services always reports `ServerChosen`, which starts a new epoch, so the
+//! replaced State's outputs are dropped.
 use crate::{common::messages::DomainMessage, state::State};
 use futures::{
     FutureExt,
@@ -11,8 +17,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum Message {
     Select(String),
-    DrainProgress { generation: Uuid },
-    Retired { generation: Uuid },
+    /// The drain may have progressed; fenced by the epoch it was sent under.
+    DrainProgress,
 }
 
 /// The receiver classifies its original owner/Driver; a status never grants a
@@ -53,28 +59,16 @@ impl Recovery {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Lifetime {
-    pub generation: Uuid,
-    pub retiring: bool,
     pub error: Option<String>,
     retirement: Option<Shared<BoxFuture<'static, ()>>>,
     pending_selection: Option<PendingSelection>,
     recoveries: Vec<Recovery>,
 }
-impl Default for Lifetime {
-    fn default() -> Self {
-        Self {
-            generation: Uuid::new_v4(),
-            retiring: false,
-            error: None,
-            retirement: None,
-            pending_selection: None,
-            recoveries: vec![],
-        }
-    }
-}
 impl Lifetime {
+    /// A server change is draining the current services: from `Select`
+    /// until the replacement services are in place.
     pub fn draining(&self) -> bool {
         self.pending_selection.is_some()
     }
@@ -85,7 +79,6 @@ impl Lifetime {
 
     pub fn stage_selection(&mut self, selection: PendingSelection) {
         self.pending_selection = Some(selection);
-        self.retiring = true;
         self.error = None;
     }
 
@@ -135,7 +128,6 @@ impl Lifetime {
 
     pub fn finish_retirement(&mut self) {
         self.retirement = None;
-        self.retiring = false;
     }
 
     pub fn retained_count(&self) -> usize {
@@ -180,30 +172,43 @@ pub fn close_local_presentations(state: &mut State) -> Task<DomainMessage> {
     Task::batch([overlay, search])
 }
 
-pub fn fence(
-    task: Task<DomainMessage>,
-    generation: Uuid,
-) -> Task<DomainMessage> {
+/// Stamp a task's outputs with the epoch they belong to.
+pub fn fence(task: Task<DomainMessage>, epoch: u64) -> Task<DomainMessage> {
     task.map(move |message| DomainMessage::EndpointScoped {
-        generation,
+        epoch,
         message: Box::new(message),
     })
 }
 
 /// Reject old boot/auth/read/focus/window completions before any root reducer.
-pub fn admit(
-    mut message: DomainMessage,
-    generation: Uuid,
-) -> Option<DomainMessage> {
+pub fn admit(mut message: DomainMessage, epoch: u64) -> Option<DomainMessage> {
     while let DomainMessage::EndpointScoped {
-        generation: owner,
+        epoch: owner,
         message: inner,
     } = message
     {
-        if owner != generation {
+        if owner != epoch {
             return None;
         }
         message = *inner;
+    }
+    Some(message)
+}
+
+/// [`admit`] for a message the caller only inspects.
+pub fn admitted(
+    mut message: &DomainMessage,
+    epoch: u64,
+) -> Option<&DomainMessage> {
+    while let DomainMessage::EndpointScoped {
+        epoch: owner,
+        message: inner,
+    } = message
+    {
+        if *owner != epoch {
+            return None;
+        }
+        message = inner;
     }
     Some(message)
 }

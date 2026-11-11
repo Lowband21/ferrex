@@ -54,7 +54,6 @@ pub enum CardStatus {
 struct Owner {
     authority: ContentTaskAuthority,
     auth: usize,
-    endpoint: Uuid,
 }
 impl Owner {
     fn capture(state: &State) -> Option<Self> {
@@ -64,13 +63,11 @@ impl Owner {
             authority,
             auth: std::sync::Arc::as_ptr(&state.domains.auth.state.auth_service)
                 as *const () as usize,
-            endpoint: state.endpoint.generation,
         })
     }
     fn current(&self, state: &State) -> bool {
         self.authority.is_current(state)
             && state.domains.auth.state.is_authenticated
-            && self.endpoint == state.endpoint.generation
             && self.auth
                 == std::sync::Arc::as_ptr(
                     &state.domains.auth.state.auth_service,
@@ -777,7 +774,7 @@ pub fn eligible(state: &State) -> bool {
     super::active(state)
         && state.is_authenticated
         && state.domains.auth.state.is_authenticated
-        && !state.endpoint.retiring
+        && !state.endpoint.draining()
         && state.windows.get(WindowKind::Main).is_some()
         && !state.domains.search.state.presentation.is_open()
         && !state.domains.ui.state.collection_save.visible

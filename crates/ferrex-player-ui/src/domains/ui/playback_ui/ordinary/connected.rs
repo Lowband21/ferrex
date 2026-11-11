@@ -261,7 +261,7 @@ pub(crate) fn submit(state: &mut State) -> Task<DomainMessage> {
     {
         return Task::none();
     }
-    if state.endpoint.retiring {
+    if state.endpoint.draining() {
         return Task::none();
     }
     let Some(b) = state.ordinary_playback.connected.as_ref() else {

@@ -7,7 +7,6 @@ use iced::{
     widget::Id,
     window,
 };
-use uuid::Uuid;
 
 use super::steamos_identity::Identity;
 use crate::domains::ui::{
@@ -46,11 +45,11 @@ pub(super) enum Message {
 pub(super) struct Shortcut {
     message: DomainMessage,
     binding: tenfoot::ControllerBinding,
-    endpoint: Uuid,
+    epoch: u64,
 }
 impl Shortcut {
     fn current(&self, state: &State) -> bool {
-        self.endpoint == state.endpoint.generation
+        self.epoch == state.connection.epoch()
             && tenfoot::controller_binding(state) == Some(self.binding)
     }
 }
@@ -99,7 +98,7 @@ struct KeyboardRequest {
     nonce: u64,
     field: Id,
     window: window::Id,
-    endpoint: Uuid,
+    epoch: u64,
     generation: u64,
     started: Instant,
     query_in_flight: bool,
@@ -107,7 +106,7 @@ struct KeyboardRequest {
 }
 impl KeyboardRequest {
     fn current(&self, state: &State) -> bool {
-        self.endpoint == state.endpoint.generation
+        self.epoch == state.connection.epoch()
             && self.generation == state.focus.input_generation()
             && state.windows.get_kind(self.window).is_some()
             && state.interface_mode.is_tenfoot()
@@ -234,11 +233,8 @@ impl Host {
         let mut inner = message;
         loop {
             match inner {
-                DomainMessage::EndpointScoped {
-                    generation,
-                    message,
-                } => {
-                    if *generation != state.endpoint.generation {
+                DomainMessage::EndpointScoped { epoch, message } => {
+                    if *epoch != state.connection.epoch() {
                         return None;
                     }
                     inner = message;
@@ -287,17 +283,10 @@ impl Host {
         if !self.active() {
             return None;
         }
-        let mut message = original;
-        while let DomainMessage::EndpointScoped {
-            generation,
-            message: inner,
-        } = message
-        {
-            if *generation != state.endpoint.generation {
-                return None;
-            }
-            message = inner;
-        }
+        let message = ferrex_player_ui::endpoint::admitted(
+            original,
+            state.connection.epoch(),
+        )?;
         let DomainMessage::Ui(UiMessage::Shell(tenfoot_shell)) = message else {
             return None;
         };
@@ -320,7 +309,7 @@ impl Host {
                 generation: *generation,
                 epoch: *epoch,
             },
-            endpoint: state.endpoint.generation,
+            epoch: state.connection.epoch(),
         };
         if !shortcut.current(state) {
             return None;
@@ -349,7 +338,7 @@ impl Host {
             nonce: self.nonce,
             field,
             window,
-            endpoint: state.endpoint.generation,
+            epoch: state.connection.epoch(),
             generation: state.focus.input_generation(),
             started: Instant::now(),
             query_in_flight: false,
@@ -565,7 +554,7 @@ mod tests {
             host.window_shortcut(
                 &state,
                 &DomainMessage::EndpointScoped {
-                    generation: uuid::Uuid::new_v4(),
+                    epoch: state.connection.epoch() - 1,
                     message: Box::new(DomainMessage::Player(
                         PlayerMessage::ToggleFullscreen
                     )),

@@ -2240,7 +2240,7 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         InterfaceMode::TenFoot,
     )))
     .await;
-    let endpoint = frame.state.endpoint.generation;
+    let epoch = frame.state.connection.epoch();
     let task = crate::update::update(
         &mut frame.state,
         DomainMessage::Auth(AuthMessage::CheckSetupStatus),
@@ -2283,7 +2283,7 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         "the current native Retry runs the original refused read, never fabricating setup"
     );
     assert_eq!(frame.state.server_url, "http://127.0.0.1:9");
-    assert_eq!(frame.state.endpoint.generation, endpoint);
+    assert_eq!(frame.state.connection.epoch(), epoch);
 
     frame
         .controller(SpatialAction::Move(SpatialDirection::Down))
@@ -2316,7 +2316,7 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
     frame.controller(SpatialAction::Back).await;
     assert!(!access::server_editing(&frame.state));
     assert_eq!(frame.state.server_url, "http://127.0.0.1:9");
-    assert_eq!(frame.state.endpoint.generation, endpoint);
+    assert_eq!(frame.state.connection.epoch(), epoch);
     assert!(frame.state.domains.auth.state.setup_status_failed);
     assert_eq!(
         frame
@@ -2340,7 +2340,7 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
     let task = crate::update::update(
         &mut frame.state,
         DomainMessage::EndpointScoped {
-            generation: uuid::Uuid::new_v4(),
+            epoch: epoch - 1,
             message: Box::new(DomainMessage::Auth(
                 AuthMessage::SetupStatusChecked(positive.clone()),
             )),

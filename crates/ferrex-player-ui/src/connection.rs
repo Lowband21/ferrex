@@ -807,7 +807,14 @@ pub fn login_succeeded(
     state.connection.stored = None;
     state.connection.identity =
         Some((user, permissions, AuthenticationMode::Online));
-    step(state, ConnectionEvent::SignedIn { server, account })
+    let epoch = state.connection.epoch();
+    let result = step(state, ConnectionEvent::SignedIn { server, account });
+    if state.connection.epoch() != epoch {
+        // The lifecycle took the login, which closes its server picker: an
+        // editor still open can no longer choose a server.
+        state.connection.picker = None;
+    }
+    result
 }
 
 /// Take a recovery action; anything not listed and enabled is ignored.
@@ -842,7 +849,9 @@ pub fn picker_cancelled(state: &mut State) -> DomainUpdateResult {
     )
 }
 
-/// The picker's server is stored and its services are in place: report it.
+/// The picker's server is stored and new services are in place for it, even
+/// for the address they replace: report it. The lifecycle starts a new epoch,
+/// which fences every output of the replaced services.
 pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
     let (Some(op), Some(server)) =
         (state.connection.picker.take(), server_key(&state.server_url))

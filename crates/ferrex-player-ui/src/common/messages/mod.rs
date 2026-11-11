@@ -80,8 +80,10 @@ pub enum DomainMessage {
     Endpoint(crate::endpoint::Message),
     /// The connection lifecycle's ticker, effect results and signals (D6).
     Connection(crate::connection::Message),
+    /// A message fenced by the connection lifecycle's epoch it was sent
+    /// under (`crate::endpoint::fence`); dropped under another.
     EndpointScoped {
-        generation: uuid::Uuid,
+        epoch: u64,
         message: Box<DomainMessage>,
     },
     CompanionReceiver(crate::domains::companion_receiver::shell::Message),
@@ -294,8 +296,8 @@ impl std::fmt::Debug for DomainMessage {
             Self::Connection(message) => {
                 f.debug_tuple("Connection").field(message).finish()
             }
-            Self::EndpointScoped { generation, .. } => {
-                f.debug_tuple("EndpointScoped").field(generation).finish()
+            Self::EndpointScoped { epoch, .. } => {
+                f.debug_tuple("EndpointScoped").field(epoch).finish()
             }
             Self::CompanionReceiver(message) => {
                 f.debug_tuple("CompanionReceiver").field(message).finish()
