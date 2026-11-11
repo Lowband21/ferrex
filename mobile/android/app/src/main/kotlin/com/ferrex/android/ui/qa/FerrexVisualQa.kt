@@ -38,7 +38,16 @@ import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
-import com.ferrex.android.ui.components.requiredTheaterPlateRecoveryActions
+import com.ferrex.android.ui.components.role
+import com.ferrex.android.core.connection.ANDROID_CONNECTION_CAPABILITIES
+import com.ferrex.presentation.core.Availability
+import com.ferrex.presentation.core.ConnectionEffect
+import com.ferrex.presentation.core.ConnectionEvent
+import com.ferrex.presentation.core.ConnectionFailure
+import com.ferrex.presentation.core.ConnectionResult
+import com.ferrex.presentation.core.Now
+import com.ferrex.presentation.ffi.ConnectionLifecycleHandle
+import com.ferrex.presentation.ffi.connectionLifecycleSlot
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 /** Stable Compose semantics tags used by visual QA, accessibility smoke tests, and manual runbooks. */
@@ -535,7 +544,7 @@ object FerrexVisualQaScenarios {
             testTag = FerrexQaTags.Phone.RecoveryOfflineStale,
             evidencePath = "Debug Visual QA → Phone recovery/offline/stale",
             fixtureSamples = listOf("qa-ferrex.invalid", "Retry", "Reset connection"),
-            recoveryActions = FerrexVisualQaFixtures.noWipeRecoveryActions,
+            recoveryActions = FerrexVisualQaFixtures.recoveryActions,
         ),
         scenario(
             id = FerrexQaScenarioIds.PhoneDiagnostics,
@@ -604,7 +613,7 @@ object FerrexVisualQaScenarios {
             testTag = FerrexQaTags.Tv.surface("recovery-actions"),
             evidencePath = "Debug Visual QA → TV recovery focus",
             fixtureSamples = listOf("tv.action.recovery-actions.retry", "tv.action.recovery-actions.reset-connection"),
-            recoveryActions = FerrexVisualQaFixtures.noWipeRecoveryActions,
+            recoveryActions = FerrexVisualQaFixtures.recoveryActions,
         ),
         scenario(
             id = FerrexQaScenarioIds.TvDiagnosticsFocus,
@@ -635,7 +644,7 @@ object FerrexVisualQaScenarios {
             evidencePath = "Debug Visual QA → ${device.label} Theater Plate → ${state.label}",
             fixtureSamples = listOf(state.key, state.mediaTitle, state.primaryActionLabel),
             recoveryActions = if (state == VisualQaTheaterPlateState.Recovery || state == VisualQaTheaterPlateState.StaleOffline) {
-                FerrexVisualQaFixtures.noWipeCacheRecoveryActions
+                FerrexVisualQaFixtures.recoveryActions
             } else {
                 emptyList()
             },
@@ -748,9 +757,18 @@ object FerrexVisualQaFixtures {
 
     val staleAuthenticatedState = signedInSession()
 
-    /** The lifecycle's outage with no session bound. */
-    val recoverableFailureState: ConnectionView = qaView(
-        ConnectionState.Unavailable(ServerLabel, null, false, OutageCause.UNREACHABLE, false, null), online = false)
+    /** The shared lifecycle's own view of a stored session whose server does not answer: real actions and copy. */
+    val recoverableFailureState: ConnectionView by lazy {
+        val lifecycle = ConnectionLifecycleHandle()
+        val now = Now(1_000_000uL, 0L)
+        fun step(event: ConnectionEvent) = lifecycle.step(event, now)
+        val read = (step(ConnectionEvent.Start(7uL, ANDROID_CONNECTION_CAPABILITIES)).effects +
+            step(ConnectionEvent.Restored(connectionLifecycleSlot(), ByteArray(0))).effects)
+            .filterIsInstance<ConnectionEffect.ReadStoredSession>().single()
+        val probe = step(ConnectionEvent.Effect(read.op, ConnectionResult.StoredSession(ServerLabel, user.id))).effects
+            .filterIsInstance<ConnectionEffect.ProbeServer>().single()
+        requireNotNull(step(ConnectionEvent.Effect(probe.op, ConnectionResult.Failed(ConnectionFailure.Network))).view)
+    }
 
     private fun qaView(state: ConnectionState, online: Boolean) = ConnectionView(state,
         if (online) StatusText("connection.ready", "Online", "Connected.")
@@ -1089,13 +1107,11 @@ object FerrexVisualQaFixtures {
         SearchMediaId(SearchMediaType.Episode, "qa-episode-cache-miss"),
     )
 
-    val noWipeRecoveryActions = requiredTheaterPlateRecoveryActions(includeCacheClear = false).map { action ->
-        VisualQaRecoveryActionSample(action.key, action.label, action.role)
-    }
-
-    val noWipeCacheRecoveryActions = requiredTheaterPlateRecoveryActions(includeCacheClear = true).map { action ->
-        VisualQaRecoveryActionSample(action.key, action.label, action.role)
-    }
+    /** The lifecycle's actions for an unreachable server with a stored session, as QA samples. */
+    val recoveryActions by lazy { recoverableFailureState.actions.map { action ->
+        VisualQaRecoveryActionSample(action.kind.name.lowercase().replace('_', '-'), action.label.en, action.kind.role(),
+            enabled = action.availability == Availability.Enabled)
+    } }
 
     fun privacyScanStrings(): List<String> = buildList {
         add(ServerLabel)
@@ -1113,7 +1129,7 @@ object FerrexVisualQaFixtures {
             add(card.libraryName)
             add(card.imageLabel)
         }
-        (noWipeRecoveryActions + noWipeCacheRecoveryActions).forEach { action ->
+        recoveryActions.forEach { action ->
             add(action.key)
             add(action.label)
         }

@@ -3,7 +3,6 @@ package com.ferrex.android.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.components.FerrexActionRole
-import com.ferrex.android.ui.components.FerrexRecoveryActionKind
 import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.MobileMediaCardLayout
 import com.ferrex.android.ui.components.MobileMediaCardState
@@ -13,7 +12,6 @@ import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateTypographyGroup
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.ui.components.defaultMaxLines
-import com.ferrex.android.ui.components.requiredTheaterPlateRecoveryActions
 import com.ferrex.android.ui.components.spec
 import com.ferrex.android.ui.components.statusTone
 import com.ferrex.android.ui.components.theaterPlateDensityForViewport
@@ -220,28 +218,6 @@ class FerrexDesignTokensTest {
         )
         assertTrue(TheaterPlateTypographyRole.HeroTitle.defaultMaxLines(TheaterPlateDensityRole.PhonePortrait) >= 3)
         assertTrue(TheaterPlateTypographyRole.TvFocusHelperLabel.defaultMaxLines(TheaterPlateDensityRole.Tv1080p) >= 2)
-    }
-
-    @Test
-    fun requiredRecoveryActionsPreserveTonesAndAvoidAppDataWipes() {
-        val actions = requiredTheaterPlateRecoveryActions()
-
-        assertEquals(FerrexRecoveryActionKind.entries.map { it.key }, actions.map { it.key })
-        assertEquals(FerrexActionRole.Retry, actions.first { it.kind == FerrexRecoveryActionKind.Retry }.role)
-        assertEquals(FerrexActionRole.Cache, actions.first { it.kind == FerrexRecoveryActionKind.ClearCache }.role)
-        assertEquals(FerrexActionRole.DestructiveReset, actions.first { it.kind == FerrexRecoveryActionKind.ResetConnection }.role)
-        assertEquals(FerrexStatusTone.DestructiveReset, actions.first { it.kind == FerrexRecoveryActionKind.ResetConnection }.tone)
-        actions.forEach { action ->
-            assertFalse("${action.key} must not require app-data wipes", action.requiresAppDataWipe)
-            assertFalse(action.label.contains("wipe", ignoreCase = true))
-            assertFalse(action.label.contains("clear app data", ignoreCase = true))
-            assertTrue("${action.key} subtitle", action.subtitle.isNotBlank())
-            assertEquals(action.role.statusTone(), action.tone)
-        }
-        assertEquals(
-            listOf("retry", "sign-out", "change-server", "reset-connection", "diagnostics"),
-            requiredTheaterPlateRecoveryActions(includeCacheClear = false).map { it.key },
-        )
     }
 
     @Test

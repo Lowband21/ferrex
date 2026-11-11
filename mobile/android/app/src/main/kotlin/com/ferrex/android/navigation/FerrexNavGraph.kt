@@ -40,6 +40,7 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import com.ferrex.android.ui.diagnostics.PhoneDiagnosticsScreen
 import com.ferrex.android.ui.home.PhoneHomeScreen
 import com.ferrex.android.ui.recovery.PhoneLoadingScreen
+import com.ferrex.android.ui.recovery.ConnectionActions
 import com.ferrex.android.ui.recovery.ContentAccessScreen
 import com.ferrex.android.ui.recovery.PhoneLoginScreen
 import com.ferrex.android.ui.recovery.PhoneRecoverableScreen
@@ -147,7 +148,7 @@ internal fun FerrexNavGraph(
                 view = view,
                 currentServer = view?.state?.serverOrNull,
                 onConnect = connection::chooseServer,
-                onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
+                onAction = connection::activate,
                 onCancel = if (picking && view?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
             )
         }
@@ -162,10 +163,8 @@ internal fun FerrexNavGraph(
                     server = server,
                     setup = setup,
                     onLogin = authManager::loginWithPassword,
-                    onRetry = connection::refreshSetup,
-                    onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
-                    onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
-                    onOpenDiagnostics = { diagnosticsOpen = true },
+                    onRefreshSetup = connection::refreshSetup,
+                    onAction = connection::activate,
                 )
             }
         }
@@ -174,15 +173,7 @@ internal fun FerrexNavGraph(
             if (current == null) {
                 PhoneLoadingScreen()
             } else {
-                PhoneRecoverableScreen(
-                    view = current,
-                    server = current.state.serverOrNull,
-                    onRetry = { connection.activate(ConnectionActionKind.RETRY) },
-                    onSignOut = { connection.activate(ConnectionActionKind.SIGN_OUT) },
-                    onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
-                    onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
-                    onOpenDiagnostics = { diagnosticsOpen = true },
-                )
+                PhoneRecoverableScreen(current, current.state.serverOrNull, connection::activate)
             }
         }
         composable(FerrexRoutes.HOME) {
@@ -191,7 +182,7 @@ internal fun FerrexNavGraph(
                 PhoneLoadingScreen()
             } else {
                 ContentAccessGate(state.serverUrl, state.user.id,
-                    unavailable = { ContentAccessScreen({ connection.activate(ConnectionActionKind.SIGN_OUT) }) }) {
+                    unavailable = { ContentAccessScreen(state.view) { ConnectionActions(state.view.actions, onAction = connection::activate) } }) {
                     PhoneHomeScreen(
                         state = state,
                         adminTransport = adminTransport,
@@ -224,7 +215,6 @@ internal fun FerrexNavGraph(
                         onChangeServer = { connection.activate(ConnectionActionKind.CHANGE_SERVER) },
                         onResetConnection = { connection.activate(ConnectionActionKind.RESET_CONNECTION) },
                         onRetryConnection = { connection.activate(ConnectionActionKind.RETRY) },
-                        onPlaybackSessionInvalidated = { connection.unauthorized() },
                         onOpenDiagnostics = { diagnosticsOpen = true },
                         onOpenTvAuthorization = tvAuthorization?.let { owner -> { owner.openPhone() } },
                     )

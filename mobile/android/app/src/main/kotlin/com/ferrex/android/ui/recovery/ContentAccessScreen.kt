@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,15 +21,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.presentation.core.ConnectionView
 
-/** Shared Phone/TV recovery surface contains no cached library or playback data. */
+/**
+ * Shared Phone/TV surface for a bound session without content access; it shows no cached library
+ * or playback data. Its copy is the lifecycle's view, and [actions] render the view's actions.
+ */
 @Composable
 fun ContentAccessScreen(
-    onSignOut: () -> Unit,
+    view: ConnectionView,
     tv: Boolean = false,
-    signOutAction: @Composable (onClick: () -> Unit) -> Unit = { onClick ->
-        Button(onClick = onClick) { Text("Sign out") }
-    },
+    actions: @Composable () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -56,18 +57,18 @@ fun ContentAccessScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "Library access unavailable",
+                    text = view.status.short,
                     modifier = Modifier.semantics { heading() },
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "We can’t show your library right now. If this continues, sign out and sign in again.",
+                    text = view.status.detail,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                signOutAction(onSignOut)
+                actions()
             }
         }
     }

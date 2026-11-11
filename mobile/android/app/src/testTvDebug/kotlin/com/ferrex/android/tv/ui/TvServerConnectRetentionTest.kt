@@ -53,6 +53,7 @@ class TvServerConnectRetentionTest {
         val form = TvServerConnectPresentation(initial)
         form.address = TextFieldValue("http://fixture.invalid:1", TextRange(11))
         val enriched = initial.copy(previousServerUrl = form.address.text)
+        form.urlFocused = false
         form.connect(this) {
             form.bind(enriched) // The form's context gains the attempted address before the Error returns.
             ConnectResult.Error("Connection refused")
@@ -61,6 +62,7 @@ class TvServerConnectRetentionTest {
 
         assertEquals(TextRange(11), form.address.selection)
         assertEquals("Connection refused", form.message)
+        assertTrue("a failed check returns focus to the address", form.urlFocused)
         assertFalse(form.busy)
         assertEquals("Connection refused", tvServerConnectSaver(enriched).restore(save(form))?.message)
 

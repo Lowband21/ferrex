@@ -193,12 +193,13 @@ class FerrexVisualQaScenariosTest {
 
     @Test
     fun noWipeRecoveryActionsStayVisibleInRecoveryScenarios() {
+        // The connection lifecycle's own actions for an unreachable server with a stored session (D6).
         val requiredLabels = setOf(
             "Retry",
             "Sign out",
             "Change server",
             "Reset connection",
-            "Diagnostics / Export diagnostics",
+            "Export diagnostics",
         )
         val recoveryScenarios = FerrexVisualQaScenarios.all.filter { it.recoveryActions.isNotEmpty() }
         assertTrue(recoveryScenarios.isNotEmpty())

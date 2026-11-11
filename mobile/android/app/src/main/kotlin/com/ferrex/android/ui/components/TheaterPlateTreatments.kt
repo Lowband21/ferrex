@@ -1,19 +1,11 @@
 package com.ferrex.android.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -21,6 +13,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.presentation.core.ConnectionActionKind
 
 /** Responsive density roles used by Theater Plate phone, foldable-ish, and TV treatments. */
 enum class TheaterPlateDensityRole(val key: String) {
@@ -232,84 +225,15 @@ private fun TheaterPlateTypographyRole.defaultColor(): Color {
     }
 }
 
-enum class FerrexRecoveryActionKind(
-    val key: String,
-    val defaultLabel: String,
-    val defaultSubtitle: String,
-    val role: FerrexActionRole,
-) {
-    Retry(
-        key = "retry",
-        defaultLabel = "Retry",
-        defaultSubtitle = "Try the request again without changing saved data.",
-        role = FerrexActionRole.Retry,
-    ),
-    SignOut(
-        key = "sign-out",
-        defaultLabel = "Sign out",
-        defaultSubtitle = "Clear the local session and return to sign in.",
-        role = FerrexActionRole.Secondary,
-    ),
-    ChangeServer(
-        key = "change-server",
-        defaultLabel = "Change server",
-        defaultSubtitle = "Use a different server URL while preserving in-app recovery.",
-        role = FerrexActionRole.Secondary,
-    ),
-    ClearCache(
-        key = "clear-cache",
-        defaultLabel = "Clear cache",
-        defaultSubtitle = "Remove scoped media or image cache only; Android app data is preserved.",
-        role = FerrexActionRole.Cache,
-    ),
-    ResetConnection(
-        key = "reset-connection",
-        defaultLabel = "Reset connection",
-        defaultSubtitle = "Clear saved Ferrex connection state and scoped caches while preserving Android app data.",
-        role = FerrexActionRole.DestructiveReset,
-    ),
-    Diagnostics(
-        key = "diagnostics",
-        defaultLabel = "Diagnostics / Export diagnostics",
-        defaultSubtitle = "Export redacted diagnostics for support.",
-        role = FerrexActionRole.Secondary,
-    ),
-}
-
-@Immutable
-data class FerrexRecoveryActionDescriptor(
-    val kind: FerrexRecoveryActionKind,
-    val key: String = kind.key,
-    val label: String = kind.defaultLabel,
-    val subtitle: String = kind.defaultSubtitle,
-    val role: FerrexActionRole = kind.role,
-) {
-    init {
-        require(key.isNotBlank()) { "recovery action key must not be blank" }
-        require(label.isNotBlank()) { "recovery action label must not be blank" }
-        require(subtitle.isNotBlank()) { "recovery action subtitle must not be blank" }
-    }
-
-    val requiresAppDataWipe: Boolean = false
-    val tone: FerrexStatusTone get() = role.statusTone()
-}
-
-@Immutable
-data class FerrexRecoveryPanelAction(
-    val descriptor: FerrexRecoveryActionDescriptor,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-fun FerrexRecoveryActionKind.descriptor(): FerrexRecoveryActionDescriptor = FerrexRecoveryActionDescriptor(this)
-
-fun requiredTheaterPlateRecoveryActions(includeCacheClear: Boolean = true): List<FerrexRecoveryActionDescriptor> = buildList {
-    add(FerrexRecoveryActionKind.Retry.descriptor())
-    add(FerrexRecoveryActionKind.SignOut.descriptor())
-    add(FerrexRecoveryActionKind.ChangeServer.descriptor())
-    if (includeCacheClear) add(FerrexRecoveryActionKind.ClearCache.descriptor())
-    add(FerrexRecoveryActionKind.ResetConnection.descriptor())
-    add(FerrexRecoveryActionKind.Diagnostics.descriptor())
+/**
+ * The button style of a connection lifecycle recovery action (D6). Which actions apply, their
+ * order, copy and availability are the lifecycle's view; only the style is native.
+ */
+fun ConnectionActionKind.role(): FerrexActionRole = when (this) {
+    ConnectionActionKind.RETRY -> FerrexActionRole.Retry
+    ConnectionActionKind.CLEAR_CACHE -> FerrexActionRole.Cache
+    ConnectionActionKind.RESET_CONNECTION -> FerrexActionRole.DestructiveReset
+    else -> FerrexActionRole.Secondary
 }
 
 /**
@@ -370,66 +294,4 @@ object TheaterPlateComponentMigrationNotes {
     fun forComponent(componentName: String): TheaterPlateComponentMigrationNote? = all.firstOrNull {
         it.componentName == componentName
     }
-}
-
-@Composable
-fun FerrexRecoveryActionPanel(
-    title: String,
-    body: String,
-    actions: List<FerrexRecoveryPanelAction>,
-    modifier: Modifier = Modifier,
-    densityRole: TheaterPlateDensityRole = TheaterPlateDensityRole.PhonePortrait,
-    tone: FerrexStatusTone = FerrexStatusTone.StaleOffline,
-    testTag: String? = null,
-    contentDescription: String? = null,
-) {
-    val colors = tone.colors()
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .withOptionalTheaterPlateTag(testTag)
-            .withOptionalTheaterPlateContentDescription(contentDescription),
-        shape = FerrexDesignTokens.Shapes.RecoveryCard,
-        color = colors.container,
-        contentColor = colors.content,
-        tonalElevation = FerrexDesignTokens.Space.None,
-        shadowElevation = FerrexDesignTokens.Space.None,
-    ) {
-        Column(
-            modifier = Modifier.padding(FerrexDesignTokens.Space.Lg),
-            verticalArrangement = Arrangement.spacedBy(densityRole.spec().actionSpacing),
-        ) {
-            TheaterPlateText(
-                text = title,
-                role = TheaterPlateTypographyRole.RecoveryTitle,
-                densityRole = densityRole,
-                color = colors.accent,
-            )
-            TheaterPlateText(
-                text = body,
-                role = TheaterPlateTypographyRole.RecoveryCopy,
-                densityRole = densityRole,
-                color = colors.content,
-            )
-            actions.forEach { action ->
-                FerrexActionButton(
-                    label = action.descriptor.label,
-                    subtitle = action.descriptor.subtitle,
-                    role = action.descriptor.role,
-                    enabled = action.enabled,
-                    onClick = action.onClick,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentDescription = action.descriptor.label,
-                )
-            }
-        }
-    }
-}
-
-private fun Modifier.withOptionalTheaterPlateTag(tag: String?): Modifier = if (tag == null) this else testTag(tag)
-
-private fun Modifier.withOptionalTheaterPlateContentDescription(description: String?): Modifier = if (description == null) {
-    this
-} else {
-    semantics(mergeDescendants = true) { contentDescription = description }
 }

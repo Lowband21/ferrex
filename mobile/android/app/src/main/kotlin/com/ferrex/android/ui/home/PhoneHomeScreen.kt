@@ -245,7 +245,6 @@ internal fun PhoneHomeScreen(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onRetryConnection: () -> Unit,
-    onPlaybackSessionInvalidated: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     /** Debug QA journals only; when null no navigation observation is composed at all. */
     onCollectionNavigationObserved: ((String) -> Unit)? = null,

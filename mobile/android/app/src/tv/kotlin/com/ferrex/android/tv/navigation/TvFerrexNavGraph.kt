@@ -40,7 +40,6 @@ import com.ferrex.android.core.playback.PlaybackResumeProgressProvider
 import com.ferrex.android.core.playback.PlaybackStreamUrlFactory
 import com.ferrex.android.core.playback.PlaybackTicketTransport
 import com.ferrex.android.core.search.MediaSearchRepository
-import com.ferrex.android.core.tvfocus.TvAuthRecoveryPolicy
 import com.ferrex.android.core.watch.ContinueWatchingRepository
 import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
@@ -52,8 +51,7 @@ import com.ferrex.android.tv.ui.TvLoginScreen
 import com.ferrex.android.tv.ui.TvRecoverableScreen
 import com.ferrex.android.tv.ui.TvServerConnectScreen
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
-import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
-import com.ferrex.android.tv.ui.foundation.TvActionRole
+import com.ferrex.android.tv.ui.tvConnectionActions
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.nio.ByteBuffer
@@ -131,7 +129,8 @@ internal fun TvFerrexNavGraph(
     }
     fun act(kind: ConnectionActionKind) = connection.activate(kind)
 
-    BackHandler(enabled = TvAuthRecoveryPolicy.consumesBack(session != null, view?.state)) {
+    // Auth and recovery screens keep Back; a bound session and the lifecycle's own checks do not.
+    BackHandler(enabled = session == null && view != null && view?.state !is ConnectionState.Connecting) {
         // Auth and recovery screens intentionally stay on their current state-driven route.
         // Recovery actions provide explicit Sign out, Change server, and Reset connection exits.
     }
@@ -143,7 +142,7 @@ internal fun TvFerrexNavGraph(
             view = current,
             currentServer = current?.state?.serverOrNull,
             onConnect = connection::chooseServer,
-            onResetConnection = { act(ConnectionActionKind.RESET_CONNECTION) },
+            onAction = ::act,
         )
         state == null && (current == null || current.state is ConnectionState.Connecting) -> TvLoadingScreen()
         state == null && current != null && loginShown -> if (tvAuthorization != null && !tvAuthState.passwordSelected) {
@@ -153,30 +152,16 @@ internal fun TvFerrexNavGraph(
             server = current.state.serverOrNull.orEmpty(),
             setup = setup,
             onLogin = authManager::loginWithPassword,
-            onRetry = connection::refreshSetup,
-            onSignOut = { act(ConnectionActionKind.SIGN_OUT) },
-            onChangeServer = { act(ConnectionActionKind.CHANGE_SERVER) },
-            onResetConnection = { act(ConnectionActionKind.RESET_CONNECTION) },
-            onOpenDiagnostics = { diagnosticsOpen = true },
+            onRefreshSetup = connection::refreshSetup,
+            onAction = ::act,
             onPhoneSignIn = tvAuthorization?.let { owner -> owner::openTv },
         )
-        state == null && current != null -> TvRecoverableScreen(
-            view = current,
-            server = current.state.serverOrNull,
-            onRetry = { act(ConnectionActionKind.RETRY) },
-            onSignOut = { act(ConnectionActionKind.SIGN_OUT) },
-            onChangeServer = { act(ConnectionActionKind.CHANGE_SERVER) },
-            onResetConnection = { act(ConnectionActionKind.RESET_CONNECTION) },
-            onOpenDiagnostics = { diagnosticsOpen = true },
-        )
+        state == null && current != null -> TvRecoverableScreen(current, current.state.serverOrNull, ::act)
         state != null -> ContentAccessGate(state.serverUrl, state.user.id,
             unavailable = {
-                ContentAccessScreen(onSignOut = { act(ConnectionActionKind.SIGN_OUT) }, tv = true) { onSignOut ->
-                    TvActionPanel(
-                        actions = listOf(TvActionPanelAction("sign-out", "Sign out", TvActionRole.Recovery, onSelect = onSignOut)),
-                        surfaceKey = "content-access-recovery",
-                        autoFocus = true,
-                    )
+                ContentAccessScreen(state.view, tv = true) {
+                    TvActionPanel(actions = tvConnectionActions(state.view.actions, onAction = ::act),
+                        surfaceKey = "content-access-recovery", autoFocus = true)
                 }
             }) {
             TvHomeScreen(
@@ -207,7 +192,6 @@ internal fun TvFerrexNavGraph(
             onChangeServer = { act(ConnectionActionKind.CHANGE_SERVER) },
             onResetConnection = { act(ConnectionActionKind.RESET_CONNECTION) },
             onRetryConnection = { act(ConnectionActionKind.RETRY) },
-            onPlaybackSessionInvalidated = { connection.unauthorized() },
             onOpenDiagnostics = { diagnosticsOpen = true },
             )
         }

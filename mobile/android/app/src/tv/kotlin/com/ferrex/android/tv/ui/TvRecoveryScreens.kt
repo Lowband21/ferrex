@@ -54,9 +54,10 @@ import com.ferrex.android.core.auth.LoginResult
 import com.ferrex.android.core.api.SetupStatus
 import com.ferrex.android.ui.recovery.serverPickerCopy
 import com.ferrex.android.ui.recovery.signInNotice
+import com.ferrex.presentation.core.Availability
+import com.ferrex.presentation.core.ConnectionAction
+import com.ferrex.presentation.core.ConnectionActionKind
 import com.ferrex.presentation.core.ConnectionView
-import com.ferrex.android.core.tvfocus.TvAuthFocusTarget
-import com.ferrex.android.core.tvfocus.TvAuthRecoveryPolicy
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
@@ -70,6 +71,9 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+
+/** Where the sign-in form puts focus; the recovery actions panel focuses itself. */
+private enum class TvAuthFocusTarget { Username, Password, RecoveryActions }
 
 /** The server form's context: the lifecycle's state copy key and the current server. */
 internal data class TvServerForm(val reason: String, val previousServerUrl: String?)
@@ -158,7 +162,8 @@ internal class TvServerConnectPresentation(initial: TvServerForm) {
                     is ConnectResult.Success -> "Server saved. Checking it…"
                     is ConnectResult.Error -> result.message
                 }
-                urlFocused = TvAuthRecoveryPolicy.afterServerConnectResult(result is ConnectResult.Success) == TvAuthFocusTarget.ServerUrl
+                // A failed check puts focus back on the address.
+                urlFocused = result !is ConnectResult.Success
             } finally {
                 if (attempt == generation) busy = false
             }
@@ -192,8 +197,7 @@ internal fun tvServerConnectSaver(current: TvServerForm) = listSaver<TvServerCon
                 message = (saved.getOrNull(4) as? String)?.takeIf { it.isNotBlank() }
                 urlFocused = saved.getOrNull(5) != false
                 prepareSelectionRestore()
-                (saved.getOrNull(6) as? String)?.takeIf { it in listOf("connect", "reset-connection") }
-                    ?.let { actionFocus.record("server-actions", it) }
+                (saved.getOrNull(6) as? String)?.takeIf { it.isNotBlank() }?.let { actionFocus.record("server-actions", it) }
             }
         }
     },
@@ -240,7 +244,7 @@ fun TvServerConnectScreen(
     view: ConnectionView?,
     currentServer: String?,
     onConnect: suspend (String) -> ConnectResult,
-    onResetConnection: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
 ) {
     val state = TvServerForm(view?.status?.key.orEmpty(), currentServer)
     val scope = rememberCoroutineScope()
@@ -300,22 +304,10 @@ fun TvServerConnectScreen(
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
         TvActionPanel(
-            actions = listOf(
-                TvActionPanelAction(
-                    key = "connect",
-                    label = "Retry / Connect",
-                    role = TvActionRole.Retry,
-                    enabled = !busy && form.address.text.isNotBlank(),
-                    busy = busy,
-                    onSelect = { connect() },
-                ),
-                TvActionPanelAction(
-                    key = "reset-connection",
-                    label = "Reset connection",
-                    role = TvActionRole.SettingsExit,
-                    onSelect = onResetConnection,
-                ),
-            ),
+            // This editor is the Change server executor: the lifecycle's other actions follow Connect.
+            actions = listOf(TvActionPanelAction(key = "connect", label = "Retry / Connect", role = TvActionRole.Retry,
+                enabled = !busy && form.address.text.isNotBlank(), busy = busy, onSelect = { connect() })) +
+                tvConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction),
             focusRestorer = form.actionFocus,
             surfaceKey = "server-actions",
             autoFocus = !form.urlFocused,
@@ -337,11 +329,8 @@ fun TvLoginScreen(
     server: String,
     setup: SetupStatus?,
     onLogin: suspend (String, String) -> LoginResult,
-    onRetry: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onRefreshSetup: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
     onPhoneSignIn: (() -> Unit)? = null,
 ) {
     val isFatal = setup?.canUsePasswordLogin == false
@@ -354,14 +343,14 @@ fun TvLoginScreen(
     var message by remember(reason) { mutableStateOf(signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
     var loginFocusTarget by remember(reason, isFatal) {
-        mutableStateOf<TvAuthFocusTarget?>(TvAuthRecoveryPolicy.initialLoginFocusTarget(isFatal))
+        // A server that needs setup has no form: focus starts on the actions.
+        mutableStateOf<TvAuthFocusTarget?>(if (isFatal) TvAuthFocusTarget.RecoveryActions else TvAuthFocusTarget.Username)
     }
 
     fun requestLoginFocus(target: TvAuthFocusTarget?) {
         when (target) {
             TvAuthFocusTarget.Username -> firstFocus.safeRequestFocus()
             TvAuthFocusTarget.Password -> passwordFocus.safeRequestFocus()
-            TvAuthFocusTarget.ServerUrl,
             TvAuthFocusTarget.RecoveryActions,
             null -> Unit
         }
@@ -387,11 +376,12 @@ fun TvLoginScreen(
                 }
                 is LoginResult.Error -> message = result.message
             }
-            loginFocusTarget = TvAuthRecoveryPolicy.afterLoginResult(
-                succeeded = result is LoginResult.Success,
-                username = username,
-                password = password,
-            )
+            // A failed sign-in returns focus to the first field still needed.
+            loginFocusTarget = when {
+                result is LoginResult.Success -> null
+                username.isBlank() -> TvAuthFocusTarget.Username
+                else -> TvAuthFocusTarget.Password
+            }
             busy = false
         }
     }
@@ -465,16 +455,9 @@ fun TvLoginScreen(
             Spacer(Modifier.height(12.dp))
             TvFocusableButton("Sign in with your phone", onClick = action, modifier = Modifier.fillMaxWidth())
         }
-        TvRecoveryActions(
-            screenKey = "login",
-            includeRetry = true,
-            autoFocus = isFatal,
-            onRetry = onRetry,
-            onSignOut = onSignOut,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
+        // The login flow's own check of the server's setup leads; it is not a connection recovery action.
+        TvRecoveryActions("login", isFatal, view, onAction,
+            listOfNotNull(TvActionPanelAction("check-setup", "Check again", TvActionRole.Retry, onSelect = onRefreshSetup).takeIf { isFatal }))
         TvMessage(message)
     }
 }
@@ -483,91 +466,46 @@ fun TvLoginScreen(
 fun TvRecoverableScreen(
     view: ConnectionView,
     server: String?,
-    onRetry: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
 ) {
     TvAccessScaffold {
         TvAccessTitle(view.status.short, server?.let { "Current server: $it" }.orEmpty())
         Text(view.status.detail, style = MaterialTheme.typography.titleLarge)
-        TvRecoveryActions(
-            screenKey = "recovery",
-            includeRetry = true,
-            autoFocus = true,
-            onRetry = onRetry,
-            onSignOut = onSignOut,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
+        TvRecoveryActions("recovery", autoFocus = true, view, onAction)
     }
 }
 
+/** The lifecycle's recovery actions (D6) after any [leading] native ones, in one focus panel. */
 @Composable
-private fun TvRecoveryActions(
+internal fun TvRecoveryActions(
     screenKey: String,
-    includeRetry: Boolean = true,
     autoFocus: Boolean,
-    focusRestorer: TvFocusRestorer? = null,
-    onRetry: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    view: ConnectionView,
+    onAction: (ConnectionActionKind) -> Unit,
+    leading: List<TvActionPanelAction> = emptyList(),
 ) {
-    val restorer = focusRestorer ?: rememberTvFocusRestorer(screenKey)
+    val actions = leading + tvConnectionActions(view.actions, onAction = onAction)
+    if (actions.isEmpty()) return
     Spacer(Modifier.height(FerrexDesignTokens.Space.ScreenTvVertical))
-    TvActionPanel(
-        title = "Recovery actions",
-        actions = buildList {
-            if (includeRetry) {
-                add(
-                    TvActionPanelAction(
-                        key = "retry",
-                        label = "Retry",
-                        role = TvActionRole.Retry,
-                        onSelect = onRetry,
-                    ),
-                )
-            }
-            add(
-                TvActionPanelAction(
-                    key = "sign-out",
-                    label = "Sign out",
-                    role = TvActionRole.Recovery,
-                    onSelect = onSignOut,
-                ),
-            )
-            add(
-                TvActionPanelAction(
-                    key = "change-server",
-                    label = "Change server",
-                    role = TvActionRole.SettingsExit,
-                    onSelect = onChangeServer,
-                ),
-            )
-            add(
-                TvActionPanelAction(
-                    key = "reset-connection",
-                    label = "Reset connection",
-                    role = TvActionRole.Destructive,
-                    onSelect = onResetConnection,
-                ),
-            )
-            add(
-                TvActionPanelAction(
-                    key = "diagnostics",
-                    label = "Diagnostics / Export diagnostics",
-                    role = TvActionRole.SettingsExit,
-                    onSelect = onOpenDiagnostics,
-                ),
-            )
+    TvActionPanel(title = "Recovery actions", actions = actions, focusRestorer = rememberTvFocusRestorer(screenKey),
+        surfaceKey = "recovery-actions", autoFocus = autoFocus)
+}
+
+/** The lifecycle's list, order, copy and availability; the role (style) is native. */
+internal fun tvConnectionActions(actions: List<ConnectionAction>, enabled: Boolean = true,
+    onAction: (ConnectionActionKind) -> Unit): List<TvActionPanelAction> = actions.map { action ->
+    val disabled = action.availability as? Availability.Disabled
+    TvActionPanelAction(
+        key = action.kind.name.lowercase().replace('_', '-'),
+        label = disabled?.reason?.en ?: action.label.en,
+        role = when (action.kind) {
+            ConnectionActionKind.RETRY -> TvActionRole.Retry
+            ConnectionActionKind.SIGN_OUT -> TvActionRole.Recovery
+            ConnectionActionKind.RESET_CONNECTION -> TvActionRole.Destructive
+            else -> TvActionRole.SettingsExit
         },
-        focusRestorer = restorer,
-        surfaceKey = "recovery-actions",
-        autoFocus = autoFocus,
+        enabled = enabled && disabled == null,
+        onSelect = { onAction(action.kind) },
     )
 }
 

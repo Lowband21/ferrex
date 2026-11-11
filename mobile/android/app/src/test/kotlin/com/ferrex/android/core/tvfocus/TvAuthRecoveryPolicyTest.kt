@@ -14,56 +14,6 @@ import org.junit.Test
 
 class TvAuthRecoveryPolicyTest {
     @Test
-    fun initialAuthFocusTargetsReachableFieldsOrRecoveryActions() {
-        assertEquals(TvAuthFocusTarget.ServerUrl, TvAuthRecoveryPolicy.initialServerFocusTarget())
-        assertEquals(
-            TvAuthFocusTarget.Username,
-            TvAuthRecoveryPolicy.initialLoginFocusTarget(isFatal = false),
-        )
-        assertEquals(
-            TvAuthFocusTarget.RecoveryActions,
-            TvAuthRecoveryPolicy.initialLoginFocusTarget(isFatal = true),
-        )
-    }
-
-    @Test
-    fun failedConnectAndLoginRestoreSafeFocusableFields() {
-        assertEquals(
-            TvAuthFocusTarget.ServerUrl,
-            TvAuthRecoveryPolicy.afterServerConnectResult(succeeded = false),
-        )
-        assertNull(TvAuthRecoveryPolicy.afterServerConnectResult(succeeded = true))
-        assertEquals(
-            TvAuthFocusTarget.Username,
-            TvAuthRecoveryPolicy.afterLoginResult(succeeded = false, username = "", password = "secret"),
-        )
-        assertEquals(
-            TvAuthFocusTarget.Password,
-            TvAuthRecoveryPolicy.afterLoginResult(succeeded = false, username = "grayson", password = ""),
-        )
-        assertEquals(
-            TvAuthFocusTarget.Password,
-            TvAuthRecoveryPolicy.afterLoginResult(succeeded = false, username = "grayson", password = "bad"),
-        )
-        assertNull(
-            TvAuthRecoveryPolicy.afterLoginResult(succeeded = true, username = "grayson", password = "secret"),
-        )
-    }
-
-    @Test
-    fun backIsConsumedOnlyForTvAuthAndRecoveryStates() {
-        val server = "http://ferrex.local"
-        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = null))
-        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = ConnectionState.Connecting(server)))
-        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = ConnectionState.NoServer(NoServerReason.FIRST_RUN)))
-        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false,
-            state = ConnectionState.SignedOut(server, SignedOutReason.NO_SESSION)))
-        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false,
-            state = ConnectionState.Unavailable(server, null, false, OutageCause.UNREACHABLE, false, null)))
-        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = true,
-            state = ConnectionState.Unavailable(server, null, true, OutageCause.UNREACHABLE, false, null)))
-    }
-    @Test
     fun collectionAuthorityRetainsVerifiedGrantAndSessionIdentity() {
         val user = java.util.UUID.randomUUID().toString()
         val scope = com.ferrex.android.core.contentaccess.verifiedTestScope("https://tv.test/Ferrex/", user)

@@ -355,15 +355,7 @@ private fun FerrexVisualQaScenarioContent(scenario: VisualQaScenario) {
             preparedPlayback = FerrexVisualQaFixtures.playbackContract,
         )
         VisualQaScenarioKind.PhoneRecoveryOfflineStale -> PhoneScenarioFrame(scenario) {
-            PhoneRecoverableScreen(
-                view = FerrexVisualQaFixtures.recoverableFailureState,
-                server = FerrexVisualQaFixtures.ServerLabel,
-                onRetry = {},
-                onSignOut = {},
-                onChangeServer = {},
-                onResetConnection = {},
-                onOpenDiagnostics = {},
-            )
+            PhoneRecoverableScreen(FerrexVisualQaFixtures.recoverableFailureState, FerrexVisualQaFixtures.ServerLabel) {}
         }
         VisualQaScenarioKind.PhoneDiagnostics -> PhoneDiagnosticsScreen(
             diagnostics = null,
@@ -412,7 +404,7 @@ private fun FerrexVisualQaScenarioContent(scenario: VisualQaScenario) {
             title = "TV recovery actions",
             body = "No-wipe recovery exits keep retry, sign out, server change, reset, and diagnostics reachable.",
             surfaceKey = "recovery-actions",
-            actions = FerrexVisualQaFixtures.noWipeRecoveryActions,
+            actions = FerrexVisualQaFixtures.recoveryActions,
             statusTone = FerrexStatusTone.StaleOffline,
         )
         VisualQaScenarioKind.TvDiagnosticsFocus -> TvFocusScenario(
@@ -919,7 +911,7 @@ private fun TheaterPlateActions(
         if (includePrimary || state == VisualQaTheaterPlateState.PlaybackEntry) add(primary)
         if (includeSupportingActions) {
             if (state == VisualQaTheaterPlateState.Recovery || state == VisualQaTheaterPlateState.StaleOffline) {
-                val recoveryActions = FerrexVisualQaFixtures.noWipeCacheRecoveryActions.filterNot { action ->
+                val recoveryActions = FerrexVisualQaFixtures.recoveryActions.filterNot { action ->
                     // Phone Theater Plate QA already promotes retry as the primary action. Avoid a
                     // second adjacent Retry button so the gate screenshots stay calmer without
                     // removing the no-wipe recovery exits that distinguish this state.

@@ -37,10 +37,8 @@ internal fun renderFlavorProductionStory(story: VisualQaScenario, onExit: () -> 
     when (story.kind) {
         VisualQaScenarioKind.TvHomeFocus -> ProductionTvBrowseStory(onExit)
         VisualQaScenarioKind.TvDetailFocus -> ProductionTvDetailStory(FerrexVisualQaFixtures.movieRoute, onExit)
-        VisualQaScenarioKind.TvRecoveryFocus -> TvRecoverableScreen(
-            view = FerrexVisualQaFixtures.recoverableFailureState, server = FerrexVisualQaFixtures.ServerLabel,
-            onRetry = {}, onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
-        )
+        VisualQaScenarioKind.TvRecoveryFocus -> TvRecoverableScreen(FerrexVisualQaFixtures.recoverableFailureState,
+            FerrexVisualQaFixtures.ServerLabel) {}
         VisualQaScenarioKind.TvDiagnosticsFocus -> TvDiagnosticsScreen(diagnostics = null, onBack = onExit)
         else -> return false
     }

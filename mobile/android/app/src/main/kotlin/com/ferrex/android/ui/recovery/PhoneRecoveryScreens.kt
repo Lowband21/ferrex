@@ -3,7 +3,6 @@ package com.ferrex.android.ui.recovery
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -39,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.api.SetupStatus
 import com.ferrex.android.core.auth.ConnectResult
 import com.ferrex.android.core.auth.LoginResult
+import com.ferrex.presentation.core.Availability
+import com.ferrex.presentation.core.ConnectionAction
 import com.ferrex.presentation.core.ConnectionActionKind
 import com.ferrex.presentation.core.ConnectionState
 import com.ferrex.presentation.core.ConnectionView
@@ -47,6 +48,7 @@ import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusCard
 import com.ferrex.android.ui.components.FerrexStatusTone
+import com.ferrex.android.ui.components.role
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
@@ -76,7 +78,7 @@ fun PhoneServerConnectScreen(
     view: ConnectionView?,
     currentServer: String?,
     onConnect: suspend (String) -> ConnectResult,
-    onResetConnection: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
     onCancel: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -139,14 +141,8 @@ fun PhoneServerConnectScreen(
             if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = FerrexDesignTokens.Space.Md))
             Text("Connect")
         }
-        FerrexActionButton(
-            label = "Reset connection",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = FerrexDesignTokens.Space.Sm),
-            role = FerrexActionRole.DestructiveReset,
-            onClick = onResetConnection,
-        )
+        // This editor is the Change server executor: the lifecycle's other actions still apply.
+        ConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction)
         onCancel?.let { cancel -> TextButton(onClick = cancel, enabled = !busy) { Text("Cancel") } }
         message?.let {
             FerrexStatusCard(
@@ -167,10 +163,8 @@ fun PhoneLoginScreen(
     server: String,
     setup: SetupStatus?,
     onLogin: suspend (String, String) -> LoginResult,
-    onRetry: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onRefreshSetup: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
 ) {
     val isFatal = setup?.canUsePasswordLogin == false
     val scope = rememberCoroutineScope()
@@ -264,15 +258,10 @@ fun PhoneLoginScreen(
                 contentDescription = PhoneRecoveryPresentation.statusDescription("Sign-in status", it),
             )
         }
-        LoginAssistance(
-            key = server to view.status.key,
-            includeRetry = isFatal,
-            enabled = !busy,
-            onRetry = onRetry,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
+        // The login flow's own check of the server's setup; not a connection recovery action.
+        if (isFatal) FerrexActionButton(label = "Check again", role = FerrexActionRole.Retry, enabled = !busy,
+            onClick = onRefreshSetup, modifier = Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Md))
+        ConnectionActions(view.actions, !busy, onAction)
     }
 }
 
@@ -280,11 +269,7 @@ fun PhoneLoginScreen(
 fun PhoneRecoverableScreen(
     view: ConnectionView,
     server: String?,
-    onRetry: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onAction: (ConnectionActionKind) -> Unit,
 ) {
     PhoneSurface {
         Text(
@@ -304,13 +289,7 @@ fun PhoneRecoverableScreen(
             text = view.status.detail,
             style = MaterialTheme.typography.bodyLarge,
         )
-        RecoveryActions(
-            onRetry = onRetry,
-            onSignOut = onSignOut,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
+        ConnectionActions(view.actions, onAction = onAction)
     }
 }
 
@@ -335,101 +314,21 @@ private fun PhoneSurface(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** The lifecycle's recovery actions (D6): its list, order, copy and availability; the style is native. */
 @Composable
-private fun LoginAssistance(
-    key: Pair<String, String>,
-    includeRetry: Boolean,
-    enabled: Boolean,
-    onRetry: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-) {
-    var expanded by rememberSaveable(key.first, key.second) { mutableStateOf(false) }
-
-    Spacer(Modifier.height(FerrexDesignTokens.Space.Md))
-    if (includeRetry) {
+internal fun ConnectionActions(actions: List<ConnectionAction>, enabled: Boolean = true, onAction: (ConnectionActionKind) -> Unit) {
+    if (actions.isEmpty()) return
+    Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
+    actions.forEach { action ->
+        val disabled = action.availability as? Availability.Disabled
         FerrexActionButton(
-            label = "Retry",
-            role = FerrexActionRole.Retry,
-            enabled = enabled,
-            onClick = onRetry,
-            modifier = Modifier.fillMaxWidth(),
+            label = disabled?.reason?.en ?: action.label.en,
+            role = action.kind.role(),
+            enabled = enabled && disabled == null,
+            onClick = { onAction(action.kind) },
+            modifier = Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Sm),
         )
     }
-    TextButton(onClick = onChangeServer, enabled = enabled) {
-        Text("Change server")
-    }
-    TextButton(onClick = { expanded = !expanded }, enabled = enabled) {
-        Text(if (expanded) "Hide sign-in help" else "Need help signing in?")
-    }
-    if (expanded) {
-        FerrexActionButton(
-            label = "Diagnostics",
-            role = FerrexActionRole.Secondary,
-            enabled = enabled,
-            onClick = onOpenDiagnostics,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FerrexActionButton(
-            label = "Reset connection",
-            role = FerrexActionRole.DestructiveReset,
-            enabled = enabled,
-            onClick = onResetConnection,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun RecoveryActions(
-    includeRetry: Boolean = true,
-    onRetry: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-) {
-    Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
-    if (includeRetry) {
-        FerrexActionButton(
-            label = "Retry",
-            role = FerrexActionRole.Retry,
-            onClick = onRetry,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = FerrexDesignTokens.Space.Sm),
-        horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm),
-    ) {
-        FerrexActionButton(
-            label = "Sign out",
-            role = FerrexActionRole.Secondary,
-            onClick = onSignOut,
-            modifier = Modifier.weight(1f),
-        )
-        FerrexActionButton(
-            label = "Change server",
-            role = FerrexActionRole.Secondary,
-            onClick = onChangeServer,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    FerrexActionButton(
-        label = "Reset connection",
-        role = FerrexActionRole.DestructiveReset,
-        onClick = onResetConnection,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    FerrexActionButton(
-        label = "Diagnostics",
-        role = FerrexActionRole.Secondary,
-        onClick = onOpenDiagnostics,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }
 
 /** The lifecycle's copy for the picker: why no server is chosen, or what Change server does. */

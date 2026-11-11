@@ -133,7 +133,6 @@ internal fun TvHomeScreen(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onRetryConnection: () -> Unit,
-    onPlaybackSessionInvalidated: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     collectionSaveController: CollectionSaveController? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
