@@ -87,7 +87,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -138,7 +138,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -150,7 +150,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -186,7 +186,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -198,7 +198,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",

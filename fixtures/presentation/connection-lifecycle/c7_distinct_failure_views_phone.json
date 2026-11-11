@@ -209,7 +209,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -221,7 +221,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
@@ -272,7 +272,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -284,7 +284,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -296,7 +296,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -308,7 +308,19 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Remove cached images and media.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -320,25 +332,13 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
             "label": {
               "en": "Export diagnostics",
               "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
             }
           }
         ],
@@ -368,7 +368,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -380,7 +380,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -392,7 +392,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -404,7 +404,19 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Remove cached images and media.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -416,25 +428,13 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
             "label": {
               "en": "Export diagnostics",
               "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
             }
           }
         ],
@@ -484,7 +484,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -496,7 +496,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -508,7 +508,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -520,7 +520,19 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Remove cached images and media.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -532,25 +544,13 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
             "label": {
               "en": "Export diagnostics",
               "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
             }
           }
         ],
@@ -616,7 +616,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -628,7 +628,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -640,7 +640,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -652,7 +652,19 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Remove cached images and media.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -664,25 +676,13 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
             "label": {
               "en": "Export diagnostics",
               "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
             }
           }
         ],
@@ -728,7 +728,7 @@
               }
             },
             "detail": {
-              "en": "Try the connection again without changing saved Ferrex data.",
+              "en": "Try connecting again.",
               "key": "connection.action.retry.detail"
             },
             "kind": "retry",
@@ -740,7 +740,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Clear only the local Ferrex session and return to sign in.",
+              "en": "Sign out on this device.",
               "key": "connection.action.sign_out.detail"
             },
             "kind": "sign_out",
@@ -752,7 +752,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -764,7 +764,19 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Remove cached images and media.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -776,25 +788,13 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",
             "label": {
               "en": "Export diagnostics",
               "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
             }
           }
         ],
@@ -862,7 +862,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "en": "Connect to a different server.",
               "key": "connection.action.change_server.detail"
             },
             "kind": "change_server",
@@ -874,7 +874,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "en": "Forget the saved server and its cached data.",
               "key": "connection.action.reset_connection.detail"
             },
             "kind": "reset_connection",
@@ -886,7 +886,7 @@
           {
             "availability": "enabled",
             "detail": {
-              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
             "kind": "diagnostics",

@@ -1563,6 +1563,11 @@ impl ConnectionLifecycle {
             }
             actions.push(change);
         }
+        // Android's live order (`FerrexRecoveryActionKind`): the lighter
+        // clear comes before the reset.
+        if caps.can_clear_cache && signed_in {
+            actions.push(action(K::ClearCache, Availability::Enabled));
+        }
         if caps.can_reset_connection
             && self.server.is_some()
             && self.phase != Phase::Reading
@@ -1571,9 +1576,6 @@ impl ConnectionLifecycle {
         }
         if caps.can_export_diagnostics {
             actions.push(action(K::Diagnostics, Availability::Enabled));
-        }
-        if caps.can_clear_cache && signed_in {
-            actions.push(action(K::ClearCache, Availability::Enabled));
         }
         if caps.can_quit {
             actions.push(action(K::Quit, Availability::Enabled));
@@ -1740,35 +1742,27 @@ fn action(
 ) -> ConnectionAction {
     use ConnectionActionKind as K;
     let (key, label, detail) = match kind {
-        K::Retry => (
-            "retry",
-            "Retry",
-            "Try the connection again without changing saved Ferrex data.",
-        ),
-        K::SignOut => (
-            "sign_out",
-            "Sign out",
-            "Clear only the local Ferrex session and return to sign in.",
-        ),
+        K::Retry => ("retry", "Retry", "Try connecting again."),
+        K::SignOut => ("sign_out", "Sign out", "Sign out on this device."),
         K::ChangeServer => (
             "change_server",
             "Change server",
-            "Open the Ferrex server picker while keeping local recovery controls available.",
+            "Connect to a different server.",
         ),
         K::ResetConnection => (
             "reset_connection",
             "Reset connection",
-            "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+            "Forget the saved server and its cached data.",
         ),
         K::Diagnostics => (
             "diagnostics",
             "Export diagnostics",
-            "Export redacted diagnostics for support without exposing tokens.",
+            "Save a report for support. It never includes passwords or tokens.",
         ),
         K::ClearCache => (
             "clear_cache",
             "Clear cache",
-            "Clear scoped Ferrex media or image cache entries while preserving app data.",
+            "Remove cached images and media.",
         ),
         K::Quit => ("quit", "Quit", "Close Ferrex."),
     };
@@ -1845,7 +1839,7 @@ fn status_of(state: &ConnectionState) -> StatusText {
         } => (
             "connection.unavailable.access_lapsed",
             "Offline",
-            "Content access needs to be checked again. Ferrex will try again automatically.",
+            "Ferrex needs to reach the server to continue. It will try again automatically.",
         ),
         S::Unavailable {
             cause: OutageCause::Unexpected,
@@ -1893,7 +1887,7 @@ fn status_of(state: &ConnectionState) -> StatusText {
         } => (
             "connection.access_rejected.missing_lease",
             "Access not verified",
-            "The server stopped sending its access lease. Retry, or sign out and sign in again.",
+            "The server stopped confirming access. Retry, or sign out and sign in again.",
         ),
         S::AccessRejected { .. } => (
             "connection.access_rejected",
