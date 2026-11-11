@@ -16,6 +16,10 @@ use ferrex_presentation::collection_save::{
     CollectionSave, CollectionSaveEffect, CollectionSaveEvent,
     CollectionSaveView, MAX_PAGE, PERSIST_SLOT,
 };
+use ferrex_presentation::connection_lifecycle::{
+    self, ConnectionEffect, ConnectionEvent, ConnectionLifecycle,
+    ConnectionView,
+};
 use ferrex_presentation::detail_page::{
     self, DetailEffect, DetailFacts, DetailPage, DetailPageEvent,
     DetailPageView,
@@ -90,6 +94,60 @@ pub fn validate_access_verification(
     access_lease::validate_verification(
         &snapshot, &lease, &receipt, &session, now,
     )
+}
+
+/// One connection-lifecycle step, as the host receives it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ConnectionLifecycleStep {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Present only when the view changed.
+    pub view: Option<ConnectionView>,
+    /// Work for the host, in order (the authority signals included).
+    pub effects: Vec<ConnectionEffect>,
+    /// Deliver `Tick` at this suspend-inclusive time; re-arm the one timer
+    /// to the newest step's value, and cancel it when absent.
+    pub wake_at_us: Option<u64>,
+}
+
+/// The connection lifecycle owned by one host process (D6). Hosts call
+/// `step` on their main thread; the lock only makes the handle safe to share.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct ConnectionLifecycleHandle(Mutex<ConnectionLifecycle>);
+
+#[uniffi::export]
+impl ConnectionLifecycleHandle {
+    /// A controller waiting for `Start`.
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apply one event at host time `now`.
+    pub fn step(
+        &self,
+        event: ConnectionEvent,
+        now: Now,
+    ) -> ConnectionLifecycleStep {
+        let step = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .step(event, now);
+        ConnectionLifecycleStep {
+            revision: step.revision,
+            view: step.view,
+            effects: step.effects,
+            wake_at_us: step.wake_at_us,
+        }
+    }
+}
+
+/// The slot the connection lifecycle persists its v2 lease requirement in
+/// (I5).
+#[uniffi::export]
+pub fn connection_lifecycle_slot() -> String {
+    connection_lifecycle::PERSIST_SLOT.to_owned()
 }
 
 /// One collection-save step, as the host receives it.
