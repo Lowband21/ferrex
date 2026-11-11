@@ -158,8 +158,13 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     // A delayed PIN-status result may reveal the current-PIN field ahead of
     // the edited field. The new PIN must keep both focus and cursor.
     let mut state = fixture(&config);
-    state.domains.ui.state.view =
-        crate::domains::ui::types::ViewState::UserSettings;
+    // Settings opens as a frame over the root, as the host's openers do; a
+    // view set without its frame is redrawn as the root (D17).
+    let root = state.domains.ui.state.view.clone();
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[root, crate::domains::ui::types::ViewState::UserSettings],
+    );
     state.domains.settings.current_section =
         crate::domains::settings::state::SettingsSection::Security;
     state.domains.settings.security.showing_pin_change = true;

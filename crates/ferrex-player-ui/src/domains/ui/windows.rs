@@ -35,12 +35,22 @@ pub struct WindowManager {
     by_id: HashMap<window::Id, WindowKind>,
     player_overlay: PlayerOverlayWindowState,
     player_overlay_size: Option<Size>,
+    native_display_fit: bool,
     pub focused: Option<window::Id>,
 }
 
 impl WindowManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The desktop host fits this application's borderless Gaming Mode view.
+    pub fn native_display_fit(&self) -> bool {
+        self.native_display_fit
+    }
+
+    pub fn set_native_display_fit(&mut self, enabled: bool) {
+        self.native_display_fit = enabled;
     }
 
     pub fn set(&mut self, kind: WindowKind, id: window::Id) {

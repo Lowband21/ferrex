@@ -83,6 +83,7 @@ tracy-client = { version = "0.18", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+x11rb = { version = "=0.13.2", optional = true }
 wayland-backend = { version = "0.3.16", features = ["client_system"], optional = true }
 wayland-client = { version = "0.31.15", features = ["system"], optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"], optional = true }
@@ -93,6 +94,7 @@ discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
 default = []
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
+    "dep:x11rb",
     "dep:ash",
     "dep:ferrex-player-mpv",
     "dep:ferrex-player-playback",

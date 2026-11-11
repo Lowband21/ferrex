@@ -645,11 +645,44 @@ async fn asynchronous_results_do_not_steal_another_fields_focus_or_selection() {
 async fn controller_keyboard_uses_the_retained_selection_through_root_dispatch()
 {
     use crate::domains::search::{SearchMessage, TenFootKeyboardKey};
+    use ferrex_player_api::services::api::ApiService;
     let mut field = Field::new(Draft::Search, "a👩‍🚀e\u{301}z");
+    // Keyboard actions are scoped to an authenticated search visit. An unsigned
+    // fixture correctly refuses the command before it can reach the editor.
+    let api = Arc::new(ferrex_player_api::testing::TestApiService::new(
+        "http://127.0.0.1:9",
+    ));
+    let user = api.fetch_current_user().await.unwrap();
+    let now = chrono::Utc::now();
+    let grant = ferrex_core::domain::content_access::ContentAccessSnapshot {
+        account_id: user.id,
+        server_id: uuid::Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        permitted_library_ids: vec![],
+        verified_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+    };
+    api.set_content_access_snapshot(Some(grant.clone()));
+    field.app.content_access = Some(grant);
+    field.app.api_service = api;
+    field.app.is_authenticated = true;
+    field.app.domains.auth.state.is_authenticated = true;
+    field.app.domains.auth.state.auth_flow =
+        crate::domains::auth::types::AuthenticationFlow::Authenticated {
+            user,
+            mode: crate::domains::auth::types::AuthenticationMode::Online,
+        };
     field.app.interface_mode = crate::state::InterfaceMode::TenFoot;
+    input_focus::synchronize(&mut field.app);
     field
         .message(DomainMessage::Search(SearchMessage::ShowTenFootKeyboard))
         .await;
+    assert!(
+        crate::domains::ui::shell_ui::search_keyboard::token(&field.app)
+            .is_some(),
+        "fixture must have an active authenticated editor binding"
+    );
     field.input().select_range(3, 1);
     for key in [
         TenFootKeyboardKey::Character('X'),

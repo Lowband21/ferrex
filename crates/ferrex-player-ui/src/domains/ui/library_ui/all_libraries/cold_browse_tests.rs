@@ -939,6 +939,56 @@ fn startup_inner(message: &DomainMessage) -> &DomainMessage {
     }
 }
 #[tokio::test]
+async fn future_access_receipt_waits_and_cannot_survive_login_replacement() {
+    use crate::{
+        common::messages::CrossDomainEvent, domains::library::startup,
+    };
+    for retire in [false, true] {
+        let (mut state, _server, _) = fixture().await;
+        let mut grant = state.content_access.take().unwrap();
+        grant.verified_at =
+            chrono::Utc::now() + chrono::Duration::milliseconds(150);
+        grant.expires_at = grant.verified_at + chrono::Duration::hours(1);
+        let original = grant.clone();
+        let session = startup::SessionScope::capture(&state).unwrap();
+        let task = crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                session,
+                snapshot: Some(grant),
+                unreachable: false,
+            }),
+        );
+        assert!(
+            state.content_access.is_none(),
+            "future verification grants no early access"
+        );
+        if retire {
+            drop(crate::update::update(
+                &mut state,
+                DomainMessage::Event(CrossDomainEvent::AuthenticationComplete),
+            ));
+        }
+        let replies = startup_outputs(task).await;
+        assert!(chrono::Utc::now() >= original.verified_at);
+        for reply in replies {
+            drop(crate::update::update(&mut state, reply));
+        }
+        if retire {
+            assert!(
+                state.content_access.is_none(),
+                "deferred verification cannot enter a replacement login"
+            );
+        } else {
+            assert_eq!(
+                state.content_access.as_ref(),
+                Some(&original),
+                "timestamps and permitted libraries are unchanged"
+            );
+        }
+    }
+}
+#[tokio::test]
 async fn initial_verification_between_bootstrap_callbacks_does_not_strand_posters()
  {
     use crate::{

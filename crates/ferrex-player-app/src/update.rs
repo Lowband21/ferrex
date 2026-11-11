@@ -9,6 +9,18 @@ pub fn update(
     state: &mut State,
     message: DomainMessage,
 ) -> Task<DomainMessage> {
+    // A local window's explicit Quit remains usable while auth expires or an
+    // endpoint drains. Those envelopes govern content, not closing this host.
+    if let Some(window) = quit_window(&message) {
+        return if state.windows.get(
+            crate::domains::ui::windows::WindowKind::Main,
+        ) == Some(window)
+        {
+            iced::exit()
+        } else {
+            Task::none()
+        };
+    }
     let Some(message) =
         ferrex_player_ui::endpoint::admit(message, state.endpoint.generation)
     else {
@@ -150,6 +162,66 @@ fn update_endpoint(
     task
 }
 
+fn quit_window(message: &DomainMessage) -> Option<iced::window::Id> {
+    let mut message = message;
+    loop {
+        match message {
+            DomainMessage::QuitRequested { window } => return Some(*window),
+            DomainMessage::EndpointScoped { message: inner, .. }
+            | DomainMessage::ContentScoped { message: inner, .. } => {
+                message = inner;
+            }
+            _ => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "update/endpoint_tests.rs"]
 mod endpoint_tests;
+
+#[cfg(test)]
+mod quit_tests {
+    use super::*;
+    use iced::futures::StreamExt;
+
+    #[tokio::test]
+    async fn quit_current_window_survives_endpoint_retirement_and_old_windows_cannot_exit()
+     {
+        let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
+        let window = iced::window::Id::unique();
+        state
+            .windows
+            .set(crate::domains::ui::windows::WindowKind::Main, window);
+        state.endpoint.retiring = true;
+        let task = update(
+            &mut state,
+            DomainMessage::EndpointScoped {
+                generation: uuid::Uuid::new_v4(),
+                message: Box::new(DomainMessage::ContentScoped {
+                    authority: crate::common::messages::ContentTaskAuthority {
+                        account_id: uuid::Uuid::new_v4(),
+                        server_url: "http://127.0.0.1:9".into(),
+                        api_identity: 0,
+                        snapshot: None,
+                    },
+                    message: Box::new(DomainMessage::QuitRequested { window }),
+                }),
+            },
+        );
+        let mut actions = iced_runtime::task::into_stream(task).unwrap();
+        assert!(matches!(
+            actions.next().await,
+            Some(iced_runtime::Action::Exit)
+        ));
+        assert!(actions.next().await.is_none());
+
+        let task = update(
+            &mut state,
+            DomainMessage::QuitRequested {
+                window: iced::window::Id::unique(),
+            },
+        );
+        assert!(iced_runtime::task::into_stream(task).is_none());
+    }
+}

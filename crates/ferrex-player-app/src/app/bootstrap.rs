@@ -149,10 +149,14 @@ fn sanitize_server_url(input: &str) -> String {
 }
 
 fn tenfoot_mode_requested() -> bool {
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    let platform_default = super::steamos_identity::gaming_mode();
+    #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
+    let platform_default = false;
     let env_enabled = std::env::var("FERREX_10FT")
         .ok()
         .map(|value| matches_truthy(&value))
-        .unwrap_or(false);
+        .unwrap_or(platform_default);
 
     env_enabled || std::env::args().any(|arg| arg == "--10ft")
 }

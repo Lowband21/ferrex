@@ -6,6 +6,14 @@ use iced::Subscription;
 
 /// Composes all domain subscriptions into a single batch
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    subscription_with_controller(state, true)
+}
+
+/// Keep text events active while a platform menu temporarily owns controllers.
+pub fn subscription_with_controller(
+    state: &State,
+    controller_active: bool,
+) -> Subscription<DomainMessage> {
     #[cfg(any(
         feature = "profile-with-puffin",
         feature = "profile-with-tracy",
@@ -34,7 +42,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         crate::domains::search::messages::subscriptions::subscription(state),
         // UI domain subscriptions
         crate::domains::ui::messages::subscriptions::subscription(state),
-        crate::domains::ui::shell_ui::tenfoot::controller_binding(state)
+        controller_active.then(|| crate::domains::ui::shell_ui::tenfoot::controller_binding(state)).flatten()
             .map(|binding| {
                 crate::common::gamepad_transport::subscription()
                     .with(binding)

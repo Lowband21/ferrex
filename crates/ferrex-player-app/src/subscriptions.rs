@@ -6,18 +6,29 @@ use crate::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    subscription_with_controller(state, true)
+}
+
+/// Preserve endpoint fencing while the desktop host gates controller input.
+pub fn subscription_with_controller(
+    state: &State,
+    controller_active: bool,
+) -> Subscription<DomainMessage> {
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     if crate::app::smoke_harness::SmokeHarness::quiet_requested() {
         return Subscription::none();
     }
-    subscription_inner(state)
+    subscription_inner(state, controller_active)
         .with(state.endpoint.generation)
         .map(|(generation, message)| DomainMessage::EndpointScoped {
             generation,
             message: Box::new(message),
         })
 }
-fn subscription_inner(state: &State) -> Subscription<DomainMessage> {
+fn subscription_inner(
+    state: &State,
+    controller_active: bool,
+) -> Subscription<DomainMessage> {
     if state.endpoint.retiring {
         let drain = if state.endpoint.draining()
             && state.playback_runtime.has_receiver()
@@ -54,9 +65,15 @@ fn subscription_inner(state: &State) -> Subscription<DomainMessage> {
     }
     #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
     return Subscription::batch([
-        ferrex_player_ui::subscriptions::subscription(state),
+        ferrex_player_ui::subscriptions::subscription_with_controller(
+            state,
+            controller_active,
+        ),
         crate::evaluation_transport::subscription(state),
     ]);
     #[cfg(not(all(target_os = "linux", feature = "discovery-diagnostics")))]
-    ferrex_player_ui::subscriptions::subscription(state)
+    ferrex_player_ui::subscriptions::subscription_with_controller(
+        state,
+        controller_active,
+    )
 }

@@ -405,6 +405,7 @@ pub fn update(
         DomainMessage::NoOp
         | DomainMessage::DesignPreview(_)
         | DomainMessage::Endpoint(_)
+        | DomainMessage::QuitRequested { .. }
         | DomainMessage::WindowFocusObserved { .. } => {
             DomainUpdateResult::task(Task::none())
         }

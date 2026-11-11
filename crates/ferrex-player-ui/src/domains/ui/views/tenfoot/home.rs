@@ -1291,6 +1291,9 @@ fn presentation_active(state: &State) -> bool {
 fn reveal_id(focus: &TenFootFocusId) -> iced::widget::Id {
     iced::widget::Id::from(format!("home-control-reveal:{focus:?}"))
 }
+fn context_reveal_id(focus: &TenFootFocusId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("home-row-context-reveal:{focus:?}"))
+}
 pub(crate) fn layout_ready(
     state: &mut State,
     focus: TenFootFocusId,
@@ -1312,9 +1315,19 @@ pub(crate) fn layout_ready(
         drop(set_focus(state, focus.clone()));
     }
     let scroll = state.domains.ui.state.tenfoot_home.scrollable_id.clone();
+    let target = if matches!(
+        focus,
+        TenFootFocusId::Layout(
+            LayoutFocusId::Item { .. } | LayoutFocusId::Row { .. }
+        )
+    ) {
+        context_reveal_id(&focus)
+    } else {
+        reveal_id(&focus)
+    };
     DomainUpdateResult::task(Task::batch([
         input_focus::main(focus_name(&focus)),
-        input_focus::measure_reveal(state, reveal_id(&focus), scroll).map(
+        input_focus::measure_reveal(state, target, scroll).map(
             move |measurement| {
                 DomainMessage::Ui(
                     TenFootHomeMessage::Revealed {
@@ -2443,7 +2456,21 @@ fn view_layout_row<'a>(
             empty.id(reveal_id(&full)).into()
         }
     };
-    content.push(body).into()
+    let target = focused
+        .filter(|focus| {
+            let TenFootFocusId::Layout(focus) = focus;
+            data.exact_row(focus)
+                .is_some_and(|current| current.row_key == row.row_key)
+        })
+        .map(|focus| (context_reveal_id(focus), reveal_id(focus)));
+    // The action shelf alone leaves the title/artwork above the viewport when
+    // returning from later rows. Measure the complete row in this same tree;
+    // an oversized row still falls back to its selected native control.
+    measure::reveal_group(
+        content.push(body).into(),
+        target,
+        components::content_height(state),
+    )
 }
 
 pub fn view_tenfoot_home(state: &State) -> Element<'_, UiMessage> {

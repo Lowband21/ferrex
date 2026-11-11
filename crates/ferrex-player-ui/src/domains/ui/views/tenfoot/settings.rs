@@ -172,7 +172,9 @@ fn actions(state: &State) -> Vec<Action> {
     }
     push(
         "fullscreen",
-        if state.is_fullscreen {
+        if state.windows.native_display_fit() {
+            "Fit screen"
+        } else if state.is_fullscreen {
             "Leave fullscreen"
         } else {
             "Fullscreen"
@@ -235,6 +237,16 @@ fn actions(state: &State) -> Vec<Action> {
         shell(UiShellMessage::TenFoot(Message::ConfirmSignOut)),
     );
     push("back", "Back".into(), shell(UiShellMessage::NavigateBack));
+    if let Some(window) = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+    {
+        push(
+            "quit",
+            "Quit Ferrex".into(),
+            DomainMessage::QuitRequested { window },
+        );
+    }
     actions
 }
 

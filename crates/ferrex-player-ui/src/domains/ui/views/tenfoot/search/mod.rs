@@ -179,7 +179,7 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .spacing(sizes.scale(14.0))
         .into()
     };
-    let inspector = discovery::inspector(state, sizes.scale * 1.5);
+    let inspector = discovery::inspector(state, sizes.scale);
     let body: Element<'_, DomainMessage> = if full_history {
         history::view(state)
     } else if search.tenfoot_keyboard.is_open() && inspector.is_none() {

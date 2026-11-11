@@ -130,6 +130,25 @@ fn scope_widget<'a>(
             None
         },
         search,
+        card_ids: if search {
+            (0..state.domains.search.state.results.len())
+                .map(|index| Id::from(format!("search-result:{index}")))
+                .chain(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .exploration
+                        .displayed_considered_results()
+                        .iter()
+                        .map(|(id, _)| {
+                            Id::from(format!("considered-candidate:{id}"))
+                        }),
+                )
+                .collect()
+        } else {
+            Default::default()
+        },
         reveal_on_layout: search || directory,
         reveal_on_reflow: directory,
         epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
@@ -350,6 +369,7 @@ struct RemoteScope<'a> {
         std::collections::HashMap<Id, super::search_keyboard::Token>,
     active_owner: Option<Id>,
     search: bool,
+    card_ids: std::collections::HashSet<Id>,
     // Directory reflow must reveal its retained opener just as Search does.
     // Other channel boards, admin and settings retain their existing behavior.
     reveal_on_layout: bool,
@@ -417,6 +437,7 @@ struct Node {
     focused: bool,
     regions: Vec<Region>,
     owners: Vec<Id>,
+    card: Option<HitArea>,
 }
 impl Node {
     fn contains(&self, position: iced::Point, viewport: Rectangle) -> bool {
@@ -435,6 +456,7 @@ struct Measure {
     owners: Vec<Id>,
     containers: std::collections::HashMap<Id, HitArea>,
     actions: std::collections::HashMap<Id, DomainMessage>,
+    card_ids: std::collections::HashSet<Id>,
 }
 impl Operation for Measure {
     fn custom(
@@ -502,6 +524,13 @@ impl Operation for Measure {
                 focused: state.is_focused(),
                 regions: self.ancestors.clone(),
                 owners: self.owners.clone(),
+                card: self
+                    .owners
+                    .iter()
+                    .rev()
+                    .find(|owner| self.card_ids.contains(*owner))
+                    .and_then(|owner| self.containers.get(owner))
+                    .cloned(),
             });
         }
     }
@@ -1050,7 +1079,10 @@ impl RemoteScope<'_> {
         layout: Layout<'_>,
         renderer: &Renderer,
     ) -> Measure {
-        let mut measured = Measure::default();
+        let mut measured = Measure {
+            card_ids: self.card_ids.clone(),
+            ..Measure::default()
+        };
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             layout,
@@ -1112,6 +1144,20 @@ impl RemoteScope<'_> {
     ) {
         let mut row = node.bounds;
         for region in node.regions.iter().rev() {
+            // Result actions sit below their title/artwork. Revealing only
+            // the button leaves that context above the viewport on Up. Reveal
+            // the measured card in its own scroller when it fits; smaller
+            // viewports still prioritize the actionable control. Inner copy
+            // and episode scrollers retain their independent focus reveal.
+            if let Some(card) = &node.card
+                && card
+                    .regions
+                    .last()
+                    .is_some_and(|outer| outer.id == region.id)
+                && card.bounds.height <= region.bounds.height
+            {
+                row = card.bounds;
+            }
             let Some(id) = &region.id else {
                 row.y -= region.translation.y;
                 continue;

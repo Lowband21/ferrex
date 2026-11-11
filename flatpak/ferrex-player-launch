@@ -1,0 +1,16 @@
+#!/bin/sh
+# Flatpak's standard Wayland permission chooses a socket before app startup.
+# Gaming Mode sometimes omits WAYLAND_DISPLAY there. The manifest also exposes
+# only its stock gamescope-0 socket, so selecting it here needs no host process.
+set -eu
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    desktop=$(printf '%s' "${XDG_CURRENT_DESKTOP:-}" | tr '[:upper:]' '[:lower:]')
+    case ":$desktop:" in
+        *:gamescope:*)
+            if [ -S "$XDG_RUNTIME_DIR/gamescope-0" ]; then
+                export WAYLAND_DISPLAY=gamescope-0
+            fi
+            ;;
+    esac
+fi
+exec /app/libexec/ferrex-player "$@"

@@ -26,8 +26,9 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let short =
         sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
-    // Scale the shared card's reading roles, never the stored user preference.
-    let scale = sizes.scale * 1.5;
+    // The couch controls already have their own reading sizes. Keep result
+    // cards on the same explicit user scale rather than adding a second boost.
+    let scale = sizes.scale;
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let spacing = sizes.scale(20.0);
     let discovering = search.discovery.is_some() || search.is_discovering;
@@ -111,7 +112,7 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         }
         index = end;
     }
-    let columns = ((bounds.width + spacing) / (sizes.scale(820.0) + spacing))
+    let columns = ((bounds.width + spacing) / (sizes.scale(600.0) + spacing))
         .floor()
         .max(1.0) as usize;
     let width = ((bounds.width - spacing * (columns - 1) as f32)

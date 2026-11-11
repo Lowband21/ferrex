@@ -901,7 +901,9 @@ fn overlay(
         ),
         command_button(
             FULLSCREEN_ID,
-            if player.is_fullscreen {
+            if state.windows.native_display_fit() {
+                "Fit"
+            } else if player.is_fullscreen {
                 "Window"
             } else {
                 "Full"
@@ -948,7 +950,7 @@ fn overlay(
         row![
             container(
                 column![
-                    text(action_label(&focused_id))
+                    text(action_label(state, &focused_id))
                         .size(22.0 * scale)
                         .color(MediaServerTheme::ACCENT),
                     text("Back hides · OK selects")
@@ -1117,7 +1119,7 @@ fn player_status_label(player: &PlayerDomainState) -> &'static str {
     }
 }
 
-fn action_label(focused_id: &str) -> &'static str {
+fn action_label(state: &State, focused_id: &str) -> &'static str {
     match focused_id {
         PLAY_ID => "Play / pause",
         REWIND_ID => "Seek back 15 seconds",
@@ -1126,6 +1128,7 @@ fn action_label(focused_id: &str) -> &'static str {
         NEXT_ID => "Next episode",
         SUBTITLE_ID => "Choose subtitles",
         AUDIO_ID => "Choose audio track",
+        FULLSCREEN_ID if state.windows.native_display_fit() => "Fit screen",
         FULLSCREEN_ID => "Toggle fullscreen",
         EXIT_ID => "Exit player",
         _ => "Player controls",

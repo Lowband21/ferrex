@@ -545,12 +545,7 @@ async fn transfer_destination_private_generation_survives_unknown_prepare_and_ex
     async fn allocate(
         player: &mut PlayerDomainState,
     ) -> AllocatedNativeRuntime {
-        let request = player.reserve_empty_companion_runtime().unwrap();
-        let prepared = tokio::task::spawn_blocking(move || request.build())
-            .await
-            .unwrap()
-            .unwrap();
-        player.install_empty_companion_runtime(prepared).unwrap()
+        player.allocate_empty_companion_runtime().unwrap()
     }
     let original = allocate(&mut player).await;
     let original_owner = original.owner();

@@ -245,7 +245,6 @@ mod native {
     };
     use std::{
         collections::BTreeMap,
-        ffi::OsStr,
         io,
         os::fd::AsRawFd,
         path::{Path, PathBuf},
@@ -350,6 +349,16 @@ mod native {
     impl Pad {
         fn open(path: &Path) -> io::Result<Self> {
             let device = RawDevice::open(path)?;
+            // Flatpak exposes /dev/input but not /run/udev/data, so the
+            // ID_INPUT_JOYSTICK property can be absent for a usable pad.
+            // Classify from kernel capabilities before reading any events;
+            // keyboards, touchscreens and motion-only devices stay excluded.
+            if !device.supported_keys().is_some_and(|keys| {
+                keys.contains(KeyCode::BTN_SOUTH)
+                    && keys.contains(KeyCode::BTN_EAST)
+            }) {
+                return Err(io::Error::from(io::ErrorKind::Unsupported));
+            }
             let fd = device.as_raw_fd();
             // SAFETY: fd belongs to this live RawDevice. fcntl does not retain
             // the borrowed descriptor; no other thread accesses this device.
@@ -449,9 +458,6 @@ mod native {
     }
 
     fn eligible(device: &udev::Device) -> Option<PathBuf> {
-        if device.property_value("ID_INPUT_JOYSTICK") != Some(OsStr::new("1")) {
-            return None;
-        }
         let path = device.devnode()?;
         let suffix = path.file_name()?.to_str()?.strip_prefix("event")?;
         (!suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit()))
@@ -467,8 +473,13 @@ mod native {
         }
         match Pad::open(&path) {
             Ok(pad) => {
+                log::info!(
+                    "Native gamepad connected: {}",
+                    pad.device.name().unwrap_or("unnamed controller")
+                );
                 pads.insert(path, pad);
             }
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
             Err(error) => {
                 log::debug!("Gamepad input device could not open: {error}")
             }
@@ -489,8 +500,11 @@ mod native {
         let mut pads = BTreeMap::new();
         let mut enumerator = udev::Enumerator::new()?;
         enumerator.match_subsystem("input")?;
-        enumerator.match_property("ID_INPUT_JOYSTICK", "1")?;
-        for device in enumerator.scan_devices()?.take(MAX_CANDIDATES) {
+        for device in enumerator
+            .scan_devices()?
+            .filter(|device| eligible(device).is_some())
+            .take(MAX_CANDIDATES)
+        {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }

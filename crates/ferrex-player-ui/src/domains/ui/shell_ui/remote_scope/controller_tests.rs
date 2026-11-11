@@ -25,6 +25,7 @@ struct Frame {
     endpoint: Option<String>,
     drop_native_lookup: bool,
     drop_scan_preflight: bool,
+    requested_quit: Option<iced::window::Id>,
 }
 #[derive(Default)]
 struct TextBounds(Vec<(String, Rectangle)>);
@@ -94,6 +95,7 @@ impl Frame {
             endpoint: None,
             drop_native_lookup: false,
             drop_scan_preflight: false,
+            requested_quit: None,
         }
     }
     fn operate(&mut self, mut op: Box<dyn Operation>) {
@@ -192,6 +194,10 @@ impl Frame {
     ) -> iced::Task<DomainMessage> {
         loop {
             match message {
+                DomainMessage::QuitRequested { window } => {
+                    self.requested_quit = Some(window);
+                    return iced::Task::none();
+                }
                 DomainMessage::ContentScoped {
                     authority,
                     message: inner,
@@ -2999,4 +3005,275 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
     assert_eq!(p.scene, scene);
     assert_eq!(p.presentation.focus, Some(FocusKey::Channel(finite)));
     assert!(p.playback_pending.is_none() && p.writes.is_empty());
+}
+
+#[tokio::test]
+async fn home_controller_return_reveals_first_row_heading_and_artwork_context()
+{
+    use crate::domains::ui::{
+        home_rows::runtime::layout as home_layout, views::tenfoot::home,
+    };
+    use ferrex_core::api::types::home::HomeRowKind;
+    let mut state = home_layout::tests::fixture().await;
+    home_layout::tests::mutate_projection(&mut state, |wire| {
+        let first = wire.rows[0].clone();
+        wire.rows = (0..6)
+            .map(|index| {
+                let mut row = first.clone();
+                row.row_key = format!("home-context-row-{index}");
+                row.title = if index == 0 {
+                    "First Home row".into()
+                } else {
+                    format!("Later Home row {index}")
+                };
+                row.position = index;
+                if index == 0 {
+                    row.kind = HomeRowKind::ContinueWatching;
+                    row.collection_id = None;
+                }
+                row
+            })
+            .collect();
+    });
+    let mut frame = Frame::new(Box::new(state)).await;
+    for (size, scale) in [
+        (Size::new(1920.0, 1200.0), 1.0),
+        (Size::new(3840.0, 2160.0), 1.2),
+        (Size::new(1280.0, 800.0), 1.0),
+    ] {
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        frame.state.domains.ui.state.scaled_layout =
+            crate::infra::constants::layout::calculations::ScaledLayout::new(
+                scale,
+                crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+            );
+        for _ in 0..3 {
+            frame.layout_tick().await;
+        }
+        let first = frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_home
+            .focus_id
+            .clone()
+            .unwrap();
+        for _ in 0..4 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+        assert!(frame.state.domains.ui.state.tenfoot_home.scroll_y > 0.0);
+        for _ in 0..12 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Up))
+                .await;
+            if frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref()
+                == Some(&first)
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+            Some(&first)
+        );
+        let id = Id::from(home::focus_name(&first));
+        frame.assert_native_action_visible(&id);
+        let measured = frame.measurement();
+        let selected =
+            measured.nodes.iter().find(|node| node.id == id).unwrap();
+        let heading = frame
+            .text_bounds()
+            .0
+            .into_iter()
+            .find(|(text, _)| text == "First Home row")
+            .unwrap()
+            .1;
+        let clipped = clipped_bounds(
+            heading,
+            &selected.regions,
+            Rectangle::with_size(size),
+        );
+        assert!(
+            clipped.is_some_and(|visible| (visible.height - heading.height)
+                .abs()
+                < 0.1),
+            "return to first row must reveal its heading and artwork above the visible action: {size:?}, {heading:?}, {clipped:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_controller_return_reveals_first_media_card_after_later_rows() {
+    use crate::domains::{
+        search::types::{SearchMediaTab, SearchPresentation, SearchResponse},
+        ui::types::ViewState,
+    };
+    use ferrex_core::player_prelude::{Media, MovieBatchId};
+
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    let library =
+        state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    state.domains.ui.state.view = ViewState::Library;
+    let search = &mut state.domains.search.state;
+    search.presentation = SearchPresentation::Overlay;
+    search.media_tab = SearchMediaTab::Movies;
+    search.query = "Movie".into();
+    search.results = (0..12)
+        .map(|index| {
+            let movie =
+                ferrex_player_api::testing::media_fixtures::movie_reference(
+                    library,
+                    MovieBatchId(1),
+                    index,
+                );
+            SearchResponse {
+                title: movie.title.as_ref().to_owned(),
+                media_ref: Some(Media::Movie(Box::new(movie))),
+                subtitle: None,
+                year: None,
+                poster_url: None,
+                match_label: "Title".into(),
+                group_id: format!("result-{index}"),
+                is_episode_match: false,
+                discovery_facts: vec![],
+                discovery_interpretation: None,
+                discovery_selection_rationale: None,
+                match_field: ferrex_core::query::types::SearchField::Title,
+                library_id: Some(library),
+            }
+        })
+        .collect();
+    let mut frame = Frame::new(Box::new(state)).await;
+    let first_card = Id::from("search-result:0");
+    for (size, scale) in [
+        (Size::new(1920.0, 1080.0), 1.0),
+        (Size::new(1920.0, 1200.0), 1.0),
+        (Size::new(1280.0, 800.0), 1.0),
+        (Size::new(1280.0, 800.0), 0.8),
+    ] {
+        // Resize the same retained tree, including the handheld budget and
+        // the compact preference used by device QA.
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        let first_action = frame
+            .measurement()
+            .nodes
+            .iter()
+            .find(|node| node.owners.contains(&first_card))
+            .unwrap()
+            .id
+            .clone();
+        frame.operate(Box::new(SetFocus {
+            id: first_action.clone(),
+        }));
+        frame.measurement();
+        for _ in 0..3 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+        let moved = frame.measurement();
+        assert!(
+            moved
+                .regions
+                .iter()
+                .any(|region| region.translation.y > 0.0)
+        );
+        for _ in 0..3 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Up))
+                .await;
+        }
+        assert!(
+            frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|node| node.id == first_action && node.focused)
+        );
+        // The selected action alone can be visible while the first card's
+        // title/artwork remain above the viewport. Verify that media context.
+        frame.assert_control_visible(&first_card);
+    }
+}
+
+#[tokio::test]
+async fn controller_quit_is_visible_during_connection_and_in_account_settings()
+{
+    use crate::{
+        common::focus::SemanticFocusKey, domains::ui::types::ViewState,
+    };
+    for authenticated in [false, true] {
+        let state = if authenticated {
+            let mut state =
+                crate::domains::ui::home_rows::runtime::layout::tests::fixture(
+                )
+                .await;
+            state.domains.ui.state.view = ViewState::UserSettings;
+            state
+        } else {
+            let mut state = State::new("http://127.0.0.1:9".into());
+            state.interface_mode = crate::state::InterfaceMode::TenFoot;
+            state
+        };
+        let quit = SemanticFocusKey::new(
+            if authenticated {
+                "settings"
+            } else {
+                "access-actions"
+            },
+            "quit",
+            "activate",
+        );
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(1280.0, 800.0);
+        frame.state.window_size = frame.size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        for _ in 0..40 {
+            let selected = if authenticated {
+                frame
+                    .state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .settings
+                    .focus
+                    .focused()
+            } else {
+                frame
+                    .state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focused()
+            };
+            if selected == Some(&quit) {
+                break;
+            }
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+        frame.assert_control_visible(&input_focus::reveal_id(&quit));
+        frame.controller(SpatialAction::Activate).await;
+        assert_eq!(
+            frame.requested_quit,
+            frame.state.windows.get(WindowKind::Main)
+        );
+        assert!(frame.requested_quit.is_some());
+    }
 }

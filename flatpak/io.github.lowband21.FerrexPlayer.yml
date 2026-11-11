@@ -1,6 +1,6 @@
 app-id: io.github.lowband21.FerrexPlayer
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
 command: ferrex-player
 
@@ -17,9 +17,17 @@ cleanup:
 finish-args:
   # GPU + graphics
   - --device=dri
+  # Native controller input (Flatpak >= 1.15.6, including supported SteamOS).
+  - --device=input
   - --share=ipc
   - --socket=wayland
-  - --socket=fallback-x11
+  # Steam can omit WAYLAND_DISPLAY before Flatpak chooses which socket to bind.
+  # Expose only the stock Gaming Mode socket; the launcher selects it inside
+  # the sandbox without host execution or a user-written environment override.
+  - --filesystem=xdg-run/gamescope-0:ro
+  # Gaming Mode needs an app-owned X11 identity for Steam's window-ready list;
+  # the actual application and video remain on the native Wayland surface.
+  - --socket=x11
   - --socket=pulseaudio
   # Persistent cache plus network access are required for authenticated,
   # non-smoke playback against a real Ferrex server.
@@ -282,6 +290,7 @@ modules:
         'upstream=48e6c35c0e056d9e4ff04b98e012416697736d8a'
         'patch.1=8cca5410eb886a7f3c8051e2bfb9038dde631faf'
         'patch.2=7d7474dcf45e5878125ba311931caa742b2f4f5c'
+        'patch.3=independent-vulkan-instance-device-versions'
         'client-api=2.6' 'gpl=false' 'libmpv=true' 'vulkan=enabled' 'wayland=enabled'
         'dmabuf-wayland=enabled' 'x11=disabled'
         > /app/share/licenses/io.github.lowband21.FerrexPlayer/mpv/BUILD_PROFILE
@@ -296,6 +305,8 @@ modules:
         path: ../spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch
       - type: patch
         path: ../spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch
+      - type: patch
+        path: ../spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch
 
   - name: ferrex-player
     buildsystem: simple
@@ -319,6 +330,7 @@ modules:
         '2cbc1549d384aaae199008b7c440453c8c902333e6e413e7698a044d7b01f7e1  nix/patches/winit-wayland-zero-configure-resize.patch'
         '291adf265aabdd85e75d6289b015126646bbcc20390078079b9400cecb676104  spikes/mpv-vulkan-render/0001-vo_gpu_next-extract-shared-renderer.patch'
         '2aaf40fdcf2b5768f2ee8d15ca7174b1fc73d95eae8c6634e73dd6795111b2b7  spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch'
+        'addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b  spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch'
         | sha256sum --check --strict
       - cargo fetch --locked
       - >-
@@ -344,8 +356,9 @@ modules:
         grep -Fq 'fn client_controls_both_dimensions('
         "$winit_checkout/src/platform_impl/linux/wayland/window/state.rs"
       - cargo build --release --offline --locked -p ferrex-player --features mpv-vulkan-composited
-      - install -Dm755 /run/build/ferrex-player/target/release/ferrex-player /app/bin/ferrex-player
-      - 'readelf -d /app/bin/ferrex-player | grep -q "Shared library: \[libmpv.so.2\]"'
+      - install -Dm755 /run/build/ferrex-player/target/release/ferrex-player /app/libexec/ferrex-player
+      - install -Dm755 flatpak/ferrex-player-launch /app/bin/ferrex-player
+      - 'readelf -d /app/libexec/ferrex-player | grep -q "Shared library: \[libmpv.so.2\]"'
       - test "$(pkg-config --modversion mpv)" = 2.6.0
       - >-
         python3 -c "import ctypes;

@@ -1,4 +1,6 @@
 use std::sync::Arc;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+use std::sync::Mutex;
 
 use env_logger::{Builder, Target};
 use iced::{
@@ -28,6 +30,12 @@ pub(crate) mod native_service_qa;
 pub mod presets;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 pub(crate) mod smoke_harness;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod steamos_display;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod steamos_host;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod steamos_identity;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod wayland_color;
 
@@ -115,6 +123,11 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 fn run_composited(config: AppConfig) -> crate::Result {
+    let host = steamos_host::Host::initialize().map_err(|error| {
+        iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
+            error,
+        )))
+    })?;
     let native_qa = native_service_qa::Probe::from_environment(&config)
         .map_err(|error| {
             iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
@@ -131,6 +144,7 @@ fn run_composited(config: AppConfig) -> crate::Result {
         broker,
         smoke_harness: smoke_harness.clone(),
         native_qa: native_qa.clone(),
+        host: Mutex::new(host),
     };
 
     iced_winit::run_with_compositor(
@@ -162,12 +176,13 @@ struct CompositedProgram {
     >,
     smoke_harness: Option<smoke_harness::SharedSmokeHarness>,
     native_qa: Option<native_service_qa::SharedProbe>,
+    host: Mutex<steamos_host::Host>,
 }
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 impl IcedProgram for CompositedProgram {
     type State = State;
-    type Message = DomainMessage;
+    type Message = steamos_host::Message;
     type Theme = Theme;
     type Renderer = iced_wgpu::Renderer;
     type Executor = iced::executor::Default;
@@ -194,7 +209,11 @@ impl IcedProgram for CompositedProgram {
         let (mut state, boot) = daemon_boot(&self.config, self.tenfoot_enabled);
         state.domains.player.state.mpv_vulkan_compositor =
             Some(Arc::clone(&self.broker));
-        (state, boot)
+        let host = self.host.lock().unwrap().reconcile(&mut state);
+        (
+            state,
+            Task::batch([boot.map(steamos_host::Message::Domain), host]),
+        )
     }
 
     fn update(
@@ -202,7 +221,34 @@ impl IcedProgram for CompositedProgram {
         state: &mut Self::State,
         message: Self::Message,
     ) -> Task<Self::Message> {
-        let mut message = message;
+        let mut message = match message {
+            steamos_host::Message::Domain(message) => {
+                let mut host = self.host.lock().unwrap();
+                if !host.input_admitted(state, &message) {
+                    return Task::none();
+                }
+                if let Some(task) = host.text_shortcut(state, &message) {
+                    return task;
+                }
+                if let Some(task) = host.window_shortcut(state, &message) {
+                    return task;
+                }
+                message
+            }
+            steamos_host::Message::ForwardDomain(message) => {
+                let mut host = self.host.lock().unwrap();
+                if !host.input_admitted(state, &message) {
+                    return Task::none();
+                }
+                if let Some(task) = host.window_shortcut(state, &message) {
+                    return task;
+                }
+                message
+            }
+            host_message => {
+                return self.host.lock().unwrap().update(state, host_message);
+            }
+        };
         let smoke_tick = {
             let mut candidate = &message;
             while let DomainMessage::EndpointScoped {
@@ -229,7 +275,7 @@ impl IcedProgram for CompositedProgram {
             qa_update,
         );
 
-        if smoke_tick {
+        let domain = if smoke_tick {
             Task::batch([
                 app_task,
                 qa_task,
@@ -238,7 +284,9 @@ impl IcedProgram for CompositedProgram {
             ])
         } else {
             Task::batch([app_task, qa_task])
-        }
+        };
+        let host = self.host.lock().unwrap().reconcile(state);
+        Task::batch([domain.map(steamos_host::Message::Domain), host])
     }
 
     fn view<'a>(
@@ -252,6 +300,7 @@ impl IcedProgram for CompositedProgram {
             window,
             view::view(state, window),
         )
+        .map(steamos_host::Message::Domain)
     }
 
     fn title(&self, state: &Self::State, window: window::Id) -> String {
@@ -262,11 +311,20 @@ impl IcedProgram for CompositedProgram {
         &self,
         state: &Self::State,
     ) -> iced::Subscription<Self::Message> {
+        let host = if self.host.lock().unwrap().needs_tick() {
+            iced::time::every(steamos_host::TICK_INTERVAL)
+                .map(|_| steamos_host::Message::Tick)
+        } else {
+            iced::Subscription::none()
+        };
         if smoke_harness::SmokeHarness::quiet_requested() {
-            return iced::Subscription::none();
+            return host;
         }
-        let normal = subscriptions::subscription(state);
-        if self.native_qa.is_some() {
+        let normal = subscriptions::subscription_with_controller(
+            state,
+            self.host.lock().unwrap().controller_active(),
+        );
+        let domain = if self.native_qa.is_some() {
             iced::Subscription::batch([
                 normal,
                 iced::time::every(native_service_qa::TICK_INTERVAL)
@@ -280,7 +338,11 @@ impl IcedProgram for CompositedProgram {
             ])
         } else {
             normal
-        }
+        };
+        iced::Subscription::batch([
+            domain.map(steamos_host::Message::Domain),
+            host,
+        ])
     }
 
     fn theme(

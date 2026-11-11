@@ -220,6 +220,24 @@ pub(crate) async fn fetch_libraries_bootstrap_with_policy(
         })
         .and_then(|cache| cache.snapshot());
     let verification_result = api_service.fetch_content_access_snapshot().await;
+    let receipt_time = chrono::Utc::now();
+    if let Ok(snapshot) = &verification_result
+        && snapshot.verified_at > receipt_time
+        && snapshot.verified_at - receipt_time <= chrono::Duration::seconds(5)
+        && snapshot.expires_at > snapshot.verified_at
+    {
+        // Match desktop access admission: a slightly faster server clock must
+        // not poison catalogue startup with a fresh future receipt on every
+        // retry. Wait for these exact bytes, then run the existing identity,
+        // lifetime and cache-authority checks. Never authorize before issuance.
+        let delay = (snapshot.verified_at - receipt_time).to_std().unwrap()
+            + std::time::Duration::from_millis(5);
+        log::debug!(
+            "Waiting {}ms for catalogue verification timestamp",
+            delay.as_millis()
+        );
+        tokio::time::sleep(delay).await;
+    }
     if api_service.content_cache_identity().await != identity {
         anyhow::bail!("Account changed during content access verification");
     }
@@ -1946,6 +1964,71 @@ mod catalogue_bootstrap_tests {
         };
         (library, grant)
     }
+    #[tokio::test]
+    async fn catalogue_verification_waits_for_same_receipt_without_granting_early()
+     {
+        use ferrex_player_api::testing::TestApiService;
+        use std::time::Duration;
+
+        let (library, mut grant) = fixture();
+        grant.verified_at =
+            chrono::Utc::now() + chrono::Duration::milliseconds(200);
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        api.set_content_access_snapshot(Some(grant.clone()));
+        let request = fetch_libraries_bootstrap_with_policy(
+            api.clone(),
+            None,
+            vec![library.clone()],
+            false,
+        );
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), request.as_mut())
+                .await
+                .is_err(),
+            "catalogue verification must wait, never grant early or discard a near-future receipt"
+        );
+        let payload = tokio::time::timeout(Duration::from_secs(1), request)
+            .await
+            .unwrap()
+            .unwrap();
+        let accepted = payload.content_access.unwrap();
+        assert!(accepted.is_current_at(chrono::Utc::now()));
+        assert_eq!(accepted.verified_at, grant.verified_at);
+        assert_eq!(accepted.expires_at, grant.expires_at);
+        assert_eq!(payload.libraries.len(), 1);
+
+        // A large clock error or structurally invalid lifetime remains a
+        // prompt failure. Waiting must not turn either into an offline grant.
+        for invalid_lifetime in [false, true] {
+            let mut rejected = grant.clone();
+            rejected.verified_at = chrono::Utc::now()
+                + chrono::Duration::seconds(if invalid_lifetime {
+                    1
+                } else {
+                    10
+                });
+            if invalid_lifetime {
+                rejected.expires_at = rejected.verified_at;
+            }
+            api.set_content_access_snapshot(Some(rejected));
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    fetch_libraries_bootstrap_with_policy(
+                        api.clone(),
+                        None,
+                        vec![library.clone()],
+                        false,
+                    )
+                )
+                .await
+                .unwrap()
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn catalogue_delayed_bootstrap_cannot_replace_newer_local_generation() {
         let (library, grant) = fixture();

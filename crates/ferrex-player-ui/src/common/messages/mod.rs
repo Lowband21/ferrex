@@ -111,6 +111,10 @@ pub enum DomainMessage {
         window: iced::window::Id,
         focused: bool,
     },
+    /// Explicit local exit, handled by the desktop host without server authority.
+    QuitRequested {
+        window: iced::window::Id,
+    },
 
     /// Explicit development preview controls, handled by the application shell.
     DesignPreview(crate::infra::design_preview::DesignPreviewMessage),
@@ -273,6 +277,7 @@ impl DomainMessage {
             Self::LiveTarget(_) => "LiveTarget",
             Self::CompanionBoundary(_) => "CompanionBoundary",
             Self::WindowFocusObserved { .. } => "WindowFocusObserved",
+            Self::QuitRequested { .. } => "QuitRequested",
             Self::DesignPreview(_) => "DomainMessage::DesignPreview",
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
@@ -315,6 +320,11 @@ impl std::fmt::Debug for DomainMessage {
                 .field("window", window)
                 .field("focused", focused)
                 .finish(),
+            Self::QuitRequested { window } => {
+                f.debug_struct("QuitRequested")
+                    .field("window", window)
+                    .finish()
+            }
             Self::DesignPreview(msg) => {
                 f.debug_tuple("DesignPreview").field(msg).finish()
             }

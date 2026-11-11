@@ -60,6 +60,9 @@ impl Field {
     fn key(self) -> SemanticFocusKey {
         SemanticFocusKey::new("fields", self.name(), "keyboard")
     }
+    pub fn widget_id(self, flow: &AuthenticationFlow) -> Id {
+        self.id(flow)
+    }
     fn id(self, flow: &AuthenticationFlow) -> Id {
         match self {
             Self::Server => Id::from("tenfoot-server-address"),
@@ -330,6 +333,15 @@ fn actions(state: &State) -> Vec<Action> {
             "Cancel".into(),
             message(Message::CloseServer),
         );
+        if let Some(window) = state.windows.get(
+            crate::domains::ui::windows::WindowKind::Main,
+        ) {
+            push(
+                "quit".into(),
+                "Quit Ferrex".into(),
+                DomainMessage::QuitRequested { window },
+            );
+        }
         return actions;
     }
     if state.domains.auth.state.setup_status_failed {
@@ -430,6 +442,15 @@ fn actions(state: &State) -> Vec<Action> {
         "Desktop mode".into(),
         shell(UiShellMessage::ToggleInterfaceMode),
     );
+    if let Some(window) = state.windows.get(
+        crate::domains::ui::windows::WindowKind::Main,
+    ) {
+        push(
+            "quit".into(),
+            "Quit Ferrex".into(),
+            DomainMessage::QuitRequested { window },
+        );
+    }
     actions
 }
 fn action_key(action: &Action) -> SemanticFocusKey {

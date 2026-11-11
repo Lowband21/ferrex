@@ -61,6 +61,35 @@ fn handle(state: &mut State, event: CrossDomainEvent) -> Task<DomainMessage> {
                 return Task::none();
             }
             let account_id = session.account_id;
+            let now = chrono::Utc::now();
+            if let Some(receipt) = snapshot.as_ref()
+                && receipt.account_id == account_id
+                && receipt.is_current_at(receipt.verified_at)
+                && receipt.verified_at > now
+                && receipt.verified_at <= now + chrono::Duration::seconds(5)
+            {
+                // A nearby server can reply faster than a small NTP offset.
+                // Refetching every time creates an endless future receipt.
+                // Re-evaluate these exact bytes once their timestamp is valid;
+                // do not grant early, change expiry, or discard session fences.
+                let delay = (receipt.verified_at - now).to_std().unwrap()
+                    + std::time::Duration::from_millis(5);
+                log::debug!(
+                    "Waiting {}ms for content verification timestamp",
+                    delay.as_millis()
+                );
+                return Task::perform(
+                    async move {
+                        tokio::time::sleep(delay).await;
+                        CrossDomainEvent::ContentAccessChecked {
+                            session,
+                            snapshot,
+                            unreachable,
+                        }
+                    },
+                    DomainMessage::Event,
+                );
+            }
             let Some(snapshot) = snapshot.filter(|s| {
                 s.account_id == account_id
                     && s.is_current_at(chrono::Utc::now())

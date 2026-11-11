@@ -812,6 +812,7 @@ fn destination_selected(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimaryTool {
     Search,
+    FitScreen,
     Fullscreen(bool),
     Account,
     TvMode,
@@ -821,6 +822,7 @@ impl std::fmt::Display for PrimaryTool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Search => "Search · Ctrl+F",
+            Self::FitScreen => "Fit screen",
             Self::Fullscreen(true) => "Leave fullscreen",
             Self::Fullscreen(false) => "Enter fullscreen",
             Self::Account => "Account",
@@ -864,14 +866,18 @@ fn compact_primary_tools<'a>(state: &'a State) -> Element<'a, UiMessage> {
         iced::widget::pick_list(
             [
                 PrimaryTool::Search,
-                PrimaryTool::Fullscreen(fullscreen_active(state)),
+                if state.windows.native_display_fit() {
+                    PrimaryTool::FitScreen
+                } else {
+                    PrimaryTool::Fullscreen(fullscreen_active(state))
+                },
                 PrimaryTool::Account,
                 PrimaryTool::TvMode,
             ],
             None::<PrimaryTool>,
             |tool| match tool {
                 PrimaryTool::Search => UiShellMessage::OpenSearchOverlay.into(),
-                PrimaryTool::Fullscreen(_) => {
+                PrimaryTool::FitScreen | PrimaryTool::Fullscreen(_) => {
                     UiShellMessage::ToggleFullscreen.into()
                 }
                 PrimaryTool::Account => SettingsUiMessage::ShowSettings.into(),
@@ -954,7 +960,9 @@ fn desktop_primary_header<'a>(
             search_shortcut_button(sizes.scale),
             hint_tooltip(
                 fullscreen_toggle_button(state),
-                if fullscreen_active(state) {
+                if state.windows.native_display_fit() {
+                    "Fit screen"
+                } else if fullscreen_active(state) {
                     "Leave fullscreen"
                 } else {
                     "Enter fullscreen"
