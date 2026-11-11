@@ -7,6 +7,7 @@
 
 pub mod access_lease;
 pub mod collection_save;
+pub mod connection_lifecycle;
 pub mod core;
 pub mod detail_page;
 pub mod navigation;

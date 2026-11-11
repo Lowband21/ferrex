@@ -34,10 +34,14 @@ pub struct ServerKey(pub String);
 
 /// Value-typed replacement for `Arc` pointer and closure identity checks.
 ///
-/// Until the shared connection lifecycle (D6) mints it, the host bumps `epoch`
-/// on every verified session, client rebuild or endpoint change. A result
-/// whose authority differs from the controller's current one is dropped inside
-/// `step` (I2); hosts never filter results themselves.
+/// The connection lifecycle (D6, `connection_lifecycle`) mints it once access
+/// is verified, and reports it to every other controller. It bumps `epoch`
+/// when the session ends or is replaced: another server or endpoint, a new
+/// login, sign-out, an expired login, a connection reset, or a change of the
+/// account's access policy. A token refresh does not bump it, and a new
+/// `corpus_revision` arrives under the same epoch. A result whose authority
+/// differs from the controller's current one is dropped inside `step` (I2);
+/// hosts never filter results themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Authority {
@@ -45,7 +49,7 @@ pub struct Authority {
     pub account: AccountKey,
     /// Server the account is signed in to.
     pub server: ServerKey,
-    /// Session generation; host-minted until the connection lifecycle (D6).
+    /// Session generation, minted by the connection lifecycle (D6).
     pub epoch: u64,
     /// Content corpus revision the session was verified against.
     pub corpus_revision: u64,
