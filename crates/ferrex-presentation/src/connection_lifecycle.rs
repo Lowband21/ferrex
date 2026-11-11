@@ -54,7 +54,17 @@
 //! uniformly from `[MIN_RETRY_DELAY_US, min(BACKOFF_CAP_US, BACKOFF_BASE_US *
 //! 2^n)]`: 0.5 s to 1 s first, then up to 2, 4, 8, 16 and 30 s. The floor of
 //! 0.5 s means no retry ever follows at once from a failure, so a failing
-//! server sees at most two attempts a second from one client. At most one
+//! server sees at most two attempts a second from one client. A host report
+//! while Ready ([`ConnectionEvent::Unreachable`],
+//! [`ConnectionEvent::AccessStale`]) checks the session at once, but a check
+//! a report started that finds the same session is a false alarm, and the
+//! next report's check waits a delay drawn the same way from the false alarms
+//! in a row, counted from the last one. A read that fails on every attempt
+//! and is read again on each `AuthorityRestored` therefore costs one check
+//! per backoff, not one per round trip. A report reaching a check already in
+//! flight or held back joins it. The count starts again with a report 30 s
+//! after the last false alarm, a new epoch, a new authority, an outage,
+//! `NetworkAvailable`, `Resumed` and Retry. At most one
 //! stored-session read, probe, validation or verification is in flight at a
 //! time, beside at most one refresh. Hosts time out every request and report
 //! a timeout as `ConnectionFailure::Network`, so each one ends with a result.
@@ -516,7 +526,8 @@ pub enum ConnectionEvent {
         epoch: u64,
     },
     /// A request sent under `epoch` got no answer. While Ready the server is
-    /// probed at once, so an outage seen by any request is noticed.
+    /// probed at once, so an outage seen by any request is noticed; after a
+    /// false alarm the probe waits a backoff (module docs, Backoff).
     Unreachable {
         /// The epoch the request ran under.
         epoch: u64,
@@ -526,6 +537,8 @@ pub enum ConnectionEvent {
     /// session's. While Ready access is verified again at once, as after a
     /// suspend ([`ConnectionEvent::Resumed`]), joining a verification already
     /// in flight; a change then bumps the epoch as any verification does.
+    /// After a false alarm the check waits a backoff, and a held-back check
+    /// probes first, as an `Unreachable` one does (module docs, Backoff).
     /// Ignored for another epoch, and in any other state.
     AccessStale {
         /// The epoch the request was sent under.
@@ -775,6 +788,13 @@ pub struct ConnectionLifecycle {
     reverify_at: Option<u64>,
     /// The next Ready of this session reports `AuthorityRestored`.
     restore_pending: bool,
+    /// The check in flight, or held back in `retry_at` while Ready, was
+    /// started by a host report.
+    report_check: bool,
+    /// Checks in a row that a host report started and that found the same
+    /// session, and when the last one did.
+    false_alarms: u32,
+    false_alarm_at: u64,
     /// The session was validated again after a `Stale` answer.
     stale_checked: bool,
     /// Why no session is known, shown once the signed-out probe answers.
@@ -817,6 +837,9 @@ impl ConnectionLifecycle {
             retry_at: None,
             reverify_at: None,
             restore_pending: false,
+            report_check: false,
+            false_alarms: 0,
+            false_alarm_at: 0,
             stale_checked: false,
             signed_out: SignedOutReason::NoSession,
         }
@@ -945,6 +968,8 @@ impl ConnectionLifecycle {
         self.reverify_at = None;
         self.failures = 0;
         self.restore_pending = false;
+        self.report_check = false;
+        self.false_alarms = 0;
         self.stale_checked = false;
         self.access = None;
         if self.bound.take().is_some() {
@@ -994,6 +1019,8 @@ impl ConnectionLifecycle {
         self.pending = None;
         self.reverify_at = None;
         self.restore_pending = self.bound.is_some();
+        self.report_check = false;
+        self.false_alarms = 0;
         self.phase = Phase::Unavailable(cause);
         self.retry_at = None;
         if retry {
@@ -1413,10 +1440,17 @@ impl ConnectionLifecycle {
                         authority: authority.clone(),
                     });
                 }
+                if self.report_check {
+                    self.false_alarms = self.false_alarms.saturating_add(1);
+                    self.false_alarm_at = now.mono_us;
+                }
             }
-            _ => fx.push(ConnectionEffect::AuthorityChanged {
-                authority: Some(authority.clone()),
-            }),
+            _ => {
+                self.false_alarms = 0;
+                fx.push(ConnectionEffect::AuthorityChanged {
+                    authority: Some(authority.clone()),
+                })
+            }
         }
         self.bound = Some(authority);
         self.reverify_at = Some(reverify_at(&grant, now));
@@ -1425,6 +1459,7 @@ impl ConnectionLifecycle {
         self.failures = 0;
         self.retry_at = None;
         self.restore_pending = false;
+        self.report_check = false;
         self.stale_checked = false;
     }
 
@@ -1447,6 +1482,7 @@ impl ConnectionLifecycle {
         fx: &mut Vec<ConnectionEffect>,
     ) {
         self.failures = 0;
+        self.false_alarms = 0;
         match self.phase {
             // A window focus or an app switch must not cost a verification
             // and a refresh of every read on screen.
@@ -1486,7 +1522,42 @@ impl ConnectionLifecycle {
             return;
         }
         self.failures = 0;
-        self.verify_now(now, fx);
+        if self.pending.is_some() {
+            self.restore_pending = true;
+            return;
+        }
+        self.report(Stage::Verify, now, fx);
+    }
+
+    /// A host report from Ready with nothing in flight: send `stage` at
+    /// once, unless the last check a report started was a false alarm; then
+    /// hold it back in `retry_at` until a backoff after that one (module
+    /// docs, Backoff). The tick that sends it probes first.
+    fn report(
+        &mut self,
+        stage: Stage,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
+        self.restore_pending = true;
+        if self.retry_at.is_some() {
+            return;
+        }
+        if now.mono_us.saturating_sub(self.false_alarm_at) >= BACKOFF_CAP_US {
+            self.false_alarms = 0;
+        }
+        self.report_check = true;
+        if self.false_alarms > 0 {
+            let at = self.false_alarm_at.saturating_add(self.seeded.between(
+                MIN_RETRY_DELAY_US,
+                backoff_ceiling(self.false_alarms - 1),
+            ));
+            if now.mono_us < at {
+                self.retry_at = Some(at);
+                return;
+            }
+        }
+        self.send(stage, now, fx);
     }
 
     /// The host is clearing the stored credentials: end the session without
@@ -1505,6 +1576,7 @@ impl ConnectionLifecycle {
 
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
         self.failures = 0;
+        self.false_alarms = 0;
         if matches!(self.phase, Phase::Unavailable(_)) {
             self.recover(now, fx);
         }
@@ -1545,8 +1617,7 @@ impl ConnectionLifecycle {
         {
             return;
         }
-        self.restore_pending = true;
-        self.send(Stage::Probe, now, fx);
+        self.report(Stage::Probe, now, fx);
     }
 
     fn signed_in(
@@ -1584,6 +1655,7 @@ impl ConnectionLifecycle {
         match action {
             ConnectionActionKind::Retry => {
                 self.failures = 0;
+                self.false_alarms = 0;
                 self.stale_checked = false;
                 if !matches!(self.phase, Phase::Unavailable(_)) {
                     self.phase = Phase::Connecting;
@@ -1630,6 +1702,7 @@ impl ConnectionLifecycle {
         self.phase = Phase::Unavailable(OutageCause::AccessLapsed);
         self.restore_pending = true;
         self.reverify_at = None;
+        self.retry_at = None;
         if self.pending.is_none() {
             self.send(Stage::Verify, now, fx);
         }

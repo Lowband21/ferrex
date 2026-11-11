@@ -1200,6 +1200,53 @@ fn c1_c4_backoff(f: &mut Fixtures) {
     t.finish(f);
 
     let mut t = Trace::new(
+        "c1_false_alarms_back_off_the_reported_checks",
+        "C1: while Ready, a read fails on every attempt and is read again on each AuthorityRestored. The first report probes at once. Each check a report started that finds the same session is a false alarm, and it holds the next report's check back, drawn as a failure's retry from the false alarms in a row and counted from the last one: within [0.5 s, 1 s], then up to 2, 4, 8, 16 and 30 s. A held-back check probes first, AccessStale's too, and a report while one is held back joins it. A report 30 s after the last false alarm probes at once again.",
+    );
+    t.ready();
+    let authority = t.authority();
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    let mut checked = t.mono;
+    for alarm in 0..7u32 {
+        t.advance(RTT);
+        t.send(if alarm == 3 {
+            ConnectionEvent::AccessStale { epoch: 1 }
+        } else {
+            ConnectionEvent::Unreachable { epoch: 1 }
+        });
+        assert!(t.last().effects.is_empty(), "alarm {alarm}: sent at once");
+        assert!(t.is_ready());
+        let due = t.wake().unwrap();
+        let ceiling = (BACKOFF_BASE_US << alarm).min(BACKOFF_CAP_US);
+        assert!(
+            (MIN_RETRY_DELAY_US..=ceiling).contains(&(due - checked)),
+            "alarm {alarm}: {}",
+            due - checked
+        );
+        t.send(ConnectionEvent::Unreachable { epoch: 1 });
+        t.assert_quiet("a report while one is held back");
+        t.at(due - 1);
+        t.send(ConnectionEvent::Tick);
+        t.assert_quiet("an early tick");
+        t.advance(1);
+        t.send(ConnectionEvent::Tick);
+        assert_eq!(t.kinds(), [Kind::Probe]);
+        t.answer(Kind::Probe, ConnectionResult::Reachable);
+        t.verify();
+        assert_eq!(t.kinds(), [Kind::Restored]);
+        checked = t.mono;
+    }
+    assert_eq!(t.authority(), authority);
+    t.advance(BACKOFF_CAP_US);
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.finish(f);
+
+    let mut t = Trace::new(
         "c4_server_restart_same_session_restored",
         "C4: the server restarts: the routine verification gets 503, probes fail with growing jittered delays capped at 30 s, then succeed; Ready returns with the same authority and AuthorityRestored, so uncertain writes are reconciled by read-back.",
     );

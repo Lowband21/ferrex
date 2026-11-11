@@ -1510,30 +1510,44 @@ mod tests {
         deliver(&mut state, outcome);
         assert!(state.connection.network_actions());
 
-        // It fails again at once: the probe and the verification it causes
-        // answer, and it stays off.
+        // It fails again at once. The check its first report caused found
+        // the session as it was (a false alarm), so this report's check is
+        // held back (D6 Backoff), and it stays off.
         ended(&mut state);
-        assert_eq!(testing::requested(&state), Some("probe"));
-        deliver(&mut state, reachable());
-        let outcome = verified(&state);
-        deliver(&mut state, outcome);
-        assert!(state.connection.network_actions());
+        assert_eq!(testing::requested(&state), None);
         assert_eq!(state.connection.stream(Stream::MediaEvents), None);
         assert!(state.connection.stream(Stream::ImageEvents).is_some());
 
-        // The periodic verification runs it again.
-        let wake = state.connection.wake_at_us().unwrap();
-        let wait = wake.saturating_sub(crate::host_now().mono_us);
-        tokio::time::sleep(Duration::from_micros(wait + 50_000)).await;
-        let sample = clock(
-            &mut state,
-            crate::host_now().mono_us,
-            ferrex_player_foundation::host_clock::monotonic_us(),
-        );
-        drop(settle(&mut state, sample));
-        let outcome = verified(&state);
-        deliver(&mut state, outcome);
-        let third = state.connection.stream(Stream::MediaEvents).unwrap();
+        // The held-back check may come first: a probe, then a verification
+        // it does not run again on. The periodic verification runs it again.
+        let mut wakes = 0;
+        let third = loop {
+            wakes += 1;
+            assert!(wakes <= 3, "no periodic verification");
+            let wake = state.connection.wake_at_us().unwrap();
+            let wait = wake.saturating_sub(crate::host_now().mono_us);
+            tokio::time::sleep(Duration::from_micros(wait + 50_000)).await;
+            let sample = clock(
+                &mut state,
+                crate::host_now().mono_us,
+                ferrex_player_foundation::host_clock::monotonic_us(),
+            );
+            drop(settle(&mut state, sample));
+            if testing::requested(&state) == Some("probe") {
+                deliver(&mut state, reachable());
+            }
+            let periodic = state.connection.periodic.is_some();
+            let outcome = verified(&state);
+            deliver(&mut state, outcome);
+            assert!(state.connection.network_actions());
+            match state.connection.stream(Stream::MediaEvents) {
+                Some(token) => {
+                    assert!(periodic, "ran again on a held-back check");
+                    break token;
+                }
+                None => assert!(!periodic),
+            }
+        };
         assert_ne!(third, second);
 
         // An outage removes every stream; Ready starts them fresh.
