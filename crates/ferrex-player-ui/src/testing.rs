@@ -329,8 +329,9 @@ pub mod connection {
         bind(state);
     }
 
-    /// Start the lifecycle with no stored session: signed out, so the login
-    /// flow and the server picker are offered.
+    /// Start the lifecycle with no stored session and a server that answers
+    /// its probe: signed out, so the login flow and the server picker are
+    /// offered.
     pub fn signed_out(state: &mut State) {
         drop(started(state));
         if let Some(Pending::Read(op)) = take_pending(state) {
@@ -338,6 +339,11 @@ pub mod connection {
                 server: server_key(&state.server_url),
                 account: None,
             };
+            let stepped = step(state, ConnectionEvent::Effect { op, result });
+            drop(settle(state, stepped));
+        }
+        if let Some(Pending::Probe(op)) = take_pending(state) {
+            let result = ConnectionResult::Reachable;
             let stepped = step(state, ConnectionEvent::Effect { op, result });
             drop(settle(state, stepped));
         }

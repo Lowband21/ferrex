@@ -1,5 +1,5 @@
 {
-  "description": "ServerChosen naming the current server while signed out reads the stored session again under a new epoch, with no authority to withdraw and nothing cleared, and lands signed out again.",
+  "description": "ServerChosen naming the current server while signed out reads the stored session again under a new epoch, with no authority to withdraw and nothing cleared, probes the server and lands signed out again.",
   "events": [
     {
       "event": {
@@ -38,24 +38,20 @@
     },
     {
       "event": {
-        "activate": {
-          "action": "change_server"
+        "effect": {
+          "op": 2,
+          "result": "reachable"
         }
       },
       "now": {
-        "mono_us": 5000040000,
-        "unix_ms": 1794312000040
+        "mono_us": 5000080000,
+        "unix_ms": 1794312000080
       }
     },
     {
       "event": {
-        "effect": {
-          "op": 2,
-          "result": {
-            "server_chosen": {
-              "server": "https://ferrex.test"
-            }
-          }
+        "activate": {
+          "action": "change_server"
         }
       },
       "now": {
@@ -68,8 +64,7 @@
         "effect": {
           "op": 3,
           "result": {
-            "stored_session": {
-              "account": null,
+            "server_chosen": {
               "server": "https://ferrex.test"
             }
           }
@@ -78,6 +73,35 @@
       "now": {
         "mono_us": 5000120000,
         "unix_ms": 1794312000120
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "stored_session": {
+              "account": null,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 5,
+          "result": "reachable"
+        }
+      },
+      "now": {
+        "mono_us": 5000200000,
+        "unix_ms": 1794312000200
       }
     }
   ],
@@ -157,8 +181,107 @@
       "wake_at_us": null
     },
     {
-      "effects": [],
+      "effects": [
+        {
+          "probe_server": {
+            "epoch": 1,
+            "op": 2,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
       "revision": 2,
+      "view": {
+        "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try connecting again.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Connect to a different server.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
+              "key": "connection.action.reset_connection.detail"
+            },
+            "kind": "reset_connection",
+            "label": {
+              "en": "Reset connection",
+              "key": "connection.action.reset_connection"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Save a report for support. It never includes passwords or tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
+        },
+        "state": {
+          "connecting": {
+            "server": "https://ferrex.test"
+          }
+        },
+        "status": {
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
       "view": {
         "actions": [
           {
@@ -234,11 +357,11 @@
         {
           "open_server_picker": {
             "current": "https://ferrex.test",
-            "op": 2
+            "op": 3
           }
         }
       ],
-      "revision": 3,
+      "revision": 4,
       "view": {
         "actions": [
           {
@@ -320,11 +443,11 @@
       "effects": [
         {
           "read_stored_session": {
-            "op": 3
+            "op": 4
           }
         }
       ],
-      "revision": 4,
+      "revision": 5,
       "view": {
         "actions": [
           {
@@ -390,8 +513,107 @@
       "wake_at_us": null
     },
     {
+      "effects": [
+        {
+          "probe_server": {
+            "epoch": 2,
+            "op": 5,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
+      "revision": 6,
+      "view": {
+        "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try connecting again.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Connect to a different server.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
+              "key": "connection.action.reset_connection.detail"
+            },
+            "kind": "reset_connection",
+            "label": {
+              "en": "Reset connection",
+              "key": "connection.action.reset_connection"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Save a report for support. It never includes passwords or tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
+        },
+        "state": {
+          "connecting": {
+            "server": "https://ferrex.test"
+          }
+        },
+        "status": {
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
       "effects": [],
-      "revision": 5,
+      "revision": 7,
       "view": {
         "actions": [
           {

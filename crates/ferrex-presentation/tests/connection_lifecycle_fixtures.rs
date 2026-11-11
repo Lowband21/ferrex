@@ -585,6 +585,7 @@ fn changed(effect: &ConnectionEffect) -> Option<Option<Authority>> {
 fn build() -> BTreeMap<String, Value> {
     let mut f = Fixtures(BTreeMap::new());
     minting(&mut f);
+    signed_out(&mut f);
     epochs(&mut f);
     c1_c4_backoff(&mut f);
     c2_refresh(&mut f);
@@ -635,7 +636,7 @@ fn minting(f: &mut Fixtures) {
 
     let mut t = Trace::with(
         "mint_no_server_first_run",
-        "With no stored server the view is NoServer, offering Choose server (not Retry); choosing one leads to sign-in, and the login flow's SignedIn verifies access directly, under a new epoch.",
+        "With no stored server the view is NoServer, offering Choose server (not Retry); choosing one probes it and, once it answers, leads to sign-in, and the login flow's SignedIn verifies access directly, under a new epoch.",
         phone(),
         SEED,
     );
@@ -655,6 +656,8 @@ fn minting(f: &mut Fixtures) {
         Kind::Picker,
         ConnectionResult::ServerChosen { server: server() },
     );
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
     assert!(matches!(
         t.state(),
         ConnectionState::SignedOut {
@@ -675,9 +678,16 @@ fn minting(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "mint_signed_out_without_stored_session",
-        "A stored server without a session shows SignedOut with no request: the host's login flow runs, and Retry is not offered.",
+        "A stored server without a session probes the server first (Connecting, Retry disabled); once it answers, SignedOut with no further request: the host's login flow runs, and Retry is not offered.",
     );
     t.answer(Kind::Read, stored(Some(SERVER), None));
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Connecting { server: Some(_) }
+    ));
+    assert!(!t.enabled(ConnectionActionKind::Retry));
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
     assert!(matches!(
         t.state(),
         ConnectionState::SignedOut {
@@ -691,11 +701,144 @@ fn minting(f: &mut Fixtures) {
     t.finish(f);
 }
 
+/// The signed-out probe: SignedOut follows a probe the server answered, an
+/// unreachable server takes the outage path with no authority, and a login
+/// that reached the server is accepted meanwhile.
+fn signed_out(f: &mut Fixtures) {
+    use ConnectionActionKind as K;
+    let mut t = Trace::new(
+        "signed_out_probe_outage_backs_off_then_signs_out",
+        "With no stored session the probe gets no answer: Unavailable with no authority and no cached content, offering Retry, Change server, Reset connection, Export diagnostics and Quit (no Sign out or Clear cache), retried after a jittered delay; the retry gets 404 (Unexpected, no automatic retry); Retry probes again, and once the server answers, SignedOut(NoSession).",
+    );
+    t.answer(Kind::Read, stored(Some(SERVER), None));
+    t.answer(Kind::Probe, network());
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Unavailable {
+            authority: None,
+            cached: false,
+            cause: OutageCause::Unreachable,
+            checking: false,
+            next_retry_at_us: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(
+        t.actions(),
+        [
+            K::Retry,
+            K::ChangeServer,
+            K::ResetConnection,
+            K::Diagnostics,
+            K::Quit
+        ]
+    );
+    assert!(t.enabled(K::Retry) && t.enabled(K::ChangeServer));
+    let first = t.next_retry() - t.mono;
+    assert!((MIN_RETRY_DELAY_US..=BACKOFF_BASE_US).contains(&first));
+    t.at(t.next_retry());
+    t.send(ConnectionEvent::Tick);
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, http(404));
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Unavailable {
+            authority: None,
+            cause: OutageCause::Unexpected,
+            next_retry_at_us: None,
+            ..
+        }
+    ));
+    assert_eq!(t.wake(), None);
+    t.activate(K::Retry);
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::SignedOut {
+            reason: SignedOutReason::NoSession,
+            ..
+        }
+    ));
+    assert!(t.last().effects.is_empty() && t.wake().is_none());
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_changed_server_reason_survives_a_probe_outage",
+        "Another server is chosen while Ready and its probe gets no answer: Unavailable with no authority; NetworkAvailable probes again at once, and once the server answers the view is SignedOut(ChangedServer), the reason kept across the outage.",
+    );
+    t.ready();
+    t.activate(K::ChangeServer);
+    t.answer(
+        Kind::Picker,
+        ConnectionResult::ServerChosen {
+            server: ServerKey(OTHER_SERVER.into()),
+        },
+    );
+    t.answer(Kind::Probe, network());
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Unavailable { authority: None, server, .. }
+            if server.0 == OTHER_SERVER
+    ));
+    t.send(ConnectionEvent::NetworkAvailable);
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    assert!(matches!(
+        t.state(),
+        ConnectionState::SignedOut {
+            reason: SignedOutReason::ChangedServer,
+            server
+        } if server.0 == OTHER_SERVER
+    ));
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_sign_in_while_probing_verifies",
+        "The host's login reaches the server while the signed-out probe is in flight: SignedIn is accepted, the probe is forgotten (its late answer changes nothing), and access is verified under a new epoch.",
+    );
+    t.answer(Kind::Read, stored(Some(SERVER), None));
+    let probe = t.op(Kind::Probe);
+    t.send(ConnectionEvent::SignedIn {
+        server: server(),
+        account: account(),
+    });
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    t.advance(RTT);
+    t.send(ConnectionEvent::Effect {
+        op: probe,
+        result: ConnectionResult::Reachable,
+    });
+    t.assert_quiet("the forgotten probe");
+    t.verify();
+    assert_eq!(t.authority().epoch, 2);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "signed_out_sign_in_while_unreachable_verifies",
+        "The host's login reaches the server while the signed-out probe's outage backs off (Unavailable with no authority): SignedIn is accepted and verifies access under a new epoch, and the cancelled retry never fires.",
+    );
+    t.answer(Kind::Read, stored(Some(SERVER), None));
+    t.answer(Kind::Probe, network());
+    let retry = t.next_retry();
+    t.send(ConnectionEvent::SignedIn {
+        server: server(),
+        account: account(),
+    });
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    t.verify();
+    assert_eq!(t.authority().epoch, 2);
+    t.at(retry);
+    t.send(ConnectionEvent::Tick);
+    t.assert_quiet("the cancelled retry");
+    t.finish(f);
+}
+
 /// Pin 4: what bumps the epoch, and the corpus revision under one epoch.
 fn epochs(f: &mut Fixtures) {
     let mut t = Trace::new(
         "epoch_server_change_bumps",
-        "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch.",
+        "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch; the new server is probed before SignedOut(ChangedServer) shows.",
     );
     t.ready();
     t.activate(ConnectionActionKind::ChangeServer);
@@ -705,7 +848,10 @@ fn epochs(f: &mut Fixtures) {
             server: ServerKey(OTHER_SERVER.into()),
         },
     );
-    assert_eq!(t.kinds(), [Kind::Changed, Kind::Persist, Kind::Clear]);
+    assert_eq!(
+        t.kinds(),
+        [Kind::Changed, Kind::Persist, Kind::Clear, Kind::Probe]
+    );
     assert_eq!(changed(&t.last().effects[0]), Some(None));
     let ConnectionEffect::ClearSession {
         server: cleared,
@@ -716,6 +862,12 @@ fn epochs(f: &mut Fixtures) {
         unreachable!()
     };
     assert_eq!((cleared, *scope), (&server(), ClearScope::Session));
+    assert!(matches!(
+        t.newest(Kind::Probe),
+        ConnectionEffect::ProbeServer { server, epoch: 2, .. }
+            if server.0 == OTHER_SERVER
+    ));
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
     assert!(matches!(
         t.state(),
         ConnectionState::SignedOut {
@@ -765,9 +917,10 @@ fn epochs(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "epoch_same_server_chosen_while_signed_out_reads_again",
-        "ServerChosen naming the current server while signed out reads the stored session again under a new epoch, with no authority to withdraw and nothing cleared, and lands signed out again.",
+        "ServerChosen naming the current server while signed out reads the stored session again under a new epoch, with no authority to withdraw and nothing cleared, probes the server and lands signed out again.",
     );
     t.answer(Kind::Read, stored(Some(SERVER), None));
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
     t.activate(ConnectionActionKind::ChangeServer);
     t.answer(
         Kind::Picker,
@@ -776,6 +929,8 @@ fn epochs(f: &mut Fixtures) {
     assert_eq!(t.kinds(), [Kind::Read]);
     assert_eq!(t.life.epoch(), 2);
     t.answer(Kind::Read, stored(Some(SERVER), None));
+    assert_eq!(t.kinds(), [Kind::Probe]);
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
     assert!(matches!(
         t.state(),
         ConnectionState::SignedOut {

@@ -75,6 +75,11 @@ pub struct ConnectionHost {
     pub(crate) stored: Option<Box<StoredAuth>>,
     /// The identity the last validation or login confirmed, and how.
     pub(crate) identity: Option<(User, UserPermissions, AuthenticationMode)>,
+    /// The setup status the last answered probe read. The lifecycle probes
+    /// before every `SignedOut` that follows a stored-session read or a
+    /// server change, so it is the current server's when the login flow
+    /// starts.
+    pub(crate) setup: Option<Box<ferrex_player_api::SetupStatus>>,
     /// The typed snapshot of the verification just reported.
     pub(crate) verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
@@ -119,6 +124,12 @@ impl ConnectionHost {
     /// Network actions (playback, watch updates, saves) may start (D8).
     pub fn network_actions(&self) -> bool {
         self.view.as_ref().is_some_and(|view| view.network_actions)
+    }
+
+    /// The setup status the lifecycle's last answered probe read, for the
+    /// login flow (D6: one reachability check, the lifecycle's).
+    pub fn setup_status(&self) -> Option<&ferrex_player_api::SetupStatus> {
+        self.setup.as_deref()
     }
 
     /// A server picker opened by the lifecycle is waiting for a choice.
@@ -309,6 +320,8 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
             let auth = &mut state.domains.auth.state;
             auth.pin_policy = status.pin_policy.clone();
             auth.device_trust_policy = status.device_trust_policy.clone();
+            // The whole status, for the login flow the next SignedOut starts.
+            host.setup = Some(status);
             ConnectionResult::Reachable
         }
         Outcome::Validated(identity) => {
@@ -742,7 +755,8 @@ fn entered_screen(
             state.connection.identity = None;
             Task::none()
         }
-        // No session, or another server: the native login flow.
+        // No session, or another server, once the probe answered: start the
+        // native login flow (D6: the lifecycle owns this start).
         Some(ConnectionState::SignedOut { .. }) => {
             state.connection.identity = None;
             crate::domains::auth::update_handlers::handle_load_users(state)
@@ -1087,6 +1101,18 @@ mod tests {
         let chosen = server_chosen(&mut state);
         drop(settle(&mut state, chosen));
         assert!(state.connection.epoch() > before);
+        // The new server is probed before its login flow shows, and the
+        // probe's setup status is kept for that flow.
+        assert_eq!(testing::requested(&state), Some("probe"));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Connecting { server: Some(_) })
+        ));
+        deliver(
+            &mut state,
+            Outcome::Reachable(Box::new(serde_json::from_str("{}").unwrap())),
+        );
+        assert!(state.connection.setup_status().is_some());
         assert!(matches!(
             state.connection.state(),
             Some(ConnectionState::SignedOut {

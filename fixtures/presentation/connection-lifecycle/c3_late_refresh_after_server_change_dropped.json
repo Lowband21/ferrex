@@ -752,11 +752,37 @@
             "scope": "session",
             "server": "https://ferrex.test"
           }
+        },
+        {
+          "probe_server": {
+            "epoch": 2,
+            "op": 8,
+            "server": "https://other.test"
+          }
         }
       ],
       "revision": 5,
       "view": {
         "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try connecting again.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
           {
             "availability": "enabled",
             "detail": {
@@ -808,19 +834,18 @@
         ],
         "network_actions": false,
         "network_message": {
-          "en": "Playback and watch updates need a verified connection.",
-          "key": "connection.network.unavailable"
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
         },
         "state": {
-          "signed_out": {
-            "reason": "changed_server",
+          "connecting": {
             "server": "https://other.test"
           }
         },
         "status": {
-          "detail": "Sign in to the new server to continue.",
-          "key": "connection.signed_out.changed_server",
-          "short": "Sign in"
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
         }
       },
       "wake_at_us": null

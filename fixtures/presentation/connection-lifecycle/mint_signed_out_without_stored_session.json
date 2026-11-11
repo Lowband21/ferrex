@@ -1,5 +1,5 @@
 {
-  "description": "A stored server without a session shows SignedOut with no request: the host's login flow runs, and Retry is not offered.",
+  "description": "A stored server without a session probes the server first (Connecting, Retry disabled); once it answers, SignedOut with no further request: the host's login flow runs, and Retry is not offered.",
   "events": [
     {
       "event": {
@@ -38,13 +38,25 @@
     },
     {
       "event": {
+        "effect": {
+          "op": 2,
+          "result": "reachable"
+        }
+      },
+      "now": {
+        "mono_us": 5000080000,
+        "unix_ms": 1794312000080
+      }
+    },
+    {
+      "event": {
         "activate": {
           "action": "retry"
         }
       },
       "now": {
-        "mono_us": 5000040000,
-        "unix_ms": 1794312000040
+        "mono_us": 5000080000,
+        "unix_ms": 1794312000080
       }
     }
   ],
@@ -124,8 +136,107 @@
       "wake_at_us": null
     },
     {
-      "effects": [],
+      "effects": [
+        {
+          "probe_server": {
+            "epoch": 1,
+            "op": 2,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
       "revision": 2,
+      "view": {
+        "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try connecting again.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Connect to a different server.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Forget the saved server and its cached data.",
+              "key": "connection.action.reset_connection.detail"
+            },
+            "kind": "reset_connection",
+            "label": {
+              "en": "Reset connection",
+              "key": "connection.action.reset_connection"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Save a report for support. It never includes passwords or tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
+        },
+        "state": {
+          "connecting": {
+            "server": "https://ferrex.test"
+          }
+        },
+        "status": {
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [],
+      "revision": 3,
       "view": {
         "actions": [
           {
@@ -198,7 +309,7 @@
     },
     {
       "effects": [],
-      "revision": 2,
+      "revision": 3,
       "view": null,
       "wake_at_us": null
     }

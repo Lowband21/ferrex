@@ -4,7 +4,11 @@
 //! It mints `Authority` for every other controller. On start it asks for the
 //! stored session, probes the server, validates the session and verifies
 //! content access, in that order, and only then shows Ready with
-//! `Authority { account, server, epoch, corpus_revision }`. The host runs each
+//! `Authority { account, server, epoch, corpus_revision }`. With no stored
+//! session, or after choosing another server, it probes the server and shows
+//! SignedOut once it answers; an unreachable server shows Unavailable with no
+//! authority and backs off, so hosts keep no second reachability check for
+//! their login flow. The host runs each
 //! request on its own HTTP stack and reports the result; nothing else here
 //! touches the network, storage or a clock.
 //!
@@ -275,14 +279,18 @@ pub enum ConnectionState {
         /// Why.
         reason: NoServerReason,
     },
-    /// Reading the stored session, or bringing a session up for the first
-    /// time in its epoch (or again after a refusal).
+    /// Reading the stored session, bringing a session up for the first time
+    /// in its epoch (or again after a refusal), or probing the server before
+    /// showing `SignedOut`.
     Connecting {
         /// The server, once known.
         server: Option<ServerKey>,
     },
     /// The server is known but no session is: the host shows its own login
-    /// flow and reports [`ConnectionEvent::SignedIn`].
+    /// flow and reports [`ConnectionEvent::SignedIn`]. With no stored
+    /// session, and after choosing another server, it follows a probe the
+    /// server answered; a sign-out shows it at once (the server just
+    /// answered). Entering it is the host's only trigger for the login flow.
     SignedOut {
         /// The server.
         server: ServerKey,
@@ -484,6 +492,9 @@ pub enum ConnectionEvent {
     },
     /// The host's login flow signed `account` in to `server` and stored the
     /// new tokens: a new login. Dropped unless `server` is the current one.
+    /// Accepted in any state on that server, including while the signed-out
+    /// probe is in flight or failed: the login reached the server, so the
+    /// probe is forgotten and access is verified next.
     SignedIn {
         /// The server.
         server: ServerKey,
@@ -518,7 +529,8 @@ pub enum ConnectionEffect {
         op: OpId,
     },
     /// A cheap unauthenticated request (the setup-status read); report
-    /// `Reachable`.
+    /// `Reachable`. It also runs while signed out, before `SignedOut`: hosts
+    /// keep what it read for their login flow rather than reading it again.
     ProbeServer {
         /// Operation to report back.
         op: OpId,
@@ -739,6 +751,8 @@ pub struct ConnectionLifecycle {
     restore_pending: bool,
     /// The session was validated again after a `Stale` answer.
     stale_checked: bool,
+    /// Why no session is known, shown once the signed-out probe answers.
+    signed_out: SignedOutReason,
 }
 
 impl Default for ConnectionLifecycle {
@@ -778,6 +792,7 @@ impl ConnectionLifecycle {
             reverify_at: None,
             restore_pending: false,
             stale_checked: false,
+            signed_out: SignedOutReason::NoSession,
         }
     }
 
@@ -1044,6 +1059,14 @@ impl ConnectionLifecycle {
                 Stage::Read,
                 ConnectionResult::StoredSession { server, account },
             ) => self.stored(server, account, now, fx),
+            (Stage::Probe, ConnectionResult::Reachable)
+                if self.account.is_none() =>
+            {
+                // Signed out and the server answered: the host's login flow
+                // can run against it.
+                self.failures = 0;
+                self.phase = Phase::SignedOut(self.signed_out);
+            }
             (Stage::Probe, ConnectionResult::Reachable) => {
                 // While Ready, a probe answers a reported outage: access is
                 // verified again before the session counts as restored.
@@ -1109,11 +1132,25 @@ impl ConnectionLifecycle {
             return;
         }
         let Some(account) = account else {
-            self.phase = Phase::SignedOut(SignedOutReason::NoSession);
-            return;
+            return self.probe_signed_out(SignedOutReason::NoSession, now, fx);
         };
         self.account = Some(account);
         self.adopt_floor();
+        self.phase = Phase::Connecting;
+        self.send(Stage::Probe, now, fx);
+    }
+
+    /// No session is known: probe the server before showing `SignedOut` for
+    /// `reason`, so the login flow starts only against a server that
+    /// answers. A failure takes the outage path with no authority, and Retry
+    /// or the backoff probe again.
+    fn probe_signed_out(
+        &mut self,
+        reason: SignedOutReason,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
+        self.signed_out = reason;
         self.phase = Phase::Connecting;
         self.send(Stage::Probe, now, fx);
     }
@@ -1250,11 +1287,12 @@ impl ConnectionLifecycle {
         let scope = self.account.is_some().then_some(ClearScope::Session);
         self.end_session(scope, fx);
         self.server = Some(server);
-        self.phase = Phase::SignedOut(if had_server {
+        let reason = if had_server {
             SignedOutReason::ChangedServer
         } else {
             SignedOutReason::NoSession
-        });
+        };
+        self.probe_signed_out(reason, now, fx);
     }
 
     fn verified(
