@@ -3384,9 +3384,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// D24: window focus and a recovered connection reach the controller as
-    /// Resumed, which checks an unresolved save again; a deleted collection
-    /// reads 404 and settles without Try again.
+    /// D24: window focus (the lifecycle's `Foregrounded`, on a fresh grant)
+    /// and a recovered connection reach the controller as Resumed, which
+    /// checks an unresolved save again; a deleted collection reads 404 and
+    /// settles without Try again.
     #[tokio::test]
     async fn d24_focus_and_reconnect_resume_unresolved_saves() {
         /// A save whose reply is lost and whose read-back fails offline.

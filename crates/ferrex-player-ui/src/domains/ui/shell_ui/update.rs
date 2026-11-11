@@ -155,11 +155,16 @@ fn update_shell_ui_inner(
             init_all_tab_view(state);
             emit_initial_all_tab_snapshots_combined(state);
             bump_keep_alive(state);
-            // The app came back: unresolved saves are checked again (D24).
-            // Iced retains the focused field and selection across activation.
-            crate::domains::ui::collection_save::update(
+            // The app came back: a foreground with no suspend, for the
+            // lifecycle (D6, D24). On a fresh grant its `Foregrounded` asks
+            // only unresolved saves to check again; otherwise it verifies
+            // access first. Iced retains the focused field and selection
+            // across activation.
+            crate::connection::step(
                 state,
-                crate::domains::ui::collection_save::CollectionSaveMessage::Resumed,
+                ferrex_presentation::connection_lifecycle::ConnectionEvent::Resumed {
+                    slept_us: 0,
+                },
             )
         }
         UiShellMessage::MainWindowUnfocused => {

@@ -687,9 +687,12 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
         ConnectionEffect::AuthorityChanged { authority } => {
             return authority_changed(state, authority);
         }
-        ConnectionEffect::AuthorityRestored { authority }
-        | ConnectionEffect::Foregrounded { authority } => {
-            // 3a routes both to Save only; the read refresh follows (D24).
+        ConnectionEffect::AuthorityRestored { authority } => {
+            return restored(state, authority);
+        }
+        // A foreground with nothing lost: only unresolved saves are checked
+        // (D24), and nothing is read again.
+        ConnectionEffect::Foregrounded { authority } => {
             state.connection.authority = Some(authority);
             resumed()
         }
@@ -702,6 +705,26 @@ fn resumed() -> Task<DomainMessage> {
         crate::domains::ui::collection_save::CollectionSaveMessage::Resumed
             .into(),
     ))
+}
+
+/// The same session is usable again (D6 `AuthorityRestored`): unresolved
+/// saves take their check step, Navigation is bound to the authority (an
+/// equal one is a no-op that keeps the user's page; a new corpus revision is
+/// read back), and the reads on screen are refreshed: the watch cache a
+/// detail page's progress shows, the personal shelves and the library index.
+fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
+    state.connection.authority = Some(authority);
+    // The reads below capture the receipt: the restored one, not the
+    // outage's.
+    publish_access(state);
+    let bind = crate::domains::ui::shell_ui::navigation::bind(state);
+    crate::domains::ui::library_ui::all_libraries::invalidate(state);
+    DomainUpdateResult::task(Task::batch([
+        resumed(),
+        bind,
+        crate::domains::ui::playback_ui::ordinary::refresh_projection(state),
+        crate::domains::ui::channels::personal_root::invalidate(state),
+    ]))
 }
 
 /// `ClearSession`: a sign-out runs the native sign-out (the server is told,

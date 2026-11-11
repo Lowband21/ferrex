@@ -325,6 +325,31 @@ pub fn loaded(
     }
     Task::none()
 }
+/// An index answer naming a newer access policy than the grant its request
+/// was sent with, which [`validate`] refuses: the lifecycle verifies access
+/// early (D6 `AccessStale`), under the epoch the request was sent with, and
+/// ignores the report if that epoch has ended. The all-libraries index and
+/// the library tabs share it.
+pub(crate) fn newer_policy(
+    result: &Result<
+        AllLibraryIndicesResponse,
+        ferrex_player_api::catalog_indices::IndexReadError,
+    >,
+    authority: &ContentTaskAuthority,
+) -> Task<DomainMessage> {
+    match (result, authority.snapshot.as_ref()) {
+        (Ok(response), Some(grant))
+            if response.stamp.policy_revision > grant.policy_revision =>
+        {
+            Task::done(DomainMessage::Connection(
+                crate::connection::Message::AccessStale {
+                    epoch: authority.authority.epoch,
+                },
+            ))
+        }
+        _ => Task::none(),
+    }
+}
 pub(crate) fn validate(
     response: AllLibraryIndicesResponse,
     authority: &ContentTaskAuthority,

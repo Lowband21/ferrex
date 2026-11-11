@@ -35,14 +35,12 @@ use iced::{
 use super::Scope;
 use crate::{
     common::messages::DomainMessage,
-    domains::{
-        ui::{
-            collection_save::OriginContext,
-            playback_ui::origin::PlaybackOrigin,
-            tabs::{TabId, TabState},
-            types::ViewState,
-            views::tenfoot::detail::TenFootDetailState,
-        },
+    domains::ui::{
+        collection_save::OriginContext,
+        playback_ui::origin::PlaybackOrigin,
+        tabs::{TabId, TabState},
+        types::ViewState,
+        views::tenfoot::detail::TenFootDetailState,
     },
     state::State,
 };
@@ -788,6 +786,15 @@ fn restore_origin(
 }
 
 // ------------------------------------------------------------- host events
+
+/// Bind the lifecycle's authority now, for the same session restored (D6
+/// `AuthorityRestored`): an equal authority is a no-op by contract, so the
+/// user's page stays; a new corpus revision is read back.
+pub(crate) fn bind(state: &mut State) -> Task<DomainMessage> {
+    let authority = authority(state);
+    state.domains.ui.state.navigation.bound = authority.clone();
+    step(state, NavEvent::Bind { authority })
+}
 
 /// Bind the current authority and permitted libraries; expire search frames
 /// whose session was replaced. Runs after every update.

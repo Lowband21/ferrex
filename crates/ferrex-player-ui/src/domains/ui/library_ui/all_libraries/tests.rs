@@ -129,6 +129,51 @@ fn install(state: &mut State) {
     drop(loaded(state, request, authority, Ok(response)));
     assert!(applied(state).is_some());
 }
+/// D6: an index naming a newer access policy than the grant it was asked
+/// under is refused, and the lifecycle verifies access at once rather than
+/// at its next routine check.
+#[tokio::test]
+async fn an_index_naming_a_newer_policy_asks_the_lifecycle_to_verify_access_now()
+ {
+    use futures::StreamExt;
+    let mut state = state().await;
+    drop(reconcile(&mut state));
+    let mut response = response(&state);
+    response.stamp.policy_revision += 1;
+    let request = response.request_id;
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let task = super::super::update::update_library_ui(
+        &mut state,
+        super::super::LibraryUiMessage::AllLibrariesLoaded(
+            request,
+            authority,
+            Ok(response),
+        ),
+    )
+    .task;
+    assert!(applied(&state).is_none());
+    let mut stale = None;
+    let mut actions = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = actions.next().await {
+        if let iced_runtime::Action::Output(DomainMessage::Connection(
+            message @ crate::connection::Message::AccessStale { .. },
+        )) = action
+        {
+            stale = Some(message);
+        }
+    }
+    assert_eq!(crate::connection::testing::requested(&state), None);
+    let reported = crate::connection::update(
+        &mut state,
+        stale.expect("the answer reports AccessStale"),
+    );
+    drop(crate::connection::settle(&mut state, reported));
+    assert_eq!(
+        crate::connection::testing::requested(&state),
+        Some("verify")
+    );
+}
+
 #[tokio::test]
 async fn server_partition_order_is_retained_through_redraws_and_draft_edits() {
     let mut state = state().await;

@@ -631,3 +631,95 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         );
     }
 }
+
+/// D6 acceptance: when Ready follows Unavailable, the reads on screen are
+/// refreshed by themselves. Progress recorded elsewhere while this device
+/// was offline shows on the detail page the user is on once the connection
+/// returns, and the page stays.
+#[tokio::test]
+async fn ready_after_unavailable_shows_the_watch_progress_recorded_meanwhile_on_the_same_page()
+ {
+    use crate::common::messages::DomainMessage as Domain;
+    use crate::domains::ui::{
+        messages::UiMessage, playback_ui::PlaybackMessage, types::ViewState,
+        views::detail::page,
+    };
+    use ferrex_core::player_prelude::UpdateProgressRequest;
+    use ferrex_model::media_type::VideoMediaType;
+    use ferrex_presentation::play_intent::ProgressFact;
+    use futures::StreamExt;
+
+    let (mut state, _, binding) = fixture().await;
+    let media = binding.media_id;
+    let MediaID::Movie(movie_id) = media else {
+        panic!("a movie fixture");
+    };
+    state.domains.ui.state.view = ViewState::MovieDetail { movie_id };
+    state.domains.media.state.user_watch_state =
+        Some(state.api_service.get_watch_state().await.unwrap());
+    assert!(matches!(
+        page::progress(&state, media),
+        ProgressFact::Absent
+    ));
+    let snapshot = state.content_access.as_deref().cloned().unwrap();
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Err(ferrex_presentation::connection_lifecycle::ConnectionFailure::Network),
+    ));
+    assert!(!state.connection.network_actions());
+    state
+        .api_service
+        .update_progress(&UpdateProgressRequest {
+            media_id: *media.as_uuid(),
+            media_type: VideoMediaType::Movie,
+            position: 600.0,
+            duration: 6000.0,
+            episode: None,
+            last_media_uuid: None,
+        })
+        .await
+        .unwrap();
+
+    // The connection returns: the lifecycle reports the same session
+    // restored, and the watch read it starts answers.
+    let mut tasks = vec![crate::connection::testing::reverify(
+        &mut state,
+        Ok(snapshot),
+    )];
+    assert!(state.connection.network_actions());
+    let mut read = false;
+    while let Some(task) = tasks.pop() {
+        let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = actions.next().await {
+            let iced_runtime::Action::Output(message) = action else {
+                continue;
+            };
+            let mut inner = &message;
+            while let Domain::ContentScoped { message, .. }
+            | Domain::EndpointScoped { message, .. } = inner
+            {
+                inner = message;
+            }
+            if matches!(
+                inner,
+                Domain::Ui(UiMessage::Playback(PlaybackMessage::Ordinary(
+                    Message::Watch(..)
+                )))
+            ) {
+                read = true;
+                tasks.push(crate::update::update(&mut state, message));
+            }
+        }
+    }
+    assert!(read, "Ready after Unavailable reads the watch state again");
+    assert!(matches!(
+        page::progress(&state, media),
+        ProgressFact::Recorded { row } if row.position_ms > 0
+    ));
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::MovieDetail { movie_id: shown } if shown == movie_id
+    ));
+}

@@ -29,7 +29,11 @@ pub fn update_library_ui(
         LibraryUiMessage::HomeAction(value) => return super::super::home_rows::actions::update(state, value),
         LibraryUiMessage::BrowseAction(value) => return super::browse_actions::update(state, value),
         LibraryUiMessage::CatalogueBootstrap(value) => DomainUpdateResult::task(crate::domains::ui::views::library_surface::catalogue_bootstrap::update(state, value)),
-        LibraryUiMessage::ScopedIndexLoaded(id, request, authority, result) => DomainUpdateResult::task(super::scoped_indices::loaded(state, id, request, authority, result)),
+        LibraryUiMessage::ScopedIndexLoaded(id, request, authority, result) => {
+            let stale = super::all_libraries::newer_policy(&result, &authority);
+            let loaded = super::scoped_indices::loaded(state, id, request, authority, result);
+            DomainUpdateResult::task(Task::batch([stale, loaded]))
+        }
         LibraryUiMessage::CardSummaries(value) => {
             let summaries = crate::domains::ui::views::library_surface::card_summaries::update(state, value);
             let presentation = crate::domains::ui::collections::presentation_changed(state);
@@ -54,9 +58,12 @@ pub fn update_library_ui(
             DomainUpdateResult::task(super::all_libraries::retry(state))
         }
         LibraryUiMessage::AllLibrariesLoaded(request, authority, result) => {
-            DomainUpdateResult::task(super::all_libraries::loaded(
+            let stale =
+                super::all_libraries::newer_policy(&result, &authority);
+            let loaded = super::all_libraries::loaded(
                 state, request, authority, result,
-            ))
+            );
+            DomainUpdateResult::task(Task::batch([stale, loaded]))
         }
         LibraryUiMessage::BeginBrowseSave => {
             let Some(capture) = query_state::capture_browse_save(state) else {

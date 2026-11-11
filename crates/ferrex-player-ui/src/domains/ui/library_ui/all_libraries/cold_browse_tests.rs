@@ -973,7 +973,9 @@ async fn server_clock_ahead_grant_is_current_at_once_and_cannot_survive_login_re
         let held = testing::hold_verification(&mut state).unwrap();
         if retire {
             let current = state.content_access.as_deref().cloned().unwrap();
-            for reply in startup_outputs(testing::relogin(&mut state, current)).await {
+            for reply in
+                startup_outputs(testing::relogin(&mut state, current)).await
+            {
                 drop(crate::update::update(&mut state, reply));
             }
         }
@@ -999,8 +1001,7 @@ async fn server_clock_ahead_grant_is_current_at_once_and_cannot_survive_login_re
     }
 }
 #[tokio::test]
-async fn verification_between_bootstrap_callbacks_does_not_strand_posters()
- {
+async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
     use crate::domains::library::startup;
     let (mut state, server, _) = fixture().await;
     let grant = state.content_access.as_deref().cloned().unwrap();
@@ -1164,7 +1165,9 @@ async fn startup_session_replacement_and_logout_reject_queued_work() {
 #[tokio::test]
 async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
 {
-    use crate::{connection::testing, domains::library::messages::LibraryMessage};
+    use crate::{
+        connection::testing, domains::library::messages::LibraryMessage,
+    };
     let (mut state, _server, _) = fixture().await;
     let list = startup_reply(crate::update::update(
         &mut state,
