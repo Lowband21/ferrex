@@ -2224,11 +2224,14 @@ async fn completion_native_server_editor_uses_current_field_keyboard_and_typed_e
         .controller(SpatialAction::Move(SpatialDirection::Down))
         .await;
     frame.controller(SpatialAction::Activate).await;
+    // The retired callback left the reopened draft on the current address:
+    // Connect makes no choice, so the picker is cancelled (D6).
     assert_eq!(
-        frame.endpoint.as_deref(),
-        Some(original_endpoint.as_str()),
+        frame.endpoint, None,
         "retired editor callback cannot replace a reopened draft"
     );
+    assert!(!access::server_editing(&frame.state));
+    assert!(!frame.state.connection.picker_open());
 }
 
 #[tokio::test]

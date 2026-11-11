@@ -219,6 +219,60 @@ async fn scan_monitor_late_results_cannot_cross_grants_or_permissions() {
     assert!(state.domains.ui.state.error_message.is_none());
 }
 
+/// D6: each periodic verification reads the active scans again, as the
+/// former 30 s check did, so a scan scheduled on the server or started on
+/// another device shows its progress.
+#[tokio::test]
+async fn each_periodic_verification_reads_the_active_scans_again() {
+    use crate::connection::{Message, Outcome, testing};
+    let mut state = state().await;
+    allow(&mut state);
+    // A grant the lifecycle verifies again 0.6 s after each verification.
+    let mut grant = state.content_access.as_deref().cloned().unwrap();
+    grant.verified_at = chrono::Utc::now();
+    grant.expires_at =
+        grant.verified_at + chrono::Duration::milliseconds(10_600);
+    drop(testing::reverify(&mut state, Ok(grant.clone())));
+    assert!(state.scan_monitor.request_id.is_none());
+    let wake = state.connection.wake_at_us().unwrap();
+    let wait = wake.saturating_sub(crate::host_now().mono_us);
+    tokio::time::sleep(std::time::Duration::from_micros(wait + 50_000)).await;
+    let sample = crate::connection::clock(
+        &mut state,
+        crate::host_now().mono_us,
+        ferrex_player_foundation::host_clock::monotonic_us(),
+    );
+    drop(crate::connection::settle(&mut state, sample));
+    let Some(testing::Pending::Verify(op, nonce)) =
+        testing::take_pending(&mut state)
+    else {
+        panic!("the periodic verification");
+    };
+    grant.verified_at = chrono::Utc::now();
+    grant.expires_at = grant.verified_at + chrono::Duration::hours(1);
+    let outcome = Outcome::Verified(Box::new(
+        ferrex_player_api::content_access::VerifyReply {
+            lease: ferrex_presentation::access_lease::LeaseReply::Lease {
+                version: 2,
+                request_nonce: nonce,
+                server_now: grant
+                    .verified_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            },
+            snapshot: grant,
+            started_mono_us: crate::host_now().mono_us,
+        },
+    ));
+    let answered =
+        crate::connection::update(&mut state, Message::Done { op, outcome });
+    drop(crate::connection::settle(&mut state, answered));
+    assert!(state.connection.network_actions());
+    assert!(
+        state.scan_monitor.request_id.is_some(),
+        "the active scans are read again"
+    );
+}
+
 use ferrex_core::player_prelude::{
     LibraryId, ScanLifecycleStatus, ScanRunMode, ScanSnapshotDto,
 };

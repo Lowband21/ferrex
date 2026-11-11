@@ -1625,3 +1625,45 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         &state, movie,
     ));
 }
+
+/// An access change within the login (the admin changed the account's
+/// policy) starts a new epoch, but it is not a new login: the detail page
+/// stays on screen and on the stack while the catalogue reloads under the
+/// new access.
+#[tokio::test]
+async fn an_access_change_of_the_same_login_keeps_the_detail_page_and_reloads()
+{
+    use crate::domains::library::LibrariesLoadState;
+    use ferrex_presentation::navigation::Surface;
+    let mut state = fixture().await;
+    let movie = MovieID(Uuid::new_v4());
+    super::navigation::stack(
+        &mut state,
+        &[
+            ViewState::Library,
+            ViewState::MovieDetail { movie_id: movie },
+        ],
+    );
+    // The catalogue owner takes the session.
+    drop(crate::update::update(&mut state, DomainMessage::NoOp));
+    let epoch = state.connection.epoch();
+    let mut changed = state.content_access.as_deref().cloned().unwrap();
+    changed.policy_revision += 1;
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Ok(changed),
+    ));
+    assert!(state.connection.epoch() > epoch, "access changed");
+    drop(crate::update::update(&mut state, DomainMessage::NoOp));
+    let host = &state.domains.ui.state.navigation;
+    assert_eq!(host.depth(), 2);
+    assert!(matches!(host.view().top.surface, Surface::Detail { .. }));
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id } if movie_id == movie),
+        "the page is kept, not sent Home"
+    );
+    assert!(matches!(
+        state.domains.library.state.load_state,
+        LibrariesLoadState::InProgress
+    ));
+}

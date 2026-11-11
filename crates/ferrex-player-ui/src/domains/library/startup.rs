@@ -99,13 +99,15 @@ fn controller(state: &State) -> &LibraryStartup {
 fn controller_mut(state: &mut State) -> &mut LibraryStartup {
     &mut library_surface::retained_mut(state).bootstrap
 }
+/// The same account on the same server. An access change within the login
+/// starts a new epoch but is not a new login: its own reload keeps the
+/// page (`clear_cached_content_keeping_frames`). A new login always passes
+/// through no authority or `Authenticated`.
 fn same_login(
     old: &ContentTaskAuthority,
     current: &ContentTaskAuthority,
 ) -> bool {
-    old.account_id == current.account_id
-        && old.server_url == current.server_url
-        && old.authority.epoch == current.authority.epoch
+    old.account_id == current.account_id && old.server_url == current.server_url
 }
 pub(crate) fn invalidate(state: &mut State) {
     let login = controller(state).login.clone();

@@ -84,8 +84,9 @@ pub enum Stream {
     ImageEvents,
     /// The remote link (`remote::link`).
     Remote,
-    /// Library scan progress, one stream per active scan, run together.
-    ScanProgress,
+    /// One library scan's progress. Each active scan runs on its own, so
+    /// one that ends (a finished scan's 404, a close) stops no other.
+    ScanProgress(uuid::Uuid),
 }
 
 /// One stream's run. An outage removes every stream, and Ready starts them
@@ -147,8 +148,10 @@ pub struct ConnectionHost {
     /// Test support standing in for the server (`crate::testing`); none in
     /// the app.
     pub(crate) fixture: Option<crate::testing::connection::Fixture>,
-    /// The server streams, by [`Stream`].
-    pub(crate) streams: [Run; 5],
+    /// The server streams but scan progress, by [`Stream`].
+    pub(crate) streams: [Run; 4],
+    /// Each scan's progress stream, by scan; one never ended has no entry.
+    pub(crate) scans: std::collections::HashMap<uuid::Uuid, Run>,
     /// A `Tick` is being stepped: a verification it sends is periodic.
     ticking: bool,
     /// The periodic verification in flight.
@@ -211,8 +214,25 @@ impl ConnectionHost {
     /// The token `stream`'s subscription runs under, while it may run:
     /// network actions are allowed and it has not ended (D6).
     pub fn stream(&self, stream: Stream) -> Option<u64> {
-        let run = self.streams[stream as usize];
+        let run = match stream {
+            Stream::ScanProgress(scan) => {
+                self.scans.get(&scan).copied().unwrap_or_default()
+            }
+            stream => self.streams[slot(stream)],
+        };
         (self.network_actions() && !run.ended).then_some(run.token)
+    }
+
+    fn run_mut(&mut self, stream: Stream) -> &mut Run {
+        match stream {
+            Stream::ScanProgress(scan) => self.scans.entry(scan).or_default(),
+            stream => &mut self.streams[slot(stream)],
+        }
+    }
+
+    /// Every stream's run, each scan's included.
+    fn runs(&mut self) -> impl Iterator<Item = &mut Run> {
+        self.streams.iter_mut().chain(self.scans.values_mut())
     }
 
     /// The view lists `kind`, enabled.
@@ -281,6 +301,17 @@ impl std::fmt::Debug for Outcome {
 
 fn message(message: Message) -> DomainMessage {
     DomainMessage::Connection(message)
+}
+
+/// A server stream's slot in [`ConnectionHost::streams`]; scans have none.
+fn slot(stream: Stream) -> usize {
+    match stream {
+        Stream::LiveTarget => 0,
+        Stream::MediaEvents => 1,
+        Stream::ImageEvents => 2,
+        Stream::Remote => 3,
+        Stream::ScanProgress(_) => unreachable!("scans run by scan"),
+    }
 }
 
 /// The message that takes a listed recovery action on a native screen: the
@@ -392,7 +423,7 @@ fn stream_ended(
     stream: Stream,
     end: StreamEnd,
 ) -> DomainUpdateResult {
-    state.connection.streams[stream as usize].ended = true;
+    state.connection.run_mut(stream).ended = true;
     let epoch = state.connection.epoch();
     match end {
         StreamEnd::Unreachable => {
@@ -409,7 +440,7 @@ fn stream_ended(
 /// again, unless it already did since the last periodic verification. That
 /// verification lets every stream run again once more.
 fn answered(host: &mut ConnectionHost, periodic: bool) {
-    for run in &mut host.streams {
+    for run in host.runs() {
         run.restarted &= !periodic;
         if run.ended && !run.restarted {
             run.ended = false;
@@ -523,6 +554,17 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
     if answer && state.connection.network_actions() {
         answered(&mut state.connection, periodic);
     }
+    if periodic && state.connection.network_actions() {
+        // The active scans are read again with each periodic verification,
+        // as the former 30 s check did: a scan scheduled on the server or
+        // started on another device shows its progress.
+        let scans =
+            crate::domains::library::update_handlers::scan_monitor::fetch(
+                state,
+            )
+            .map(DomainMessage::Library);
+        return join(stepped, DomainUpdateResult::task(scans));
+    }
     stepped
 }
 
@@ -565,7 +607,7 @@ fn step_at(
     if (streaming && !host.network_actions()) || epoch != host.epoch() {
         // Every stream stops with network actions, or restarts under the
         // new epoch: each runs fresh once allowed again.
-        for run in &mut host.streams {
+        for run in host.runs() {
             *run = Run {
                 token: run.token + 1,
                 ..Run::default()
@@ -859,6 +901,8 @@ fn authority_changed(
 /// The session is verified: show it signed in, as a login always did.
 fn signed_in(state: &mut State) -> DomainUpdateResult {
     use crate::domains::auth::update_handlers::handle_login_success;
+    // A notice for a login flow that did not run is stale once signed in.
+    state.connection.notice = None;
     let Some((user, permissions, mode)) = state.connection.identity.clone()
     else {
         return DomainUpdateResult::task(Task::none());
@@ -1097,6 +1141,9 @@ pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
     ) else {
         return DomainUpdateResult::task(Task::none());
     };
+    // The next login flow is the chosen server's: a notice from the last
+    // one's session is stale.
+    state.connection.notice = None;
     step(
         state,
         ConnectionEvent::Effect {
@@ -1570,6 +1617,82 @@ mod tests {
                 .is_some_and(|token| token > third)
         );
         assert!(state.connection.stream(Stream::LiveTarget).is_some());
+    }
+
+    /// D6: the desktop address editor is the lifecycle's server picker.
+    /// When it closes with the screen it served, without a choice (here
+    /// Ready returns after access was refused), the picker is reported
+    /// `Cancelled`, so Change server is offered again.
+    #[tokio::test]
+    async fn the_server_editor_closing_with_its_screen_cancels_the_picker() {
+        use crate::domains::auth::server_recovery;
+        use ferrex_player_auth::messages::{
+            AuthMessage, ServerRecoveryMessage,
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        let mut snapshot = state.content_access.as_deref().cloned().unwrap();
+        // Access is refused: the access-error screen offers the editor.
+        drop(testing::reverify(
+            &mut state,
+            Err(ConnectionFailure::Http { status: 403 }),
+        ));
+        assert!(crate::domains::ui::views::auth::access_error_shown(&state));
+        let epoch = state.connection.epoch();
+        drop(crate::update::update(
+            &mut state,
+            DomainMessage::Auth(AuthMessage::ServerRecovery(
+                ServerRecoveryMessage::Open { epoch },
+            )),
+        ));
+        assert!(server_recovery::current(&state).is_some());
+        assert!(state.connection.picker_open());
+        // Retry: access is verified again, and the screen goes.
+        let retried = activate(&mut state, ConnectionActionKind::Retry);
+        drop(settle(&mut state, retried));
+        snapshot.verified_at = chrono::Utc::now();
+        snapshot.expires_at = snapshot.verified_at + chrono::Duration::hours(1);
+        let server = server_key(&state.server_url).unwrap();
+        let account = AccountKey(snapshot.account_id.to_string());
+        drop(testing::answer_pending(
+            &mut state,
+            &server,
+            &account,
+            Ok(snapshot),
+        ));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Ready { .. })
+        ));
+        drop(crate::update::update(&mut state, DomainMessage::NoOp));
+        assert!(server_recovery::current(&state).is_none());
+        assert!(!state.connection.picker_open());
+        assert!(state.connection.offers(ConnectionActionKind::ChangeServer));
+    }
+
+    /// D6: each scan's progress runs on its own. A finished scan's 404 or
+    /// another scan's closed stream stops that scan's alone; the rest keep
+    /// showing progress.
+    #[tokio::test]
+    async fn one_scan_stream_ending_stops_no_other_scan() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::sign_in(&mut state);
+        let scan = |id| Stream::ScanProgress(uuid::Uuid::from_u128(id));
+        let ended = |state: &mut State, stream, end| {
+            let result = update(state, Message::StreamEnded { stream, end });
+            drop(settle(state, result));
+        };
+        let running = state.connection.stream(scan(1)).unwrap();
+        // A finished scan's stream is refused: nothing for the lifecycle.
+        ended(&mut state, scan(2), StreamEnd::Refused);
+        assert_eq!(state.connection.stream(scan(2)), None);
+        assert_eq!(state.connection.stream(scan(1)), Some(running));
+        assert_eq!(testing::requested(&state), None);
+        // Another scan's stream closes: the server is checked.
+        ended(&mut state, scan(3), StreamEnd::Unreachable);
+        assert_eq!(state.connection.stream(scan(3)), None);
+        assert_eq!(state.connection.stream(scan(1)), Some(running));
+        assert_eq!(testing::requested(&state), Some("probe"));
     }
 
     #[tokio::test]

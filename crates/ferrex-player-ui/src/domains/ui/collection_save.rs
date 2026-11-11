@@ -32,6 +32,7 @@ use ferrex_presentation::{
         RequestKey, SaveBinding, SaveFailure, SaveFocus, SaveLayer, SaveMedia,
         SaveMediaKind, SaveNotice, SaveResult,
     },
+    connection_lifecycle::same_session,
     navigation::CallerToken,
     play_intent::MediaKey,
 };
@@ -550,7 +551,17 @@ fn binding(state: &mut State) -> Option<SaveBinding> {
 /// (I2, S9). On a new sign-in, restores the stored pending saves (S8).
 pub fn sync_account(state: &mut State) -> DomainUpdateResult {
     let current = binding(state);
-    if state.domains.ui.state.collection_save.bound == current {
+    // The same session keeps its binding, and the corpus revision it was
+    // bound with, until the next epoch: a restore that verified a new
+    // corpus is `Resumed`, never a `Bind`, which would drop the saves (D6).
+    let same = match (&state.domains.ui.state.collection_save.bound, &current) {
+        (Some(bound), Some(current)) => {
+            same_session(&bound.authority, &current.authority)
+                && bound.admin == current.admin
+        }
+        (bound, current) => bound == current,
+    };
+    if same {
         return none();
     }
     state.domains.ui.state.collection_save.bound = current.clone();
@@ -3548,6 +3559,45 @@ mod tests {
         assert!(std::fs::metadata(&path).is_err());
         assert_eq!(api.collection_add_attempts(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// D6: a restore that verified a new corpus revision is the same
+    /// session. Save is told `Resumed` and never bound again, so the save
+    /// whose reply was lost keeps its operation and resolves by reading.
+    #[tokio::test]
+    async fn a_restore_with_a_new_corpus_keeps_the_unresolved_save() {
+        let (mut state, api, summary, media) = fixture().await;
+        api.lose_next_collection_add_response();
+        choose(&mut state, media, summary.identity.id).await;
+        let read = ui(
+            &mut state,
+            CollectionSaveMessage::Activate(SaveActionKind::Submit),
+        )
+        .task;
+        let mut held = Vec::new();
+        for task in run_once(&mut state, read).await {
+            held.extend(run_once(&mut state, task).await);
+        }
+        let reading = LayerState::Reading {
+            kind: WriteKind::Save,
+        };
+        assert_eq!(layer(&state).state, reading);
+        let epoch = state.connection.epoch();
+        let mut snapshot = state.connection.accepted.clone().unwrap();
+        snapshot.corpus_revision += 1;
+        snapshot.verified_at = Utc::now();
+        snapshot.expires_at = snapshot.verified_at + chrono::Duration::hours(1);
+        drop(crate::connection::testing::reverify(
+            &mut state,
+            Ok(snapshot),
+        ));
+        assert_eq!(state.connection.epoch(), epoch, "the same session");
+        let synced = sync_account(&mut state);
+        assert_eq!(layer(&state).state, reading, "not bound again");
+        settle(&mut state, synced.task).await;
+        settle_all(&mut state, held).await;
+        assert!(matches!(layer(&state).state, LayerState::Settled { .. }));
+        assert_eq!(api.collection_add_attempts(), 1);
     }
 
     #[tokio::test]

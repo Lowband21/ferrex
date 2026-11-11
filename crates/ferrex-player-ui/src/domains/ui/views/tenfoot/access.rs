@@ -183,6 +183,8 @@ pub(crate) fn keyboard_visit(state: &State) -> Option<uuid::Uuid> {
 pub enum Message {
     OpenServer,
     CloseServer,
+    /// Connect to the editor's address.
+    ConnectServer,
     ServerTyped {
         visit: uuid::Uuid,
         value: String,
@@ -233,6 +235,7 @@ impl std::fmt::Debug for Message {
         f.write_str(match self {
             Self::OpenServer => "Access::OpenServer",
             Self::CloseServer => "Access::CloseServer",
+            Self::ConnectServer => "Access::ConnectServer",
             Self::ServerTyped { .. } => "Access::ServerTyped",
             Self::Input(_) => "Access::Input",
             Self::Revealed { .. } => "Access::Revealed",
@@ -373,15 +376,11 @@ fn actions(state: &State) -> Vec<Action> {
             message: Some(message),
         })
     };
-    if let Some(draft) =
-        state.domains.ui.state.tenfoot_shell.access.server.as_ref()
-    {
+    if server_editing(state) {
         push(
             "connect-server".into(),
             "Connect".into(),
-            DomainMessage::Endpoint(crate::endpoint::Message::Select(
-                draft.value.clone(),
-            )),
+            message(Message::ConnectServer),
         );
         push(
             "cancel-server".into(),
@@ -740,6 +739,33 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 ]),
                 picker.events,
             )
+        }
+        Message::ConnectServer => {
+            let Some(value) = state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .server
+                .as_ref()
+                .map(|draft| draft.value.clone())
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let normalize = ferrex_player_api::ApiClient::normalize_endpoint;
+            let same_address = normalize(&value)
+                .ok()
+                .zip(normalize(&state.server_url).ok())
+                .is_some_and(|(draft, current)| draft == current);
+            if same_address {
+                // The current address: no choice was made (D6), as Cancel.
+                return update(state, Message::CloseServer);
+            }
+            // Validation, retirement and replacement remain with Select.
+            DomainUpdateResult::task(Task::done(DomainMessage::Endpoint(
+                crate::endpoint::Message::Select(value),
+            )))
         }
         Message::ServerTyped { visit, value } => {
             if server_visit(state) == Some(visit) {
@@ -1666,6 +1692,20 @@ mod tests {
             field_value(&state, Field::Credential),
             Some("retained-password")
         );
+    }
+
+    /// D6: Connect on the current address makes no choice. The picker is
+    /// reported `Cancelled` and the editor closes, as on the desktop.
+    #[tokio::test]
+    async fn connect_on_the_current_address_cancels_the_server_picker() {
+        let mut state = fixture();
+        crate::connection::testing::signed_out(&mut state);
+        drop(update(&mut state, Message::OpenServer));
+        assert!(server_editing(&state));
+        assert!(state.connection.picker_open());
+        drop(update(&mut state, Message::ConnectServer));
+        assert!(!server_editing(&state));
+        assert!(!state.connection.picker_open());
     }
 
     #[tokio::test]

@@ -55,7 +55,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 scan_id,
             } => state
                 .connection
-                .stream(crate::connection::Stream::ScanProgress)
+                .stream(crate::connection::Stream::ScanProgress(scan_id))
                 .map_or_else(Subscription::none, |token| {
                     super::scan_subscription::scan_progress(
                         server_url,

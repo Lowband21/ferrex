@@ -9,8 +9,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Creates an Iced subscription to monitor library scan progress via SSE,
-/// run `token` of it (D6): an end before the scan's is reported to the
-/// connection host, which runs it again.
+/// run `token` of this scan's stream (D6): an end before the scan's is
+/// reported to the connection host, which runs it again.
 pub fn scan_progress(
     server_url: String,
     api_service: Arc<dyn ApiService>,
@@ -21,12 +21,12 @@ pub fn scan_progress(
         ScanProgressId::new(server_url, api_service, scan_id),
         scan_progress_stream,
     )
-    .with(token)
-    .map(|(_, item)| match item {
+    .with((scan_id, token))
+    .map(|((scan, _), item)| match item {
         ScanProgressItem::Message(message) => DomainMessage::Library(message),
         ScanProgressItem::Ended(end) => {
             DomainMessage::Connection(Message::StreamEnded {
-                stream: Stream::ScanProgress,
+                stream: Stream::ScanProgress(scan),
                 end,
             })
         }

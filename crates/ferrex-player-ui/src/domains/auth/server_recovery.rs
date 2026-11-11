@@ -65,6 +65,22 @@ pub(crate) fn synchronize(state: &mut State) {
     }
 }
 
+/// The lifecycle's server picker is open, but no editor shows it any more
+/// (this one closed when it stopped being editable, or the ten-foot one was
+/// never open) and no server change is replacing the services, which
+/// reports the choice itself: no choice was made, so report `Cancelled`
+/// (D6). Otherwise Change server stays disabled behind a picker nobody can
+/// close. Runs after every update.
+pub(crate) fn reconcile(state: &mut State) -> DomainUpdateResult {
+    synchronize(state);
+    let shown = state.domains.auth.server_editor.is_some()
+        || crate::domains::ui::views::tenfoot::access::server_editing(state);
+    if !state.connection.picker_open() || shown || state.endpoint.draining() {
+        return DomainUpdateResult::task(Task::none());
+    }
+    crate::connection::picker_cancelled(state)
+}
+
 pub fn message(message: Message) -> DomainMessage {
     DomainMessage::Auth(AuthMessage::ServerRecovery(message))
 }

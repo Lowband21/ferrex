@@ -486,6 +486,10 @@ pub fn update(
         state,
     ));
     tasks.push(bind_controllers(state));
+    // An address editor that closed without a choice closes the
+    // lifecycle's server picker (D6).
+    let cancelled = crate::domains::auth::server_recovery::reconcile(state);
+    tasks.push(crate::connection::settle(state, cancelled));
     if refresh_personal {
         tasks.push(crate::domains::ui::channels::personal_root::invalidate(
             state,
