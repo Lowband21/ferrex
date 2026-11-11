@@ -1674,7 +1674,12 @@ impl ConnectionLifecycle {
         if signed_in {
             actions.push(action(K::SignOut, Availability::Enabled));
         }
-        if caps.can_change_server && self.phase != Phase::Reading {
+        // Reading with a known server is a restart of the same server's
+        // session (the host replaced its services): another server can
+        // still be chosen while the stored session is read again.
+        if caps.can_change_server
+            && (self.phase != Phase::Reading || self.server.is_some())
+        {
             let mut change = action(K::ChangeServer, Availability::Enabled);
             if self.server.is_none() {
                 change.label = CopyText::new(
@@ -1720,8 +1725,7 @@ impl ConnectionLifecycle {
             .clone()
             .unwrap_or_else(|| ServerKey(String::new()));
         let state = match self.phase {
-            Phase::Reading => ConnectionState::Connecting { server: None },
-            Phase::Connecting => ConnectionState::Connecting {
+            Phase::Reading | Phase::Connecting => ConnectionState::Connecting {
                 server: self.server.clone(),
             },
             Phase::NoServer(reason) => ConnectionState::NoServer { reason },

@@ -472,6 +472,18 @@
           {
             "availability": "enabled",
             "detail": {
+              "en": "Connect to a different server.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
               "en": "Save a report for support. It never includes passwords or tokens.",
               "key": "connection.action.diagnostics.detail"
             },
@@ -501,7 +513,7 @@
         },
         "state": {
           "connecting": {
-            "server": null
+            "server": "https://ferrex.test"
           }
         },
         "status": {

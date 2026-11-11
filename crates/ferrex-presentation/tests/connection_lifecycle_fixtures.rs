@@ -892,7 +892,12 @@ fn epochs(f: &mut Fixtures) {
     assert_eq!(t.kinds(), [Kind::Changed, Kind::Read]);
     assert_eq!(changed(&t.last().effects[0]), Some(None));
     assert_eq!(t.life.epoch(), 2);
-    assert!(matches!(t.state(), ConnectionState::Connecting { .. }));
+    // The restart names its server and still offers another one.
+    assert!(matches!(
+        t.state(),
+        ConnectionState::Connecting { server: Some(s) } if s.0 == SERVER
+    ));
+    assert!(t.enabled(ConnectionActionKind::ChangeServer));
     t.answer(Kind::Read, stored(Some(SERVER), Some(ACCOUNT)));
     t.answer(Kind::Probe, ConnectionResult::Reachable);
     t.answer(Kind::Validate, validated(ACCOUNT));
