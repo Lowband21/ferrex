@@ -1205,43 +1205,60 @@ pub fn handle_reset_local_auth_state(state: &mut State) -> Task<AuthMessage> {
 }
 
 /// Handle local auth/device reset completion. The login flow starts from
-/// the connection lifecycle's probe, which the reset asked for (D6); only a
-/// reset that could not clear everything says so.
+/// the connection lifecycle's probe, which the reset asked for (D6), and
+/// waited for the reset to finish, so its reads cannot cache again what the
+/// reset clears; only a reset that could not clear everything says so.
 pub fn handle_local_auth_state_reset(
     state: &mut State,
     result: Result<(), String>,
 ) -> Task<AuthMessage> {
     use ferrex_presentation::connection_lifecycle::ConnectionState;
-    let Err(error) = result else {
-        return Task::none();
-    };
-    let error = format!(
-        "Could not clear all local auth state: {}. You can still sign in with your password.",
-        error
-    );
-    // A login flow the lifecycle started is shown: it shows the error now.
-    // Before that (the probe or the account list is still being read, or a
-    // flow from before the reset is left) the flow it starts shows it.
-    let signed_out = matches!(
-        state.connection.state(),
-        Some(
-            ConnectionState::SignedOut { .. }
-                | ConnectionState::LoginExpired { .. }
-        )
-    );
+    let held = std::mem::take(&mut state.connection.resetting);
     let shown = matches!(
         state.domains.auth.state.auth_flow,
         AuthenticationFlow::SelectingUser { .. }
             | AuthenticationFlow::FirstRunSetup { .. }
             | AuthenticationFlow::PreAuthLogin { .. }
     );
-    if signed_out && shown {
-        state.domains.auth.state.auth_flow = password_form(Some(error));
-    } else {
+    if let Err(error) = result {
+        let error = format!(
+            "Could not clear all local auth state: {}. You can still sign in with your password.",
+            error
+        );
+        // A login flow the lifecycle started is shown: it shows the error
+        // now. Before that (the probe is still answering, the flow waited
+        // for this reset, or one from before the reset is left) the flow it
+        // starts shows it.
+        let signed_out = matches!(
+            state.connection.state(),
+            Some(
+                ConnectionState::SignedOut { .. }
+                    | ConnectionState::LoginExpired { .. }
+            )
+        );
+        if signed_out && shown {
+            state.domains.auth.state.auth_flow = password_form(Some(error));
+            return Task::none();
+        }
         state.connection.notice = Some(crate::connection::LoginNotice {
             message: Some(error),
             password_form: false,
         });
+    }
+    // The lifecycle signed out while the reset was clearing: start the
+    // login flow it held back.
+    let waiting = matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::LoadingUsers
+    );
+    if held
+        && waiting
+        && matches!(
+            state.connection.state(),
+            Some(ConnectionState::SignedOut { .. })
+        )
+    {
+        return handle_load_users(state);
     }
     Task::none()
 }

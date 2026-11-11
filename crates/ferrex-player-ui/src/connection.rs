@@ -154,6 +154,9 @@ pub struct ConnectionHost {
     /// Signs in in place of the first login flow; dropped once a session
     /// is restored.
     pub automatic_login: Option<AutomaticLogin>,
+    /// A local auth reset is clearing what the login flow reads (cached
+    /// accounts, the device identity): the flow waits for it to finish.
+    pub(crate) resetting: bool,
     /// The typed snapshot of the verification just reported.
     pub(crate) verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
@@ -1070,6 +1073,13 @@ fn entered_screen(
             state.connection.identity = None;
             Task::none()
         }
+        // A local reset still clearing: its end starts the login flow.
+        Some(ConnectionState::SignedOut { .. })
+            if state.connection.resetting =>
+        {
+            state.connection.identity = None;
+            Task::none()
+        }
         // No session, or another server, once the probe answered: start the
         // native login flow (D6: the lifecycle owns this start).
         Some(ConnectionState::SignedOut { .. }) => {
@@ -1214,8 +1224,10 @@ pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     };
     // The next login flow is the chosen server's: a notice from the last
-    // one's session is stale.
+    // one's session is stale, and a local reset's end, fenced by the epoch
+    // this choice ends, never arrives to release it.
     state.connection.notice = None;
+    state.connection.resetting = false;
     step(
         state,
         ConnectionEvent::Effect {
@@ -1789,6 +1801,50 @@ mod tests {
         }
         // The lifecycle took the login: access is verified next.
         assert_eq!(testing::requested(&state), Some("verify"));
+    }
+
+    /// A local auth reset ends the session at once (D6 `CredentialsCleared`),
+    /// but the login flow its probe starts waits for the reset to finish:
+    /// an account list read meanwhile could cache what the reset clears.
+    #[tokio::test]
+    async fn a_local_reset_holds_the_login_flow_until_the_reset_finishes() {
+        use crate::domains::auth::{
+            messages::AuthMessage, update::update_auth,
+        };
+        use futures::StreamExt;
+        async fn reads_accounts(task: Task<DomainMessage>) -> bool {
+            let Some(mut outputs) = iced_runtime::task::into_stream(task)
+            else {
+                return false;
+            };
+            while let Some(action) = outputs.next().await {
+                if let iced_runtime::Action::Output(DomainMessage::Auth(
+                    AuthMessage::UsersLoaded(_),
+                )) = action
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.auth.state.auth_service = std::sync::Arc::new(
+            crate::infra::preset_stubs::StubAuthService::new(),
+        );
+        testing::sign_in(&mut state);
+        drop(update_auth(&mut state, AuthMessage::ResetLocalAuthState));
+        assert!(state.connection.authority().is_none());
+        // The server answers the probe while the reset is still clearing.
+        let probed = testing::answer_probe(&mut state, Default::default());
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::SignedOut { .. })
+        ));
+        assert!(!reads_accounts(probed).await);
+        // The reset finished: the login flow starts.
+        let reset =
+            update_auth(&mut state, AuthMessage::LocalAuthStateReset(Ok(())));
+        assert!(reads_accounts(reset.task).await);
     }
 
     /// D6: each scan's progress runs on its own. A finished scan's 404 or

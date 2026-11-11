@@ -276,9 +276,10 @@ pub fn update_auth(
 
         // The reset ends the lifecycle's session (D6): its
         // AuthorityChanged(none) runs the sign-out cleanup, and its probe
-        // starts the login flow.
+        // starts the login flow once the reset has cleared what it reads.
         auth::AuthMessage::ResetLocalAuthState => {
             let task = handle_reset_local_auth_state(state);
+            state.connection.resetting = true;
             let cleared = crate::connection::credentials_cleared(state);
             DomainUpdateResult::with_events(
                 Task::batch([task.map(DomainMessage::Auth), cleared.task]),
