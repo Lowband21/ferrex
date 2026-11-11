@@ -562,8 +562,44 @@ async fn candidate_search_refuses_retired_requests_foreign_libraries_and_policy_
             .overrides,
         original
     );
-    // Even a valid page for the newest request cannot cross a real grant change.
-    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
+    // A real grant change: an answer naming a newer access policy asks the
+    // lifecycle to verify access at once (D6 `AccessStale`), under the epoch
+    // the request was sent with, and the newer policy starts a new epoch.
+    let mut stale = valid.clone();
+    stale.policy_revision += 1;
+    let reported = update(
+        &mut state,
+        Message::CandidatesLoaded(
+            fresh.clone(),
+            candidates::project(stale, grant, Variant::Poster),
+        ),
+    );
+    let mut reported = iced_runtime::task::into_stream(reported.task)
+        .expect("the stale answer is reported");
+    let Some(iced_runtime::Action::Output(report)) =
+        futures::StreamExt::next(&mut reported).await
+    else {
+        panic!("an AccessStale report");
+    };
+    assert!(matches!(
+        report,
+        DomainMessage::Connection(crate::connection::Message::AccessStale { epoch })
+            if epoch == authority.authority.epoch
+    ));
+    drop(crate::update::update(&mut state, report));
+    assert_eq!(crate::connection::testing::requested(&state), Some("verify"));
+    let mut changed = state.content_access.as_deref().cloned().unwrap();
+    changed.policy_revision += 1;
+    let server = crate::connection::server_key(&state.server_url).unwrap();
+    drop(crate::connection::testing::answer_pending(
+        &mut state,
+        &server,
+        &authority.authority.account,
+        Ok(changed),
+    ));
+    assert!(state.connection.epoch() > authority.authority.epoch);
+    assert!(!authority.is_current(&state));
+    // Even a valid page for the newest request cannot cross that change.
     drop(update(
         &mut state,
         Message::CandidatesLoaded(

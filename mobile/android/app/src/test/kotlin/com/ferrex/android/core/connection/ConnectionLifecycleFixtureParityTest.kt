@@ -140,6 +140,7 @@ class ConnectionLifecycleFixtureParityTest {
             "signed_in" -> ConnectionEvent.SignedIn(body.text("server"), body.text("account"))
             "unauthorized" -> ConnectionEvent.Unauthorized(body.ulong("epoch"))
             "unreachable" -> ConnectionEvent.Unreachable(body.ulong("epoch"))
+            "access_stale" -> ConnectionEvent.AccessStale(body.ulong("epoch"))
             else -> error(tag)
         }
     }

@@ -591,6 +591,7 @@ fn build() -> BTreeMap<String, Value> {
     c2_refresh(&mut f);
     c3_fences(&mut f);
     c5_resume(&mut f);
+    access_stale(&mut f);
     c6_clocks(&mut f);
     c7_views(&mut f);
     c8_network(&mut f);
@@ -1493,6 +1494,51 @@ fn c5_resume(f: &mut Fixtures) {
             ..
         }
     ));
+    t.finish(f);
+}
+
+/// A request reports that access changed: verified early, as after a wake.
+fn access_stale(f: &mut Fixtures) {
+    let mut t = Trace::new(
+        "access_stale_while_ready_verifies_at_once",
+        "A request reports that access changed (AccessStale) while Ready: a report stamped with another epoch changes nothing; one from the current epoch verifies access at once, a second joins that verification, and its new policy revision bumps the epoch (AuthorityChanged); a late report from the replaced epoch changes nothing.",
+    );
+    t.ready();
+    t.advance(SECOND);
+    t.send(ConnectionEvent::AccessStale { epoch: 0 });
+    t.assert_quiet("a report from another epoch");
+    t.send(ConnectionEvent::AccessStale { epoch: 1 });
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    assert!(t.is_ready());
+    t.send(ConnectionEvent::AccessStale { epoch: 1 });
+    t.assert_quiet("a report while verifying");
+    t.server.policy = 4;
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Changed]);
+    assert_eq!(t.authority().epoch, 2);
+    t.send(ConnectionEvent::AccessStale { epoch: 1 });
+    t.assert_quiet("a report from the replaced epoch");
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "access_stale_joins_the_verification_in_flight",
+        "AccessStale while a routine verification is in flight sends nothing more: that verification still resolves, and finding access unchanged it reports the session restored (AuthorityRestored), as after a wake from suspend. Outside Ready (Unavailable after an outage) AccessStale is ignored.",
+    );
+    t.ready();
+    let due = t.wake().unwrap();
+    t.at(due);
+    t.send(ConnectionEvent::Tick);
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    t.send(ConnectionEvent::AccessStale { epoch: 1 });
+    t.assert_quiet("a report while verifying");
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    assert_eq!(t.authority().epoch, 1);
+    t.send(ConnectionEvent::Unreachable { epoch: 1 });
+    t.answer(Kind::Probe, network());
+    assert!(matches!(t.state(), ConnectionState::Unavailable { .. }));
+    t.send(ConnectionEvent::AccessStale { epoch: 1 });
+    t.assert_quiet("a report while unavailable");
     t.finish(f);
 }
 

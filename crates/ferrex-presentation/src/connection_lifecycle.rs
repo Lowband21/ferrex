@@ -28,8 +28,9 @@
 //! epoch it ran under. A result whose operation is not awaited is dropped, and
 //! every epoch change forgets in-flight requests and scheduled retries.
 //! Host-reported events that are not results ([`ConnectionEvent::Unauthorized`],
-//! [`ConnectionEvent::Unreachable`]) name their epoch and are dropped when it
-//! is not the current one.
+//! [`ConnectionEvent::Unreachable`], [`ConnectionEvent::AccessStale`]) name
+//! the epoch their request was sent under and are dropped when it is not the
+//! current one.
 //!
 //! **Time.** Rust owns no timers. Each step returns `wake_at_us`, the earliest
 //! of the next retry, the next re-verification and the grant's lapse; hosts
@@ -72,8 +73,10 @@
 //! [`REVERIFY_INTERVAL_US`] after each grant, and never later than
 //! [`MAX_VERIFICATION_RTT_US`](access_lease::MAX_VERIFICATION_RTT_US) before
 //! its deadline, which keeps revocations as prompt as the hosts' former
-//! 30-second checks. When the grant lapses, by the suspend-inclusive clock,
-//! Ready ends at once.
+//! 30-second checks. A request that learns access changed (a newer policy
+//! revision) reports [`ConnectionEvent::AccessStale`], and access is verified
+//! at once. When the grant lapses, by the suspend-inclusive clock, Ready ends
+//! at once.
 //!
 //! **Failures.** `ServerTime` and `LegacyClock` show ClockMismatch (with the
 //! lease, the client's wall clock never enters the verdict). `RoundTrip`,
@@ -290,7 +293,8 @@ pub enum ConnectionState {
     /// flow and reports [`ConnectionEvent::SignedIn`]. With no stored
     /// session, and after choosing another server, it follows a probe the
     /// server answered; a sign-out shows it at once (the server just
-    /// answered). Entering it is the host's only trigger for the login flow.
+    /// answered). Entering it (or `LoginExpired`) is the host's only
+    /// trigger for its login flow.
     SignedOut {
         /// The server.
         server: ServerKey,
@@ -512,6 +516,16 @@ pub enum ConnectionEvent {
     /// probed at once, so an outage seen by any request is noticed.
     Unreachable {
         /// The epoch the request ran under.
+        epoch: u64,
+    },
+    /// A request sent under `epoch` learned that access changed, for
+    /// example an answer naming a newer access policy revision than the
+    /// session's. While Ready access is verified again at once, as after a
+    /// suspend ([`ConnectionEvent::Resumed`]), joining a verification already
+    /// in flight; a change then bumps the epoch as any verification does.
+    /// Ignored for another epoch, and in any other state.
+    AccessStale {
+        /// The epoch the request was sent under.
         epoch: u64,
     },
 }
@@ -1433,15 +1447,34 @@ impl ConnectionLifecycle {
                     fx.push(ConnectionEffect::Foregrounded { authority });
                 }
             }
-            Phase::Ready => {
-                self.restore_pending = true;
-                if self.pending.is_none() {
-                    self.send(Stage::Verify, now, fx);
-                }
-            }
+            Phase::Ready => self.verify_now(now, fx),
             Phase::Unavailable(_) => self.recover(now, fx),
             _ => {}
         }
+    }
+
+    /// From Ready: verify access again at once, or join the request in
+    /// flight; the next Ready of this session reports `AuthorityRestored`.
+    fn verify_now(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
+        self.restore_pending = true;
+        if self.pending.is_none() {
+            self.send(Stage::Verify, now, fx);
+        }
+    }
+
+    /// A request learned that access changed: verify early, exactly as a
+    /// wake from suspend does from Ready.
+    fn access_stale(
+        &mut self,
+        epoch: u64,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
+        if epoch != self.epoch || self.phase != Phase::Ready {
+            return;
+        }
+        self.failures = 0;
+        self.verify_now(now, fx);
     }
 
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
@@ -1772,6 +1805,9 @@ impl Controller for ConnectionLifecycle {
             }
             ConnectionEvent::Unreachable { epoch } => {
                 self.unreachable(epoch, now, &mut fx)
+            }
+            ConnectionEvent::AccessStale { epoch } => {
+                self.access_stale(epoch, now, &mut fx)
             }
         }
         let mut view = None;

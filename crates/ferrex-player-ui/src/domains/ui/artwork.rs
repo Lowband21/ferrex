@@ -512,6 +512,16 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::RetrySearch => work = search_task(state, None),
         Message::CandidatesLoaded(request, result) => {
+            // The answer names a newer access policy than the grant the
+            // request was sent with: the lifecycle verifies access early
+            // (D6), and ignores the report if that epoch has ended.
+            if matches!(result, Err(candidates::Failure::NewPolicy)) {
+                work = Task::done(DomainMessage::Connection(
+                    crate::connection::Message::AccessStale {
+                        epoch: request.authority.authority.epoch,
+                    },
+                ));
+            }
             if request.authority.is_current(state) {
                 let art = &mut state.domains.ui.state.artwork;
                 let generation = art.generation;

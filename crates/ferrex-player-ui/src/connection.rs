@@ -18,7 +18,9 @@
 //!
 //! **Signals.** Requests outside the lifecycle report a 401 on the current
 //! token and a request that got no answer through the API client's signal
-//! channel, stamped with the epoch they were sent under.
+//! channel, stamped with the epoch they were sent under. An artwork search
+//! whose answer names a newer access policy reports `AccessStale` with the
+//! epoch of the authority it was launched under.
 
 use std::time::Duration;
 
@@ -152,6 +154,10 @@ pub enum Message {
     Done { op: OpId, outcome: Outcome },
     /// A request outside the lifecycle saw a 401 or no answer.
     Signal(ConnectionSignal),
+    /// A request outside the lifecycle learned that access changed (a newer
+    /// policy revision than its grant's), stamped with the epoch it was
+    /// sent under.
+    AccessStale { epoch: u64 },
     /// The user took a recovery action on a native screen.
     Activate(ConnectionActionKind),
 }
@@ -257,6 +263,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::Signal(ConnectionSignal::Unreachable { epoch }) => {
             step(state, ConnectionEvent::Unreachable { epoch })
+        }
+        Message::AccessStale { epoch } => {
+            step(state, ConnectionEvent::AccessStale { epoch })
         }
         Message::Activate(action) => activate(state, action),
     }
