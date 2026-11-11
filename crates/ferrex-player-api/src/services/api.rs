@@ -163,6 +163,12 @@ pub trait ApiService: Send + Sync + Debug {
     /// Stamp later connection signals with the lifecycle's epoch.
     fn set_connection_epoch(&self, _epoch: u64) {}
 
+    /// Whether a token was published after `revision` (a reported 401's),
+    /// once a refresh the 401 hook is running finishes (D6, C2).
+    async fn token_replaced_since(&self, _revision: u64) -> bool {
+        false
+    }
+
     /// The 401s and unanswered requests outside the lifecycle (D6).
     fn connection_signals(
         &self,

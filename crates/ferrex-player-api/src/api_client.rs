@@ -104,6 +104,8 @@ pub enum ConnectionSignal {
     Unauthorized {
         /// The lifecycle epoch.
         epoch: u64,
+        /// The token's publication ([`ApiClient::token_revision`]).
+        token: u64,
     },
     /// No answer arrived.
     Unreachable {
@@ -143,6 +145,8 @@ pub struct ApiClient {
     verified: Arc<parking_lot::RwLock<Option<(u64, ContentAccessReceipt)>>>,
     /// The connection lifecycle's epoch, stamped on every signal below.
     connection_epoch: Arc<AtomicU64>,
+    /// Counts token publications: a 401 report names the token it answered.
+    token_revision: Arc<AtomicU64>,
     /// 401s on the current token and requests that got no answer (D6).
     signals: tokio::sync::broadcast::Sender<ConnectionSignal>,
     companion_epoch: Arc<AtomicU64>,
@@ -251,6 +255,7 @@ impl ApiClient {
             session_generation: Arc::new(AtomicU64::new(0)),
             verified: Arc::new(parking_lot::RwLock::new(None)),
             connection_epoch: Arc::new(AtomicU64::new(0)),
+            token_revision: Arc::new(AtomicU64::new(0)),
             signals: tokio::sync::broadcast::channel(64).0,
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
@@ -711,6 +716,7 @@ impl ApiClient {
                 )
             })?;
             let access = token.access_token.clone();
+            let revision = self.token_revision.load(Ordering::SeqCst);
             let mut builder = lineage
                 .client
                 .request(method.clone(), self.build_url(path))
@@ -761,7 +767,10 @@ impl ApiClient {
                     store.as_ref().is_some_and(|t| t.access_token == access);
                 drop(store);
                 if unchanged {
-                    self.signal(ConnectionSignal::Unauthorized { epoch });
+                    self.signal(ConnectionSignal::Unauthorized {
+                        epoch,
+                        token: revision,
+                    });
                     let callback = self.refresh_callback.read().clone();
                     if let Some(callback) = callback {
                         let refreshed = callback(access).await;
@@ -884,6 +893,7 @@ impl ApiClient {
     pub async fn set_token(&self, token: Option<AuthToken>) {
         let mut store = self.token_store.write().await;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
+        self.token_revision.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
         self.index_capabilities.invalidate();
         *store = if self.is_retired() { None } else { token };
@@ -892,6 +902,7 @@ impl ApiClient {
     /// Publish a rotation after the session owner has fenced it against logout.
     pub async fn set_refreshed_token(&self, token: AuthToken) {
         let mut store = self.token_store.write().await;
+        self.token_revision.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
         *store = if self.is_retired() { None } else { Some(token) };
     }
@@ -971,6 +982,7 @@ impl ApiClient {
             .cloned();
         let store = self.token_store.read().await;
         let generation = self.session_generation.load(Ordering::SeqCst);
+        let revision = self.token_revision.load(Ordering::SeqCst);
         let epoch = self.connection_epoch.load(Ordering::SeqCst);
         // A caller may supply an already-built request from an older session.
         // Its lineage is unknown unless its bearer still matches the store.
@@ -1010,7 +1022,10 @@ impl ApiClient {
         if current.as_deref()
             == failed_header.as_ref().and_then(|v| v.to_str().ok())
         {
-            self.signal(ConnectionSignal::Unauthorized { epoch });
+            self.signal(ConnectionSignal::Unauthorized {
+                epoch,
+                token: revision,
+            });
             let callback = self.refresh_callback.read().clone();
             let Some(callback) = callback else {
                 return Ok(response);
@@ -2064,6 +2079,20 @@ impl ApiClient {
                     && receipt.is_current(crate::content_access::now())
             })
             .map(|(_, receipt)| receipt.clone())
+    }
+
+    /// The current token's publication: every token set or refreshed counts
+    /// one.
+    pub fn token_revision(&self) -> u64 {
+        self.token_revision.load(Ordering::SeqCst)
+    }
+
+    /// Whether a token was published after `revision`, once a refresh the
+    /// 401 hook is running finishes: a reported 401 the hook already
+    /// refreshed needs no second refresh (D6, C2).
+    pub async fn token_replaced_since(&self, revision: u64) -> bool {
+        let _gate = self.refresh_gate.lock().await;
+        self.token_revision() > revision
     }
 
     /// Stamp later signals with the lifecycle's current epoch.

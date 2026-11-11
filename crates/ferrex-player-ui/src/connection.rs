@@ -143,6 +143,10 @@ pub struct ConnectionHost {
     ticking: bool,
     /// The periodic verification in flight.
     periodic: Option<OpId>,
+    /// The token a 401 reported by the API client answered, while that
+    /// report is stepped: the refresh it causes joins the one the 401 hook
+    /// already ran for it (C2).
+    reported: Option<u64>,
 }
 
 impl ConnectionHost {
@@ -348,8 +352,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     match message {
         Message::Clock { boot_us, mono_us } => clock(state, boot_us, mono_us),
         Message::Done { op, outcome } => done(state, op, outcome),
-        Message::Signal(ConnectionSignal::Unauthorized { epoch }) => {
-            step(state, ConnectionEvent::Unauthorized { epoch })
+        Message::Signal(ConnectionSignal::Unauthorized { epoch, token }) => {
+            state.connection.reported = Some(token);
+            let result = step(state, ConnectionEvent::Unauthorized { epoch });
+            state.connection.reported = None;
+            result
         }
         Message::Signal(ConnectionSignal::Unreachable { epoch }) => {
             step(state, ConnectionEvent::Unreachable { epoch })
@@ -662,8 +669,21 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
         }
         ConnectionEffect::Refresh { op, .. } => {
             let auth = state.domains.auth.state.auth_service.clone();
+            // A reported 401: the 401 hook refreshes that token itself, so
+            // once it published another this refresh joins it (C2).
+            let reported = state
+                .connection
+                .reported
+                .map(|token| (state.api_service.clone(), token));
             timed(
-                async move { auth.refresh_session().await.map_err(failure) },
+                async move {
+                    if let Some((api, token)) = reported
+                        && api.token_replaced_since(token).await
+                    {
+                        return Ok(());
+                    }
+                    auth.refresh_session().await.map_err(failure)
+                },
                 op,
                 |()| Outcome::Reported(ConnectionResult::Refreshed),
             )

@@ -639,6 +639,10 @@ impl ApiService for ApiClientAdapter {
         self.client.set_connection_epoch(epoch);
     }
 
+    async fn token_replaced_since(&self, revision: u64) -> bool {
+        self.client.token_replaced_since(revision).await
+    }
+
     fn connection_signals(
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>>

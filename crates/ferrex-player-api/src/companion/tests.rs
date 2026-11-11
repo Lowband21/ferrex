@@ -1,146 +1,20 @@
 //! Real loopback HTTP; no service/database or playback executor.
 use super::*;
 use crate::ApiClient;
+use crate::testing::http::{Http, Reply};
 use chrono::Utc;
 use serde_json::json;
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize},
-    },
-    thread,
-    time::Instant,
-};
-#[derive(Debug, Clone)]
-struct Request {
-    method: String,
-    target: String,
-    bearer: String,
-    body: Vec<u8>,
+use std::sync::{Mutex, atomic::AtomicUsize};
+/// A companion session on the server's URL.
+trait CompanionHttp {
+    async fn session(&self) -> (ApiClient, CompanionSession);
 }
-struct Reply {
-    status: u16,
-    body: String,
-    headers: String,
-    truncate: bool,
-    body_gate:
-        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
-}
-impl Reply {
-    fn data(data: impl serde::Serialize) -> Self {
-        Self::raw(200, json!({"status":"success", "data":data}).to_string())
-    }
-    fn raw(status: u16, body: String) -> Self {
-        Self {
-            status,
-            body,
-            headers: String::new(),
-            truncate: false,
-            body_gate: None,
-        }
-    }
-    fn error(status: u16, message: &str) -> Self {
-        Self::raw(
-            status,
-            json!({"error":{"message":message,"status":status}}).to_string(),
-        )
-    }
-}
-struct Http {
-    url: String,
-    requests: Arc<Mutex<Vec<Request>>>,
-    stop: Arc<AtomicBool>,
-    join: Option<thread::JoinHandle<()>>,
-}
-impl Http {
-    fn new(
-        handler: impl Fn(&Request) -> Reply + Send + Sync + 'static,
-    ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(vec![]));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (saved, stopping) = (requests.clone(), stop.clone());
-        let handler = Arc::new(handler);
-        let join = thread::spawn(move || {
-            let mut workers = vec![];
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !stopping.load(Ordering::SeqCst) {
-                assert!(Instant::now() < deadline, "HTTP test did not finish");
-                let (mut socket, _) = match listener.accept() {
-                    Ok(s) => s,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(1));
-                        continue;
-                    }
-                    Err(e) => panic!("{e}"),
-                };
-                let (saved, handler) = (saved.clone(), handler.clone());
-                workers.push(thread::spawn(move || {
-                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                    let mut bytes = vec![];
-                    let mut buf = [0; 4096];
-                    let end = loop {
-                        let n = socket.read(&mut buf).unwrap();
-                        assert!(n > 0);
-                        bytes.extend_from_slice(&buf[..n]);
-                        if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-                            let header = String::from_utf8_lossy(&bytes[..end]);
-                            let len = header.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
-                            if bytes.len() >= end + 4 + len { break end; }
-                        }
-                    };
-                    let header = String::from_utf8_lossy(&bytes[..end]);
-                    let mut first = header.lines().next().unwrap().split_whitespace();
-                    let request = Request {
-                        method: first.next().unwrap().into(), target: first.next().unwrap().into(),
-                        bearer: header.lines().find_map(|l| l.split_once(':').filter(|(k,_)| k.eq_ignore_ascii_case("authorization")).map(|(_,v)| v.trim().to_owned())).unwrap_or_default(),
-                        body: bytes[end+4..].to_vec(),
-                    };
-                    saved.lock().unwrap().push(request.clone());
-                    let reply = handler(&request);
-                    let extra = usize::from(reply.truncate) * 20;
-                    let _ = write!(socket, "HTTP/1.1 {} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n", reply.status, reply.body.len() + extra, reply.headers);
-                    if let Some((signal, wait)) = reply.body_gate {
-                        socket.flush().unwrap();
-                        signal.notify_one();
-                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    }
-                    let _ = socket.write_all(reply.body.as_bytes());
-                }));
-            }
-            for worker in workers {
-                worker.join().unwrap();
-            }
-        });
-        Self {
-            url,
-            requests,
-            stop,
-            join: Some(join),
-        }
-    }
-    fn seen(&self) -> Vec<Request> {
-        self.requests.lock().unwrap().clone()
-    }
+impl CompanionHttp for Http {
     async fn session(&self) -> (ApiClient, CompanionSession) {
         let client = ApiClient::new(self.url.clone());
         client.set_token(Some(token("initial"))).await;
         let s = client.companion_session().await.unwrap();
         (client, s)
-    }
-}
-impl Drop for Http {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(j) = self.join.take() {
-            if !thread::panicking() {
-                j.join().unwrap();
-            }
-        }
     }
 }
 
