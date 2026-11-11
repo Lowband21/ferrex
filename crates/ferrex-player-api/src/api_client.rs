@@ -128,6 +128,16 @@ pub enum StreamEnd {
     Refused,
 }
 
+/// Whether a request that gets no answer reports [`ConnectionSignal::Unreachable`]
+/// (D6). Image bytes and the image manifest do not, as on Android: the image
+/// loader retries them on its own, and a missing image says nothing about
+/// the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reachability {
+    Evidence,
+    Quiet,
+}
+
 type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 
 /// API client with authentication support
@@ -972,6 +982,16 @@ impl ApiClient {
         &self,
         builder: RequestBuilder,
     ) -> Result<reqwest::Response> {
+        self.send_reporting(builder, Reachability::Evidence).await
+    }
+
+    /// [`Self::send_authenticated`], saying whether a request that gets no
+    /// answer is reachability evidence for the connection lifecycle (D6).
+    async fn send_reporting(
+        &self,
+        builder: RequestBuilder,
+        reachability: Reachability,
+    ) -> Result<reqwest::Response> {
         self.ensure_session_generation(
             self.session_generation.load(Ordering::SeqCst),
         )?;
@@ -995,7 +1015,9 @@ impl ApiClient {
         let response = match self.client.execute(request).await {
             Ok(response) => response,
             Err(error) => {
-                self.signal(ConnectionSignal::Unreachable { epoch });
+                if reachability == Reachability::Evidence {
+                    self.signal(ConnectionSignal::Unreachable { epoch });
+                }
                 return Err(error.into());
             }
         };
@@ -1289,6 +1311,30 @@ impl ApiClient {
         path: &str,
         body: Vec<u8>,
     ) -> Result<AlignedVec> {
+        self.post_rkyv_reporting(path, body, Reachability::Evidence)
+            .await
+    }
+
+    /// POST the image manifest (rkyv bytes either way). Like image bytes, it
+    /// is no reachability evidence (D6): the image loader retries it.
+    pub async fn post_image_manifest(
+        &self,
+        body: Vec<u8>,
+    ) -> Result<AlignedVec> {
+        self.post_rkyv_reporting(
+            v1::images::MANIFEST,
+            body,
+            Reachability::Quiet,
+        )
+        .await
+    }
+
+    async fn post_rkyv_reporting(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        reachability: Reachability,
+    ) -> Result<AlignedVec> {
         let url = self.build_url(path);
         log::debug!("POST rkyv request to: {}", url);
 
@@ -1303,8 +1349,10 @@ impl ApiClient {
         let request = request.timeout(timeout);
 
         let generation = self.session_generation.load(Ordering::SeqCst);
-        let response =
-            self.send_authenticated(request).await.with_context(|| {
+        let response = self
+            .send_reporting(request, reachability)
+            .await
+            .with_context(|| {
                 format!("POST rkyv {} (timeout {:?})", url, timeout)
             })?;
 
@@ -1364,7 +1412,8 @@ impl ApiClient {
         // .header("Accept-Encoding", "identity");
 
         let generation = self.session_generation.load(Ordering::SeqCst);
-        let response = self.send_authenticated(request).await?;
+        let response =
+            self.send_reporting(request, Reachability::Quiet).await?;
         match response.status() {
             StatusCode::OK => {
                 // Capture expected content length (if any) for diagnostics
@@ -1416,7 +1465,8 @@ impl ApiClient {
             .json(&image_query);
 
         let generation = self.session_generation.load(Ordering::SeqCst);
-        let response = self.send_authenticated(request).await?;
+        let response =
+            self.send_reporting(request, Reachability::Quiet).await?;
 
         match response.status() {
             StatusCode::OK => {
@@ -2767,6 +2817,35 @@ mod tests {
             }
         }
         server.join().unwrap();
+    }
+
+    /// D6: image bytes and the image manifest are no reachability evidence,
+    /// as on Android: unanswered, they report nothing, while any other
+    /// request reports `Unreachable`.
+    #[tokio::test]
+    async fn unanswered_image_requests_report_no_unreachable() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let client = ApiClient::new(format!("http://{closed}"));
+        client.set_token(Some(fake_token("current"))).await;
+        let mut signals = client.connection_signals();
+        let query = ImageQuery {
+            iid: Uuid::nil(),
+            imz: ferrex_model::image::ImageSize::Poster(
+                ferrex_model::image::PosterSize::W185,
+            ),
+        };
+        assert!(client.get_bytes("image", None).await.is_err());
+        assert!(client.get_image("image", query).await.is_err());
+        assert!(client.post_image_manifest(Vec::new()).await.is_err());
+        assert!(signals.try_recv().is_err(), "no reachability report");
+        assert!(client.get_rkyv("binary", None).await.is_err());
+        assert!(matches!(
+            signals.try_recv(),
+            Ok(ConnectionSignal::Unreachable { .. })
+        ));
     }
 
     #[tokio::test]

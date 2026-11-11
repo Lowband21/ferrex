@@ -584,7 +584,7 @@ impl ApiService for ApiClientAdapter {
 
         let bytes = self
             .client
-            .post_rkyv(v1::images::MANIFEST, body.into_vec())
+            .post_image_manifest(body.into_vec())
             .await
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
 
