@@ -86,6 +86,12 @@ class AuthManager(
             _serverAuthSessionId.value = value?.sessionId
         }
     private var pendingClear = false
+        set(value) {
+            field = value
+            if (!value) storageReported = false
+        }
+    /** The storage failure of the pending clear was reported; retries of that clear report nothing more. */
+    private var storageReported = false
     private var pendingReset = false
     private var tvConnectionGeneration = 0L
     private var tvServerBinding: TvServerBinding? = null
@@ -364,7 +370,8 @@ class AuthManager(
         val normalized = ServerConfig.normalize(url)
         if (normalized.isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
         return authCommand { intent ->
-            if (!load()) return@authCommand ConnectResult.Error(STORAGE_MESSAGE)
+            // A reset or sign-out storage could not save completes first, so its server is not "already used".
+            if (!finishPendingClear()) return@authCommand ConnectResult.Error(STORAGE_MESSAGE)
             val a = synchronized(lock) {
                 if (!current(intent)) return@authCommand ConnectResult.Error("Connection request is no longer current.")
                 if (record!!.serverUrl?.let(ServerConfig::normalize) == normalized)
@@ -530,10 +537,14 @@ class AuthManager(
      * and the login flow its probe starts says why.
      */
     private fun storageFailed() {
+        // One report per clear: the login flow it shows retries the clear, and a retry that fails
+        // again must not end the session again and start the next retry.
+        val first = !storageReported
         pendingClear = true
+        storageReported = true
         advance()
         authInterceptor.clearAccessToken()
-        credentialsCleared(STORAGE_MESSAGE)
+        if (first) credentialsCleared(STORAGE_MESSAGE)
     }
 
     private fun binding(a: Attempt): AuthRequestBinding? = synchronized(lock) {

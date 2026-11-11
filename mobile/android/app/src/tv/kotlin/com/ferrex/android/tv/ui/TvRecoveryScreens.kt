@@ -57,6 +57,7 @@ import com.ferrex.android.ui.recovery.signInNotice
 import com.ferrex.presentation.core.Availability
 import com.ferrex.presentation.core.ConnectionAction
 import com.ferrex.presentation.core.ConnectionActionKind
+import com.ferrex.presentation.core.ConnectionState
 import com.ferrex.presentation.core.ConnectionView
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
@@ -247,7 +248,9 @@ fun TvServerConnectScreen(
     onAction: (ConnectionActionKind) -> Unit,
     onCancel: (() -> Unit)? = null,
 ) {
-    val state = TvServerForm(view?.status?.key.orEmpty(), currentServer)
+    // Keyed on the screen's reason, not the status: a check in flight flips the status, and the
+    // form (its draft and an in-flight Connect) belongs to the visit.
+    val state = TvServerForm((view?.state as? ConnectionState.NoServer)?.reason?.name ?: "picker", currentServer)
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val form = rememberTvServerConnectPresentation(state)
@@ -499,6 +502,9 @@ internal fun TvRecoveryActions(
 internal fun tvConnectionActions(actions: List<ConnectionAction>, enabled: Boolean = true,
     onAction: (ConnectionActionKind) -> Unit): List<TvActionPanelAction> = actions.map { action ->
     val disabled = action.availability as? Availability.Disabled
+    // Retry is disabled only while a check runs; it stays focusable (pressing it changes nothing), so
+    // focus never falls through to the next action, Sign out, during each check.
+    val focusable = disabled == null || action.kind == ConnectionActionKind.RETRY
     TvActionPanelAction(
         key = action.kind.name.lowercase().replace('_', '-'),
         label = disabled?.reason?.en ?: action.label.en,
@@ -508,7 +514,7 @@ internal fun tvConnectionActions(actions: List<ConnectionAction>, enabled: Boole
             ConnectionActionKind.RESET_CONNECTION -> TvActionRole.Destructive
             else -> TvActionRole.SettingsExit
         },
-        enabled = enabled && disabled == null,
+        enabled = enabled && focusable,
         onSelect = { onAction(action.kind) },
     )
 }

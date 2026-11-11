@@ -193,8 +193,14 @@ class ConnectionHostTest {
         host.connection.resumed()
         host.settle("SignedOut") { host.state is ConnectionState.SignedOut }
         // The login flow offers no Retry: signing in again is it, refused while storage still fails.
+        // That failure reports nothing more: the session ended once, and no probe starts another
+        // login flow (on TV, whose sign-in retries the clear as it opens, that was a loop).
+        host.settle("probed") { host.idle() && host.state is ConnectionState.SignedOut }
+        val probes = fake.arrived("/api/v1/setup/status").size
         assertEquals(LoginResult.Error(STORAGE_MESSAGE), host.run { host.auth.loginWithPassword("viewer", "pw") })
-        host.settle("SignedOut again") { host.idle() && host.state is ConnectionState.SignedOut }
+        host.pump(300)
+        assertTrue(host.state is ConnectionState.SignedOut)
+        assertEquals("no second end and probe", probes, fake.arrived("/api/v1/setup/status").size)
         assertEquals(STORAGE_MESSAGE, host.connection.notice.value)
         assertEquals("the old sign-in is still stored", "stored-access", host.storage.accessToken)
         host.storage.failCommits = false

@@ -212,7 +212,9 @@ internal class AndroidAuthDependencies(
 
     /** The shared connection lifecycle's host (D6): it mints the authority every controller runs under. */
     val connection: ConnectionHost = ConnectionHost(authManager, apiClient, tokenRefreshAuthenticator, authInterceptor,
+        // No 401 hook: a refused verification is the lifecycle's to refresh, once (C2).
         verification = httpClient.newBuilder().cache(null).followRedirects(false).followSslRedirects(false)
+            .authenticator(okhttp3.Authenticator.NONE)
             .retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build(),
         slot = com.ferrex.android.core.collections.FileCollectionSaveStore(java.io.File(context.noBackupFilesDir, "connection/lease-floor.bin")),
         scope = collectionScope,

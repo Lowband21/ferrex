@@ -249,15 +249,18 @@ class ConnectionHost(
             opened.complete(picker)
         }
         val op = opened.await() ?: return ConnectResult.Error("Ferrex can't change the server right now. Try again in a moment.")
-        val result = withContext(io) { auth.chooseServer(url) }
-        // An error (the current address again, storage) keeps the editor open to show it; leaving
-        // it reports `Cancelled` ([pickerCancelled]): the services were kept.
-        if (result is ConnectResult.Success) post {
-            if (picker != op) return@post
-            closePicker()
-            step(ConnectionEvent.Effect(op, ConnectionResult.ServerChosen(result.serverUrl)))
-        }
-        return result
+        // The host's scope, not the caller's: a server stored natively is reported even when the
+        // editor that asked is gone. An error (the current address again, storage) keeps the editor
+        // open to show it; leaving it reports `Cancelled` ([pickerCancelled]): the services were kept.
+        return scope.async(io) {
+            auth.chooseServer(url).also { result ->
+                if (result is ConnectResult.Success) post {
+                    if (picker != op) return@post
+                    closePicker()
+                    step(ConnectionEvent.Effect(op, ConnectionResult.ServerChosen(result.serverUrl)))
+                }
+            }
+        }.await()
     }
 
     /**
