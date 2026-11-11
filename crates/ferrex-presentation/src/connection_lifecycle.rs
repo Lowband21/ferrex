@@ -91,7 +91,7 @@
 //!
 //! **No replay (S9, D24).** This controller writes nothing and never asks a
 //! host to resend another controller's request. It reports the session to
-//! them with two signals, in effect order:
+//! them with three signals, in effect order:
 //! - [`AuthorityChanged`]: a new session (or none). Hosts bind every
 //!   controller to it: `CollectionSaveEvent::Bind`, `NavEvent::Bind`,
 //!   `PlayIntentEvent::AuthorityChanged`. Collection save drops its
@@ -108,6 +108,10 @@
 //!   page's watch progress, so they recover by themselves when the connection
 //!   returns.
 //!
+//! - [`Foregrounded`]: a foreground with no suspend on a grant verified
+//!   within [`REVERIFY_INTERVAL_US`]. Nothing is verified or re-read; hosts
+//!   send only `CollectionSaveEvent::Resumed`, so a window focus stays cheap.
+//!
 //! This controller is the only producer of collection save's `Resumed` for
 //! reconnect, foreground and restore: hosts send their foreground and
 //! wake-from-suspend signals here, as [`ConnectionEvent::Resumed`].
@@ -121,6 +125,7 @@
 //!
 //! [`AuthorityChanged`]: ConnectionEffect::AuthorityChanged
 //! [`AuthorityRestored`]: ConnectionEffect::AuthorityRestored
+//! [`Foregrounded`]: ConnectionEffect::Foregrounded
 
 use crate::access_lease::{
     self, AccessGrant, AccessSnapshot, AccessVerdict, LeaseReply,
@@ -453,10 +458,13 @@ pub enum ConnectionEvent {
     /// The app returned to the foreground, or the device woke from suspend.
     /// `slept_us` is how long it was suspended, by the gap between the
     /// suspend-inclusive and the monotonic clock (0 for a foreground only).
-    /// Every `Resumed` is handled alike: access is verified again at once,
-    /// and the suspend-inclusive `now` already says whether the grant lapsed.
+    /// In Ready, a foreground with no suspend (`slept_us` 0) on a grant
+    /// verified within [`REVERIFY_INTERVAL_US`] verifies nothing: it reports
+    /// [`ConnectionEffect::Foregrounded`]. Otherwise access is verified again
+    /// at once, and the suspend-inclusive `now` already says whether the
+    /// grant lapsed.
     Resumed {
-        /// Suspended time, for diagnostics.
+        /// Suspended time; any suspend verifies access again.
         slept_us: u64,
     },
     /// The host's timer fired.
@@ -595,6 +603,13 @@ pub enum ConnectionEffect {
     /// revision: reconcile unknown outcomes by reading back and refresh the
     /// reads on screen.
     AuthorityRestored {
+        /// The current authority.
+        authority: Authority,
+    },
+    /// The app came back to the foreground on a fresh grant with no suspend:
+    /// nothing was lost, so nothing is verified or re-read. Only operations
+    /// whose outcome is unknown take their check step (D24).
+    Foregrounded {
         /// The current authority.
         authority: Authority,
     },
@@ -1332,9 +1347,25 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn resumed(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
+    fn resumed(
+        &mut self,
+        slept_us: u64,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) {
         self.failures = 0;
         match self.phase {
+            // A window focus or an app switch must not cost a verification
+            // and a refresh of every read on screen.
+            Phase::Ready
+                if slept_us == 0
+                    && self.grant_current(now)
+                    && self.reverify_at.is_some_and(|at| now.mono_us < at) =>
+            {
+                if let Some(authority) = self.bound.clone() {
+                    fx.push(ConnectionEffect::Foregrounded { authority });
+                }
+            }
             Phase::Ready => {
                 self.restore_pending = true;
                 if self.pending.is_none() {
@@ -1659,8 +1690,8 @@ impl Controller for ConnectionLifecycle {
             ConnectionEvent::NetworkAvailable => {
                 self.network_available(now, &mut fx)
             }
-            ConnectionEvent::Resumed { slept_us: _ } => {
-                self.resumed(now, &mut fx)
+            ConnectionEvent::Resumed { slept_us } => {
+                self.resumed(slept_us, now, &mut fx)
             }
             ConnectionEvent::Tick => self.tick(now, &mut fx),
             ConnectionEvent::Activate { action } => {

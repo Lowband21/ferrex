@@ -1,5 +1,5 @@
 {
-  "description": "C5: Resumed with the lease still current stays Ready, verifies access at once, and reports AuthorityRestored only after the verification succeeds.",
+  "description": "C5: Resumed after a short suspend with the lease still current stays Ready, verifies access at once, and reports AuthorityRestored only after the verification succeeds.",
   "events": [
     {
       "event": {
@@ -101,7 +101,7 @@
     {
       "event": {
         "resumed": {
-          "slept_us": 0
+          "slept_us": 5000000
         }
       },
       "now": {

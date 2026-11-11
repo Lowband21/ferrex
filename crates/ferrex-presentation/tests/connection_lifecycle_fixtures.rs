@@ -156,6 +156,7 @@ enum Kind {
     Persist,
     Changed,
     Restored,
+    Foregrounded,
 }
 
 fn kind_of(effect: &ConnectionEffect) -> (Kind, Option<OpId>) {
@@ -174,6 +175,7 @@ fn kind_of(effect: &ConnectionEffect) -> (Kind, Option<OpId>) {
         E::Persist { .. } => (Kind::Persist, None),
         E::AuthorityChanged { .. } => (Kind::Changed, None),
         E::AuthorityRestored { .. } => (Kind::Restored, None),
+        E::Foregrounded { .. } => (Kind::Foregrounded, None),
     }
 }
 
@@ -452,7 +454,12 @@ impl Trace {
         self.last()
             .effects
             .iter()
-            .filter(|e| matches!(kind_of(e).0, Kind::Changed | Kind::Restored))
+            .filter(|e| {
+                matches!(
+                    kind_of(e).0,
+                    Kind::Changed | Kind::Restored | Kind::Foregrounded
+                )
+            })
             .collect()
     }
 
@@ -1186,10 +1193,29 @@ fn c5_resume(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "c5_resume_with_current_lease_verifies_then_restores",
-        "C5: Resumed with the lease still current stays Ready, verifies access at once, and reports AuthorityRestored only after the verification succeeds.",
+        "C5: Resumed after a short suspend with the lease still current stays Ready, verifies access at once, and reports AuthorityRestored only after the verification succeeds.",
     );
     t.ready();
     t.advance(10 * SECOND);
+    t.send(ConnectionEvent::Resumed {
+        slept_us: 5 * SECOND,
+    });
+    assert_eq!(t.kinds(), [Kind::Verify]);
+    assert!(t.is_ready() && t.signals().is_empty());
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Restored]);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "resume_foreground_on_a_fresh_grant_verifies_nothing",
+        "A foreground with no suspend on a grant verified 10 s ago (a window focus, an app switch) verifies nothing and reports only Foregrounded, which hosts route to collection save's Resumed and nothing else. Past the 30 s re-check, the same foreground verifies at once and reports AuthorityRestored.",
+    );
+    t.ready();
+    t.advance(10 * SECOND);
+    t.send(ConnectionEvent::Resumed { slept_us: 0 });
+    assert_eq!(t.kinds(), [Kind::Foregrounded]);
+    assert!(t.is_ready());
+    t.advance(25 * SECOND);
     t.send(ConnectionEvent::Resumed { slept_us: 0 });
     assert_eq!(t.kinds(), [Kind::Verify]);
     assert!(t.is_ready() && t.signals().is_empty());
@@ -2031,7 +2057,8 @@ impl Composite {
                     }),
                 })
             }
-            ConnectionEffect::AuthorityRestored { .. } => {
+            ConnectionEffect::AuthorityRestored { .. }
+            | ConnectionEffect::Foregrounded { .. } => {
                 Some(CollectionSaveEvent::Resumed)
             }
             _ => None,
