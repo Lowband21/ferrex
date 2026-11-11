@@ -40,7 +40,7 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     }
     lateinit var controller: HomeController
     init {
-        server.start(); current.set(homeBinding(origin))
+        server.start(); current.set(homeBinding(origin, "login#1"))
         server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
             request.path == "/api/v1/native-capabilities" -> homeResponse(capabilities)
             request.method == "GET" -> {
@@ -444,8 +444,8 @@ class HomeControllerTest {
             assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
             assertEquals(HomeStatus.Loading, h.controller.state.value.status)
             assertEquals(admitted, h.controller.state.value.home)
-            val session = com.ferrex.android.core.auth.SessionState.Authenticated(h.origin,
-                com.ferrex.android.core.api.CurrentUser(HOME_ACCOUNT, "fixture"), false, sessionKey = "login")
+            val session = com.ferrex.android.core.connection.testSession(h.origin,
+                com.ferrex.android.core.api.CurrentUser(HOME_ACCOUNT, "fixture"))
             assertEquals(HomeStatus.Ready, HomeFeatureState.project(h.controller, session, null).status)
             assertNull(HomeFeatureState.openRow(h.controller, session, "movies_up_to_90"))
             release.countDown(); assertTrue(refresh.await() is HomeActionResult.Rejected)

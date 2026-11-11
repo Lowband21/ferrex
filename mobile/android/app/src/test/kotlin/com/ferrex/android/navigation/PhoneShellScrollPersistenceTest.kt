@@ -4,7 +4,8 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import java.time.Instant
@@ -35,7 +36,7 @@ import org.robolectric.annotation.Config
 class PhoneShellScrollPersistenceTest {
     private val dispatcher = StandardTestDispatcher()
     private val owners = ViewModelStore()
-    private val sessions = MutableStateFlow<SessionState>(SessionState.Loading)
+    private val sessions = MutableStateFlow<SignedInSession?>(null)
     private val authorities = MutableStateFlow(ContentAccessState())
     private val grant = ContentAccessSnapshot("user", "server-id", 1, 1, listOf("library"),
         Instant.ofEpochMilli(0).toString(), Instant.ofEpochMilli(10000).toString())
@@ -47,8 +48,7 @@ class PhoneShellScrollPersistenceTest {
     @After fun close() { owners.clear(); Dispatchers.resetMain() }
 
     @Test fun theEnvelopeIsWrittenWhenTheSystemSavesStateNotPerChange() = runTest(dispatcher) {
-        sessions.value = SessionState.Authenticated("http://server", CurrentUser("user", "name"), false,
-            sessionKey = "runtime", loginGeneration = "login")
+        sessions.value = testSession("http://server", CurrentUser("user", "name"), loginGeneration = "login")
         authorities.value = ContentAccessState("http://server", "user", grant, 1)
         val saved = SavedStateHandle()
         val first = owner(saved); runCurrent()

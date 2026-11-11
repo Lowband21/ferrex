@@ -1,5 +1,6 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.core.contentaccess.beginSession
 import com.ferrex.android.core.library.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -197,7 +198,8 @@ class TvAccountCacheFeedbackTest {
 
     @Test fun configurationHandoffRejectsChangedAuthoritySessionOrSelectedTargetAndIsConsumedOnce() = runTest {
         val original = context()
-        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+        // A new lifecycle epoch for the same account and server (D6).
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.beginSession(original.scope.canonicalServerUrl, original.scope.userId)
         val newEpoch = ServerCacheScope.from(original.scope.canonicalServerUrl, original.scope.userId)
         val replacements = listOf(
             original.copy(scope = ServerCacheScope.from("http://other.local", "user")),

@@ -72,41 +72,4 @@ class ContentAccessLeaseFixtureParityTest {
         }
     }
 
-    @Test fun theHostAdmitsAndExpiresWhatEveryFixtureDecides() {
-        var replayed = 0
-        for ((name, fixture) in fixtures) {
-            val receipt = fixture.obj("receipt")
-            val now = fixture.obj("now")
-            val start = receipt.ulong("started_mono_us")
-            // Kotlin keeps nanoseconds in a Long; the overflow fixtures exist only in unsigned microseconds.
-            if (start > ULong.MAX_VALUE / 2000u || now.ulong("mono_us") > ULong.MAX_VALUE / 2000u) continue
-            val s = snapshot(fixture.obj("snapshot"))
-            val (wire, present) = lease(fixture.getValue("lease"))
-            val session = fixture.obj("session")
-            val clock = LeaseTestClock(Instant.ofEpochMilli(now.getValue("unix_ms").jsonPrimitive.long), now.ulong("mono_us").toLong() * 1000)
-            val identity = ContentAccessSessionIdentity("https://server.test", session.text("account_id"), "session", "login")
-            val sessionCurrent = session.bool("current")
-            val result = admitVerification(s, wire, present,
-                VerificationRequestReceipt(receipt.text("nonce"), start.toLong() * 1000, identity, receipt.bool("requires_v2"), { sessionCurrent }), clock)
-            when (val expected = verdict(fixture.getValue("verdict"))) {
-                is AccessVerdict.Rejected -> assertEquals(name, expected.reason, (result as VerificationResult.Rejected).reason)
-                is AccessVerdict.Accepted -> {
-                    val proof = (result as VerificationResult.Accepted).verification
-                    assertEquals(name, expected.grant is AccessGrant.Lease, proof.isV2)
-                    val state = ContentAccessState(identity.serverUrl, s.accountId, s, 1, proof.bind(1), identity.sessionKey,
-                        identity.loginGeneration, proof.isV2)
-                    assertTrue(name, state.currentGrant(now.getValue("unix_ms").jsonPrimitive.long) != null)
-                    for (check in fixture.getValue("checks").jsonArray) {
-                        val at = check.jsonObject.obj("now")
-                        clock.elapsed = at.ulong("mono_us").toLong() * 1000
-                        clock.wall = Instant.ofEpochMilli(at.getValue("unix_ms").jsonPrimitive.long)
-                        assertEquals("$name at $at", check.jsonObject.bool("current"),
-                            state.currentGrant(at.getValue("unix_ms").jsonPrimitive.long) != null)
-                    }
-                }
-            }
-            replayed++
-        }
-        assertEquals(fixtures.size - 2, replayed)
-    }
 }

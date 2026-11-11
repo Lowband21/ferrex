@@ -5,8 +5,6 @@ import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.ferrex.android.core.auth.ConnectResult
-import com.ferrex.android.core.auth.NoServerReason
-import com.ferrex.android.core.auth.SessionState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -23,7 +21,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, application = Application::class, sdk = [28])
 class TvServerConnectRetentionTest {
-    private val scope = SessionState.NoServer(NoServerReason.ChangeServer, "http://fixture.invalid")
+    private val scope = TvServerForm("connection.change_server", "http://fixture.invalid")
     private val saveScope = object : SaverScope { override fun canBeSaved(value: Any) = true }
 
     private fun save(form: TvServerConnectPresentation): Any =
@@ -51,12 +49,12 @@ class TvServerConnectRetentionTest {
     }
 
     @Test fun firstFailedCheckContextIsRetainedButDifferentLogicalScopeIsRejected() = runTest {
-        val initial = SessionState.NoServer()
+        val initial = TvServerForm("connection.no_server", null)
         val form = TvServerConnectPresentation(initial)
         form.address = TextFieldValue("http://fixture.invalid:1", TextRange(11))
         val enriched = initial.copy(previousServerUrl = form.address.text)
         form.connect(this) {
-            form.bind(enriched) // Actual AuthManager failure updates NoServer before returning Error.
+            form.bind(enriched) // The form's context gains the attempted address before the Error returns.
             ConnectResult.Error("Connection refused")
         }
         runCurrent()
@@ -67,7 +65,7 @@ class TvServerConnectRetentionTest {
         assertEquals("Connection refused", tvServerConnectSaver(enriched).restore(save(form))?.message)
 
         val saved = save(form)
-        listOf(enriched.copy(previousServerUrl = "http://different.invalid"), enriched.copy(reason = NoServerReason.ResetConnection)).forEach { changed ->
+        listOf(enriched.copy(previousServerUrl = "http://different.invalid"), enriched.copy(reason = "connection.no_server.reset")).forEach { changed ->
             assertNull(tvServerConnectSaver(changed).restore(saved))
         }
         form.bind(scope)
@@ -95,7 +93,7 @@ class TvServerConnectRetentionTest {
         assertEquals(form.address, restored.address)
         assertTrue(restored.message.orEmpty().contains("interrupted"))
 
-        form.bind(SessionState.NoServer(NoServerReason.ResetConnection))
+        form.bind(TvServerForm("connection.no_server.reset", null))
         release.complete(Unit)
         runCurrent()
         assertFalse(form.busy)
@@ -139,7 +137,7 @@ class TvServerConnectRetentionTest {
 
         val rebound = pending()
         val otherRequest = requireNotNull(rebound.selectionCorrection)
-        rebound.bind(SessionState.NoServer(NoServerReason.ResetConnection))
+        rebound.bind(TvServerForm("connection.no_server.reset", null))
         rebound.finishSelectionRestore(otherRequest)
         assertEquals("", rebound.address.text)
         assertNull(rebound.selectionCorrection)

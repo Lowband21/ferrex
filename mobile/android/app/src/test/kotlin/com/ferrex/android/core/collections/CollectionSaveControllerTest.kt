@@ -104,7 +104,8 @@ class CollectionSaveControllerTest {
         admitted = false
         revoked.complete(ApiResult.Success(CollectionSnapshot(KEEP, emptyList(), 2))); runCurrent()
         assertNull(controller.state.value.preview!!.snapshot)
-        controller.bind(null)
+        // The native scope withdrawn (the session's grant is gone) clears the directory's preview.
+        controller.scope(null)
         assertNull(controller.state.value.preview)
     }
 

@@ -4,7 +4,8 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.playback.PlaybackRouteContract
@@ -41,9 +42,8 @@ class PhoneShellRestoreTest {
     private val owners = ViewModelStore()
     private val library = "00000000-0000-4000-8000-0000000000aa"
     private val detail = MediaRouteArgs(BrowseMediaType.Movie, "movie-7", library, BrowseSourceSurface.Search)
-    private val authenticated = SessionState.Authenticated("http://server", CurrentUser("user", "name"), false,
-        sessionKey = "runtime", loginGeneration = "login")
-    private val sessions = MutableStateFlow<SessionState>(SessionState.Loading)
+    private val authenticated = testSession("http://server", CurrentUser("user", "name"), loginGeneration = "login")
+    private val sessions = MutableStateFlow<SignedInSession?>(null)
     private val grant = ContentAccessSnapshot("user", "server-id", 1, 1, listOf(library),
         Instant.ofEpochMilli(0).toString(), Instant.ofEpochMilli(10000).toString())
     private val authorities = MutableStateFlow(ContentAccessState())
@@ -57,8 +57,10 @@ class PhoneShellRestoreTest {
     private fun routes(owner: PhoneShellViewModel) = PhoneRouteState({ owner.state!! }, { owner.change(it) }, owner.navigation,
         readPlayback = { null }, changePlayback = { _: PlaybackRouteContract? -> }, admits = owner::admits)
 
+    /** The lifecycle's publication: access that changed within the login is a new epoch of the session. */
     private fun authorize(snapshot: ContentAccessSnapshot = grant, epoch: Long = 1) {
-        sessions.value = authenticated
+        sessions.value = if (epoch == 1L) authenticated
+            else testSession("http://server", CurrentUser("user", "name"), epoch.toULong(), loginGeneration = "login")
         authorities.value = ContentAccessState("http://server", "user", snapshot, epoch)
     }
 
@@ -167,7 +169,7 @@ class PhoneShellRestoreTest {
     @Test fun anotherAccountStartsFreshWithoutReading() = runTest(dispatcher) {
         val (state, _) = leaveADetailOpen()
         var reads = 0
-        sessions.value = authenticated.copy(user = CurrentUser("other", "name"))
+        sessions.value = testSession("http://server", CurrentUser("other", "name"), loginGeneration = "login")
         authorities.value = ContentAccessState("http://server", "other", grant.copy(accountId = "other"), 1)
         val second = owner(SavedStateHandle.createHandle(state, null)) { _, request -> reads++; PhoneRestoreRead(request.shell, emptyList()) }
         runCurrent()
@@ -200,7 +202,7 @@ class PhoneShellRestoreTest {
         runCurrent()
         assertNull("a frame from a revoked library is dropped", routes.selectedDetailRoute)
         assertEquals(PhoneShellDestination.Libraries, routes.selectedDestination)
-        sessions.value = SessionState.NeedsLogin("http://server")
+        sessions.value = null
         runCurrent()
         assertNull("signing out clears the stored stack", saved.get<String>(PhoneShellViewModel.NAVIGATION_KEY))
         assertEquals(PhoneShellDestination.Home, owner.navigation.destination)

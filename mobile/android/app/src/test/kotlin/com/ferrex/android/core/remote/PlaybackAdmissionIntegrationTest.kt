@@ -2,7 +2,8 @@
 package com.ferrex.android.core.remote
 
 import com.ferrex.android.core.api.*
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.contentaccess.*
@@ -84,7 +85,7 @@ class PlaybackAdmissionIntegrationTest {
         assertNull(f.targets.find(target.route))
         assertTrue(f.host.launchReceived(bound, 37.0, true) is PlaybackAdmission.Ready)
         settle(f) { f.prepared != null }
-        f.sessions.value = (f.sessions.value as SessionState.Authenticated).copy(loginGeneration = "replacement")
+        f.sessions.value = f.sessions.value!!.let { it.copy(identity = it.identity.copy(loginGeneration = "replacement")) }
         assertFalse(bound.session.isCurrent())
         assertEquals(PlaybackAdmissionFailure.AuthorityChanged,
             (f.host.launchReceived(bound, 37.0, true) as PlaybackAdmission.Refused).failure)
@@ -147,8 +148,7 @@ class PlaybackAdmissionIntegrationTest {
         val origin = server.url("/").toString().trimEnd('/')
         val account = uuid(1); val owner = uuid(2); val media = uuid(3); val file = uuid(4); val series = uuid(5); val season = uuid(6)
         val auth = AuthInterceptor().apply { beginAuthOperation(origin); setAccessToken("fixture-bearer") }
-        val sessions = MutableStateFlow<SessionState>(SessionState.Authenticated(origin, CurrentUser(account, "Fixture"), false,
-            sessionKey = "fixture-session", loginGeneration = "fixture-login"))
+        val sessions = MutableStateFlow<SignedInSession?>(testSession(origin, CurrentUser(account, "Fixture"), loginGeneration = "fixture-login"))
         var archive = LibraryRepositoryState()
         val targets: PlaybackTargetAdmission
         val dependencies: PlaybackSessionDependencies
@@ -183,7 +183,7 @@ class PlaybackAdmissionIntegrationTest {
                 Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(300).toString()))
             val http = OkHttpClient()
             val resolver = OkHttpCollectionOccurrenceResolver(http, {
-                CollectionAuthority.fromVerifiedSession(origin, account, "fixture-session")?.let { CollectionCredentials(it, "fixture-bearer") }
+                CollectionAuthority.fromVerifiedSession(origin, account, sessions.value!!.sessionKey)?.let { CollectionCredentials(it, "fixture-bearer") }
             })
             targets = PlaybackTargetAdmission({ LibraryIndexBinding.current(sessions.value, ContentAccessAuthority.state.value) }, { archive }, resolver)
             dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, {}, {}, targets = targets)

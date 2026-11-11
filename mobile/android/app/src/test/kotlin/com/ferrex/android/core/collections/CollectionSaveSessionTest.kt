@@ -17,7 +17,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
-import com.ferrex.android.core.auth.AuthConnectionHealth
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -259,26 +258,6 @@ class CollectionSaveSessionTest {
         assertArrayEquals(stored, otherStore.bytes)
     }
 
-    @Test fun d24ReconnectAndResumeCheckAnUnresolvedSaveAgain() = runTest {
-        // The add commits with its reply lost and the read-back fails: the outcome is unknown.
-        val server = server().apply { addReply = { ApiResult.NetworkError("Response lost") }; failRead = 2 }
-        val controller = controller(server)
-        val health = MutableStateFlow(AuthConnectionHealth.Online)
-        backgroundScope.launch { controller.resumeOnReconnect(health) }
-        save(controller, 1)
-        assertEquals(LayerState.Unconfirmed(WriteKind.SAVE), controller.layer().state)
-        health.value = AuthConnectionHealth.Offline; runCurrent()
-        assertEquals("going offline sends nothing", 2, server.reads)
-        // The connection returns: the host sends Resumed and Rust reads once more.
-        health.value = AuthConnectionHealth.Online; runCurrent()
-        assertEquals(LayerState.Settled(SaveOutcome.PresentAfterRead(WriteKind.SAVE)), controller.layer().state)
-        assertEquals(3, server.reads)
-        // Another resume (the app came back) has nothing left to check.
-        controller.resumed(); runCurrent()
-        assertEquals(3, server.reads)
-        assertEquals("never re-added", 1, server.adds.size)
-    }
-
     @Test fun d24NoticeIsHandedOverOnceAndReopensItsOperation() = runTest {
         val server = server().apply { addGate = CompletableDeferred() }
         val controller = controller(server)
@@ -317,27 +296,6 @@ class CollectionSaveSessionTest {
         assertEquals(1, server.reads)
     }
 
-    @Test fun s9AccountSwitchMidOperationDropsTheLateResult() = runTest {
-        val store = InMemoryCollectionSaveStore()
-        val server = server().apply { addGate = CompletableDeferred() }
-        var live: CollectionAuthority? = authority
-        val controller = controller(server, store) { it == live }
-        save(controller, 1)
-        assertNotNull(store.bytes)
-        // The provider moves on before the collector binds: the late receipt is dropped in Rust.
-        live = authority.copy(sessionKey = "login-b")
-        server.addGate!!.complete(Unit); runCurrent()
-        assertNull(controller.state.value.layer)
-        assertTrue(controller.state.value.save.recent.isEmpty())
-        assertNull("a dropped write is not kept for restore", store.bytes)
-        controller.bind(live)
-        assertTrue(controller.state.value.save.recent.isEmpty())
-        // A server switch drops a chooser whose list is still loading.
-        controller.open(target(2)); runCurrent()
-        assertNotNull(controller.state.value.layer)
-        controller.bind(authority.copy(serverUrl = "https://other.invalid", sessionKey = "login-c"))
-        assertNull(controller.state.value.layer)
-    }
 }
 
 private const val KEEP = "636f6c6c-0000-4000-8000-000000000001"

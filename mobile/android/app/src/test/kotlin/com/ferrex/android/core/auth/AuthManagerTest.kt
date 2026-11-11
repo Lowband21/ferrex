@@ -10,11 +10,13 @@ import com.ferrex.android.core.api.FerrexApi
 import com.ferrex.android.core.api.KnownDeviceProfilesResponse
 import com.ferrex.android.core.api.PinChallengeResponse
 import com.ferrex.android.core.api.PinLoginRequest
-import com.ferrex.android.core.api.RefreshInvalidationReason
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.SetupStatus
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.auth.tv.*
+import com.ferrex.android.core.connection.SignedInIdentity
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
@@ -39,20 +41,19 @@ class AuthManagerTest {
         f.api.afterCurrentUser = { f.manager.releaseTvAuthorizationServer(server) }
         assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery))
         assertNull(f.storage.accessToken); assertNull(f.interceptor.accessToken)
-        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        assertTrue(f.signedIns.isEmpty())
         f.durability.close()
     }
     @Test fun resetThenSuccessfulOrFailedPasswordFallbackReusesRetainedProofIdentity() = runTest {
         for (success in listOf(true, false)) {
             val prefs = TvProofTestPreferences(); val proofStore = TvAuthorizationProofStore { prefs.instance }
-            val f = Fixture(reconnectScope = backgroundScope, tvProofStore = proofStore)
+            val f = Fixture(commandScope = backgroundScope, tvProofStore = proofStore)
             prepareTv(f)
             val original = requireNotNull(f.manager.prepareTvProofIdentity())
             val publicKey = original.signer.publicKeyBase64
-            f.manager.resetConnection(); f.drain()
+            f.manager.clearSession(connection = true)
             assertNull(f.storage.localDeviceId)
-            f.api.setupResults += ApiResult.Success(SetupStatus(hasAdmin = true, needsSetup = false))
-            assertTrue(f.manager.connectToServer("http://ferrex.local") is ConnectResult.Success)
+            assertTrue(f.manager.chooseServer("http://ferrex.local") is ConnectResult.Success)
             f.api.loginResults += if (success) ApiResult.Success(AuthTokens("password-access", "password-refresh", userId = testUser.id))
                 else ApiResult.HttpError(401, "rejected")
             if (success) f.api.currentUserResults += ApiResult.Success(testUser)
@@ -60,7 +61,7 @@ class AuthManagerTest {
             assertEquals(success, result is LoginResult.Success)
             assertEquals(original.deviceId, f.api.loginCalls.single().deviceInfo.deviceId)
             assertEquals(original.deviceId, f.storage.localDeviceId)
-            f.manager.signOut(); f.drain()
+            f.signOut()
             val restored = requireNotNull(f.manager.prepareTvProofIdentity())
             assertEquals(original.deviceId, restored.deviceId); assertEquals(publicKey, restored.signer.publicKeyBase64)
             f.durability.close()
@@ -71,7 +72,7 @@ class AuthManagerTest {
         val server = prepareTv(f)
         f.api.currentUserResults += ApiResult.Success(testUser)
         assertEquals(TvAdmissionResult.Accepted, f.manager.admitTvAuthorization(server, tvDelivery(f)))
-        val state = f.manager.sessionState.value as SessionState.Authenticated
+        val state = f.session!!
         assertEquals(testUser, state.user); assertTrue(state.requiresPinSetup)
         assertEquals(f.storage.loginGeneration, state.loginGeneration); assertTrue(!state.loginGeneration.isNullOrBlank())
         assertEquals("tv-access", f.storage.accessToken); assertEquals("tv-refresh", f.storage.refreshToken)
@@ -97,7 +98,7 @@ class AuthManagerTest {
         f.api.currentUserResults += ApiResult.Success(testUser.copy(id = UUID.randomUUID().toString()))
         assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery))
         assertNull(f.storage.accessToken); assertNull(f.storage.loginGeneration); assertNull(f.interceptor.accessToken)
-        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        assertTrue(f.signedIns.isEmpty())
         f.durability.close()
     }
     @Test fun tvTemporaryValidationAndDiskFailureRetainSameDeliveryForExplicitAdmissionRetry() = runTest {
@@ -118,14 +119,14 @@ class AuthManagerTest {
         val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
         val server = prepareTv(f); val delivery = tvDelivery(f)
         f.api.currentUserResults += ApiResult.Success(testUser)
-        f.api.afterCurrentUser = { f.manager.changeServer() }
+        f.api.afterCurrentUser = { f.changeServer() }
         assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery)); f.drain()
         assertNull(f.storage.accessToken); assertNull(f.interceptor.accessToken)
         org.junit.Assert.assertFalse(f.manager.isCurrentTvAuthorization(server))
         f.durability.close()
     }
     @Test fun tvServerReplacementDuringBlockedCommitRollsBackBeforeQueuedClearWithoutHoldingAuthMonitor() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val f = Fixture(commandScope = backgroundScope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
         val server = prepareTv(f); val delivery = tvDelivery(f)
         val entered = CompletableDeferred<Unit>(); val release = java.util.concurrent.CountDownLatch(1)
         val writes = java.util.Collections.synchronizedList(mutableListOf<String?>())
@@ -137,18 +138,22 @@ class AuthManagerTest {
         var result: TvAdmissionResult? = null
         val pending = launch { result = f.manager.admitTvAuthorization(server, delivery) }
         try {
-            entered.await(); f.manager.changeServer(); runCurrent()
+            entered.await()
+            val changing = launch { f.changeServer() }
+            runCurrent()
             assertNull(f.interceptor.accessToken)
+            release.countDown()
+            changing.join()
         } finally { release.countDown() }
         pending.join(); f.drain()
         assertEquals(TvAdmissionResult.Rejected, result)
         assertEquals(listOf("tv-access", null, null), writes.toList())
         assertNull(f.storage.accessToken); assertNull(f.storage.loginGeneration)
-        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        assertTrue(f.signedIns.isEmpty())
         f.durability.close()
     }
     private suspend fun prepareTv(f: Fixture): TvServerBinding {
-        f.storage.serverUrl = "http://ferrex.local"; f.manager.initialize()
+        f.storage.serverUrl = "http://ferrex.local"; f.manager.readStoredSession()
         assertTrue(f.manager.prepareTvProofIdentity() != null)
         val location = requireNotNull(f.manager.tvAuthorizationLocation())
         return requireNotNull(f.manager.bindTvAuthorizationServer(location, TvCapabilities(1, true,
@@ -157,219 +162,6 @@ class AuthManagerTest {
     private fun tvDelivery(f: Fixture) = TvCredentialDelivery(AuthTokens("tv-access", "tv-refresh", 3600,
         "10000000-0000-0000-0000-000000000002", "10000000-0000-0000-0000-000000000003", testUser.id, true), requireNotNull(f.storage.localDeviceId))
     @Test
-    fun restoredSessionValidatesCurrentUserBeforeAuthenticated() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-
-        fixture.manager.initialize()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.Authenticated)
-        assertEquals("saved-access", fixture.interceptor.accessToken)
-        assertEquals("http://ferrex.local", (state as SessionState.Authenticated).serverUrl)
-        assertEquals(AuthConnectionHealth.Online, state.connectionHealth)
-    }
-
-    @Test
-    fun restoredSessionLaunchesAuthenticatedOfflineWhenCurrentUserUnreachableWithCachedIdentity() = runTest {
-        val fixture = Fixture(
-            reconnectScope = backgroundScope,
-            reconnectBackoffDelaysMillis = listOf(1_000L),
-        )
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.storage.username = testUser.username
-        fixture.storage.userId = testUser.id
-        fixture.storage.userDisplayName = testUser.displayName
-        fixture.api.currentUserResults += ApiResult.NetworkError("offline")
-
-        fixture.manager.initialize()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.Authenticated)
-        state as SessionState.Authenticated
-        assertEquals(AuthConnectionHealth.Offline, state.connectionHealth)
-        assertEquals(RecoverableFailureReason.ServerUnreachable, state.offlineReason)
-        assertEquals(testUser.id, state.user.id)
-        assertEquals(testUser.displayName, state.user.displayName)
-        assertEquals("saved-access", fixture.storage.accessToken)
-        assertEquals("saved-refresh", fixture.storage.refreshToken)
-        assertEquals("http://ferrex.local", fixture.storage.serverUrl)
-        assertEquals("saved-access", fixture.interceptor.accessToken)
-        assertTrue(fixture.resetClears.isEmpty())
-    }
-
-    @Test
-    fun accessToken401RefreshesOnceAndValidatesRetriedUser() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "stale-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.api.currentUserResults += ApiResult.HttpError(401, "Unauthorized")
-        fixture.api.refreshResults += ApiResult.Success(
-            AuthTokens(accessToken = "new-access", refreshToken = "new-refresh", userId = testUser.id),
-        )
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-
-        fixture.manager.initialize()
-
-        assertTrue(fixture.manager.sessionState.value is SessionState.Authenticated)
-        assertEquals("new-access", fixture.storage.accessToken)
-        assertEquals("new-refresh", fixture.storage.refreshToken)
-        assertEquals("new-access", fixture.interceptor.accessToken)
-        assertEquals(1, fixture.api.refreshCalls)
-    }
-
-    @Test
-    fun refreshRejectionClearsTokensAndRequiresLogin() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "stale-access"
-        fixture.storage.refreshToken = "revoked-refresh"
-        fixture.api.currentUserResults += ApiResult.HttpError(401, "Unauthorized")
-        fixture.api.refreshResults += ApiResult.HttpError(401, "Unauthorized")
-
-        fixture.manager.initialize()
-        fixture.drain()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.NeedsLogin)
-        assertEquals(LoginRequiredReason.SessionRevoked, (state as SessionState.NeedsLogin).reason)
-        assertNull(fixture.storage.accessToken)
-        assertNull(fixture.storage.refreshToken)
-        assertNull(fixture.interceptor.accessToken)
-    }
-
-    @Test
-    fun invalidRefreshResponseFromAuthenticatorClearsTokensAndRequiresLogin() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.storage.username = testUser.username
-        fixture.storage.userId = testUser.id
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-        fixture.manager.initialize()
-
-        fixture.authenticator.onSessionInvalidated?.invoke(RefreshInvalidationReason.InvalidRefreshResponse)
-        fixture.drain()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.NeedsLogin)
-        assertEquals(LoginRequiredReason.SessionRevoked, (state as SessionState.NeedsLogin).reason)
-        assertNull(fixture.storage.accessToken)
-        assertNull(fixture.storage.refreshToken)
-        assertNull(fixture.interceptor.accessToken)
-    }
-
-    @Test
-    fun temporaryRefreshFailureKeepsHomeAuthenticatedOfflineAndPreservesTokens() = runTest {
-        val fixture = Fixture(
-            reconnectScope = backgroundScope,
-            reconnectBackoffDelaysMillis = listOf(1_000L),
-        )
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.storage.username = testUser.username
-        fixture.storage.userId = testUser.id
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-        fixture.manager.initialize()
-
-        fixture.authenticator.onRefreshTemporarilyUnavailable?.invoke()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.Authenticated)
-        state as SessionState.Authenticated
-        assertEquals(AuthConnectionHealth.Offline, state.connectionHealth)
-        assertEquals(RecoverableFailureReason.RefreshUnavailable, state.offlineReason)
-        assertEquals("saved-access", fixture.storage.accessToken)
-        assertEquals("saved-refresh", fixture.storage.refreshToken)
-        assertEquals("saved-access", fixture.interceptor.accessToken)
-        assertTrue(fixture.resetClears.isEmpty())
-    }
-
-    @Test
-    fun backoffReconnectReturnsAuthenticatedSessionOnlineAfterCurrentUserSuccess() = runTest {
-        val fixture = Fixture(
-            reconnectScope = backgroundScope,
-            reconnectBackoffDelaysMillis = listOf(100L),
-        )
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.storage.username = testUser.username
-        fixture.storage.userId = testUser.id
-        fixture.api.currentUserResults += ApiResult.NetworkError("offline")
-
-        fixture.manager.initialize()
-        fixture.api.currentUserResults += ApiResult.Success(testUser.copy(displayName = "Fresh User"))
-        advanceTimeBy(100L)
-        runCurrent()
-        fixture.drain()
-        runCurrent()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.Authenticated)
-        state as SessionState.Authenticated
-        assertEquals(AuthConnectionHealth.Online, state.connectionHealth)
-        assertEquals("Fresh User", state.user.displayName)
-        assertEquals("saved-access", fixture.storage.accessToken)
-        assertEquals("saved-refresh", fixture.storage.refreshToken)
-        assertEquals("saved-access", fixture.interceptor.accessToken)
-        assertEquals(2, fixture.api.currentUserCalls)
-    }
-
-    @Test
-    fun networkUnavailablePreservesSavedTokensAndShowsRecoverableState() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.api.currentUserResults += ApiResult.NetworkError("offline")
-
-        fixture.manager.initialize()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.RecoverableFailure)
-        assertEquals("saved-access", fixture.storage.accessToken)
-        assertEquals("saved-refresh", fixture.storage.refreshToken)
-        assertEquals("http://ferrex.local", fixture.storage.serverUrl)
-        assertNull(fixture.interceptor.accessToken)
-    }
-
-    @Test
-    fun playbackSessionInvalidationRequiresLoginWithoutClearingServerOrDevice() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "expired-access"
-        fixture.storage.refreshToken = "expired-refresh"
-        fixture.storage.username = testUser.username
-        fixture.storage.userId = testUser.id
-        fixture.storage.userDisplayName = testUser.displayName
-        fixture.storage.localDeviceId = "018f5f8d-0000-7000-8000-000000000001"
-        fixture.interceptor.setAccessToken("expired-access")
-
-        fixture.manager.invalidateSessionFromPlayback()
-        fixture.drain()
-
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.NeedsLogin)
-        assertEquals(LoginRequiredReason.SessionRevoked, (state as SessionState.NeedsLogin).reason)
-        assertEquals("http://ferrex.local", state.serverUrl)
-        assertEquals("http://ferrex.local", fixture.storage.serverUrl)
-        assertEquals("018f5f8d-0000-7000-8000-000000000001", fixture.storage.localDeviceId)
-        assertNull(fixture.storage.accessToken)
-        assertNull(fixture.storage.refreshToken)
-        assertNull(fixture.interceptor.accessToken)
-        assertTrue(fixture.resetClears.isEmpty())
-    }
-
-    @Test
     fun signOutClearsTokensAndPreservesServerUrl() = runTest {
         val fixture = Fixture()
         fixture.storage.serverUrl = "http://ferrex.local"
@@ -377,43 +169,13 @@ class AuthManagerTest {
         fixture.storage.refreshToken = "refresh"
         fixture.interceptor.setAccessToken("access")
 
-        fixture.manager.signOut()
-        fixture.drain()
+        // The lifecycle's ClearSession(Session) for a sign-out.
+        fixture.manager.clearSession(connection = false)
 
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.NeedsLogin)
-        assertEquals(LoginRequiredReason.SignedOut, (state as SessionState.NeedsLogin).reason)
         assertEquals("http://ferrex.local", fixture.storage.serverUrl)
         assertNull(fixture.storage.accessToken)
         assertNull(fixture.storage.refreshToken)
         assertNull(fixture.interceptor.accessToken)
-    }
-
-    @Test
-    fun changeServerOnlyReplacesStoredUrlAfterSuccessfulConnect() = runTest {
-        val fixture = Fixture()
-        fixture.storage.serverUrl = "http://old.local"
-        fixture.storage.accessToken = "access"
-        fixture.storage.refreshToken = "refresh"
-
-        fixture.manager.changeServer()
-        fixture.drain()
-        fixture.api.setupResults += ApiResult.NetworkError("offline")
-        val failed = fixture.manager.connectToServer("http://bad.local")
-
-        assertTrue(failed is ConnectResult.Error)
-        assertEquals("http://old.local", fixture.storage.serverUrl)
-        assertNull(fixture.storage.accessToken)
-        assertNull(fixture.storage.refreshToken)
-
-        fixture.api.setupResults += ApiResult.Success(SetupStatus(hasAdmin = true, needsSetup = false))
-        val connected = fixture.manager.connectToServer("http://new.local/")
-
-        assertTrue(connected is ConnectResult.Success)
-        assertEquals("http://new.local", fixture.storage.serverUrl)
-        val state = fixture.manager.sessionState.value
-        assertTrue(state is SessionState.NeedsLogin)
-        assertEquals(LoginRequiredReason.ChangedServer, (state as SessionState.NeedsLogin).reason)
     }
 
     @Test
@@ -427,16 +189,53 @@ class AuthManagerTest {
         fixture.storage.localDeviceId = "device-id"
         fixture.interceptor.setAccessToken("access")
 
-        fixture.manager.resetConnection()
-        fixture.drain()
+        // The lifecycle's ClearSession(Connection) for Reset connection.
+        fixture.manager.clearSession(connection = true)
 
-        assertTrue(fixture.manager.sessionState.value is SessionState.NoServer)
         assertNull(fixture.storage.serverUrl)
         assertNull(fixture.storage.accessToken)
         assertNull(fixture.storage.refreshToken)
         assertNull(fixture.storage.localDeviceId)
         assertNull(fixture.interceptor.accessToken)
         assertEquals(listOf("http://ferrex.local" to "user-1"), clearedScopes)
+    }
+
+    @Test
+    fun chosenServerIsStoredWithoutTheSessionAndTheSameAddressKeepsIt() = runTest {
+        val fixture = Fixture()
+        fixture.storage.serverUrl = "http://old.local"
+        fixture.storage.accessToken = "access"
+        fixture.storage.refreshToken = "refresh"
+        fixture.interceptor.setAccessToken("access")
+
+        // No reachability check of its own: the lifecycle probes the chosen server (D6).
+        assertEquals(ConnectResult.Success("http://new.local"), fixture.manager.chooseServer("http://new.local/"))
+        assertEquals("http://new.local", fixture.storage.serverUrl)
+        assertNull(fixture.storage.accessToken)
+        assertNull(fixture.storage.refreshToken)
+        assertNull(fixture.interceptor.accessToken)
+        // The current address again keeps the services: the picker reports Cancelled.
+        assertTrue(fixture.manager.chooseServer("http://new.local") is ConnectResult.Error)
+        assertEquals("http://new.local", fixture.storage.serverUrl)
+    }
+
+    @Test
+    fun loginGenerationSurvivesRestartAndRotatesOnSameAccountRelogin() = runTest {
+        val f = Fixture(commandScope = backgroundScope)
+        f.storage.serverUrl = "http://ferrex.local"
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        f.manager.loginWithPassword("grayson", "password")
+        val first = f.storage.loginGeneration
+        assertTrue(!first.isNullOrBlank())
+        assertEquals(first, f.signedIns.single().second.loginGeneration)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        assertEquals("http://ferrex.local" to testUser.id, f.manager.readStoredSession())
+        assertEquals(first, (f.manager.validateSession() as ApiResult.Success).data.loginGeneration)
+        f.signOut()
+        assertNull(f.storage.loginGeneration)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        f.manager.loginWithPassword("grayson", "password")
+        org.junit.Assert.assertNotEquals(first, f.storage.loginGeneration)
     }
 
     @Test
@@ -501,10 +300,10 @@ class AuthManagerTest {
 
     @Test fun rememberedPhoneRequiresExplicitPasswordAndUsesStableDeviceProof() = runTest {
         val f = rememberFixture()
-        val before = f.manager.sessionState.value as SessionState.Authenticated
+        val before = f.session!!
         f.api.currentUserResults += ApiResult.Success(testUser)
         assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Success)
-        val after = f.manager.sessionState.value as SessionState.Authenticated
+        val after = f.session!!
         assertTrue(before.loginGeneration != after.loginGeneration)
         assertEquals(listOf(false, true), f.api.loginCalls.map { it.rememberDevice })
         assertEquals(f.storage.localDeviceId, f.api.loginCalls.last().deviceInfo.deviceId)
@@ -517,27 +316,27 @@ class AuthManagerTest {
 
     @Test fun deniedRememberPasswordKeepsExistingSessionAndCanRetry() = runTest {
         val f = rememberFixture()
-        val before = f.manager.sessionState.value as SessionState.Authenticated
+        val before = f.session!!
         f.api.loginResults += ApiResult.HttpError(401, "wrong password")
         assertTrue(f.manager.rememberDeviceWithPassword("wrong", before) is LoginResult.Error)
-        assertEquals(before, f.manager.sessionState.value)
+        assertEquals(before, f.session)
         assertEquals("login-access", f.interceptor.accessToken)
         assertEquals(before.loginGeneration, f.storage.loginGeneration)
     }
 
     @Test fun mismatchedProofOwnerCannotRememberDeviceOrReplaceItsKey() = runTest {
         val f = rememberFixture(proofMismatch = true)
-        val before = f.manager.sessionState.value as SessionState.Authenticated
+        val before = f.session!!
         assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
         assertTrue(f.api.rememberedKeys.isEmpty())
-        assertEquals(before, f.manager.sessionState.value)
+        assertEquals(before, f.session)
         assertEquals("login-access", f.interceptor.accessToken)
     }
 
     @Test fun staleRememberPageCannotDispatchAfterSignOut() = runTest {
         val f = rememberFixture()
-        val before = f.manager.sessionState.value as SessionState.Authenticated
-        f.manager.signOut(); f.drain()
+        val before = f.session!!
+        f.signOut()
         assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
         assertTrue(f.api.rememberedKeys.isEmpty())
         assertNull(f.storage.accessToken)
@@ -545,12 +344,12 @@ class AuthManagerTest {
 
     @Test fun changeServerDuringRememberedLoginFencesReturnedCredentials() = runTest {
         val f = rememberFixture()
-        val before = f.manager.sessionState.value as SessionState.Authenticated
-        f.api.afterLogin = { f.manager.changeServer() }
+        val before = f.session!!
+        f.api.afterLogin = { f.changeServer() }
         assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
         f.drain()
         assertNull(f.storage.accessToken)
-        assertTrue(f.manager.sessionState.value is SessionState.NoServer)
+        assertEquals("http://other.local", f.storage.serverUrl)
     }
 
     @Test
@@ -586,118 +385,56 @@ class AuthManagerTest {
     }
 
     @Test
-    fun sameUserLogoutLoginCreatesNewSessionFence() = runTest {
-        val fixture = Fixture(reconnectScope = backgroundScope)
-        fixture.storage.serverUrl = "http://ferrex.local"
-        fixture.storage.accessToken = "saved-access"
-        fixture.storage.refreshToken = "saved-refresh"
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-        fixture.manager.initialize()
-        val first = (fixture.manager.sessionState.value as SessionState.Authenticated).sessionKey
-        fixture.manager.signOut()
-        fixture.drain()
-        fixture.api.currentUserResults += ApiResult.Success(testUser)
-        fixture.manager.loginWithPassword("grayson", "password")
-        val second = (fixture.manager.sessionState.value as SessionState.Authenticated).sessionKey
-        org.junit.Assert.assertNotEquals(first, second)
-    }
-
-    @Test
-    fun loginGenerationSurvivesRefreshAndRotatesOnSameAccountRelogin() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
-        f.storage.serverUrl = "http://ferrex.local"
-        f.api.currentUserResults += ApiResult.Success(testUser)
-        f.manager.loginWithPassword("grayson", "password")
-        val first = f.storage.loginGeneration
-        assertTrue(!first.isNullOrBlank())
-        f.api.currentUserResults += ApiResult.HttpError(401, "expired")
-        f.api.refreshResults += ApiResult.Success(AuthTokens("refreshed", "refresh-2", userId = testUser.id))
-        f.api.currentUserResults += ApiResult.Success(testUser)
-        f.manager.initialize()
-        assertEquals(first, f.storage.loginGeneration)
-        assertEquals(first, (f.manager.sessionState.value as SessionState.Authenticated).loginGeneration)
-        f.manager.signOut()
-        f.drain()
-        assertNull(f.storage.loginGeneration)
-        f.api.currentUserResults += ApiResult.Success(testUser)
-        f.manager.loginWithPassword("grayson", "password")
-        org.junit.Assert.assertNotEquals(first, f.storage.loginGeneration)
-    }
-
-    @Test
     fun failedLoginCommitCannotPublishTokensOrAuthenticatedState() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
         f.storage.commitsSucceed = false
         assertTrue(f.manager.loginWithPassword("grayson", "password") is LoginResult.Error)
         assertNull(f.interceptor.accessToken)
         assertNull(f.storage.loginGeneration)
         assertEquals(0, f.api.currentUserCalls)
-        assertTrue((f.manager.sessionState.value as SessionState.RecoverableFailure).storageError != null)
+        assertTrue(f.signedIns.isEmpty())
     }
 
     @Test
     fun failedLogoutCommitReportsUncertainDeletionAndRetryClearsBeforeRestoring() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
         f.api.currentUserResults += ApiResult.Success(testUser)
         f.manager.loginWithPassword("grayson", "password")
         f.storage.commitsSucceed = false
-        f.manager.signOut()
-        f.drain()
+        f.signOut()
         assertNull(f.interceptor.accessToken)
         assertTrue(f.storage.accessToken != null) // Simulated durable bytes still exist.
-        assertTrue((f.manager.sessionState.value as SessionState.RecoverableFailure).storageError != null)
         f.storage.commitsSucceed = true
-        f.manager.retryRestoredSession()
+        // The next stored-session read completes the clear before it reports.
+        assertEquals("http://ferrex.local" to null, f.manager.readStoredSession())
         assertNull(f.storage.accessToken)
         assertNull(f.storage.loginGeneration)
-        assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
         assertEquals(1, f.api.currentUserCalls)
     }
 
     @Test
     fun failedResetRetryStillClearsConnectionAndDeviceIdentity() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
         f.api.currentUserResults += ApiResult.Success(testUser)
         f.manager.loginWithPassword("grayson", "password")
         f.storage.commitsSucceed = false
-        f.manager.resetConnection()
-        f.drain()
+        f.manager.clearSession(connection = true)
         assertNull(f.interceptor.accessToken)
-        assertTrue(f.manager.sessionState.value is SessionState.RecoverableFailure)
         f.storage.commitsSucceed = true
-        f.manager.retryRestoredSession()
+        assertEquals(null to null, f.manager.readStoredSession())
         assertNull(f.storage.serverUrl)
         assertNull(f.storage.localDeviceId)
         assertNull(f.storage.loginGeneration)
-        assertTrue(f.manager.sessionState.value is SessionState.NoServer)
         assertEquals(listOf("http://ferrex.local" to testUser.id), f.resetClears)
         assertEquals(1, f.api.currentUserCalls)
     }
 
     @Test
-    fun failedRefreshCommitClosesAccessWithoutClaimingRestorableIdentity() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
-        f.storage.serverUrl = "http://ferrex.local"
-        f.storage.accessToken = "old"
-        f.storage.refreshToken = "old-refresh"
-        f.storage.loginGeneration = "generation"
-        f.storage.commitsSucceed = false
-        f.api.currentUserResults += ApiResult.HttpError(401, "expired")
-        f.api.refreshResults += ApiResult.Success(AuthTokens("new", "new-refresh", userId = testUser.id))
-        f.manager.initialize()
-        assertNull(f.interceptor.accessToken)
-        assertEquals("old", f.storage.accessToken)
-        assertEquals("generation", f.storage.loginGeneration)
-        assertEquals(1, f.api.currentUserCalls)
-        assertTrue((f.manager.sessionState.value as SessionState.RecoverableFailure).storageError != null)
-    }
-
-    @Test
     fun delayedLoginCannotRepopulateAfterLogout() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -707,45 +444,19 @@ class AuthManagerTest {
         }
         val login = launch { f.manager.loginWithPassword("grayson", "password") }
         started.await()
-        f.manager.signOut()
-        f.drain()
+        f.signOut()
         release.complete(Unit)
         login.join()
         assertNull(f.storage.accessToken)
         assertNull(f.storage.loginGeneration)
         assertNull(f.interceptor.accessToken)
         assertEquals(0, f.api.currentUserCalls)
-        assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
-    }
-
-    @Test
-    fun delayedCurrentUserCannotRestoreOldAccountAfterServerChange() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
-        f.storage.serverUrl = "http://ferrex.local"
-        f.storage.accessToken = "saved"
-        f.storage.refreshToken = "refresh"
-        f.api.currentUserResults += ApiResult.Success(testUser)
-        val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        f.api.afterCurrentUser = {
-            started.complete(Unit)
-            release.await()
-        }
-        val restoring = launch { f.manager.initialize() }
-        started.await()
-        f.manager.changeServer()
-        f.drain()
-        release.complete(Unit)
-        restoring.join()
-        assertNull(f.storage.accessToken)
-        assertNull(f.storage.loginGeneration)
-        assertNull(f.interceptor.accessToken)
-        assertTrue(f.manager.sessionState.value is SessionState.NoServer)
+        assertTrue(f.signedIns.isEmpty())
     }
 
     @Test
     fun oldCurrentUserCompletionCannotOverwriteNewLoginGeneration() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
         f.api.currentUserResults += ApiResult.Success(testUser)
         val started = CompletableDeferred<Unit>()
@@ -756,55 +467,28 @@ class AuthManagerTest {
         }
         val old = launch { f.manager.loginWithPassword("grayson", "password") }
         started.await()
-        f.manager.signOut()
-        f.drain()
+        f.signOut()
         f.api.afterCurrentUser = {}
         f.api.currentUserResults += ApiResult.Success(testUser)
         f.manager.loginWithPassword("grayson", "password")
         val generation = f.storage.loginGeneration
-        val state = f.manager.sessionState.value
+        val state = f.session
         release.complete(Unit)
         old.join()
         assertEquals(generation, f.storage.loginGeneration)
-        assertEquals(state, f.manager.sessionState.value)
+        assertEquals(state, f.session)
+        assertEquals(1, f.signedIns.size)
         assertEquals("login-access", f.interceptor.accessToken)
     }
 
     @Test
-    fun delayedManualRefreshCannotResurrectSignedOutSession() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
-        f.storage.serverUrl = "http://ferrex.local"
-        f.storage.accessToken = "old"
-        f.storage.refreshToken = "refresh"
-        f.storage.loginGeneration = "generation"
-        f.api.currentUserResults += ApiResult.HttpError(401, "expired")
-        f.api.refreshResults += ApiResult.Success(AuthTokens("new", "new-refresh", userId = testUser.id))
-        val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        f.api.afterRefresh = {
-            started.complete(Unit)
-            release.await()
-        }
-        val restoring = launch { f.manager.initialize() }
-        started.await()
-        f.manager.signOut()
-        f.drain()
-        release.complete(Unit)
-        restoring.join()
-        assertNull(f.storage.accessToken)
-        assertNull(f.storage.loginGeneration)
-        assertNull(f.interceptor.accessToken)
-        assertEquals(1, f.api.currentUserCalls)
-        assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
-    }
-
-    @Test
     fun blockedDiskWriteDoesNotHoldPublicationMonitorAndAcceptedLogoutSurvivesCallerCancellation() = runTest {
-        val f = Fixture(reconnectScope = backgroundScope)
+        val f = Fixture(commandScope = backgroundScope)
         val callerThread = Thread.currentThread()
         f.storage.serverUrl = "http://ferrex.local"
         f.storage.accessToken = "old"
         f.storage.refreshToken = "refresh"
+        f.storage.userId = testUser.id
         f.api.currentUserResults += ApiResult.Success(testUser)
         val entered = CompletableDeferred<Unit>()
         val release = java.util.concurrent.CountDownLatch(1)
@@ -822,15 +506,17 @@ class AuthManagerTest {
                 check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
             }
         }
-        val restore = launch { f.manager.initialize() }
+        val restore = launch {
+            f.manager.readStoredSession()
+            f.manager.validateSession()
+        }
         entered.await()
         val leavingView = launch {
-            f.manager.signOut()
+            f.manager.clearSession(connection = false)
             kotlinx.coroutines.awaitCancellation()
         }
         runCurrent()
         assertNull(f.interceptor.accessToken)
-        assertTrue(f.manager.sessionState.value is SessionState.Loading)
         leavingView.cancel()
         release.countDown()
         restore.join()
@@ -838,16 +524,19 @@ class AuthManagerTest {
         assertEquals(listOf("old", null), writes.toList())
         assertNull(f.storage.accessToken)
         assertNull(f.storage.loginGeneration)
-        assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
         f.durability.close()
     }
 
     private class Fixture(
         val resetClears: MutableList<Pair<String, String?>> = mutableListOf(),
-        reconnectScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-        reconnectBackoffDelaysMillis: List<Long> = AuthReconnectCoordinator.DEFAULT_BACKOFF_DELAYS_MILLIS,
+        commandScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         tvProofStore: TvAuthorizationProofStore? = null,
     ) {
+        /** The connection lifecycle's side: the session it binds after each reported login (D6). */
+        var session: SignedInSession? = null
+        val signedIns = mutableListOf<Pair<String, SignedInIdentity>>()
+        suspend fun signOut() { session = null; manager.clearSession(connection = false) }
+        suspend fun changeServer() { session = null; manager.chooseServer("http://other.local") }
         val api = FakeFerrexApi()
         val storage = InMemoryAuthStorage()
         val durability = AuthDurabilityCoordinator(storage)
@@ -865,9 +554,14 @@ class AuthManagerTest {
             deviceName = "Test Android",
             appVersion = "test",
             onResetConnectionCacheClear = { serverUrl, userId -> resetClears += serverUrl to userId },
-            reconnectScope = reconnectScope,
-            reconnectBackoffDelaysMillis = reconnectBackoffDelaysMillis,
+            commandScope = commandScope,
             tvProofStore = tvProofStore,
+            connected = { session },
+            signedIn = { server, identity ->
+                signedIns += server to identity
+                session = testSession(server, identity.user, signedIns.size.toULong(), identity.loginGeneration,
+                    requiresPinSetup = identity.requiresPinSetup)
+            },
         )
     }
 

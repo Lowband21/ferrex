@@ -1,5 +1,7 @@
 package com.ferrex.android.navigation
 
+import com.ferrex.android.core.contentaccess.beginSession
+import com.ferrex.android.core.contentaccess.observe
 import android.app.Application
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
@@ -10,13 +12,11 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.contentaccess.ContentAccessState
-import com.ferrex.android.core.contentaccess.LeaseTestClock
-import com.ferrex.android.core.contentaccess.leaseTestSnapshot
-import com.ferrex.android.core.contentaccess.leaseTestState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,8 +39,7 @@ import java.util.UUID
 class ContentAccessGateTest {
     private val server = "https://server.test/Ferrex"
     private val user = UUID.randomUUID().toString()
-    private val authenticated = SessionState.Authenticated(server, CurrentUser(user, "Viewer"), false,
-        sessionKey = "fixed-session", loginGeneration = "fixed-login")
+    private val authenticated = testSession(server, CurrentUser(user, "Viewer"), loginGeneration = "fixed-login")
 
     private fun grant() = ContentAccessSnapshot(user, UUID.randomUUID().toString(), 1, 1, listOf("library"),
         Instant.now().minusSeconds(60).toString(), Instant.now().plusSeconds(600).toString())
@@ -89,8 +88,8 @@ class ContentAccessGateTest {
             valid.copy(serverUrl = "https://other.test/Ferrex"),
             valid.copy(userId = "other", snapshot = valid.snapshot!!.copy(accountId = "other")),
             valid.copy(snapshot = valid.snapshot!!.copy(accountId = "other")),
-            valid.copy(snapshot = valid.snapshot!!.copy(verifiedAt = Instant.now().minusSeconds(600).toString(),
-                expiresAt = Instant.now().minusSeconds(1).toString())),
+            // A lapsed grant is never published: the lifecycle ends Ready at its lapse.
+            valid.copy(snapshot = null),
         )
         GateComposition(this, authenticated, authorities).use { gate ->
             rejected.forEachIndexed { index, denied ->
@@ -128,28 +127,9 @@ class ContentAccessGateTest {
         }
     }
 
-    @Test fun v2GrantUsesElapsedValidityAndActualExpiryEmissionDisposesHome() = runTest {
-        val clock = LeaseTestClock()
-        val grant = leaseTestSnapshot(user)
-        val verified = leaseTestState(clock, grant, server, authenticated.sessionKey, authenticated.loginGeneration)
-        assertFalse(grant.currentAt(clock.wall.toEpochMilli()))
-        ContentAccessAuthority.beginSession(server, user, authenticated.sessionKey, authenticated.loginGeneration)
-        try {
-            assertTrue(ContentAccessAuthority.observeVerified(server, user, verified.verification!!, ContentAccessAuthority.state.value.epoch))
-            GateComposition(this, authenticated, ContentAccessAuthority.state).use { gate ->
-                assertEquals("home", gate.screen)
-                clock.elapsed += 20_000_000_000L
-                assertTrue(ContentAccessAuthority.expire())
-                gate.drain()
-                assertEquals("reconnect", gate.screen)
-                assertEquals(listOf(1), gate.disposedHomes)
-            }
-        } finally { ContentAccessAuthority.beginSession(null, null) }
-    }
-
     private class GateComposition(
         private val scope: TestScope,
-        session: SessionState.Authenticated,
+        session: SignedInSession,
         authorities: StateFlow<ContentAccessState>,
     ) : AutoCloseable {
         private val clock = BroadcastFrameClock()

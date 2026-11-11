@@ -1,8 +1,10 @@
 package com.ferrex.android.core.browse
 
+import com.ferrex.android.core.connection.testSession
+import com.ferrex.android.core.contentaccess.beginSession
+import com.ferrex.android.core.contentaccess.observe
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.home.HomeJsonBounds
@@ -64,13 +66,13 @@ class LibraryCatalogIndexTest {
     private fun TestScope.controller(transport: LibraryIndexTransport) = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
 
     @Test fun previousAccountOrGrantCacheCannotBeAdoptedByTheCurrentOrdering() {
-        val session = SessionState.Authenticated("https://index-cache.invalid", CurrentUser(INDEX_ACCOUNT, "index"), false, loginGeneration = "login")
+        val session = testSession("https://index-cache.invalid", CurrentUser(INDEX_ACCOUNT, "index"), loginGeneration = "login")
         fun grant(account: String, policy: Long): LibraryIndexBinding {
             val now = Instant.now()
             ContentAccessAuthority.beginSession(session.serverUrl, account)
             check(ContentAccessAuthority.observe(session.serverUrl, account, ContentAccessSnapshot(account, INDEX_SERVER,
                 policy, 1, listOf(INDEX039_LIBRARY), now.toString(), now.plusSeconds(3600).toString())))
-            return requireNotNull(LibraryIndexBinding.current(session.copy(user = CurrentUser(account, "index")), ContentAccessAuthority.state.value))
+            return requireNotNull(LibraryIndexBinding.current(testSession(session.serverUrl, CurrentUser(account, "index"), loginGeneration = "login"), ContentAccessAuthority.state.value))
         }
         try {
             val initial = grant(INDEX_ACCOUNT, 1); val cache = ServerCacheScope.from(session.serverUrl, INDEX_ACCOUNT)

@@ -24,13 +24,14 @@ class AuthCommandLifetimeTest {
                 val caller = launch { f.manager.loginWithPassword("fixture-user", "fixture-password") }
                 entered.await()
                 caller.cancelAndJoin()
-                f.manager.signOut()
+                f.signOut(this)
+                runCurrent()
                 release.countDown()
                 f.finishCommands()
                 assertEquals(0, f.api.loginCalls)
                 assertEquals(0, f.api.currentUserCalls)
                 assertNull(f.storage.accessToken)
-                assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
+                assertTrue(f.signedIns.isEmpty())
             } finally { release.countDown() }
         }
     }
@@ -42,17 +43,17 @@ class AuthCommandLifetimeTest {
             val release = CountDownLatch(1)
             f.storage.beforeRead = { entered.complete(Unit); check(release.await(5, TimeUnit.SECONDS)) }
             try {
-                val caller = launch { f.manager.connectToServer(f.server) }
+                val caller = launch { f.manager.chooseServer(f.server) }
                 entered.await()
                 caller.cancelAndJoin()
-                f.manager.changeServer()
+                val newer = launch { f.manager.chooseServer("http://other.invalid") }
+                runCurrent()
                 release.countDown()
+                newer.join()
                 f.finishCommands()
                 assertEquals(0, f.api.setupCalls)
                 assertEquals(0, f.api.loginCalls)
-                val state = f.manager.sessionState.value
-                assertTrue(state is SessionState.NoServer)
-                assertEquals(NoServerReason.ChangeServer, (state as SessionState.NoServer).reason)
+                assertEquals("http://other.invalid", f.storage.serverUrl)
             } finally { release.countDown() }
         }
     }
@@ -64,7 +65,7 @@ class AuthCommandLifetimeTest {
             val release = CountDownLatch(1)
             f.storage.beforeRead = { entered.complete(Unit); check(release.await(5, TimeUnit.SECONDS)) }
             try {
-                val old = async { f.manager.connectToServer("http://superseded.invalid") }
+                val old = async { f.manager.chooseServer("http://superseded.invalid") }
                 entered.await()
                 val newer = launch { f.manager.loginWithPassword("fixture-user", "fixture-password") }
                 runCurrent() // Admit the newer intent while the shared initial read remains held.
@@ -76,7 +77,7 @@ class AuthCommandLifetimeTest {
                 assertEquals(0, f.api.setupCalls)
                 assertEquals(1, f.api.loginCalls)
                 assertEquals(1, f.api.currentUserCalls)
-                assertTrue(f.manager.sessionState.value is SessionState.Authenticated)
+                assertEquals(1, f.signedIns.size)
             } finally { release.countDown() }
         }
     }
@@ -92,16 +93,15 @@ class AuthCommandLifetimeTest {
                 }
             }
             try {
-                val caller = launch { f.manager.connectToServer(f.server) }
+                val caller = launch { f.manager.chooseServer(f.server) }
                 entered.await()
-                assertTrue(f.manager.sessionState.value is SessionState.Loading)
                 caller.cancelAndJoin()
                 release.countDown()
-                f.manager.sessionState.filterIsInstance<SessionState.NeedsLogin>().first()
                 f.finishCommands()
                 assertEquals(f.server, f.storage.serverUrl)
                 assertEquals(f.server, f.config.serverUrl)
-                assertEquals(1, f.api.setupCalls)
+                // No reachability check of its own: the lifecycle probes the chosen server (D6).
+                assertEquals(0, f.api.setupCalls)
                 assertTrue(caller.isCancelled)
             } finally { release.countDown() }
         }
@@ -114,7 +114,7 @@ class AuthCommandLifetimeTest {
             f.api.loginEntered.await()
             caller.cancelAndJoin()
             f.api.loginResponse.complete(ApiResult.Success(f.tokens))
-            f.manager.sessionState.filterIsInstance<SessionState.Authenticated>().first()
+            f.reported.await()
             f.finishCommands()
             assertEquals(1, f.api.loginCalls)
             assertEquals(1, f.api.currentUserCalls)
@@ -141,7 +141,7 @@ class AuthCommandLifetimeTest {
                 entered.await()
                 caller.cancelAndJoin()
                 release.countDown()
-                f.manager.sessionState.filterIsInstance<SessionState.Authenticated>().first()
+                f.reported.await()
                 f.finishCommands()
                 assertEquals(f.tokens.accessToken, f.storage.accessToken)
                 assertEquals(f.tokens.accessToken, f.interceptor.accessToken)
@@ -168,11 +168,12 @@ class AuthCommandLifetimeTest {
                 f.api.loginResponse.complete(ApiResult.Success(f.tokens))
                 entered.await()
                 caller.cancelAndJoin()
-                f.manager.signOut()
+                f.signOut(this)
+                runCurrent()
                 assertNull(f.interceptor.accessToken)
                 release.countDown()
                 f.finishCommands()
-                assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
+                assertTrue(f.signedIns.isEmpty())
                 assertNull(f.storage.accessToken)
                 assertNull(f.interceptor.accessToken)
                 assertEquals(1, f.api.loginCalls)
@@ -187,10 +188,11 @@ class AuthCommandLifetimeTest {
             val caller = launch { f.manager.loginWithPassword("fixture-user", "fixture-password") }
             f.api.loginEntered.await()
             caller.cancelAndJoin()
-            f.manager.signOut()
+            f.signOut(this)
+            runCurrent()
             f.api.loginResponse.complete(ApiResult.Success(f.tokens))
             f.finishCommands()
-            assertTrue(f.manager.sessionState.value is SessionState.NeedsLogin)
+            assertTrue(f.signedIns.isEmpty())
             assertNull(f.storage.accessToken)
             assertNull(f.interceptor.accessToken)
             assertEquals(1, f.api.loginCalls)
@@ -204,12 +206,13 @@ class AuthCommandLifetimeTest {
             val caller = launch { f.manager.loginWithPassword("fixture-user", "fixture-password") }
             f.api.loginEntered.await()
             caller.cancelAndJoin()
-            f.manager.changeServer()
+            val changing = launch { f.manager.chooseServer("http://other.invalid") }
+            runCurrent()
             f.api.loginResponse.complete(ApiResult.Success(f.tokens))
+            changing.join()
             f.finishCommands()
-            val state = f.manager.sessionState.value
-            assertTrue(state is SessionState.NoServer)
-            assertEquals(NoServerReason.ChangeServer, (state as SessionState.NoServer).reason)
+            assertTrue(f.signedIns.isEmpty())
+            assertEquals("http://other.invalid", f.storage.serverUrl)
             assertNull(f.storage.accessToken)
             assertEquals(1, f.api.loginCalls)
             assertEquals(0, f.api.currentUserCalls)
@@ -241,11 +244,16 @@ class AuthCommandLifetimeTest {
         private val durability = AuthDurabilityCoordinator(storage, Dispatchers.IO)
         val config = ServerConfig()
         val interceptor = AuthInterceptor()
+        /** The logins reported to the connection lifecycle (D6 `SignedIn`). */
+        val signedIns = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val reported = CompletableDeferred<Unit>()
         val manager = AuthManager(api, storage, config, interceptor, TokenRefreshAuthenticator(config, interceptor),
-            "Fixture", "fixture", durability = durability, reconnectScope = scope)
+            "Fixture", "fixture", durability = durability, commandScope = scope,
+            signedIn = { server, _ -> signedIns += server; reported.complete(Unit) })
+        /** The lifecycle's ClearSession for a sign-out; its fence is taken as it starts. */
+        fun signOut(test: CoroutineScope) = test.launch { manager.clearSession(connection = false) }
         suspend fun prepareLogin() {
-            assertTrue(manager.connectToServer(server) is ConnectResult.Success)
-            assertTrue(manager.sessionState.value is SessionState.NeedsLogin)
+            assertTrue(manager.chooseServer(server) is ConnectResult.Success)
         }
         suspend fun finishCommands() {
             owner.children.toList().joinAll()

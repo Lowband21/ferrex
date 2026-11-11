@@ -5,7 +5,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -57,9 +58,8 @@ class TvDetailReturnTest {
     private val collection = "00000000-0000-4000-8000-0000000000cc"
     private fun route(type: BrowseMediaType, id: String) = MediaRouteArgs(type, id, library, BrowseSourceSurface.LibraryGrid)
     private val movie = route(BrowseMediaType.Movie, "movie-7")
-    private val authenticated = SessionState.Authenticated("http://server", CurrentUser("user", "name"), false,
-        sessionKey = "runtime", loginGeneration = "login")
-    private val sessions = MutableStateFlow<SessionState>(SessionState.Loading)
+    private val authenticated = testSession("http://server", CurrentUser("user", "name"), loginGeneration = "login")
+    private val sessions = MutableStateFlow<SignedInSession?>(null)
     private val grant = ContentAccessSnapshot("user", "server-id", 1, 1, listOf(library),
         Instant.ofEpochMilli(0).toString(), Instant.ofEpochMilli(10000).toString())
     private val authorities = MutableStateFlow(ContentAccessState())
@@ -73,7 +73,7 @@ class TvDetailReturnTest {
             rootFocusOf = { "cards|movie:7".takeIf { child == TvHomeChild.Grid } }
         }
 
-    private fun authorize(session: SessionState.Authenticated = authenticated) {
+    private fun authorize(session: SignedInSession = authenticated) {
         sessions.value = session
         authorities.value = ContentAccessState("http://server", "user", grant, 1)
     }
@@ -268,7 +268,7 @@ class TvDetailReturnTest {
         val state = saved.savedStateProvider().saveState()
         owners.clear() // The process dies.
 
-        sessions.value = authenticated.copy(user = CurrentUser("other", "name"))
+        sessions.value = testSession("http://server", CurrentUser("other", "name"), loginGeneration = "login")
         authorities.value = ContentAccessState("http://server", "other", grant.copy(accountId = "other"), 1)
         val second = owner(SavedStateHandle.createHandle(state, null)); runCurrent()
         assertNull(second.child)
@@ -290,13 +290,13 @@ class TvDetailReturnTest {
         assertTrue(nav.openDetail(nav.caller, movie))
         val detail = shell.detail()
         val layer = nav.playStarted(nav.caller)!!
-        authorize(authenticated.copy(sessionKey = "renewed")); runCurrent()
+        authorize(testSession("http://server", CurrentUser("user", "name"), epoch = 2uL, loginGeneration = "login")); runCurrent()
         assertEquals(detail, shell.child)
         assertNull(nav.playback)
         nav.playbackEnded(layer)
         assertEquals(detail, shell.child)
         assertNotNull(saved.get<String>(TvShellNavigation.NAVIGATION_KEY))
-        sessions.value = SessionState.NoServer(); runCurrent()
+        sessions.value = null; runCurrent()
         assertNull(shell.child)
         assertNull("signing out clears the stored stack", saved.get<String>(TvShellNavigation.NAVIGATION_KEY))
     }

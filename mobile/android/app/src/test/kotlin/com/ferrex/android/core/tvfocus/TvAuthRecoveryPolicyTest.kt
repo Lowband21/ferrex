@@ -1,10 +1,11 @@
 package com.ferrex.android.core.tvfocus
 
-import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.auth.LoginRequiredReason
-import com.ferrex.android.core.auth.NoServerReason
-import com.ferrex.android.core.auth.RecoverableFailureReason
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.contentaccess.beginSession
+import com.ferrex.android.core.contentaccess.observe
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.NoServerReason
+import com.ferrex.presentation.core.OutageCause
+import com.ferrex.presentation.core.SignedOutReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,32 +52,16 @@ class TvAuthRecoveryPolicyTest {
 
     @Test
     fun backIsConsumedOnlyForTvAuthAndRecoveryStates() {
-        assertFalse(TvAuthRecoveryPolicy.consumesBack(SessionState.Loading))
-        assertTrue(
-            TvAuthRecoveryPolicy.consumesBack(SessionState.NoServer(NoServerReason.FirstInstall)),
-        )
-        assertTrue(
-            TvAuthRecoveryPolicy.consumesBack(
-                SessionState.NeedsLogin("http://ferrex.local", LoginRequiredReason.NoSavedSession),
-            ),
-        )
-        assertTrue(
-            TvAuthRecoveryPolicy.consumesBack(
-                SessionState.RecoverableFailure(
-                    "http://ferrex.local",
-                    RecoverableFailureReason.ServerUnreachable,
-                ),
-            ),
-        )
-        assertFalse(
-            TvAuthRecoveryPolicy.consumesBack(
-                SessionState.Authenticated(
-                    serverUrl = "http://ferrex.local",
-                    user = CurrentUser(id = "user-1", username = "grayson"),
-                    requiresPinSetup = false,
-                ),
-            ),
-        )
+        val server = "http://ferrex.local"
+        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = null))
+        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = ConnectionState.Connecting(server)))
+        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false, state = ConnectionState.NoServer(NoServerReason.FIRST_RUN)))
+        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false,
+            state = ConnectionState.SignedOut(server, SignedOutReason.NO_SESSION)))
+        assertTrue(TvAuthRecoveryPolicy.consumesBack(signedIn = false,
+            state = ConnectionState.Unavailable(server, null, false, OutageCause.UNREACHABLE, false, null)))
+        assertFalse(TvAuthRecoveryPolicy.consumesBack(signedIn = true,
+            state = ConnectionState.Unavailable(server, null, true, OutageCause.UNREACHABLE, false, null)))
     }
     @Test
     fun collectionAuthorityRetainsVerifiedGrantAndSessionIdentity() {
@@ -125,7 +110,6 @@ class TvAuthRecoveryPolicyTest {
         assertFalse(before == after)
         assertFalse(before.contentAccessKey == after.contentAccessKey)
         assertTrue(after.contentAccessEpoch > before.contentAccessEpoch)
-        assertFalse(com.ferrex.android.core.contentaccess.ContentAccessAuthority.observe(url, user, oldSnapshot))
         assertEquals(after, com.ferrex.android.core.collections.CollectionAuthority.fromVerifiedSession(url, user, "session"))
         com.ferrex.android.core.contentaccess.ContentAccessAuthority.beginSession(url, "other-account")
         assertNull(com.ferrex.android.core.collections.CollectionAuthority.fromVerifiedSession(url, user, "session"))

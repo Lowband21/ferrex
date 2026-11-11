@@ -1,5 +1,9 @@
 package com.ferrex.android.navigation
 
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
+import com.ferrex.presentation.core.ConnectionView
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.auth.*
 import com.ferrex.android.core.auth.tv.*
@@ -43,14 +47,14 @@ class TvAuthorizationCoordinatorTest {
                 }
                 else -> MockResponse().setResponseCode(500)
             } }
-            val logical = f.auth.sessionState.value as SessionState.Authenticated
+            val logical = f.sessions.value!!
             suspend fun refresh(id: String, bearer: String) {
                 val accepted = withContext(Dispatchers.IO) {
                     f.authenticator.onTokenRefreshed!!.invoke(AuthTokens(bearer, "$bearer-refresh", 3600, id,
                         "50000000-0000-0000-0000-000000000001", account), f.interceptor.sessionEpoch)
                 }
                 assertTrue(accepted)
-                val current = f.auth.sessionState.value as SessionState.Authenticated
+                val current = f.sessions.value!!
                 assertEquals(logical.sessionKey, current.sessionKey); assertEquals(logical.loginGeneration, current.loginGeneration)
             }
             f.root.openPhone(); val entry = f.root.phone.first { it.binding != null }
@@ -206,7 +210,7 @@ class TvAuthorizationCoordinatorTest {
         Dispatchers.setMain(StandardTestDispatcher(test.testScheduler))
         val job = SupervisorJob(test.backgroundScope.coroutineContext[Job])
         val f = Fixture(CoroutineScope(job + Dispatchers.Main.immediate))
-        try { beforeInitialize(f); f.auth.initialize(); block(f) }
+        try { beforeInitialize(f); f.start(); block(f) }
         finally { f.root.close(); job.cancelAndJoin(); f.durability.close(); f.server.shutdown(); Dispatchers.resetMain() }
     }
     private class Clock : TvClock {
@@ -226,9 +230,21 @@ class TvAuthorizationCoordinatorTest {
         val interceptor = AuthInterceptor()
         val api = Api()
         val authenticator = TokenRefreshAuthenticator(config, interceptor)
+        /** The connection lifecycle's session and view (D6), as its host publishes them. */
+        val sessions = MutableStateFlow<SignedInSession?>(null)
+        val views = MutableStateFlow<ConnectionView?>(null)
+        private var epochs = 0uL
         val auth = AuthManager(api, storage, config, interceptor, authenticator, "Fixture TV", "test",
-            durability = durability, reconnectScope = scope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
-        val root = TvAuthorizationCoordinator(auth, interceptor, scope, "Fixture TV", "test", clock,
+            durability = durability, commandScope = scope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance },
+            connected = { sessions.value },
+            signedIn = { server, identity -> sessions.value = testSession(server, identity.user, ++epochs, identity.loginGeneration) })
+        /** The lifecycle's start, natively: the stored session's read and validation bind the session. */
+        suspend fun start() {
+            val (server, account) = auth.readStoredSession()
+            val validated = if (account != null) auth.validateSession() as? ApiResult.Success else null
+            sessions.value = validated?.let { testSession(server!!, it.data.user, ++epochs, it.data.loginGeneration) }
+        }
+        val root = TvAuthorizationCoordinator(auth, sessions, views, interceptor, scope, "Fixture TV", "test", clock,
             object : EnrollmentStore {
                 var saved: EnrollmentRecovery? = null
                 override fun read() = saved

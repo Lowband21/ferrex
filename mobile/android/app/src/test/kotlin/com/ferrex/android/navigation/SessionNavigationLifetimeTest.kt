@@ -17,10 +17,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ferrex.android.core.api.CurrentUser
-import com.ferrex.android.core.api.SetupStatus
-import com.ferrex.android.core.auth.AuthConnectionHealth
-import com.ferrex.android.core.auth.RecoverableFailureReason
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
+import com.ferrex.android.core.connection.testView
+import com.ferrex.presentation.core.ConnectionState
+import com.ferrex.presentation.core.ConnectionView
+import com.ferrex.presentation.core.NoServerReason
+import com.ferrex.presentation.core.OutageCause
+import com.ferrex.presentation.core.SignedOutReason
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,9 +66,8 @@ class SessionNavigationLifetimeTest {
             val original = h.nav.currentBackStackEntry!!.id
             val operation = h.start()
             h.framesUntil { h.entered.isCompleted }
-            val authenticated = h.sessions.value as SessionState.Authenticated
-            h.sessions.value = authenticated.copy(connectionHealth = AuthConnectionHealth.Probing,
-                offlineReason = RecoverableFailureReason.ServerUnreachable)
+            // The same session on an outage, as the lifecycle keeps it bound.
+            h.sessions.value = testSession(h.server, CurrentUser("viewer", "Viewer"), online = false)
             h.frames(60)
             assertEquals(FerrexRoutes.HOME, h.nav.currentDestination?.route)
             assertEquals(original, h.nav.currentBackStackEntry!!.id)
@@ -81,17 +84,18 @@ class SessionNavigationLifetimeTest {
             val original = h.nav.currentBackStackEntry!!.id
             val operation = h.start()
             h.framesUntil { h.entered.isCompleted }
-            h.sessions.value = SessionState.NeedsLogin(h.server)
+            h.sessions.value = null
+            h.views.value = h.initial
             h.framesUntil { h.nav.currentDestination?.route == FerrexRoutes.LOGIN &&
                 operation.isCancelled && h.disposedEntries.contains(original) }
             assertNull(h.nav.previousBackStackEntry)
 
-            h.sessions.value = SessionState.RecoverableFailure(h.server, RecoverableFailureReason.ValidationUnavailable)
+            h.views.value = testView(ConnectionState.Unavailable(h.server, null, false, OutageCause.UNEXPECTED, false, null))
             h.framesUntil { h.nav.currentDestination?.route == FerrexRoutes.RECOVERY }
             h.frames(60)
             assertNull(h.nav.previousBackStackEntry)
 
-            h.sessions.value = SessionState.Loading
+            h.views.value = testView(ConnectionState.Connecting(h.server))
             h.framesUntil { h.nav.currentDestination?.route == FerrexRoutes.LOADING }
             h.frames(60)
             assertNull(h.nav.previousBackStackEntry)
@@ -106,8 +110,8 @@ class SessionNavigationLifetimeTest {
             val original = h.nav.currentBackStackEntry!!.id
             val operation = h.start()
             h.framesUntil { h.entered.isCompleted }
-            // AuthManager.loginWithPassword makes exactly this replacement before its API call.
-            h.sessions.value = SessionState.NeedsLogin(h.server)
+            // Another SignedOut view of the same server keeps the login flow's entry.
+            h.views.value = testView(ConnectionState.SignedOut(h.server, SignedOutReason.SIGNED_OUT))
             h.frames(60)
             assertEquals(FerrexRoutes.LOGIN, h.nav.currentDestination?.route)
             assertEquals(original, h.nav.currentBackStackEntry!!.id)
@@ -124,8 +128,8 @@ class SessionNavigationLifetimeTest {
             val original = h.nav.currentBackStackEntry!!.id
             val operation = h.start()
             h.framesUntil { h.entered.isCompleted }
-            // connectToServer publishes Loading before awaiting its persistence receipt.
-            h.sessions.value = SessionState.Loading
+            // The chosen server is probed: the lifecycle shows Connecting.
+            h.views.value = testView(ConnectionState.Connecting(h.server))
             h.framesUntil { operation.isCancelled && h.disposedEntries.contains(original) }
             assertEquals(FerrexRoutes.LOADING, h.nav.currentDestination?.route)
             h.release.complete(Unit)
@@ -139,7 +143,7 @@ class SessionNavigationLifetimeTest {
             val original = h.nav.currentBackStackEntry!!.id
             val operation = h.start()
             h.framesUntil { h.entered.isCompleted }
-            h.sessions.value = h.initial.copy()
+            h.views.value = h.initial.copy()
             h.frames(60)
             assertEquals(original, h.nav.currentBackStackEntry!!.id)
             assertFalse(operation.isCancelled)
@@ -155,11 +159,12 @@ class SessionNavigationLifetimeTest {
         private val startAuthenticated: Boolean = false,
     ) : AutoCloseable {
         val server = "http://fixture.invalid"
-        val initial = SessionState.NeedsLogin(server, setupStatus = SetupStatus())
-        val sessions = MutableStateFlow<SessionState>(when {
-            startAuthenticated -> SessionState.Authenticated(server, CurrentUser("viewer", "Viewer"), false,
-                sessionKey = "runtime", loginGeneration = "login")
-            startAtServer -> SessionState.NoServer()
+        val initial = testView(ConnectionState.SignedOut(server, SignedOutReason.NO_SESSION))
+        val sessions = MutableStateFlow<SignedInSession?>(
+            if (startAuthenticated) testSession(server, CurrentUser("viewer", "Viewer")) else null)
+        val views = MutableStateFlow<ConnectionView?>(when {
+            startAuthenticated -> sessions.value!!.view
+            startAtServer -> testView(ConnectionState.NoServer(NoServerReason.FIRST_RUN))
             else -> initial
         })
         val disposedEntries = mutableSetOf<String>()
@@ -172,7 +177,8 @@ class SessionNavigationLifetimeTest {
         private val activity = controller.get()
         init {
             activity.setContent {
-                val state by sessions.collectAsState()
+                val session by sessions.collectAsState()
+                val view by views.collectAsState()
                 val navigation = rememberNavController()
                 SideEffect { nav = navigation }
                 NavHost(navigation, startDestination = FerrexRoutes.LOADING) {
@@ -182,7 +188,7 @@ class SessionNavigationLifetimeTest {
                     composable(FerrexRoutes.HOME) { entry -> HeldEntry(entry.id) }
                     composable(FerrexRoutes.RECOVERY) { entry -> HeldEntry(entry.id) }
                 }
-                SessionNavigationEffect(state, navigation)
+                SessionNavigationEffect(routeOf(view, session, picking = false), navigation)
             }
             val route = when {
                 startAuthenticated -> FerrexRoutes.HOME

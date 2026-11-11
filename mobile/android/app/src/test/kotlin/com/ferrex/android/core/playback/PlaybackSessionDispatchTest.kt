@@ -1,7 +1,8 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.*
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.collections.*
@@ -33,7 +34,8 @@ class PlaybackSessionDispatchTest {
     private val server = MockWebServer()
     private val other = MockWebServer()
     private val auth = AuthInterceptor()
-    private val sessions = MutableStateFlow<SessionState>(SessionState.Loading)
+    private val sessions = MutableStateFlow<SignedInSession?>(null)
+    private var logins = 0uL
     private val authorities = MutableStateFlow(ContentAccessState())
     private val movieId = "10000000-0000-4000-8000-000000000001"
     private val fileId = "20000000-0000-4000-8000-000000000001"
@@ -51,13 +53,12 @@ class PlaybackSessionDispatchTest {
     @After fun close() { server.shutdown(); other.shutdown() }
     private fun login(url: String, token: String, generation: String) {
         auth.beginAuthOperation(url); auth.setAccessToken(token)
-        sessions.value = SessionState.Authenticated(url, CurrentUser("user", "name"), false,
-            sessionKey = generation, loginGeneration = generation)
+        sessions.value = testSession(url, CurrentUser("user", "name"), ++logins, loginGeneration = generation)
         authorities.value = ContentAccessState(url.trimEnd('/'), "user", grant, authorities.value.epoch + 1)
         // This dispatch fixture supplies a fresh authorized Details read after each login.
         metadata.forEach(::retainMetadata)
     }
-    private fun authority() = RouteRestoreBinding.current(sessions.value, authorities.value, now)?.let { LibraryIndexBinding(it, 1, 1) }
+    private fun authority() = RouteRestoreBinding.current(sessions.value, authorities.value)?.let { LibraryIndexBinding(it, 1, 1) }
     private fun retainMetadata(targets: PlaybackTargetAdmission) {
         authority()?.let { targets.retain(it, DetailLoadResult.Movie(source, MovieDetail(movieId, libraryId, "Fixture", null, null,
             null, null, null, null, emptyList(), null, null, null, fileId, null, DetailImageSet()))) }
@@ -150,11 +151,12 @@ class PlaybackSessionDispatchTest {
 
     @Test fun expiredOrUnpermittedSourceCannotBindOrDispatch() = runTest {
         val bound = dependencies(this, StandardTestDispatcher(testScheduler)).bind(route)!!
-        now = 10000
+        // A lapsed grant is published as none (the lifecycle ends Ready at its lapse).
+        val granted = authorities.value
+        authorities.value = granted.copy(snapshot = null)
         assertNull(dependencies(this, Dispatchers.IO).bind(route))
         assertFalse(bound.ticket!!.fetchTicket("file") is ApiResult.Success)
-        now = 1000
-        authorities.value = authorities.value.copy(snapshot = grant.copy(permittedLibraryIds = emptyList()))
+        authorities.value = granted.copy(snapshot = grant.copy(permittedLibraryIds = emptyList()))
         assertNull(dependencies(this, Dispatchers.IO).bind(route))
         assertEquals(0, server.requestCount)
     }
@@ -290,7 +292,7 @@ class PlaybackSessionDispatchTest {
                     players.single().position = 40000
                     owner.finish()
                     login(server.url("/").toString(), "replacement", "replacement")
-                    owner.launch(route, expectedSessionKey = "replacement")
+                    owner.launch(route, expectedSessionKey = sessions.value!!.sessionKey)
                     owner.state.first { it is PlaybackPlayerState.Ready }
                     players.last().position = 60000
                     players.last().events.paused()
@@ -341,7 +343,7 @@ class PlaybackSessionDispatchTest {
                 assertTrue((result as ApiResult.NetworkError).message.contains("uncertain"))
                 withContext(main) {
                     login(server.url("/").toString(), "replacement", "unknown-replacement")
-                    owner.launch(route, expectedSessionKey = "unknown-replacement")
+                    owner.launch(route, expectedSessionKey = sessions.value!!.sessionKey)
                     owner.state.first { it is PlaybackPlayerState.Ready }
                     players.last().position = 8000
                     owner.finish()
@@ -386,7 +388,7 @@ class PlaybackSessionDispatchTest {
                 assertEquals(listOf(12.0 to "Bearer old"), writes.toList())
                 withContext(main) {
                     login(server.url("/").toString(), "replacement", "recovered-$status")
-                    assertTrue(owner.launch(route, expectedSessionKey = "recovered-$status"))
+                    assertTrue(owner.launch(route, expectedSessionKey = sessions.value!!.sessionKey))
                     owner.state.first { it is PlaybackPlayerState.Ready }
                     players.last().position = 60000
                     players.last().events.paused()
@@ -434,7 +436,7 @@ class PlaybackSessionDispatchTest {
                         players.single().events.paused()
                         owner.finish() // Unsent old-binding ordinary/terminal work must be retired.
                         login(server.url("/").toString(), "replacement", "replacement-$status")
-                        assertTrue(owner.launch(route, expectedSessionKey = "replacement-$status"))
+                        assertTrue(owner.launch(route, expectedSessionKey = sessions.value!!.sessionKey))
                         owner.state.first { it is PlaybackPlayerState.Ready }
                         players.last().position = 60000
                         players.last().events.paused()

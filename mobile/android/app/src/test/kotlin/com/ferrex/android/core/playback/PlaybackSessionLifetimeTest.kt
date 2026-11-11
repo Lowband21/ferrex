@@ -219,30 +219,6 @@ class PlaybackSessionLifetimeTest {
         assertEquals(1, players.last().releases)
     }
 
-    @Test fun elapsedLeaseDeadlineStopsActivePlayerDespiteWrongWallWithoutTerminalWrite() = runTest(dispatcher) {
-        val clock = LeaseTestClock()
-        leaseState = leaseTestState(clock)
-        val owner = owner()
-        assertTrue(owner.launch(route))
-        runCurrent()
-        val player = players.single()
-        assertEquals(1, player.preparations)
-        val attachment = owner.attach(owner.launchId)!!
-        clock.wall = Instant.MAX
-        assertTrue(owner.attached(attachment))
-        val remaining = leaseState!!.remainingValidityMillis()
-        clock.elapsed += (remaining - 1) * 1_000_000L
-        advanceTimeBy(remaining - 1)
-        runCurrent()
-        assertNotNull(owner.activeRoute)
-        clock.elapsed += 2_000_000L
-        advanceTimeBy(2)
-        runCurrent()
-        assertNull(owner.activeRoute)
-        assertEquals(1, player.releases)
-        assertEquals(0, terminals)
-    }
-
     @Test fun clearingAndReconstructingViewModelKeepsPlayerAndOneProgressWriter() = runTest(dispatcher) {
         val first = owner()
         assertTrue(first.launch(route))

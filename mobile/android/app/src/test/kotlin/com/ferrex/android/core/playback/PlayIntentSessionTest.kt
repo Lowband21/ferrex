@@ -37,8 +37,9 @@ class PlayIntentSessionTest {
     private val first = "00000000-0000-4000-8000-000000000001"
     private val second = "00000000-0000-4000-8000-000000000002"
     private val ready = Readiness(networkActions = true, networkMessage = null, substrate = true)
-    private val authorities = PlayIntentAuthority()
-    private val signedIn = authorities.of("https://ferrex.test", "account-a", "session-1")
+    // The connection lifecycle's authorities (D6): another account is another epoch.
+    private val signedIn = Authority("account-a", "https://ferrex.test", 1uL, 1uL)
+    private val other = Authority("account-b", "https://ferrex.test", 2uL, 1uL)
 
     /** A "Resume next" route: no position and not starting over, so the server's position decides. */
     private fun serverResume(id: String = first) = PlaybackRouteContract(
@@ -91,7 +92,7 @@ class PlayIntentSessionTest {
         var authority = signedIn
         val host = Gated(this) { authority }
         host.play(serverResume()); runCurrent()
-        authority = authorities.of("https://ferrex.test", "account-b", "session-2")
+        authority = other
         host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
         assertTrue(host.launched.isEmpty())
     }
@@ -128,7 +129,7 @@ class PlayIntentSessionTest {
     fun lateProgressAfterAnAuthorityChangeIsDropped() = runTest {
         val host = Gated(this)
         host.play(serverResume()); runCurrent()
-        host.session.authorityChanged(authorities.of("https://ferrex.test", "account-b", "session-2"))
+        host.session.authorityChanged(other)
         host.reads.single().second.complete(recorded(600_000, 1_500_000)); advanceUntilIdle()
         assertTrue(host.launched.isEmpty())
     }

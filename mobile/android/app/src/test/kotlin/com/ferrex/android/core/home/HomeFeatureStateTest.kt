@@ -1,7 +1,8 @@
 package com.ferrex.android.core.home
 
 import com.ferrex.android.core.api.*
-import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.connection.SignedInSession
+import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.contentaccess.*
@@ -23,16 +24,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class HomeFeatureStateTest {
-    private suspend fun fixture(block: suspend (HomeController, SessionState.Authenticated, LibraryRepositoryState, AtomicReference<HomeResponse>, AtomicInteger) -> Unit) {
+    private suspend fun fixture(block: suspend (HomeController, SignedInSession, LibraryRepositoryState, AtomicReference<HomeResponse>, AtomicInteger) -> Unit) {
         val server = MockWebServer(); server.start()
         val origin = server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/')
         val parent = Files.createTempDirectory("native-home-")
-        val session = SessionState.Authenticated(origin, CurrentUser(HOME_ACCOUNT, "fixture"), false, sessionKey = "login", loginGeneration = "login")
+        val session = testSession(origin, CurrentUser(HOME_ACCOUNT, "fixture"), loginGeneration = "login")
         ContentAccessAuthority.beginSession(origin, HOME_ACCOUNT)
         ContentAccessAuthority.observe(origin, HOME_ACCOUNT, ContentAccessSnapshot(HOME_ACCOUNT, HOME_SERVER, 1, 1, listOf(HOME_SERVER),
             Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(3600).toString()))
         val scope = ServerCacheScope.from(origin, HOME_ACCOUNT)
-        val binding = homeBinding(origin)
+        val binding = homeBinding(origin, session.sessionKey)
         val commands = AtomicInteger()
         val first = HomeItem("movie:$HOME_COLLECTION", CollectionMediaId("movie", HOME_COLLECTION), HomeMediaType.Movie, "Server title",
             poster_iid = HOME_ACCOUNT, playback = HomePlayback(HOME_OPERATION, HomeMediaType.Movie, HomePlaybackHint.Resume),
@@ -82,13 +83,13 @@ class HomeFeatureStateTest {
             assertEquals(HOME_COLLECTION, coldRoute.mediaId)
             assertNull(coldRoute.libraryId) // Only an explicit targeted reference read may supply an owner.
             assertTrue(HomeFeatureState.isCurrentDetails(controller, session, repo, "optional", "movie:$HOME_COLLECTION", coldRoute))
-            assertFalse(HomeFeatureState.isCurrentDetails(controller, session.copy(sessionKey = "replacement"), repo, "optional", "movie:$HOME_COLLECTION", coldRoute))
+            assertFalse(HomeFeatureState.isCurrentDetails(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), repo, "optional", "movie:$HOME_COLLECTION", coldRoute))
             assertFalse(HomeFeatureState.isCurrentDetails(controller, session, repo, "optional", "movie:$HOME_COLLECTION", coldRoute.copy(mediaId = HOME_OPERATION)))
             assertEquals(HOME_ACCOUNT, cold.rows.first { it.key == "optional" }.items.single().card.imageKey!!.iid)
-            assertTrue(HomeFeatureState.project(controller, session.copy(sessionKey = "replacement"), null, allowColdDetails = true).rows.isEmpty())
+            assertTrue(HomeFeatureState.project(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), null, allowColdDetails = true).rows.isEmpty())
             val foreign = repo.copy(scope = ServerCacheScope.from(session.serverUrl, HOME_COLLECTION))
             assertNull(HomeFeatureState.project(controller, session, foreign).rows.first().items.single().openRoute)
-            assertTrue(HomeFeatureState.project(controller, session.copy(sessionKey = "replacement"), repo).rows.isEmpty())
+            assertTrue(HomeFeatureState.project(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), repo).rows.isEmpty())
             ContentAccessAuthority.revoke()
             assertTrue(HomeFeatureState.project(controller, session, repo).rows.isEmpty())
             controller.bind(null)
@@ -131,7 +132,7 @@ class HomeFeatureStateTest {
             assertEquals(expected, HomeFeatureState.openRow(controller, session, "optional"))
             assertNull(HomeFeatureState.openRow(controller, session, "hidden"))
             assertNull(HomeFeatureState.openRow(controller, session, "unavailable"))
-            assertNull(HomeFeatureState.openRow(controller, session.copy(sessionKey = "replacement"), "optional"))
+            assertNull(HomeFeatureState.openRow(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), "optional"))
             val row = response.get().rows.first { it.row_key == "optional" }
             assertNull(row.copy(source = HomeSource.Unsupported("future")).destination())
             assertNull(row.copy(collection_id = HOME_ACCOUNT,
@@ -146,7 +147,7 @@ class HomeFeatureStateTest {
             assertEquals(HOME_OPERATION, capture.route.mediaId)
             assertEquals(HOME_SERVER, capture.route.libraryId)
             assertTrue(HomeFeatureState.isCurrentPlay(capture, controller, session, repo))
-            assertFalse(HomeFeatureState.isCurrentPlay(capture, controller, session.copy(sessionKey = "replacement"), repo))
+            assertFalse(HomeFeatureState.isCurrentPlay(capture, controller, session.copy(authority = session.authority.copy(epoch = 99uL)), repo))
             response.set(response.get().copy(layout_revision = 1))
             controller.load().await()
             assertFalse(HomeFeatureState.isCurrentPlay(capture, controller, session, repo))

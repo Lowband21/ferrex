@@ -1,5 +1,6 @@
 package com.ferrex.android.core.library
 
+import com.ferrex.android.core.contentaccess.observe
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.image.ImageCacheClearer
 import com.ferrex.android.core.image.ImageRequestKey

@@ -34,7 +34,7 @@ class RemoteRuntimeProjectionTest {
         val credentials=AuthInterceptor()
         val storage=EncryptedAuthStorage { context.getSharedPreferences("runtime-projection",Context.MODE_PRIVATE) }
         val auth=AuthManager(FerrexApiClient(http,config),storage,config,credentials,
-            TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",reconnectScope=backgroundScope)
+            TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",commandScope=backgroundScope)
         val host=PlaybackSessionHost(bind={ error("controller-only trace has no local launch") },
             changes=MutableStateFlow(Unit),makePlayer={ error("controller-only trace has no player") },ownerScope=backgroundScope)
         val runtime=RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }
@@ -61,7 +61,7 @@ class RemoteRuntimeProjectionTest {
         val context=RuntimeEnvironment.getApplication()
         val http=OkHttpClient();val config=ServerConfig();val credentials=AuthInterceptor()
         val auth=AuthManager(FerrexApiClient(http,config),EncryptedAuthStorage { context.getSharedPreferences("runtime-ordering",Context.MODE_PRIVATE) },config,credentials,
-            TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",reconnectScope=backgroundScope)
+            TokenRefreshAuthenticator(config,credentials),"Synthetic phone","test",commandScope=backgroundScope)
         val host=PlaybackSessionHost(bind={ error("no local launch") },changes=MutableStateFlow(Unit),makePlayer={ error("no native player") },ownerScope=backgroundScope)
         return Fixture(RemoteRuntime(context,auth,credentials,host,http,backgroundScope) { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) },host,http)
     }

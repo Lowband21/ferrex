@@ -1,5 +1,7 @@
 package com.ferrex.android.core.api
 
+import com.ferrex.presentation.core.ConnectionFailure
+import com.ferrex.presentation.core.ConnectionResult
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -10,128 +12,78 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * The OkHttp 401 hook (D6): a 401 on the current token is reported to the connection lifecycle,
+ * which classifies a refresh's outcome; the hook keeps only its single-flight refresh and replay.
+ */
 class TokenRefreshAuthenticatorTest {
+    private fun refused(status: Int?, body: String = ""): Pair<Request?, ConnectionResult> = MockWebServer().use { server ->
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(status ?: 200).setBody(body)) }
+        server.start()
+        val interceptor = AuthInterceptor().apply { setAccessToken("old-access") }
+        val authenticator = TokenRefreshAuthenticator(ServerConfig().apply { setUrl(server.url("/").toString()) }, interceptor)
+        val reports = mutableListOf<Long>()
+        authenticator.refreshTokenProvider = { "refresh" }
+        authenticator.onUnauthorized = { epoch, _ -> reports += epoch }
+        val retry = authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access")))
+        // Reported once, and the refused token stays until the lifecycle ends the session.
+        assertEquals(listOf(7L), reports)
+        assertEquals("old-access", interceptor.accessToken)
+        retry to authenticator.refresh(null)
+    }
+
     @Test
-    fun retryGuardAvoidsInfiniteRefreshLoopAndInvalidatesSession() {
+    fun retryGuardReportsTheRefusedReplayWithoutRefreshingAgain() {
         val interceptor = AuthInterceptor()
         interceptor.setAccessToken("old-access")
         val authenticator = TokenRefreshAuthenticator(ServerConfig(), interceptor)
-        val invalidations = mutableListOf<RefreshInvalidationReason>()
+        val reports = mutableListOf<Pair<Long, Long>>()
         authenticator.refreshTokenProvider = { error("provider should not be called") }
-        authenticator.onSessionInvalidated = { invalidations += it }
+        authenticator.onUnauthorized = { epoch, revision -> reports += epoch to revision }
 
-        val request = Request.Builder()
-            .url("http://ferrex.local/api/v1/users/me")
+        val request = authorizedUserRequest("old-access").newBuilder()
             .header(TokenRefreshAuthenticator.RETRY_HEADER, "true")
             .build()
 
         assertNull(authenticator.authenticate(null, unauthorizedResponse(request)))
-        assertEquals(listOf(RefreshInvalidationReason.RetriedRequestRejected), invalidations)
-        assertNull(interceptor.accessToken)
+        assertEquals(listOf(7L to interceptor.credentialRevision.value), reports)
+        assertEquals("old-access", interceptor.accessToken)
     }
 
     @Test
-    fun missingRefreshTokenInvalidatesWithoutRetry() {
+    fun missingRefreshTokenIsReportedAndTheLifecycleRefreshAnswers401() {
         val interceptor = AuthInterceptor()
         interceptor.setAccessToken("old-access")
         val authenticator = TokenRefreshAuthenticator(ServerConfig(), interceptor)
-        val invalidations = mutableListOf<RefreshInvalidationReason>()
+        val reports = mutableListOf<Long>()
         authenticator.refreshTokenProvider = { null }
-        authenticator.onSessionInvalidated = { invalidations += it }
+        authenticator.onUnauthorized = { epoch, _ -> reports += epoch }
 
-        val request = authorizedUserRequest("old-access")
-
-        assertNull(authenticator.authenticate(null, unauthorizedResponse(request)))
-        assertEquals(listOf(RefreshInvalidationReason.MissingRefreshToken), invalidations)
-        assertNull(interceptor.accessToken)
+        assertNull(authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access"))))
+        assertEquals(listOf(7L), reports)
+        assertEquals(ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort())), authenticator.refresh(null))
     }
 
     @Test
-    fun refreshHttpFailureInvalidatesWithoutRetry() {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(401).setBody("revoked"))
-            server.start()
-
-            val interceptor = AuthInterceptor()
-            interceptor.setAccessToken("old-access")
-            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
-            val authenticator = TokenRefreshAuthenticator(config, interceptor)
-            val invalidations = mutableListOf<RefreshInvalidationReason>()
-            authenticator.refreshTokenProvider = { "refresh" }
-            authenticator.onSessionInvalidated = { invalidations += it }
-
-            assertNull(authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access"))))
-
-            assertEquals("/api/v1/auth/refresh", server.takeRequest().path)
-            assertEquals(listOf(RefreshInvalidationReason.RefreshRejected), invalidations)
-            assertNull(interceptor.accessToken)
-        }
+    fun refusedRefreshIsClassifiedByTheLifecycle() {
+        val (retry, result) = refused(401, "revoked")
+        assertNull(retry)
+        assertEquals(ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort())), result)
     }
 
     @Test
-    fun refreshServerFailureReportsTemporaryUnavailableWithoutClearingAccessToken() {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
-            server.start()
-
-            val interceptor = AuthInterceptor()
-            interceptor.setAccessToken("old-access")
-            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
-            val authenticator = TokenRefreshAuthenticator(config, interceptor)
-            val invalidations = mutableListOf<RefreshInvalidationReason>()
-            var temporaryFailures = 0
-            authenticator.refreshTokenProvider = { "refresh" }
-            authenticator.onSessionInvalidated = { invalidations += it }
-            authenticator.onRefreshTemporarilyUnavailable = { temporaryFailures += 1 }
-
-            assertNull(authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access"))))
-
-            assertEquals("/api/v1/auth/refresh", server.takeRequest().path)
-            assertTrue(invalidations.isEmpty())
-            assertEquals(1, temporaryFailures)
-            assertEquals("old-access", interceptor.accessToken)
-        }
+    fun unavailableRefreshIsClassifiedByTheLifecycle() {
+        val (retry, result) = refused(503, "unavailable")
+        assertNull(retry)
+        assertEquals(ConnectionResult.Failed(ConnectionFailure.Http(503.toUShort())), result)
     }
 
     @Test
-    fun emptyRefreshResponseInvalidatesWithoutRetry() {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(200).setBody(""))
-            server.start()
-
-            val interceptor = AuthInterceptor()
-            interceptor.setAccessToken("old-access")
-            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
-            val authenticator = TokenRefreshAuthenticator(config, interceptor)
-            val invalidations = mutableListOf<RefreshInvalidationReason>()
-            authenticator.refreshTokenProvider = { "refresh" }
-            authenticator.onSessionInvalidated = { invalidations += it }
-
-            assertNull(authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access"))))
-
-            assertEquals(listOf(RefreshInvalidationReason.InvalidRefreshResponse), invalidations)
-            assertNull(interceptor.accessToken)
-        }
-    }
-
-    @Test
-    fun invalidRefreshResponseInvalidatesWithoutRetry() {
-        MockWebServer().use { server ->
-            server.enqueue(MockResponse().setResponseCode(200).setBody("not-json"))
-            server.start()
-
-            val interceptor = AuthInterceptor()
-            interceptor.setAccessToken("old-access")
-            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
-            val authenticator = TokenRefreshAuthenticator(config, interceptor)
-            val invalidations = mutableListOf<RefreshInvalidationReason>()
-            authenticator.refreshTokenProvider = { "refresh" }
-            authenticator.onSessionInvalidated = { invalidations += it }
-
-            assertNull(authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access"))))
-
-            assertEquals(listOf(RefreshInvalidationReason.InvalidRefreshResponse), invalidations)
-            assertNull(interceptor.accessToken)
+    fun emptyOrUnreadableRefreshIsInvalid() {
+        for (body in listOf("", "not-json")) {
+            val (retry, result) = refused(null, body)
+            assertNull(retry)
+            assertEquals(ConnectionResult.Failed(ConnectionFailure.Invalid), result)
         }
     }
 
@@ -154,13 +106,13 @@ class TokenRefreshAuthenticatorTest {
             val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
             val authenticator = TokenRefreshAuthenticator(config, interceptor)
             var persisted: AuthTokens? = null
-            val invalidations = mutableListOf<RefreshInvalidationReason>()
+            val reported = mutableListOf<Long>()
             authenticator.refreshTokenProvider = { "refresh" }
             authenticator.onTokenRefreshed = {
                 tokens, _ -> persisted = tokens
                 true
             }
-            authenticator.onSessionInvalidated = { invalidations += it }
+            authenticator.onUnauthorized = { _, revision -> reported += revision }
 
             val retry = authenticator.authenticate(null, unauthorizedResponse(authorizedUserRequest("old-access")))
 
@@ -168,8 +120,10 @@ class TokenRefreshAuthenticatorTest {
             assertEquals("true", retry?.header(TokenRefreshAuthenticator.RETRY_HEADER))
             assertEquals("new-access", interceptor.accessToken)
             assertEquals("rotated-refresh", persisted?.refreshToken)
-            assertTrue(invalidations.isEmpty())
             assertEquals("/api/v1/auth/refresh", server.takeRequest().path)
+            // The lifecycle's Refresh for that report joins this one: a token was published since (C2).
+            assertEquals(ConnectionResult.Refreshed, authenticator.refresh(reported.single()))
+            assertEquals(1, server.requestCount)
         }
     }
 
@@ -281,6 +235,7 @@ class TokenRefreshAuthenticatorTest {
     private fun authorizedUserRequest(token: String): Request = Request.Builder()
         .url("http://ferrex.local/api/v1/users/me")
         .header("Authorization", "Bearer $token")
+        .tag(ConnectionRequestEpoch::class.java, ConnectionRequestEpoch(7))
         .build()
 
     private fun unauthorizedResponse(request: Request): Response = Response.Builder()
