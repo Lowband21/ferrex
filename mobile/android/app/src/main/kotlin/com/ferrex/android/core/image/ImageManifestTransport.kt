@@ -1,5 +1,6 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.api.NoReachabilityEvidence
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.library.LibrarySyncFailure
 import com.ferrex.android.core.library.LibrarySyncResult
@@ -55,7 +56,7 @@ class OkHttpImageManifestTransport(
             val validKeys = ImageFlatBuffers.validKeys(keys)
             if (validKeys.isEmpty()) return@withContext LibrarySyncResult.Success(emptyList())
             try {
-                val request = Request.Builder()
+                val request = NoReachabilityEvidence.tag(Request.Builder())
                     .url("${serverConfig.requireUrl()}${Routes.MANIFEST}")
                     .post(ImageFlatBuffers.buildManifestRequest(validKeys).toRequestBody(FLATBUFFERS_MEDIA_TYPE))
                     .header("Accept", FLATBUFFERS_MIME)
@@ -93,7 +94,7 @@ class OkHttpImageManifestTransport(
             val body = buildJsonObject { putJsonArray("requests") { keys.forEach { key -> add(buildJsonObject {
                 put("iid", key.iid); putJsonObject("imz") { put("Backdrop", requireNotNull(key.backdropSize).name) }
             }) } } }
-            val request = Request.Builder().url("${serverConfig.requireUrl()}${Routes.MANIFEST}")
+            val request = NoReachabilityEvidence.tag(Request.Builder()).url("${serverConfig.requireUrl()}${Routes.MANIFEST}")
                 .header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Http(response.code, "HTTP ${response.code}"))

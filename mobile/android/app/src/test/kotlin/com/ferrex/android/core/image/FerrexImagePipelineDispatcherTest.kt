@@ -28,9 +28,10 @@ class FerrexImagePipelineDispatcherTest {
 
         assertSame(api.dispatcher, image.dispatcher)
         assertSame(api.connectionPool, image.connectionPool)
-        // The blob gauge is the outermost interceptor; the API chain follows unchanged.
+        // The blob gauge is the outermost interceptor, then the tag that keeps a failed image from
+        // counting as an outage (D6); the API chain follows unchanged.
         assertSame(gauge, image.interceptors.first())
-        assertEquals(api.interceptors, image.interceptors.drop(1))
+        assertEquals(api.interceptors, image.interceptors.drop(2))
         assertEquals(1, api.interceptors.size)
         assertSame(api.authenticator, image.authenticator)
     }

@@ -162,6 +162,8 @@ fun PhoneLoginScreen(
     view: ConnectionView,
     server: String,
     setup: SetupStatus?,
+    /** Why the host ended the session this flow replaces, shown first. */
+    notice: String?,
     onLogin: suspend (String, String) -> LoginResult,
     onRefreshSetup: () -> Unit,
     onAction: (ConnectionActionKind) -> Unit,
@@ -170,7 +172,7 @@ fun PhoneLoginScreen(
     val scope = rememberCoroutineScope()
     var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var message by remember(view.status) { mutableStateOf(signInNotice(view)) }
+    var message by remember(view.status, notice) { mutableStateOf(notice ?: signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
 
     fun login() {

@@ -245,6 +245,7 @@ fun TvServerConnectScreen(
     currentServer: String?,
     onConnect: suspend (String) -> ConnectResult,
     onAction: (ConnectionActionKind) -> Unit,
+    onCancel: (() -> Unit)? = null,
 ) {
     val state = TvServerForm(view?.status?.key.orEmpty(), currentServer)
     val scope = rememberCoroutineScope()
@@ -307,7 +308,8 @@ fun TvServerConnectScreen(
             // This editor is the Change server executor: the lifecycle's other actions follow Connect.
             actions = listOf(TvActionPanelAction(key = "connect", label = "Retry / Connect", role = TvActionRole.Retry,
                 enabled = !busy && form.address.text.isNotBlank(), busy = busy, onSelect = { connect() })) +
-                tvConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction),
+                tvConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction) +
+                listOfNotNull(onCancel?.let { TvActionPanelAction("cancel", "Cancel", TvActionRole.SettingsExit, enabled = !busy, onSelect = it) }),
             focusRestorer = form.actionFocus,
             surfaceKey = "server-actions",
             autoFocus = !form.urlFocused,
@@ -328,6 +330,8 @@ fun TvLoginScreen(
     view: ConnectionView,
     server: String,
     setup: SetupStatus?,
+    /** Why the host ended the session this flow replaces, shown first. */
+    notice: String?,
     onLogin: suspend (String, String) -> LoginResult,
     onRefreshSetup: () -> Unit,
     onAction: (ConnectionActionKind) -> Unit,
@@ -340,7 +344,7 @@ fun TvLoginScreen(
     val scope = rememberCoroutineScope()
     var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var message by remember(reason) { mutableStateOf(signInNotice(view)) }
+    var message by remember(reason, notice) { mutableStateOf(notice ?: signInNotice(view)) }
     var busy by remember { mutableStateOf(false) }
     var loginFocusTarget by remember(reason, isFatal) {
         // A server that needs setup has no form: focus starts on the actions.

@@ -117,6 +117,7 @@ internal fun TvFerrexNavGraph(
     val session by connection.session.collectAsState()
     val setup by connection.setup.collectAsState()
     val picking by connection.pickerOpen.collectAsState()
+    val notice by connection.notice.collectAsState()
     // Keep the caller composed, but never retain a diagnostic visit across authority changes.
     val diagnosticsAuthority = diagnosticsAuthorityStamp(view, session)
     var diagnosticsOpen by rememberDiagnosticsOpen(diagnosticsAuthority)
@@ -143,6 +144,7 @@ internal fun TvFerrexNavGraph(
             currentServer = current?.state?.serverOrNull,
             onConnect = connection::chooseServer,
             onAction = ::act,
+            onCancel = if (picking && current?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
         )
         state == null && (current == null || current.state is ConnectionState.Connecting) -> TvLoadingScreen()
         state == null && current != null && loginShown -> if (tvAuthorization != null && !tvAuthState.passwordSelected) {
@@ -151,6 +153,7 @@ internal fun TvFerrexNavGraph(
             view = current,
             server = current.state.serverOrNull.orEmpty(),
             setup = setup,
+            notice = notice,
             onLogin = authManager::loginWithPassword,
             onRefreshSetup = connection::refreshSetup,
             onAction = ::act,

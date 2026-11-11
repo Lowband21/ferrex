@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
-private const val STORAGE_MESSAGE = "Sign-in changes could not be saved on this device. Retry to finish signing out. Until that succeeds, restarting the app may restore the previous sign-in."
+internal const val STORAGE_MESSAGE = "Sign-in changes could not be saved on this device. Retry to finish signing out. Until that succeeds, restarting the app may restore the previous sign-in."
 
 private val UUID_REGEX = Regex(
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
@@ -54,8 +54,8 @@ class AuthManager(
     private val connected: () -> SignedInSession? = { null },
     /** A login stored its tokens: the connection lifecycle verifies access next (D6 `SignedIn`). */
     private val signedIn: (server: String, identity: SignedInIdentity) -> Unit = { _, _ -> },
-    /** The stored credentials are being cleared outside a lifecycle action (D6 `CredentialsCleared`). */
-    private val credentialsCleared: () -> Unit = {},
+    /** The stored credentials are being cleared outside a lifecycle action (D6 `CredentialsCleared`), and why. */
+    private val credentialsCleared: (notice: String) -> Unit = {},
 ) {
     private val _serverAuthSessionId = MutableStateFlow<String?>(null)
     /** Full-session refresh may replace this identity without changing the logical app login. */
@@ -359,7 +359,7 @@ class AuthManager(
             val a = synchronized(lock) {
                 if (!current(intent)) return@authCommand ConnectResult.Error("Connection request is no longer current.")
                 if (record!!.serverUrl?.let(ServerConfig::normalize) == normalized)
-                    return@authCommand ConnectResult.Error("Ferrex already uses this server. Retry to connect to it again.")
+                    return@authCommand ConnectResult.Error("Ferrex already uses this server.")
                 advance()
                 authInterceptor.clearAccessToken()
                 attempt()
@@ -517,13 +517,14 @@ class AuthManager(
 
     /**
      * A commit failed: the session ends here, and its stored credentials are cleared at the next
-     * stored-session read. The lifecycle hears it as `CredentialsCleared` once the native session ended.
+     * stored-session read. The lifecycle hears it as `CredentialsCleared` once the native session ended,
+     * and the login flow its probe starts says why.
      */
     private fun storageFailed() {
         pendingClear = true
         advance()
         authInterceptor.clearAccessToken()
-        credentialsCleared()
+        credentialsCleared(STORAGE_MESSAGE)
     }
 
     private fun binding(a: Attempt): AuthRequestBinding? = synchronized(lock) {

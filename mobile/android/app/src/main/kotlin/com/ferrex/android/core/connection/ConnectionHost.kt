@@ -124,6 +124,7 @@ class ConnectionHost(
     private val setupFlow = MutableStateFlow<SetupStatus?>(null)
     private val pickerFlow = MutableStateFlow(false)
     private val diagnosticsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val noticeFlow = MutableStateFlow<String?>(null)
 
     /** The lifecycle's latest view; none until it starts. */
     val view: StateFlow<ConnectionView?> = viewFlow.asStateFlow()
@@ -135,6 +136,8 @@ class ConnectionHost(
     val pickerOpen: StateFlow<Boolean> = pickerFlow.asStateFlow()
     /** Each `OpenDiagnostics`. */
     val diagnostics: SharedFlow<Unit> = diagnosticsFlow
+    /** What the login flow shows first: why the host ended the session it replaced (desktop `LoginNotice`). */
+    val notice: StateFlow<String?> = noticeFlow.asStateFlow()
 
     private var started = false
     private var stepping = false
@@ -153,6 +156,8 @@ class ConnectionHost(
     /** The credential revision a reported 401 answered, while that report is stepped (C2). */
     private var reported: Long? = null
     private var suspended: Long? = null
+    /** Held for the next login flow the lifecycle starts, which consumes it. */
+    private var pendingNotice: String? = null
     /** Collection save's signals of this step, sent once the step's access is published. */
     private val saves = ArrayList<(CollectionSaveController) -> Unit>()
 
@@ -225,13 +230,17 @@ class ConnectionHost(
         if (epoch > before) closePicker()
     }
 
-    /** The native session ended with its stored credentials being cleared (D6 `CredentialsCleared`). */
-    fun credentialsCleared() = send(ConnectionEvent.CredentialsCleared)
+    /** The native session ended with its stored credentials being cleared (D6 `CredentialsCleared`), for [notice]. */
+    fun credentialsCleared(notice: String? = null) = post {
+        pendingNotice = notice
+        step(ConnectionEvent.CredentialsCleared)
+    }
 
     /**
      * The address editor's choice. It goes through the lifecycle's picker (opened here when none is):
      * the native executor stores the server and fences every bound request, then reports
-     * `ServerChosen`; the current address entered again keeps the services and reports `Cancelled`.
+     * `ServerChosen`, and the next publication drops the old session's resident data and caches.
+     * The current address entered again keeps the services: an error the editor shows.
      */
     suspend fun chooseServer(url: String): ConnectResult {
         val opened = CompletableDeferred<ULong?>()
@@ -241,12 +250,12 @@ class ConnectionHost(
         }
         val op = opened.await() ?: return ConnectResult.Error("Ferrex can't change the server right now. Try again in a moment.")
         val result = withContext(io) { auth.chooseServer(url) }
-        post {
+        // An error (the current address again, storage) keeps the editor open to show it; leaving
+        // it reports `Cancelled` ([pickerCancelled]): the services were kept.
+        if (result is ConnectResult.Success) post {
             if (picker != op) return@post
             closePicker()
-            step(ConnectionEvent.Effect(op, (result as? ConnectResult.Success)?.let {
-                ConnectionResult.ServerChosen(it.serverUrl)
-            } ?: ConnectionResult.Cancelled))
+            step(ConnectionEvent.Effect(op, ConnectionResult.ServerChosen(result.serverUrl)))
         }
         return result
     }
@@ -415,17 +424,26 @@ class ConnectionHost(
         if (bound != null && bound.epoch > epoch) epoch = bound.epoch
         interceptor.connectionEpoch = epoch.toLong()
         if (state is ConnectionState.SignedOut || state is ConnectionState.LoginExpired || state is ConnectionState.NoServer) identity = null
+        // The login flow starts on SignedOut or LoginExpired and takes the held notice; it ends with that flow.
+        val login = state is ConnectionState.SignedOut || state is ConnectionState.LoginExpired
+        noticeFlow.value = if (login) pendingNotice ?: noticeFlow.value else null
+        if (login) pendingNotice = null
         val usable = state is ConnectionState.Ready || state is ConnectionState.Unavailable && state.cached
         publishAccess(bound, accepted.takeIf { usable && bound != null })
         val known = identity?.takeIf { bound != null && it.user.id == bound.account }
         sessionFlow.value = if (bound != null && known != null) SignedInSession(bound, known, view, restorations) else null
     }
 
+    /**
+     * The grant the caches read. A session that ended or was replaced (sign-out, another server or
+     * login, a new epoch) loses its scope's resident data and caches even when no grant was
+     * published at that moment, so nothing read under it renders under the next one.
+     */
     private fun publishAccess(bound: Authority?, snapshot: ContentAccessSnapshot?) {
         val before = ContentAccessAuthority.state.value
         val epoch = bound?.epoch?.toLong() ?: before.epoch
-        val lost = before.snapshot != null &&
-            (snapshot == null || before.epoch != epoch || before.snapshot.cacheKey != snapshot.cacheKey)
+        val ended = before.serverUrl != null && (bound == null || before.epoch != epoch)
+        val lost = ended || before.snapshot != null && (snapshot == null || before.snapshot.cacheKey != snapshot.cacheKey)
         val lostScope = if (lost) ServerCacheScope.fromOrNull(before.serverUrl, before.userId) else null
         ContentAccessAuthority.publish(bound?.server, bound?.account, snapshot, epoch)
         if (lost) scope.launch(io) { accessLost(lostScope) }

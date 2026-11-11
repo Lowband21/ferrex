@@ -103,7 +103,7 @@ internal class OkHttpCollectionAuthoringTransport(
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
-                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Collection authority changed")
+                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw com.ferrex.android.core.api.RequestFenced("Collection authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
             val request = Request.Builder().url(binding.scope.origin.trimEnd('/') + path).header("Accept", "application/json")

@@ -97,6 +97,7 @@ internal fun FerrexNavGraph(
     val session by connection.session.collectAsState()
     val setup by connection.setup.collectAsState()
     val picking by connection.pickerOpen.collectAsState()
+    val notice by connection.notice.collectAsState()
     var diagnosticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(connection) { connection.diagnostics.collect { diagnosticsOpen = true } }
     val route = routeOf(view, session, picking)
@@ -162,6 +163,7 @@ internal fun FerrexNavGraph(
                     view = current,
                     server = server,
                     setup = setup,
+                    notice = notice,
                     onLogin = authManager::loginWithPassword,
                     onRefreshSetup = connection::refreshSetup,
                     onAction = connection::activate,

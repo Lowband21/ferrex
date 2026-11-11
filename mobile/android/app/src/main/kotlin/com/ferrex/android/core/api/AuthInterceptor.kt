@@ -124,7 +124,8 @@ class AuthInterceptor : Interceptor {
     private fun proceed(chain: Interceptor.Chain, request: okhttp3.Request, epoch: Long): Response = try {
         chain.proceed(request)
     } catch (e: java.io.IOException) {
-        if (!chain.call().isCanceled() && request.tag(ConnectionRequestEpoch::class.java)?.lifecycle != true) onUnreachable?.invoke(epoch)
+        if (!chain.call().isCanceled() && request.tag(ConnectionRequestEpoch::class.java)?.lifecycle != true &&
+            request.tag(NoReachabilityEvidence::class.java) == null && e !is RequestFenced) onUnreachable?.invoke(epoch)
         throw e
     }
 
@@ -143,6 +144,17 @@ class AuthInterceptor : Interceptor {
 }
 
 internal data class AuthRequestEpoch(val value: Long)
+
+/**
+ * Tags a request whose failure says nothing about the server's reachability (D6): image bytes and
+ * manifests (a broken image is not an outage) and a stream's handshake (streams end on their own).
+ */
+object NoReachabilityEvidence {
+    fun tag(request: okhttp3.Request.Builder) = request.tag(NoReachabilityEvidence::class.java, this)
+}
+
+/** A request its own authority fence stopped before it was sent: no evidence about reachability. */
+class RequestFenced(message: String) : java.io.IOException(message)
 
 /** The lifecycle epoch a request was sent under; the lifecycle's own requests set [lifecycle]. */
 data class ConnectionRequestEpoch(val value: Long, val lifecycle: Boolean = false)

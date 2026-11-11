@@ -66,7 +66,7 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
         val origin = request.url
         val bound = client.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor { chain ->
             val target = chain.request().url
-            if (!current() || target.scheme != origin.scheme || target.host != origin.host || target.port != origin.port) throw IOException("Artwork authority changed")
+            if (!current() || target.scheme != origin.scheme || target.host != origin.host || target.port != origin.port) throw com.ferrex.android.core.api.RequestFenced("Artwork authority changed")
             chain.proceed(chain.request())
         }.build()
         val page = readCandidatePage(bound, request, ::current)

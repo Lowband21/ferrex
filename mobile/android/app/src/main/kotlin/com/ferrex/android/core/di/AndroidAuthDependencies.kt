@@ -201,7 +201,7 @@ internal class AndroidAuthDependencies(
         tvProofStore = com.ferrex.android.core.auth.TvAuthorizationProofStore(context),
         connected = { connection.session.value },
         signedIn = { server, identity -> connection.signedIn(server, identity) },
-        credentialsCleared = { connection.credentialsCleared() },
+        credentialsCleared = { connection.credentialsCleared(it) },
     )
 
     private fun clearScopedCaches(serverUrl: String, userId: String?) {

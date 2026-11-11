@@ -8,6 +8,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.ferrex.android.core.library.ServerCacheScope
 import kotlinx.coroutines.flow.StateFlow
+import com.ferrex.android.core.api.NoReachabilityEvidence
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 
@@ -87,6 +89,8 @@ class FerrexImagePipeline(
         ): OkHttpClient =
             authenticatedHttpClient.newBuilder()
                 .apply { interceptors().add(0, blobCalls) }
+                // Next, ahead of the API chain: a failed image is no reachability evidence (D6).
+                .apply { interceptors().add(1, Interceptor { it.proceed(NoReachabilityEvidence.tag(it.request().newBuilder()).build()) }) }
                 .build()
     }
 }
