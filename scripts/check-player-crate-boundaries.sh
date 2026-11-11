@@ -146,6 +146,18 @@ if printf '%s\n' "$settings_tree" \
   exit 1
 fi
 
+# Access receipts are current by their grant on the suspend-inclusive clock (D6). The snapshot's
+# wall-clock checks are the server's; a receipt still reaches them through Deref, so player code
+# must not call them. Only test servers (src/testing) model a wall-clock server.
+receipt_clock_pattern='\.is_current_at\(|\bverifies_snapshot\('
+for src_dir in "$repo_root"/crates/ferrex-player*/src; do
+  check_sources_with_allowlist \
+    "$src_dir" \
+    "$receipt_clock_pattern" \
+    '^[^:]*/src/testing(/|\.rs:)' \
+    "player code checks access on the wall clock; use AccessReceipt::is_current (D6)"
+done
+
 # Shared presentation crates: dependency allowlist, purity gate, Android target.
 "$repo_root/scripts/check-presentation-purity.sh"
 

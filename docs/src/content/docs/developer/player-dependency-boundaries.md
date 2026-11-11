@@ -50,10 +50,10 @@ shell translates into concrete runtime tasks.
 
 | Crate/layer | May depend on | Must not depend on |
 | --- | --- | --- |
-| `ferrex-player-foundation` | `std`, small ecosystem support crates (`serde`, `thiserror`) | `ferrex-player*`, `iced*`, `iced_aw`, `lucide-icons`, `subwave_*`, `ferrex-core`, `ferrex-model`, `ferrex-contracts`, server/domain crates |
-| `ferrex-player-api` | `ferrex-player-foundation`, schema/model crates, HTTP/runtime support | `ferrex-player`, `ferrex-player-app`, `ferrex-player-ui`, Iced, subwave |
+| `ferrex-player-foundation` | `std`, small ecosystem support crates (`serde`, `thiserror`, `rustix` for the suspend-inclusive host clock) | `ferrex-player*`, `iced*`, `iced_aw`, `lucide-icons`, `subwave_*`, `ferrex-core`, `ferrex-model`, `ferrex-contracts`, server/domain crates |
+| `ferrex-player-api` | `ferrex-player-foundation`, schema/model crates, `ferrex-presentation` (the access-lease validator), HTTP/runtime support | `ferrex-player`, `ferrex-player-app`, `ferrex-player-ui`, Iced, subwave |
 | `ferrex-player-auth` | API/foundation crates plus auth storage/crypto support | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-repository` | Foundation/core/model crates plus repository snapshots and disk cache support | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
+| `ferrex-player-repository` | Foundation/core/model crates, `ferrex-presentation` (access grants), repository snapshots and disk cache support | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
 | `ferrex-player-library` | API/foundation/repository crates, library state machine, SSE stream builders | Iced subscriptions/tasks/widgets, subwave, app/UI modules |
 | `ferrex-player-media` | API/foundation/library crates and watch-state selectors | Iced tasks/subscriptions/widgets, subwave, app/UI modules |
 | `ferrex-player-metadata` | Metadata-domain contracts that are independent of UI image handles | Iced image handles/tasks/subscriptions, subwave, app/UI modules |
