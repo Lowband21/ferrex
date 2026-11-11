@@ -27,6 +27,42 @@ pub use movie_batches::*;
 pub use series_bundles::*;
 pub use yoke_cache::*;
 
+/// A content-access snapshot with the grant its verification gave it (D6).
+pub type ContentAccessReceipt = ferrex_presentation::access_lease::AccessReceipt<
+    ferrex_core::domain::content_access::ContentAccessSnapshot,
+>;
+
+/// A test receipt: a lease for the rest of the snapshot's interval while the
+/// wall clock is inside it, otherwise one that has lapsed.
+#[cfg(test)]
+pub(crate) fn receipt(
+    snapshot: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+) -> ContentAccessReceipt {
+    use ferrex_model::chrono::Utc;
+    let now = host_now().mono_us;
+    let left = (snapshot.expires_at - Utc::now()).num_microseconds();
+    let deadline = match left {
+        Some(left) if snapshot.is_current_at(Utc::now()) => now + left as u64,
+        _ => now,
+    };
+    ferrex_presentation::access_lease::AccessReceipt::new(
+        snapshot.clone(),
+        ferrex_presentation::access_lease::AccessGrant::Lease {
+            received_mono_us: now,
+            deadline_mono_us: deadline,
+        },
+    )
+}
+
+/// Host time for grant checks: the suspend-inclusive clock and the wall.
+pub(crate) fn host_now() -> ferrex_presentation::Now {
+    use ferrex_player_foundation::host_clock;
+    ferrex_presentation::Now {
+        mono_us: host_clock::suspend_inclusive_us(),
+        unix_ms: host_clock::unix_ms(),
+    }
+}
+
 use std::sync::Arc;
 
 use ferrex_core::player_prelude::{

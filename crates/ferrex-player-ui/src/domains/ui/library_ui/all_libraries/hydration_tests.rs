@@ -27,7 +27,7 @@ async fn fixture(count: usize, viewport: f32) -> State {
         library.id,
         CatalogueReceipt {
             origin: CatalogueOrigin::Online,
-            authority: Some(grant.clone()),
+            authority: Some(grant.snapshot().clone()),
             ..Default::default()
         },
     )]));
@@ -176,7 +176,10 @@ async fn invalid_authority_index_and_typed_owner_responses_never_install() {
         let first = flight(&state);
         let mut result = response(&first);
         match case {
-            0 => state.content_access.as_mut().unwrap().policy_revision += 1,
+            0 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.policy_revision += 1,
+            ),
             1 => retained_mut(&mut state).applied = None,
             2 => {
                 result.items[0].media_id =
@@ -249,12 +252,15 @@ async fn successful_transport_and_upsert_with_missing_or_stale_receipt_waits_for
         let mut state = fixture(10, 900.0).await;
         let mut grant = state.content_access.clone().unwrap();
         let receipts = if stale {
-            grant.policy_revision += 1;
+            ferrex_player_api::testing::stubs::api::edit_receipt(
+                &mut grant,
+                |a| a.policy_revision += 1,
+            );
             HashMap::from([(
                 grant.permitted_library_ids[0],
                 CatalogueReceipt {
                     origin: CatalogueOrigin::Online,
-                    authority: Some(grant),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )])

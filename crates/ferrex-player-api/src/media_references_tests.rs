@@ -16,15 +16,17 @@ fn request() -> (ReferenceHydrationRequest, HydratedReference) {
     let now = chrono::Utc::now();
     let request = ReferenceHydrationRequest {
         request_id: Uuid::new_v4(),
-        authority: ContentAccessSnapshot {
-            account_id: Uuid::new_v4(),
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![library],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        },
+        authority: crate::testing::stubs::api::access_receipt(
+            ContentAccessSnapshot {
+                account_id: Uuid::new_v4(),
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![library],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ),
         media_ids: vec![media_id],
     };
     (
@@ -54,7 +56,9 @@ fn rejects_mismatched_authority_type_owner_order_and_expired_original_grant() {
     let good = response(&request, vec![item.clone()]);
     request.validate_response(&good).unwrap();
     let mut wrong = good.clone();
-    wrong.authority.policy_revision += 1;
+    crate::testing::stubs::api::edit_receipt(&mut wrong.authority, |a| {
+        a.policy_revision += 1
+    });
     assert!(request.validate_response(&wrong).is_err());
     let mut wrong = good.clone();
     wrong.items[0].media_id =
@@ -85,8 +89,9 @@ fn rejects_mismatched_authority_type_owner_order_and_expired_original_grant() {
             .validate_response(&response(&request, vec![item.clone(), item]))
             .is_err()
     );
-    request.authority.expires_at =
-        chrono::Utc::now() - chrono::Duration::seconds(1);
+    crate::testing::stubs::api::edit_receipt(&mut request.authority, |a| {
+        a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+    });
     // A newly minted envelope must not renew the request's original grant.
     assert!(request.validate_response(&good).is_err());
 }

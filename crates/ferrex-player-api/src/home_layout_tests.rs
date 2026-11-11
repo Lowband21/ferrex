@@ -11,15 +11,17 @@ use uuid::Uuid;
 
 fn request() -> HomeLayoutReadRequest {
     let now = chrono::Utc::now();
-    HomeLayoutReadRequest::new(ContentAccessSnapshot {
-        account_id: Uuid::from_u128(1),
-        server_id: Uuid::from_u128(2),
-        policy_revision: 3,
-        corpus_revision: 4,
-        permitted_library_ids: vec![LibraryId(Uuid::from_u128(5))],
-        verified_at: now,
-        expires_at: now + chrono::Duration::hours(1),
-    })
+    HomeLayoutReadRequest::new(crate::testing::stubs::api::access_receipt(
+        ContentAccessSnapshot {
+            account_id: Uuid::from_u128(1),
+            server_id: Uuid::from_u128(2),
+            policy_revision: 3,
+            corpus_revision: 4,
+            permitted_library_ids: vec![LibraryId(Uuid::from_u128(5))],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        },
+    ))
 }
 fn token(owner: Uuid, bearer: &str) -> AuthToken {
     AuthToken {
@@ -210,13 +212,19 @@ async fn personalized_get_preserves_enrollment_order_provenance_and_access_fence
     );
     assert!(response.is_current(&request.authority));
     let mut changed = request.authority.clone();
-    changed.policy_revision += 1;
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.policy_revision += 1
+    });
     assert!(!response.is_current(&changed));
     let mut changed = request.authority.clone();
-    changed.account_id = Uuid::new_v4();
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.account_id = Uuid::new_v4()
+    });
     assert!(!response.is_current(&changed));
     let mut changed = request.authority.clone();
-    changed.permitted_library_ids.clear();
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.permitted_library_ids.clear()
+    });
     assert!(!response.is_current(&changed));
     client
         .set_token(Some(token(request.authority.account_id, "replacement")))
@@ -240,13 +248,17 @@ async fn stale_queued_or_wrong_account_and_invalid_demand_never_dispatch() {
         .await;
     assert!(queued.await.is_err());
     let mut bad = request.clone();
-    bad.authority.account_id = Uuid::new_v4();
+    crate::testing::stubs::api::edit_receipt(&mut bad.authority, |a| {
+        a.account_id = Uuid::new_v4()
+    });
     assert!(client.read_home_layout(bad).await.is_err());
     let mut bad = request.clone();
     bad.limit = HOME_LAYOUT_MAX_LIMIT + 1;
     assert!(client.read_home_layout(bad).await.is_err());
     let mut bad = request;
-    bad.authority.expires_at = chrono::Utc::now();
+    crate::testing::stubs::api::edit_receipt(&mut bad.authority, |a| {
+        a.expires_at = chrono::Utc::now()
+    });
     assert!(client.read_home_layout(bad).await.is_err());
     assert_eq!(
         listener.accept().unwrap_err().kind(),
@@ -532,10 +544,14 @@ async fn sources_v2_explicit_get_admits_34_rows_25_channel_ids_and_preserves_occ
     );
     assert!(response.is_current(&request.authority));
     let mut changed = request.authority.clone();
-    changed.policy_revision += 1;
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.policy_revision += 1
+    });
     assert!(!response.is_current(&changed));
     let mut changed = request.authority.clone();
-    changed.permitted_library_ids.clear();
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.permitted_library_ids.clear()
+    });
     assert!(!response.is_current(&changed));
     client
         .set_token(Some(token(request.authority.account_id, "replacement")))
@@ -594,7 +610,10 @@ async fn sources_v2_unsupported_or_foreign_capability_never_enables_opt_in() {
         let response = client.read_home_layout(request.clone()).await.unwrap();
         let mut candidate = request;
         if case == 4 {
-            candidate.authority.account_id = Uuid::new_v4();
+            crate::testing::stubs::api::edit_receipt(
+                &mut candidate.authority,
+                |a| a.account_id = Uuid::new_v4(),
+            );
         }
         assert!(candidate.with_sources_v2(&response).is_err(), "case {case}");
         server.join().unwrap();
@@ -748,7 +767,9 @@ async fn management_projection_complete_order_is_separate_from_display_and_requi
         matches!(&result.wire.rows.last().unwrap().source,Some(HomeRowSource::Channels {channel_ids,..}) if channel_ids.len()==25)
     );
     let mut changed = request.authority.clone();
-    changed.policy_revision += 1;
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.policy_revision += 1
+    });
     assert!(result.channels_config_for_editing(&changed).is_none());
     client
         .set_token(Some(token(request.authority.account_id, "replacement")))
@@ -1109,7 +1130,9 @@ async fn home_write_trait_exact_set_preserves_unavailable_ids_and_current_guard(
     let response = service.submit_home_layout_v2(prepared).await.unwrap();
     assert!(response.is_current(&read.authority));
     let mut changed = read.authority.clone();
-    changed.policy_revision += 1;
+    crate::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.policy_revision += 1
+    });
     assert!(!response.is_current(&changed));
     client.retire_endpoint();
     assert!(!response.is_current(&read.authority));
@@ -1361,7 +1384,10 @@ async fn home_write_restore_refuses_foreign_scope_corruption_and_stale_identity(
     let expected = managed_wire(&read);
     let command = write_command(&expected, HomeChannelsChangeV1::Keep);
     let mut foreign_read = read.clone();
-    foreign_read.authority.account_id = Uuid::from_u128(77);
+    crate::testing::stubs::api::edit_receipt(
+        &mut foreign_read.authority,
+        |a| a.account_id = Uuid::from_u128(77),
+    );
     let (url, server) = home_write_server(vec![
         home_get(sources_v2_advertisement(&read), false, "captured"),
         home_get(expected, true, "captured"),
@@ -1431,8 +1457,9 @@ async fn home_write_restore_refuses_foreign_scope_corruption_and_stale_identity(
             .delivery,
         PersonalDelivery::NotDispatched
     );
-    current.authority.expires_at =
-        chrono::Utc::now() - chrono::Duration::seconds(1);
+    crate::testing::stubs::api::edit_receipt(&mut current.authority, |a| {
+        a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+    });
     assert!(client.restore_home_layout_v2(&current, &stored).is_err());
     client.retire_endpoint();
     let foreign = ApiClient::new(url);

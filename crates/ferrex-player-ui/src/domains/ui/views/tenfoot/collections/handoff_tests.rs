@@ -58,7 +58,7 @@ async fn d6_collections_handoff_reads_complete_snapshot_then_returns_exact_calle
     let replies = [
         (
             "/api/v1/users/me/content-access".to_string(),
-            serde_json::to_value(&grant).unwrap(),
+            serde_json::to_value(grant.snapshot()).unwrap(),
         ),
         (
             "/api/v1/collections/authoring-capabilities".into(),

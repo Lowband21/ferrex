@@ -24,6 +24,7 @@ struct Request {
     method: String,
     target: String,
     bearer: String,
+    head: String,
     body: Vec<u8>,
 }
 struct Reply {
@@ -104,6 +105,7 @@ impl Http {
                     let request = Request {
                         method: first.next().unwrap().into(), target: first.next().unwrap().into(),
                         bearer: header.lines().find_map(|l| l.split_once(':').filter(|(k,_)| k.eq_ignore_ascii_case("authorization")).map(|(_,v)| v.trim().to_owned())).unwrap_or_default(),
+                        head: header.to_string(),
                         body: bytes[end+4..].to_vec(),
                     };
                     saved.lock().unwrap().push(request.clone());
@@ -134,13 +136,14 @@ impl Http {
     ) -> Self {
         Self::new(move |r| match r.target.as_str() {
             "/api/v1/native-capabilities" => capabilities(1),
-            "/api/v1/users/me/content-access" => {
-                identity(if r.bearer == "Bearer replacement" {
+            "/api/v1/users/me/content-access" => identity(
+                r,
+                if r.bearer == "Bearer replacement" {
                     Uuid::from_u128(99)
                 } else {
                     ACCOUNT
-                })
-            }
+                },
+            ),
             _ => handler(r),
         })
     }
@@ -180,9 +183,10 @@ fn capabilities(import: u32) -> Reply {
         json!({"schema_version":1,"server_id":SERVER,"history":{"version":1,"import_version":import},"home":null,"discovery_progress":null}),
     )
 }
-fn identity(account: Uuid) -> Reply {
+/// The server's content-access answer, with the v2 lease it adds when asked.
+fn identity(request: &Request, account: Uuid) -> Reply {
     let now = Utc::now();
-    Reply::data(ContentAccessSnapshot {
+    let envelope = json!({"status":"success","data":ContentAccessSnapshot {
         account_id: account,
         server_id: SERVER,
         policy_revision: 1,
@@ -190,7 +194,9 @@ fn identity(account: Uuid) -> Reply {
         permitted_library_ids: vec![],
         verified_at: now,
         expires_at: now + chrono::Duration::hours(1),
-    })
+    }});
+    let body = crate::testing::stubs::api::with_lease(envelope, &request.head);
+    Reply::raw(200, body.to_string())
 }
 fn record() -> HistoryRecord {
     HistoryRecord {
@@ -702,7 +708,7 @@ async fn import_negotiation_and_input_bounds_do_not_dispatch() {
         if r.target.ends_with("native-capabilities") {
             capabilities(2)
         } else {
-            identity(ACCOUNT)
+            identity(r, ACCOUNT)
         }
     });
     let (_, s) = http.session().await;
@@ -1037,4 +1043,173 @@ async fn b1_queued_discovery_read_never_acquires_replacement_login() {
         HistoryFailure::IdentityChanged
     );
     assert_eq!(http.requests.lock().unwrap().len(), 2);
+}
+
+/// The lease's wiring on a real local server (D6): every verification sends
+/// the v2 headers with a fresh nonce, and the receipt is judged on them.
+mod content_access_lease {
+    use super::*;
+    use crate::content_access::LeaseError;
+    use ferrex_presentation::access_lease::VerificationFailure;
+
+    fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+        request.head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+    /// A snapshot issued by a server clock `ahead` of this one.
+    fn snapshot(ahead: chrono::Duration) -> Value {
+        let verified = Utc::now() + ahead;
+        json!({"account_id":ACCOUNT,"server_id":SERVER,"policy_revision":1,"corpus_revision":1,
+            "permitted_library_ids":[],"verified_at":verified,"expires_at":verified + chrono::Duration::hours(1)})
+    }
+    fn answer(data: Value, lease: Option<Value>) -> Reply {
+        let mut body = json!({"status":"success","data":data});
+        if let Some(lease) = lease {
+            body["lease"] = lease;
+        }
+        Reply::raw(200, body.to_string())
+    }
+    async fn client(http: &Http) -> ApiClient {
+        let client = ApiClient::new(http.url.clone());
+        let mut bearer = token("initial");
+        bearer.user_id = Some(ACCOUNT);
+        client.set_token(Some(bearer)).await;
+        client
+    }
+    fn rejected(error: anyhow::Error) -> VerificationFailure {
+        match error.downcast::<LeaseError>() {
+            Ok(LeaseError::Rejected(reason)) => reason,
+            other => panic!("not a lease rejection: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_verification_sends_a_fresh_nonce_and_refuses_another_echo() {
+        let echo = Arc::new(Mutex::new(None::<String>));
+        let wrong = echo.clone();
+        let http = Http::new(move |r| {
+            let data = snapshot(chrono::Duration::zero());
+            let nonce = wrong.lock().unwrap().clone().unwrap_or_else(|| {
+                header(r, "x-ferrex-verification-nonce").unwrap().to_owned()
+            });
+            answer(
+                data.clone(),
+                Some(
+                    json!({"version":2,"request_nonce":nonce,"server_now":data["verified_at"]}),
+                ),
+            )
+        });
+        let client = client(&http).await;
+        assert!(
+            client
+                .content_access_receipt()
+                .await
+                .unwrap()
+                .grant()
+                .is_lease()
+        );
+        assert!(client.content_access_receipt().await.is_ok());
+        *echo.lock().unwrap() = Some("fedcba9876543210fedcba9876543210".into());
+        let error = client.content_access_receipt().await.unwrap_err();
+        assert_eq!(rejected(error), VerificationFailure::Nonce);
+        let seen = http.seen();
+        assert_eq!(seen.len(), 3);
+        let nonces: Vec<_> = seen
+            .iter()
+            .map(|r| {
+                assert_eq!(r.target, "/api/v1/users/me/content-access");
+                assert_eq!(header(r, "x-ferrex-content-lease"), Some("2"));
+                assert!(
+                    header(r, "cache-control").unwrap().contains("no-store")
+                );
+                let nonce = header(r, "x-ferrex-verification-nonce").unwrap();
+                assert!(
+                    nonce.len() == 32
+                        && nonce
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                );
+                nonce
+            })
+            .collect();
+        assert!(nonces[0] != nonces[1] && nonces[1] != nonces[2]);
+    }
+
+    #[tokio::test]
+    async fn a_lease_admits_a_receipt_minutes_off_the_client_clock_and_legacy_does_not()
+     {
+        for minutes in [5, -5] {
+            let legacy = Arc::new(AtomicBool::new(false));
+            let lease_less = legacy.clone();
+            let http = Http::new(move |r| {
+                let data = snapshot(chrono::Duration::minutes(minutes));
+                let lease = json!({"version":2,"request_nonce":header(r, "x-ferrex-verification-nonce").unwrap(),"server_now":data["verified_at"]});
+                answer(
+                    data,
+                    (!lease_less.load(Ordering::SeqCst)).then_some(lease),
+                )
+            });
+            let client = client(&http).await;
+            let receipt = client.content_access_receipt().await.unwrap();
+            assert!(
+                receipt.is_current(crate::content_access::now()),
+                "{minutes} min"
+            );
+            // The same login now holds a lease: a lease-less answer is a downgrade.
+            legacy.store(true, Ordering::SeqCst);
+            let error = client.content_access_receipt().await.unwrap_err();
+            assert_eq!(rejected(error), VerificationFailure::MissingV2);
+            // A new login starts without one; only the wall clock judges it.
+            let mut bearer = token("next");
+            bearer.user_id = Some(ACCOUNT);
+            client.set_token(Some(bearer)).await;
+            let legacy = client.content_access_receipt().await;
+            if minutes > 0 {
+                assert_eq!(
+                    rejected(legacy.unwrap_err()),
+                    VerificationFailure::LegacyClock
+                );
+            } else {
+                assert!(!legacy.unwrap().grant().is_lease());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn native_sessions_verify_over_the_lease_and_refuse_a_stale_server_reading()
+     {
+        let stale = Arc::new(AtomicBool::new(false));
+        let outside = stale.clone();
+        let http = Http::new(move |r| {
+            if r.target.ends_with("native-capabilities") {
+                return capabilities(1);
+            }
+            let data = snapshot(chrono::Duration::minutes(-5));
+            let server_now = if outside.load(Ordering::SeqCst) {
+                data["expires_at"].clone()
+            } else {
+                data["verified_at"].clone()
+            };
+            let nonce = header(r, "x-ferrex-verification-nonce").unwrap();
+            answer(
+                data,
+                Some(
+                    json!({"version":2,"request_nonce":nonce,"server_now":server_now}),
+                ),
+            )
+        });
+        let client = client(&http).await;
+        assert!(client.history_session(ACCOUNT, SERVER).await.is_ok());
+        stale.store(true, Ordering::SeqCst);
+        let error = client.history_session(ACCOUNT, SERVER).await.unwrap_err();
+        assert_eq!(error.failure, HistoryFailure::IdentityChanged);
+        assert!(
+            http.seen()
+                .iter()
+                .filter(|r| r.target.ends_with("content-access"))
+                .all(|r| header(r, "x-ferrex-content-lease") == Some("2"))
+        );
+    }
 }

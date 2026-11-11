@@ -481,7 +481,11 @@ async fn http_session(
                 })
                 .unwrap()
             };
-            let body = json!({"status":"success","data":data}).to_string();
+            let body = ferrex_player_api::testing::stubs::api::with_lease(
+                json!({"status":"success","data":data}),
+                &header,
+            )
+            .to_string();
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
     });

@@ -22,15 +22,18 @@ async fn fixture(count: usize) -> State {
         mode: AuthenticationMode::Online,
     };
     let now = chrono::Utc::now();
-    state.content_access = Some(ContentAccessSnapshot {
-        account_id: user.id,
-        server_id: Uuid::from_u128(2),
-        policy_revision: 3,
-        corpus_revision: 4,
-        permitted_library_ids: vec![LibraryId(Uuid::from_u128(5))],
-        verified_at: now,
-        expires_at: now + chrono::Duration::hours(1),
-    });
+    state.content_access =
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::from_u128(2),
+                policy_revision: 3,
+                corpus_revision: 4,
+                permitted_library_ids: vec![LibraryId(Uuid::from_u128(5))],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     state.domains.ui.state.scope = Scope::BrowseAll;
     state.domains.ui.state.view = ViewState::Library;
     state.window_size = iced::Size::new(1280., 900.);
@@ -200,7 +203,10 @@ async fn one_shared_cache_preserves_typed_lookup_owner_denial_and_grant_fences()
         cache(&state).flight.is_none(),
         "negative reply is cached without retry loops"
     );
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     assert!(lookup(&state, ids[0], Some(owner)).is_none());
     drop(reconcile(&mut state));
     assert!(cache(&state).entries.is_empty());

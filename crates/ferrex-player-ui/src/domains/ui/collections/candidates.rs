@@ -124,7 +124,7 @@ fn permitted(
     let Some(grant) = state
         .content_access
         .as_ref()
-        .filter(|grant| grant.is_current_at(chrono::Utc::now()))
+        .filter(|grant| grant.is_current(crate::host_now()))
     else {
         return vec![];
     };

@@ -194,7 +194,7 @@ fn native_collection_missing_metadata_retry_details_and_back() {
                 l.id,
                 CatalogueReceipt {
                     origin: CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )
@@ -234,7 +234,7 @@ fn native_collection_missing_metadata_retry_details_and_back() {
                     l.id,
                     CatalogueReceipt {
                         origin: CatalogueOrigin::Online,
-                        authority: Some(grant.clone()),
+                        authority: Some(grant.snapshot().clone()),
                         ..Default::default()
                     },
                 )
@@ -261,7 +261,7 @@ fn native_collection_missing_metadata_retry_details_and_back() {
             .is_none(),
         "native journey must begin without metadata"
     );
-    let (url, server) = server(target.media, grant.clone());
+    let (url, server) = server(target.media, grant.snapshot().clone());
     let client = ApiClient::new(url.clone());
     executor::block_on(client.set_token(Some(AuthToken {
         access_token: "native-reference-fixture".into(),

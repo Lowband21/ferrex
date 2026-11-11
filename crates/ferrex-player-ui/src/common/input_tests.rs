@@ -664,7 +664,9 @@ async fn controller_keyboard_uses_the_retained_selection_through_root_dispatch()
         expires_at: now + chrono::Duration::hours(1),
     };
     api.set_content_access_snapshot(Some(grant.clone()));
-    field.app.content_access = Some(grant);
+    field.app.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(grant),
+    );
     field.app.api_service = api;
     field.app.is_authenticated = true;
     field.app.domains.auth.state.is_authenticated = true;

@@ -481,11 +481,11 @@ impl MediaRepo {
     /// Recheck authority and generation before exposing records or image demand.
     pub fn local_catalogue_snapshot(
         &self,
-        authority: &ContentAccessSnapshot,
+        authority: &crate::ContentAccessReceipt,
         expected_generation: Option<u64>,
     ) -> RepositoryResult<LocalCatalogueSnapshot> {
         if expected_generation.is_some_and(|g| g != self.catalogue_generation)
-            || !authority.is_current_at(std::time::SystemTime::now().into())
+            || !authority.is_current(crate::host_now())
         {
             return Err(RepositoryError::QueryFailed(
                 "Stale catalogue generation or authority".into(),

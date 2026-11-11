@@ -44,7 +44,7 @@ fn native_library_surface_entry_detail_collection_return() {
                 l.id,
                 crate::infra::repository::CatalogueReceipt {
                     origin: crate::infra::repository::CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )
@@ -325,7 +325,7 @@ fn native_library_surface_curated_art_reference() {
                 l.id,
                 crate::infra::repository::CatalogueReceipt {
                     origin: crate::infra::repository::CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )
@@ -392,7 +392,7 @@ fn native_library_surface_post_save_collection_return() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let origin = format!("{:?}", state.domains.ui.state.view);
     let scope = state.domains.ui.state.scope;

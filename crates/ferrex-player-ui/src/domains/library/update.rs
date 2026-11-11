@@ -94,7 +94,7 @@ impl LibraryUpdateContext for State {
             .iter()
             .filter(|library| {
                 self.content_access.as_ref().is_some_and(|snapshot| {
-                    snapshot.is_current_at(chrono::Utc::now())
+                    snapshot.is_current(crate::host_now())
                         && snapshot.permitted_library_ids.contains(&library.id)
                 })
             })
@@ -1399,7 +1399,10 @@ mod tests {
                 user,
                 mode: ferrex_player_auth::types::AuthenticationMode::Online,
             };
-        state.content_access = Some(original.clone());
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                original.clone(),
+            ));
         let mut bootstrap_grant = original.clone();
         bootstrap_grant.verified_at += chrono::Duration::minutes(1);
         bootstrap_grant.expires_at += chrono::Duration::minutes(1);
@@ -1420,7 +1423,11 @@ mod tests {
                         ferrex_player_repository::catalogue_load_boundary(),
                     ),
                     catalogue_receipts: Default::default(),
-                    content_access: Some(grant.clone()),
+                    content_access: Some(
+                        ferrex_player_api::testing::stubs::api::access_receipt(
+                            grant.clone(),
+                        ),
+                    ),
                     libraries: vec![library.clone()],
                     movie_batches: vec![MovieBatchInstallCart {
                         library_id: library.id,
@@ -1463,11 +1470,15 @@ mod tests {
             &mut state,
             DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
                 session: session.clone(),
-                snapshot: Some(renewed.clone()),
+                snapshot: Some(
+                    ferrex_player_api::testing::stubs::api::access_receipt(
+                        renewed.clone(),
+                    ),
+                ),
                 unreachable: false,
             }),
         );
-        assert_eq!(state.content_access.as_ref(), Some(&renewed));
+        assert_eq!(state.content_access.as_deref(), Some(&renewed));
         let after = state
             .domains
             .library
@@ -1490,7 +1501,11 @@ mod tests {
             &mut state,
             DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
                 session: session.clone(),
-                snapshot: Some(revised.clone()),
+                snapshot: Some(
+                    ferrex_player_api::testing::stubs::api::access_receipt(
+                        revised.clone(),
+                    ),
+                ),
                 unreachable: false,
             }),
         );
@@ -1502,7 +1517,12 @@ mod tests {
                 .library
                 .state
                 .repo_accessor
-                .local_catalogue_snapshot(&revised, None)
+                .local_catalogue_snapshot(
+                    &ferrex_player_api::testing::stubs::api::access_receipt(
+                        revised.clone()
+                    ),
+                    None
+                )
                 .unwrap()
                 .records
                 .len(),
@@ -1579,7 +1599,12 @@ mod tests {
             .library
             .state
             .repo_accessor
-            .local_catalogue_snapshot(&authority, None)
+            .local_catalogue_snapshot(
+                &ferrex_player_api::testing::stubs::api::access_receipt(
+                    authority.clone(),
+                ),
+                None,
+            )
             .unwrap();
         let _ = update_library(
             &mut state,
@@ -1594,7 +1619,12 @@ mod tests {
             .library
             .state
             .repo_accessor
-            .local_catalogue_snapshot(&authority, None)
+            .local_catalogue_snapshot(
+                &ferrex_player_api::testing::stubs::api::access_receipt(
+                    authority.clone(),
+                ),
+                None,
+            )
             .unwrap();
         assert!(current.generation > old.generation);
         assert_eq!(
@@ -1768,15 +1798,17 @@ mod tests {
         let b = LibraryId::new();
         let now = chrono::Utc::now();
         state.content_access =
-            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id,
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![a, b],
-                verified_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-            });
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![a, b],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         *state.media_repo.write() = Some(MediaRepo::new_empty());
         state.tab_manager.register_library(a, LibraryType::Movies);
         state.tab_manager.register_library(b, LibraryType::Series);

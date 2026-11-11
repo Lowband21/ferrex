@@ -286,7 +286,7 @@ pub fn synchronize_controller(state: &mut State) {
                     s.server_id,
                     s.policy_revision,
                     s.corpus_revision,
-                    s.permitted_library_ids,
+                    s.permitted_library_ids.clone(),
                 )
             }),
         )

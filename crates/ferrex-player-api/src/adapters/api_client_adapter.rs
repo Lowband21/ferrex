@@ -602,10 +602,8 @@ impl ApiService for ApiClientAdapter {
 
     async fn fetch_content_access_snapshot(
         &self,
-    ) -> RepositoryResult<
-        ferrex_core::domain::content_access::ContentAccessSnapshot,
-    > {
-        self.client.content_access_snapshot().await.map_err(|error| {
+    ) -> RepositoryResult<crate::content_access::ContentAccessReceipt> {
+        self.client.content_access_receipt().await.map_err(|error| {
             if error.downcast_ref::<reqwest::Error>().is_some_and(|cause| cause.is_connect() || cause.is_timeout()) {
                 RepositoryError::StorageError("Server is temporarily unreachable for content access verification".into())
             } else { map_collection_query_error(error) }
@@ -1911,7 +1909,7 @@ mod home_layout_service_tests {
         };
         client.set_token(Some(token("original"))).await;
         let now = chrono::Utc::now();
-        let request = HomeLayoutReadRequest::new(ContentAccessSnapshot {
+        let request = HomeLayoutReadRequest::new(crate::testing::stubs::api::access_receipt(ContentAccessSnapshot {
             account_id: owner,
             server_id: Uuid::new_v4(),
             policy_revision: 1,
@@ -1919,7 +1917,7 @@ mod home_layout_service_tests {
             permitted_library_ids: vec![],
             verified_at: now,
             expires_at: now + chrono::Duration::hours(1),
-        });
+        }));
         let service: Arc<dyn ApiService> =
             Arc::new(ApiClientAdapter::new(client.clone()));
         let queued = service.read_home_layout(request.clone());

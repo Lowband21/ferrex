@@ -652,14 +652,17 @@ fn native_preview_authority_blocks_missing_expired_and_wrong_account() {
         state.content_access = Some(original.clone());
         match invalid {
             1 => state.content_access = None,
-            2 => {
-                state.content_access.as_mut().unwrap().expires_at =
-                    chrono::Utc::now() - chrono::Duration::seconds(1)
-            }
-            3 => {
-                state.content_access.as_mut().unwrap().account_id =
-                    Uuid::new_v4()
-            }
+            2 => crate::infra::preset_stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| {
+                    a.expires_at =
+                        chrono::Utc::now() - chrono::Duration::seconds(1)
+                },
+            ),
+            3 => crate::infra::preset_stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.account_id = Uuid::new_v4(),
+            ),
             _ => {}
         }
         let mut ui = iced_test::Simulator::with_size(

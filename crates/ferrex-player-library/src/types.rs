@@ -53,7 +53,7 @@ pub struct LibrariesBootstrapPayload {
         ferrex_player_repository::CatalogueReceipt,
     >,
     pub content_access:
-        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+        Option<ferrex_player_api::content_access::ContentAccessReceipt>,
     pub libraries: Vec<Library>,
     pub movie_batches: Vec<MovieBatchInstallCart>,
     pub series_bundles: Vec<SeriesBundleInstallCart>,

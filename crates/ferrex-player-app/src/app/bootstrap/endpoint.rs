@@ -313,15 +313,18 @@ mod tests {
                 user,
                 mode: AuthenticationMode::Online,
             };
-        state.content_access = Some(ContentAccessSnapshot {
-            account_id: owner,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        state.content_access =
+            Some(crate::infra::preset_stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id: owner,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         state
     }
 

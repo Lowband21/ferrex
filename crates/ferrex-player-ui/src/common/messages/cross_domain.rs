@@ -61,44 +61,16 @@ fn handle(state: &mut State, event: CrossDomainEvent) -> Task<DomainMessage> {
                 return Task::none();
             }
             let account_id = session.account_id;
-            let now = chrono::Utc::now();
-            if let Some(receipt) = snapshot.as_ref()
-                && receipt.account_id == account_id
-                && receipt.is_current_at(receipt.verified_at)
-                && receipt.verified_at > now
-                && receipt.verified_at <= now + chrono::Duration::seconds(5)
-            {
-                // A nearby server can reply faster than a small NTP offset.
-                // Refetching every time creates an endless future receipt.
-                // Re-evaluate these exact bytes once their timestamp is valid;
-                // do not grant early, change expiry, or discard session fences.
-                let delay = (receipt.verified_at - now).to_std().unwrap()
-                    + std::time::Duration::from_millis(5);
-                log::debug!(
-                    "Waiting {}ms for content verification timestamp",
-                    delay.as_millis()
-                );
-                return Task::perform(
-                    async move {
-                        tokio::time::sleep(delay).await;
-                        CrossDomainEvent::ContentAccessChecked {
-                            session,
-                            snapshot,
-                            unreachable,
-                        }
-                    },
-                    DomainMessage::Event,
-                );
-            }
+            // The lease's grant, not the wall clock, decides currency (D6):
+            // a server clock ahead of this one is current at once.
             let Some(snapshot) = snapshot.filter(|s| {
-                s.account_id == account_id
-                    && s.is_current_at(chrono::Utc::now())
+                s.account_id == account_id && s.is_current(crate::host_now())
             }) else {
                 if unreachable
                     && state
                         .content_access
                         .as_ref()
-                        .is_some_and(|s| s.is_current_at(chrono::Utc::now()))
+                        .is_some_and(|s| s.is_current(crate::host_now()))
                 {
                     // Browsing continues on the retained grant; Play waits
                     // for the server (D8).
@@ -177,7 +149,7 @@ fn handle(state: &mut State, event: CrossDomainEvent) -> Task<DomainMessage> {
             if state
                 .content_access
                 .as_ref()
-                .is_some_and(|s| !s.is_current_at(chrono::Utc::now()))
+                .is_some_and(|s| !s.is_current(crate::host_now()))
             {
                 state.content_access = None;
                 let home =

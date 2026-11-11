@@ -30,7 +30,7 @@ fn fixture() -> (State, Arc<TestApiService>) {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let mut state = PlayerScenario::TenFootHome.build(&config);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     state.domains.media.state.api_service = Some(api.clone());
     (state, api)

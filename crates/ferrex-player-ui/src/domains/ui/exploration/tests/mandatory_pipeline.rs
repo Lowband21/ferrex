@@ -247,8 +247,10 @@ async fn changed_authority_preserves_raw_history_without_archiving_or_dispatch()
     let (mut state, api) = fixture(&path).await;
     let original = write_old(&state, &path, None, false);
     let mut snapshot = state.content_access.clone().unwrap();
-    snapshot.policy_revision += 1;
-    api.set_content_access_snapshot(Some(snapshot));
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut snapshot, |a| {
+        a.policy_revision += 1
+    });
+    api.set_content_access_snapshot(Some(snapshot.snapshot().clone()));
     restart(&mut state, &path).await;
     assert!(state.domains.ui.state.exploration.blocked);
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -375,8 +377,10 @@ async fn stale_authority_cannot_use_creation_410_to_archive_pending_save() {
     let original = std::fs::read(&path).unwrap();
     api.set_creation_request_read_error(id, Some(410));
     let mut snapshot = state.content_access.clone().unwrap();
-    snapshot.policy_revision += 1;
-    api.set_content_access_snapshot(Some(snapshot));
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut snapshot, |a| {
+        a.policy_revision += 1
+    });
+    api.set_content_access_snapshot(Some(snapshot.snapshot().clone()));
     restart(&mut state, &path).await;
     assert!(state.domains.ui.state.exploration.blocked);
     assert!(state.domains.ui.state.exploration.receipt.is_none());

@@ -261,7 +261,9 @@ async fn compact_keyboard_reveals_offscreen_done_and_returns_to_query_opener() {
             expires_at: now + chrono::Duration::hours(1),
         };
     api.set_content_access_snapshot(Some(authority.clone()));
-    state.content_access = Some(authority);
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(authority),
+    );
     state.window_size = size;
     state.domains.settings.preferences.user_scale =
         ferrex_core::player_prelude::UserScale::Custom(1.5);

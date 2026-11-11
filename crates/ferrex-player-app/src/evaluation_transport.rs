@@ -3,6 +3,7 @@
 mod inbox;
 
 use crate::{
+    infra::content_access::ContentAccessReceipt,
     common::messages::{ContentTaskAuthority, DomainMessage},
     infra::services::{api::ApiService, auth::AuthService},
     state::State,
@@ -50,8 +51,8 @@ impl Binding {
             permitted_library_ids: s.permitted_library_ids.clone(),
         }
     }
-    fn matches(&self, s: &ContentAccessSnapshot) -> bool {
-        s.is_current_at(Utc::now())
+    fn matches(&self, s: &ContentAccessReceipt) -> bool {
+        s.is_current(crate::infra::content_access::now())
             && Self::from_snapshot(self.server_url.clone(), s) == *self
     }
 }
@@ -353,7 +354,7 @@ async fn checked_snapshot(
     api: &dyn ApiService,
     binding: &Binding,
     current: &impl Fn() -> bool,
-) -> Result<ContentAccessSnapshot, String> {
+) -> Result<ContentAccessReceipt, String> {
     if !current() {
         return Err("stale_authority".into());
     }

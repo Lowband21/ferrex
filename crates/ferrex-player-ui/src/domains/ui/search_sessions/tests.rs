@@ -228,15 +228,17 @@ async fn state() -> State {
         });
     let now = chrono::Utc::now();
     s.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     s
 }
 #[tokio::test]
@@ -292,7 +294,10 @@ async fn fresh_tab_navigation_and_back_keep_distinct_session_ownership() {
         !s.domains.search.state.is_searching,
         "the background response must reach its owning session"
     );
-    s.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        s.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     assert!(!activate_memory(&mut s, foreground));
 }
 #[tokio::test]

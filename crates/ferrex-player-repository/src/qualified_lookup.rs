@@ -494,12 +494,12 @@ impl MediaRepo {
     }
     pub(crate) fn qualified_media_internal(
         &self,
-        authority: &ContentAccessSnapshot,
+        authority: &crate::ContentAccessReceipt,
         expected_generation: Option<u64>,
         queries: &[QualifiedMediaQuery],
     ) -> RepositoryResult<QualifiedMediaLookup> {
         if expected_generation.is_some_and(|g| g != self.catalogue_generation)
-            || !authority.is_current_at(std::time::SystemTime::now().into())
+            || !authority.is_current(crate::host_now())
         {
             return Err(RepositoryError::QueryFailed(
                 "Stale catalogue generation or authority".into(),

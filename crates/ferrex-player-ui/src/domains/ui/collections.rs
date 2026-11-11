@@ -966,7 +966,7 @@ pub fn update_collections_ui(
                 .is_some_and(|summary| can_edit_collection(state, summary));
             let Some(authority) =
                 state.content_access.as_ref().filter(|authority| {
-                    authority.is_current_at(chrono::Utc::now())
+                    authority.is_current(crate::host_now())
                 })
             else {
                 return DomainUpdateResult::task(Task::none());

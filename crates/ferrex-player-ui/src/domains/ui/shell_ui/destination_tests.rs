@@ -65,19 +65,23 @@ async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_l
             .tab_manager
             .set_libraries(&state.domains.library.state.libraries);
         let now = chrono::Utc::now();
-        state.content_access = Some(ContentAccessSnapshot {
-            account_id: crate::common::messages::ContentTaskAuthority::capture(
-                &state,
-            )
-            .unwrap()
-            .account_id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![library],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id:
+                        crate::common::messages::ContentTaskAuthority::capture(
+                            &state,
+                        )
+                        .unwrap()
+                        .account_id,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![library],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         state.domains.ui.state.scope = Scope::BrowseAll;
         state.domains.ui.state.current_library_id = None;
         state.domains.ui.state.view = view.clone();
@@ -396,15 +400,17 @@ async fn browse_compatibility_destination_retains_concrete_choice_and_permission
             .account_id;
     let now = chrono::Utc::now();
     state.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![movies.id, series.id],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![movies.id, series.id],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     let visible = super::destinations::browse_libraries(&state)
         .map(|library| library.id)
         .collect::<Vec<_>>();
@@ -441,8 +447,10 @@ async fn browse_compatibility_destination_retains_concrete_choice_and_permission
         state.domains.ui.state.selected_decade,
         Some(ferrex_core::player_prelude::UiDecade::Y1990s)
     );
-    state.content_access.as_mut().unwrap().permitted_library_ids =
-        vec![movies.id];
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.permitted_library_ids = vec![movies.id],
+    );
     let _ = update_shell_ui(
         &mut state,
         UiShellMessage::SelectDestination(Destination::Home),
@@ -651,15 +659,17 @@ async fn library_query_drafts_submissions_and_scroll_survive_cross_library_retur
     };
     let now = chrono::Utc::now();
     state.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: user.id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![a, b],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![a, b],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     state.tab_manager.register_library(a, LibraryType::Movies);
     state.tab_manager.register_library(b, LibraryType::Series);
     let _ = update_shell_ui(
@@ -1577,7 +1587,9 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         verified_at: now,
         expires_at: now + chrono::Duration::hours(1),
     };
-    state.content_access = Some(grant.clone());
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(grant.clone()),
+    );
     let movie = MovieID(Uuid::new_v4());
     super::navigation::stack(
         &mut state,
@@ -1591,10 +1603,14 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
             session,
-            snapshot: Some(ContentAccessSnapshot {
-                corpus_revision: 2,
-                ..grant
-            }),
+            snapshot: Some(
+                ferrex_player_api::testing::stubs::api::access_receipt(
+                    ContentAccessSnapshot {
+                        corpus_revision: 2,
+                        ..grant
+                    },
+                ),
+            ),
             unreachable: false,
         }),
     ));

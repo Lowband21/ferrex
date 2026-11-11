@@ -2335,6 +2335,7 @@ dependencies = [
  "ferrex-core",
  "ferrex-model",
  "ferrex-player-foundation",
+ "ferrex-presentation",
  "ferrex-remote-core",
  "futures-util",
  "log",
@@ -2343,6 +2344,7 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
  "urlencoding",
@@ -2424,6 +2426,7 @@ dependencies = [
 name = "ferrex-player-foundation"
 version = "0.1.2-alpha"
 dependencies = [
+ "rustix 1.1.4",
  "serde",
  "thiserror 2.0.18",
 ]
@@ -2528,6 +2531,7 @@ dependencies = [
  "ferrex-core",
  "ferrex-model",
  "ferrex-player-foundation",
+ "ferrex-presentation",
  "log",
  "parking_lot",
  "rancor",

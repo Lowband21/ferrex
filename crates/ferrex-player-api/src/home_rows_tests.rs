@@ -1,4 +1,5 @@
 use super::*;
+use ferrex_core::domain::content_access::ContentAccessSnapshot;
 use ferrex_core::{
     api::types::{
         ApiResponse,
@@ -39,7 +40,7 @@ fn request() -> HomeRowsRequest {
                 limit: 2,
             }],
         },
-        authority,
+        authority: crate::testing::stubs::api::access_receipt(authority),
     }
 }
 fn response(request: &HomeRowsRequest) -> HomeRowsResponse {
@@ -143,8 +144,9 @@ fn continue_admission_keeps_typed_collisions_and_exact_episode_parent() {
     bad.wire.stamp.watch_sequence += 1;
     assert!(request.validate_response(&bad).is_err());
     let mut expired = request;
-    expired.authority.expires_at =
-        chrono::Utc::now() - chrono::Duration::seconds(1);
+    crate::testing::stubs::api::edit_receipt(&mut expired.authority, |a| {
+        a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+    });
     assert!(expired.validate_response(&good).is_err());
 }
 #[test]

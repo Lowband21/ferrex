@@ -187,7 +187,7 @@ impl<R: ReadCap> Accessor<R> {
     /// Records and receipts are observed under the same read lock.
     pub fn local_catalogue_snapshot(
         &self,
-        authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+        authority: &crate::ContentAccessReceipt,
         expected_generation: Option<u64>,
     ) -> RepositoryResult<super::LocalCatalogueSnapshot> {
         self.with_repo(|repo| {
@@ -198,7 +198,7 @@ impl<R: ReadCap> Accessor<R> {
     /// Resolve only requested typed identities under one current-authority read lock.
     pub fn qualified_media(
         &self,
-        authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+        authority: &crate::ContentAccessReceipt,
         expected_generation: Option<u64>,
         queries: &[super::QualifiedMediaQuery],
     ) -> RepositoryResult<super::QualifiedMediaLookup> {
@@ -853,7 +853,9 @@ mod catalogue_tests {
         }
         // Poison the legacy UUID-only materialization cache with whichever global item it resolves.
         let _ = access.get_media_yoke(&MediaID::Movie(MovieID(uuid)));
-        let snapshot = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let snapshot = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(snapshot.records.len(), 4);
         assert_eq!(
             snapshot
@@ -890,10 +892,15 @@ mod catalogue_tests {
             .unwrap();
         assert!(
             access
-                .local_catalogue_snapshot(&grant, Some(snapshot.generation))
+                .local_catalogue_snapshot(
+                    &crate::receipt(&grant),
+                    Some(snapshot.generation)
+                )
                 .is_err()
         );
-        let changed = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let changed = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(changed.records.len(), 4);
         let titles: Vec<_> = changed
             .records
@@ -925,12 +932,16 @@ mod catalogue_tests {
                 .unwrap(),
             )
             .unwrap();
-        let replaced = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let replaced = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(replaced.records.len(), 4);
         assert!(replaced.records.iter().any(|r| matches!(&r.media, Media::Movie(m) if m.title.to_string() == "Canonical A")));
         assert!(!replaced.records.iter().any(|r| matches!(&r.media, Media::Movie(m) if m.title.to_string() == "Only A changed")));
         access.delete(&MediaID::Movie(MovieID(uuid))).unwrap();
-        let deleted = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let deleted = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(deleted.records.len(), 2);
         assert!(
             deleted
@@ -955,8 +966,9 @@ mod catalogue_tests {
                 &libraries[0].id,
             )
             .unwrap();
-        let reappeared_a =
-            access.local_catalogue_snapshot(&grant, None).unwrap();
+        let reappeared_a = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         let movies: Vec<_> = reappeared_a
             .records
             .iter()
@@ -979,7 +991,7 @@ mod catalogue_tests {
             .unwrap();
         assert_eq!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .records
                 .len(),
@@ -1002,7 +1014,9 @@ mod catalogue_tests {
                 .unwrap(),
             )
             .unwrap();
-        let partial = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let partial = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(partial.records.len(), 3);
         assert!(
             !partial
@@ -1023,7 +1037,7 @@ mod catalogue_tests {
             .unwrap();
         assert_eq!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .records
                 .len(),
@@ -1046,7 +1060,7 @@ mod catalogue_tests {
         let id = MediaID::Movie(MovieID(Uuid::from_u128(10001)));
         assert_eq!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .records
                 .len(),
@@ -1055,7 +1069,7 @@ mod catalogue_tests {
         access.delete(&id).unwrap();
         assert!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .records
                 .is_empty()
@@ -1073,7 +1087,7 @@ mod catalogue_tests {
             .unwrap();
         assert!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .records
                 .is_empty()
@@ -1088,7 +1102,9 @@ mod catalogue_tests {
                 &libraries[0].id,
             )
             .unwrap();
-        let only_a = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let only_a = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert_eq!(only_a.records.len(), 1);
         assert_eq!(only_a.records[0].key.library_id, libraries[0].id);
         // Grant renewal preserves records and the original observation stamp.
@@ -1097,7 +1113,7 @@ mod catalogue_tests {
         renewed.expires_at -= ferrex_model::chrono::Duration::minutes(1);
         assert_eq!(
             access
-                .local_catalogue_snapshot(&renewed, None)
+                .local_catalogue_snapshot(&crate::receipt(&renewed), None)
                 .unwrap()
                 .records
                 .len(),
@@ -1122,7 +1138,7 @@ mod catalogue_tests {
             }
             assert!(
                 access
-                    .local_catalogue_snapshot(&rejected, None)
+                    .local_catalogue_snapshot(&crate::receipt(&rejected), None)
                     .unwrap()
                     .records
                     .is_empty()
@@ -1136,24 +1152,32 @@ mod catalogue_tests {
         let grant = authority(&libraries);
         let shared = Arc::new(RwLock::new(Some(repo(&libraries, &grant))));
         let access = Accessor::<ReadWrite>::new(shared.clone());
-        let first = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let first = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert!(first.records.is_empty());
         assert_eq!(
             first.receipts[&libraries[0].id].status(),
             LocalCatalogueStatus::UnknownExhaustiveness
         );
         *shared.write() = Some(repo(&libraries, &grant));
-        let second = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let second = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert!(second.generation > first.generation);
         assert!(
             access
-                .local_catalogue_snapshot(&grant, Some(first.generation))
+                .local_catalogue_snapshot(
+                    &crate::receipt(&grant),
+                    Some(first.generation)
+                )
                 .is_err()
         );
         let mut changed = grant.clone();
         changed.policy_revision += 1;
-        let restricted =
-            access.local_catalogue_snapshot(&changed, None).unwrap();
+        let restricted = access
+            .local_catalogue_snapshot(&crate::receipt(&changed), None)
+            .unwrap();
         assert!(restricted.records.is_empty());
         assert_eq!(
             restricted.receipts[&libraries[0].id].status(),
@@ -1161,16 +1185,23 @@ mod catalogue_tests {
         );
         let mut expired = grant.clone();
         expired.expires_at = expired.verified_at;
-        assert!(access.local_catalogue_snapshot(&expired, None).is_err());
+        assert!(
+            access
+                .local_catalogue_snapshot(&crate::receipt(&expired), None)
+                .is_err()
+        );
         shared.write().as_mut().unwrap().clear();
         assert!(
             access
-                .local_catalogue_snapshot(&grant, Some(second.generation))
+                .local_catalogue_snapshot(
+                    &crate::receipt(&grant),
+                    Some(second.generation)
+                )
                 .is_err()
         );
         assert!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .receipts
                 .is_empty()
@@ -1182,7 +1213,9 @@ mod catalogue_tests {
         let grant = authority(&libraries);
         let shared = Arc::new(RwLock::new(Some(repo(&libraries, &grant))));
         let access = Accessor::<ReadWrite>::new(shared);
-        let old = access.local_catalogue_snapshot(&grant, None).unwrap();
+        let old = access
+            .local_catalogue_snapshot(&crate::receipt(&grant), None)
+            .unwrap();
         assert!(
             access
                 .install_movie_reference_batch(
@@ -1194,12 +1227,15 @@ mod catalogue_tests {
         );
         assert!(
             access
-                .local_catalogue_snapshot(&grant, Some(old.generation))
+                .local_catalogue_snapshot(
+                    &crate::receipt(&grant),
+                    Some(old.generation)
+                )
                 .is_err()
         );
         assert_eq!(
             access
-                .local_catalogue_snapshot(&grant, None)
+                .local_catalogue_snapshot(&crate::receipt(&grant), None)
                 .unwrap()
                 .receipts[&libraries[0].id]
                 .status(),
@@ -1257,7 +1293,9 @@ mod catalogue_tests {
                 expected_library: Some(LibraryId(Uuid::now_v7())),
             },
         ];
-        let loaded = access.qualified_media(&grant, None, &queries).unwrap();
+        let loaded = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         assert_eq!(loaded.records.len(), queries.len());
         assert!(loaded.records[0].is_none());
         assert_eq!(
@@ -1283,7 +1321,7 @@ mod catalogue_tests {
             }
             assert!(
                 access
-                    .qualified_media(&stale, None, &queries)
+                    .qualified_media(&crate::receipt(&stale), None, &queries)
                     .unwrap()
                     .records
                     .iter()
@@ -1292,14 +1330,24 @@ mod catalogue_tests {
         }
         let mut expired = grant.clone();
         expired.expires_at = expired.verified_at;
-        assert!(access.qualified_media(&expired, None, &queries).is_err());
+        assert!(
+            access
+                .qualified_media(&crate::receipt(&expired), None, &queries)
+                .is_err()
+        );
         access.delete(&id).unwrap();
         assert!(
             access
-                .qualified_media(&grant, Some(loaded.generation), &queries)
+                .qualified_media(
+                    &crate::receipt(&grant),
+                    Some(loaded.generation),
+                    &queries
+                )
                 .is_err()
         );
-        let deleted = access.qualified_media(&grant, None, &queries).unwrap();
+        let deleted = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         assert!(deleted.records[..3].iter().all(Option::is_none));
         assert!(
             deleted.records[3].is_some(),
@@ -1315,7 +1363,9 @@ mod catalogue_tests {
                 &libraries[0].id,
             )
             .unwrap();
-        let returned = access.qualified_media(&grant, None, &queries).unwrap();
+        let returned = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         assert!(returned.records[0].is_some());
         assert!(returned.records[1].is_some());
         assert!(
@@ -1341,7 +1391,7 @@ mod catalogue_tests {
         }];
         assert!(
             access
-                .qualified_media(&grant, None, &query)
+                .qualified_media(&crate::receipt(&grant), None, &query)
                 .unwrap()
                 .records[0]
                 .is_none()
@@ -1363,33 +1413,39 @@ mod catalogue_tests {
         install(vec![movie_reference(libraries[1].id, batch_id, 1)]);
         assert!(
             access
-                .qualified_media(&grant, None, &query)
+                .qualified_media(&crate::receipt(&grant), None, &query)
                 .unwrap()
                 .records[0]
                 .is_none(),
             "nested payload owner must match its envelope"
         );
         install(vec![movie_reference(libraries[0].id, batch_id, 1)]);
-        let loaded = access.qualified_media(&grant, None, &query).unwrap();
+        let loaded = access
+            .qualified_media(&crate::receipt(&grant), None, &query)
+            .unwrap();
         let cart = loaded.records[0].as_ref().unwrap().media.clone();
         let mut patch = movie_reference(libraries[0].id, batch_id, 1);
         patch.title = MovieTitle::from("Runtime title".to_string());
         access
             .upsert(Media::Movie(Box::new(patch)), &libraries[0].id)
             .unwrap();
-        let runtime = access.qualified_media(&grant, None, &query).unwrap();
+        let runtime = access
+            .qualified_media(&crate::receipt(&grant), None, &query)
+            .unwrap();
         assert!(
             matches!(&runtime.records[0].as_ref().unwrap().media, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Runtime title")
         );
         install(vec![movie_reference(libraries[0].id, batch_id, 1)]);
-        let canonical = access.qualified_media(&grant, None, &query).unwrap();
+        let canonical = access
+            .qualified_media(&crate::receipt(&grant), None, &query)
+            .unwrap();
         assert!(
             matches!(&canonical.records[0].as_ref().unwrap().media, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Movie 001")
         );
         install(vec![]);
         assert!(
             access
-                .qualified_media(&grant, None, &query)
+                .qualified_media(&crate::receipt(&grant), None, &query)
                 .unwrap()
                 .records[0]
                 .is_none()
@@ -1493,7 +1549,7 @@ mod catalogue_tests {
         }
         assert!(
             access
-                .qualified_media(&grant, None, &queries)
+                .qualified_media(&crate::receipt(&grant), None, &queries)
                 .unwrap()
                 .records
                 .iter()
@@ -1511,7 +1567,9 @@ mod catalogue_tests {
         assert!(access.get_series_yoke(&queries[1].media_id).is_err());
         assert!(access.get(&queries[1].media_id).is_err());
         assert!(access.get_media_yoke(&queries[1].media_id).is_err());
-        let deleted = access.qualified_media(&grant, None, &queries).unwrap();
+        let deleted = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         assert!(deleted.records[1].is_none());
         assert!([0, 2, 3].into_iter().all(|i| deleted.records[i].is_some()));
         for i in [0, 2, 3] {
@@ -1726,7 +1784,7 @@ mod catalogue_tests {
             })
             .collect::<Vec<_>>();
         let records = access
-            .qualified_media(&grant, None, &queries)
+            .qualified_media(&crate::receipt(&grant), None, &queries)
             .unwrap()
             .records;
         assert_eq!(
@@ -1899,7 +1957,9 @@ mod catalogue_tests {
             media_id,
             expected_library: Some(libraries[0].id),
         });
-        let runtime = access.qualified_media(&grant, None, &queries).unwrap();
+        let runtime = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         assert!(runtime.records.iter().all(Option::is_some));
         let carts: Vec<_> = runtime
             .records
@@ -1914,7 +1974,7 @@ mod catalogue_tests {
         access.delete(&ids[0]).unwrap();
         assert!(
             access
-                .qualified_media(&grant, None, &queries)
+                .qualified_media(&crate::receipt(&grant), None, &queries)
                 .unwrap()
                 .records[0]
                 .is_none()
@@ -1928,7 +1988,7 @@ mod catalogue_tests {
             .unwrap();
         assert!(
             access
-                .qualified_media(&grant, None, &queries)
+                .qualified_media(&crate::receipt(&grant), None, &queries)
                 .unwrap()
                 .records
                 .iter()
@@ -1963,7 +2023,9 @@ mod catalogue_tests {
                 )
                 .unwrap();
         }
-        let runtime = access.qualified_media(&grant, None, &queries).unwrap();
+        let runtime = access
+            .qualified_media(&crate::receipt(&grant), None, &queries)
+            .unwrap();
         let retained = runtime.records[0].as_ref().unwrap().media.clone();
         let carts: Vec<_> = runtime
             .records
@@ -1989,7 +2051,7 @@ mod catalogue_tests {
             .unwrap();
         assert!(
             access
-                .qualified_media(&grant, None, &queries)
+                .qualified_media(&crate::receipt(&grant), None, &queries)
                 .unwrap()
                 .records
                 .iter()
@@ -2003,7 +2065,7 @@ mod catalogue_tests {
             });
         assert!(
             access
-                .qualified_media(&grant, None, &unrelated)
+                .qualified_media(&crate::receipt(&grant), None, &unrelated)
                 .unwrap()
                 .records
                 .iter()

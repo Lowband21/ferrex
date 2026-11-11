@@ -465,7 +465,10 @@ async fn discovery_presentation_activity_rejects_wrong_run_cursor_session_and_au
             .is_none()
     );
     state.domains.ui.state.search_sessions.active = active;
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     deliver(&mut state, binding.clone(), Some(10), Err(()));
     assert_eq!(
         state
@@ -908,7 +911,7 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
                     }
                 } else {
                     let data = if path.ends_with("/content-access") {
-                        serde_json::to_value(&grant).unwrap()
+                        serde_json::to_value(grant.snapshot()).unwrap()
                     } else {
                         assert_eq!(
                             path,

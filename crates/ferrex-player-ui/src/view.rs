@@ -111,7 +111,7 @@ fn view_content(
     // the offline browsing allowance or expose a previous account's content.
     if state.is_authenticated
         && state.content_access.as_ref().is_none_or(|snapshot| {
-            !snapshot.is_current_at(ferrex_model::chrono::Utc::now())
+            !snapshot.is_current(crate::host_now())
                 || !matches!(&state.domains.auth.state.auth_flow,
                     ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. }
                     if user.id == snapshot.account_id)

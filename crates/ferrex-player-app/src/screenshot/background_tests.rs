@@ -438,7 +438,7 @@ fn configured_search(
     let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
         "http://127.0.0.1:9",
     ));
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_global_search_response(GlobalSearchResponse {
         groups: cards
             .iter()

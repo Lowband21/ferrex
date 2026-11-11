@@ -1399,8 +1399,14 @@ impl PersonalChannelApi {
         ferrex_core::api::types::media_cards::ResolveMediaCardsResponse,
     > {
         use ferrex_core::api::types::media_cards::*;
-        let authority: ferrex_core::domain::content_access::ContentAccessSnapshot = self.read("/api/v1/users/me/content-access", false).await?;
-        if authority.account_id != account_id || authority.server_id.is_nil() {
+        let authority = self
+            .client
+            .native_content_access(&self.lineage, account_id)
+            .await
+            .map_err(|_| {
+                PersonalChannelError::protocol(PersonalDelivery::ReadOnly)
+            })?;
+        if authority.server_id.is_nil() {
             return Err(PersonalChannelError::protocol(
                 PersonalDelivery::ReadOnly,
             ));

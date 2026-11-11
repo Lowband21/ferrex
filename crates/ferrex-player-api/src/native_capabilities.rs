@@ -4,9 +4,8 @@ use crate::{
     api_client::NativeLineage,
     history::{Delivery, HistoryError, HistoryFailure, HistorySession},
 };
-use ferrex_core::{
-    api::{routes::v1, types::native_capabilities::NativeCapabilities},
-    domain::content_access::ContentAccessSnapshot,
+use ferrex_core::api::{
+    routes::v1, types::native_capabilities::NativeCapabilities,
 };
 use reqwest::Method;
 use uuid::Uuid;
@@ -66,20 +65,9 @@ impl ApiClient {
             else {
                 return Err(HistoryError::read(HistoryFailure::Unsupported));
             };
-            let identity: ContentAccessSnapshot = client
-                .native_request(
-                    &lineage,
-                    Method::GET,
-                    "/api/v1/users/me/content-access",
-                    &[],
-                    None,
-                    false,
-                )
-                .await?;
-            if identity.account_id != account_id
-                || identity.server_id != server_id
-                || !identity.is_current_at(chrono::Utc::now())
-            {
+            let identity =
+                client.native_content_access(&lineage, account_id).await?;
+            if identity.server_id != server_id {
                 return Err(HistoryError::read(
                     HistoryFailure::IdentityChanged,
                 ));

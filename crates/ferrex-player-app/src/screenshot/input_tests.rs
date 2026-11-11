@@ -13,7 +13,7 @@ fn fixture(config: &AppConfig) -> State {
     );
     // The production subscription verifies access on its first poll. Keep the
     // API grant consistent with the authenticated, generated scenario.
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     state.domains.search.service = std::sync::Arc::new(
         crate::domains::search::SearchService::new(Some(api), None),

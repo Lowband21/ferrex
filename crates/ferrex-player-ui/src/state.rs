@@ -118,8 +118,7 @@ pub struct State {
     pub disk_image_cache: Option<Arc<PlayerDiskImageCache>>,
     pub disk_media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     pub scan_monitor: crate::domains::library::update_handlers::scan_monitor::ScanMonitorState,
-    pub content_access:
-        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+    pub content_access: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
     /// The latest access check could not reach the server while the retained
     /// grant was still current: connection health for the launch gate (D8).
     pub content_access_unreachable: bool,

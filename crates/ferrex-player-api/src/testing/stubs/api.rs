@@ -61,6 +61,7 @@ struct InnerApiState {
     series_marks: Vec<(u64, bool)>,
     content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+    content_access_legacy: bool,
     channel_fixture: Option<channels::ChannelFixture>,
     channel_acceptance: Option<channel_acceptance::ChannelAcceptanceFixture>,
     home_rows_fixture: Option<HomeRowsFixture>,
@@ -156,6 +157,7 @@ impl TestApiService {
             inner: Arc::new(RwLock::new(InnerApiState {
                 series_marks: Vec::new(),
                 content_access: None,
+                content_access_legacy: false,
                 channel_fixture: None,
                 channel_acceptance: None,
                 home_rows_fixture: None,
@@ -232,6 +234,11 @@ impl TestApiService {
         >,
     ) {
         self.inner.write().unwrap().content_access = snapshot;
+    }
+
+    /// Answer content-access verification as a server without v2 leases.
+    pub fn set_content_access_legacy(&self, legacy: bool) {
+        self.inner.write().unwrap().content_access_legacy = legacy;
     }
 
     /// Opt in to bounded, predeclared Home reads for an isolated native preset.
@@ -845,23 +852,96 @@ fn collection_detail_from_create(
     }
 }
 
+/// What a fixture server answers for `snapshot` with a lease read at
+/// `server_now`, or without a lease, judged by the shared validator.
+fn fixture_verification(
+    snapshot: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    server_now: Option<chrono::DateTime<Utc>>,
+) -> Result<
+    crate::content_access::ContentAccessReceipt,
+    crate::content_access::LeaseError,
+> {
+    let lease = crate::content_access::LeaseRequest::begin(false);
+    let mut body = serde_json::json!({ "status": "success", "data": snapshot });
+    if let Some(server_now) = server_now {
+        body["lease"] = serde_json::json!({
+            "version": 2, "request_nonce": lease.nonce(), "server_now": server_now,
+        });
+    }
+    lease.finish(body.to_string().as_bytes(), Some(snapshot.account_id), || true)
+}
+
+/// A test receipt for `snapshot`: what a leased server whose clock reads this
+/// process's wall clock grants now. When `verified_at <= now < expires_at` it
+/// stays current for about the rest of the interval on the suspend-inclusive
+/// clock; otherwise it is never current.
+pub fn access_receipt(
+    snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot,
+) -> crate::content_access::ContentAccessReceipt {
+    fixture_verification(&snapshot, Some(Utc::now())).unwrap_or_else(|_| {
+        let now = crate::content_access::now().mono_us;
+        ferrex_presentation::access_lease::AccessReceipt::new(
+            snapshot,
+            ferrex_presentation::access_lease::AccessGrant::Lease {
+                received_mono_us: now,
+                deadline_mono_us: now,
+            },
+        )
+    })
+}
+
+/// A fixture server's content-access envelope for a raw request head, with
+/// the v2 lease the server adds when the request asks for one: the nonce
+/// echoed and the server's clock read at the snapshot's `verified_at`.
+pub fn with_lease(
+    mut envelope: serde_json::Value,
+    request_head: &str,
+) -> serde_json::Value {
+    let nonce = request_head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("x-ferrex-verification-nonce")
+            .then(|| value.trim().to_owned())
+    });
+    if let Some(nonce) = nonce {
+        let server_now = envelope["data"]["verified_at"].clone();
+        envelope["lease"] = serde_json::json!({
+            "version": 2, "request_nonce": nonce, "server_now": server_now,
+        });
+    }
+    envelope
+}
+
+/// Edit a test receipt's snapshot and verify it again, as [`access_receipt`]
+/// does: the grant follows the edited interval.
+pub fn edit_receipt(
+    receipt: &mut crate::content_access::ContentAccessReceipt,
+    edit: impl FnOnce(&mut ferrex_core::domain::content_access::ContentAccessSnapshot),
+) {
+    let mut snapshot = receipt.snapshot().clone();
+    edit(&mut snapshot);
+    *receipt = access_receipt(snapshot);
+}
+
 #[async_trait]
 impl ApiService for TestApiService {
     async fn fetch_content_access_snapshot(
         &self,
-    ) -> RepositoryResult<
-        ferrex_core::domain::content_access::ContentAccessSnapshot,
-    > {
-        self.inner
-            .read()
-            .unwrap()
-            .content_access
-            .clone()
-            .ok_or_else(|| {
-                RepositoryError::QueryFailed(
-                    "Fixture content access has not been verified".into(),
-                )
-            })
+    ) -> RepositoryResult<crate::content_access::ContentAccessReceipt> {
+        // The fixture server answers like the real one: with a lease echoing
+        // the request's nonce, its clock reading at verified_at, unless it is
+        // set up as a server without leases. The shared validator judges it.
+        let (snapshot, legacy) = {
+            let state = self.inner.read().unwrap();
+            (state.content_access.clone(), state.content_access_legacy)
+        };
+        let snapshot = snapshot.ok_or_else(|| {
+            RepositoryError::QueryFailed(
+                "Fixture content access has not been verified".into(),
+            )
+        })?;
+        fixture_verification(&snapshot, (!legacy).then_some(snapshot.verified_at))
+            .map_err(|error| RepositoryError::QueryFailed(error.to_string()))
     }
     fn personal_channel_api(
         &self,
@@ -2904,7 +2984,7 @@ impl ApiService for TestApiService {
                 .collect();
             let response = ReferenceHydrationResponse {
                 request_id: request.request_id,
-                authority: authority.clone(),
+                authority: request.authority.clone(),
                 items,
                 session_fence: None,
             };

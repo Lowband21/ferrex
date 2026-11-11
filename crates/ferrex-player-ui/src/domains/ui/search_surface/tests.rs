@@ -200,15 +200,17 @@ async fn state() -> State {
         });
     let now = chrono::Utc::now();
     s.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     s
 }
 fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
@@ -391,7 +393,10 @@ async fn fixture() -> (State, SeriesBundleResponse, Media) {
     let mut s = state().await;
     let libraries = s.api_service.fetch_libraries().await.unwrap();
     let library = libraries[0].id;
-    s.content_access.as_mut().unwrap().permitted_library_ids = vec![library];
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        s.content_access.as_mut().unwrap(),
+        |a| a.permitted_library_ids = vec![library],
+    );
     *s.media_repo.write() = Some(
         crate::infra::repository::media_repo::MediaRepo::new(
             rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
@@ -579,9 +584,10 @@ async fn stale_search_detail_callbacks_cannot_install_or_navigate() {
         let generation = s.domains.search.state.generation;
         match replacement {
             "route" => s.focus.synchronize_input_scene("another route".into()),
-            "account" => {
-                s.content_access.as_mut().unwrap().policy_revision += 1
-            }
+            "account" => ferrex_player_api::testing::stubs::api::edit_receipt(
+                s.content_access.as_mut().unwrap(),
+                |a| a.policy_revision += 1,
+            ),
             "session" => {
                 s.domains.ui.state.search_sessions.active = Uuid::new_v4()
             }

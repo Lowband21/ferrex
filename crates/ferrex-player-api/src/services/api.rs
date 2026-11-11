@@ -132,9 +132,7 @@ pub trait ApiService: Send + Sync + Debug {
     /// deliberately disable cached catalog restoration.
     async fn fetch_content_access_snapshot(
         &self,
-    ) -> RepositoryResult<
-        ferrex_core::domain::content_access::ContentAccessSnapshot,
-    > {
+    ) -> RepositoryResult<crate::content_access::ContentAccessReceipt> {
         Err(
             ferrex_player_foundation::repository::RepositoryError::QueryFailed(
                 "Content access verification is unavailable".into(),

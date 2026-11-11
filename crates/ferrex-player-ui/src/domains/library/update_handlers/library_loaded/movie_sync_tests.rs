@@ -247,7 +247,12 @@ async fn changed_payload_same_version(from_snapshot: bool, missing_hash: bool) {
         PlayerDiskMediaRepoCache::try_new_for_server(&server.url).unwrap(),
     );
     let root = cache.root().as_path().to_path_buf();
-    cache.authorize(grant.clone()).await.unwrap();
+    cache
+        .authorize(ferrex_player_api::testing::stubs::api::access_receipt(
+            grant.clone(),
+        ))
+        .await
+        .unwrap();
     for entry in &cached {
         cache
             .put_movie_batch(
@@ -302,7 +307,14 @@ async fn changed_payload_same_version(from_snapshot: bool, missing_hash: bool) {
     )
     .unwrap();
     assert!(ready);
-    let snapshot = repo.local_catalogue_snapshot(&grant, None).unwrap();
+    let snapshot = repo
+        .local_catalogue_snapshot(
+            &ferrex_player_api::testing::stubs::api::access_receipt(
+                grant.clone(),
+            ),
+            None,
+        )
+        .unwrap();
     assert_eq!(
         snapshot.receipts[&library.id].status(),
         ferrex_player_repository::LocalCatalogueStatus::UnknownExhaustiveness

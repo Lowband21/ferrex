@@ -81,7 +81,7 @@ pub struct PreparedHomeLayoutV2 {
     mutation_id: Uuid,
     expected_revision: i64,
     lineage: NativeLineage,
-    authority: ContentAccessSnapshot,
+    authority: crate::content_access::ContentAccessReceipt,
 }
 impl std::fmt::Debug for PreparedHomeLayoutV2 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -104,15 +104,18 @@ impl PreparedHomeLayoutV2 {
 #[derive(Debug, Clone)]
 pub struct HomeLayoutWriteResponse {
     pub wire: HomeLayoutResponse,
-    authority: ContentAccessSnapshot,
+    authority: crate::content_access::ContentAccessReceipt,
     session_fence: CardSessionFence,
 }
 impl HomeLayoutWriteResponse {
     /// Check before installing current response data, including a replay's newer layout.
-    pub fn is_current(&self, active: &ContentAccessSnapshot) -> bool {
+    pub fn is_current(
+        &self,
+        active: &crate::content_access::ContentAccessReceipt,
+    ) -> bool {
         self.session_fence.is_current()
-            && self.authority.is_current_at(chrono::Utc::now())
-            && active.is_current_at(chrono::Utc::now())
+            && self.authority.is_current(crate::content_access::now())
+            && active.is_current(crate::content_access::now())
             && same_scope(&self.authority, active)
     }
 }
@@ -303,7 +306,7 @@ impl ApiClient {
                     Delivery::NotDispatched,
                 )
                 .map_err(|_| authentication(PersonalDelivery::NotDispatched))?;
-            if !prepared.authority.is_current_at(chrono::Utc::now())
+            if !prepared.authority.is_current(crate::content_access::now())
                 || origin(&client)? != prepared.original.origin
                 || client.get_token().await.and_then(|t| t.user_id)
                     != Some(prepared.original.account_id)

@@ -33,7 +33,7 @@ pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
                     l.id,
                     CatalogueReceipt {
                         origin: CatalogueOrigin::Online,
-                        authority: Some(grant.clone()),
+                        authority: Some(grant.snapshot().clone()),
                         ..Default::default()
                     },
                 )

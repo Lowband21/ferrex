@@ -290,8 +290,10 @@ async fn archive_failure_and_authority_change_never_unlock_rejected_pending() {
     assert_eq!(std::fs::read(&path).unwrap(), original_disk);
     let (_, grant) = authority(&state).unwrap();
     let mut changed = state.content_access.clone().unwrap();
-    changed.policy_revision += 1;
-    api.set_content_access_snapshot(Some(changed));
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut changed, |a| {
+        a.policy_revision += 1
+    });
+    api.set_content_access_snapshot(Some(changed.snapshot().clone()));
     let local = invalid_continuation(Some(&parent), &pending.command);
     assert!(
         network::read_pending(&state.api_service, &pending, &grant, local)

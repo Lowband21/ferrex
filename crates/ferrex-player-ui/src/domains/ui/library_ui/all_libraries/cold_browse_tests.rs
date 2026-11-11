@@ -181,6 +181,8 @@ fn normalized_home_fixture_query(
 struct HttpFixture {
     url: String,
     calls: Calls,
+    /// What the server answers for content access.
+    access: Arc<std::sync::Mutex<ContentAccessSnapshot>>,
     stop: Arc<AtomicBool>,
     list_available: Arc<AtomicBool>,
     access_available: Arc<AtomicBool>,
@@ -212,6 +214,8 @@ impl HttpFixture {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let calls = Calls::default();
         let ledger = calls.clone();
+        let access = Arc::new(std::sync::Mutex::new(grant.clone()));
+        let answer = access.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         let list_available = Arc::new(AtomicBool::new(true));
@@ -251,7 +255,7 @@ impl HttpFixture {
                     .unwrap();
                 let mut bytes = vec![];
                 let mut buffer = [0; 8192];
-                let (path, body) = loop {
+                let (path, body, head) = loop {
                     let n = socket.read(&mut buffer).unwrap();
                     assert!(n > 0);
                     bytes.extend_from_slice(&buffer[..n]);
@@ -286,7 +290,7 @@ impl HttpFixture {
                                 )
                                 .unwrap()
                             };
-                            break (path, body);
+                            break (path, body, header.into_owned());
                         }
                     }
                 };
@@ -417,7 +421,10 @@ impl HttpFixture {
                     "/api/v1/users/me/content-access"
                         if serve_access.load(Ordering::SeqCst) =>
                     {
-                        Some(serde_json::to_value(&grant).unwrap())
+                        Some(
+                            serde_json::to_value(&*answer.lock().unwrap())
+                                .unwrap(),
+                        )
                     }
                     "/api/v1/libraries/indices/capabilities" => Some(
                         serde_json::to_value(CatalogIndicesCapabilities {
@@ -630,11 +637,17 @@ impl HttpFixture {
                 let (status, body) = response.map_or(
                     (404, br#"{"error":{"message":"unavailable"}}"#.to_vec()),
                     |value| {
-                        (
-                            200,
-                            serde_json::to_vec(&ApiResponse::success(value))
-                                .unwrap(),
-                        )
+                        let envelope =
+                            serde_json::to_value(ApiResponse::success(value))
+                                .unwrap();
+                        let envelope = if path.ends_with("/content-access") {
+                            ferrex_player_api::testing::stubs::api::with_lease(
+                                envelope, &head,
+                            )
+                        } else {
+                            envelope
+                        };
+                        (200, serde_json::to_vec(&envelope).unwrap())
                     },
                 );
                 write!(socket,"HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
@@ -643,6 +656,7 @@ impl HttpFixture {
         });
         Self {
             url,
+            access,
             calls,
             stop,
             list_available,
@@ -754,7 +768,9 @@ async fn fixture_with_libraries(
         user,
         mode: AuthenticationMode::Online,
     };
-    state.content_access = Some(grant);
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(grant),
+    );
     state.disk_media_repo_cache = None;
     state.window_size = iced::Size::new(1280., 900.);
     state.domains.ui.state.scope = Scope::BrowseAll;
@@ -938,53 +954,64 @@ fn startup_inner(message: &DomainMessage) -> &DomainMessage {
         message => message,
     }
 }
+/// The Steam Machine case (formerly a bounded wait, `02015c87`): the server's
+/// clock runs 10 s ahead, so its receipt's `verified_at` is in this client's
+/// future. Over the v2 lease it is current as soon as it is read, nothing is
+/// refetched or rewritten, and a login replacement still drops it.
 #[tokio::test]
-async fn future_access_receipt_waits_and_cannot_survive_login_replacement() {
+async fn server_clock_ahead_receipt_is_current_at_once_and_cannot_survive_login_replacement()
+ {
     use crate::{
         common::messages::CrossDomainEvent, domains::library::startup,
     };
     for retire in [false, true] {
-        let (mut state, _server, _) = fixture().await;
-        let mut grant = state.content_access.take().unwrap();
-        grant.verified_at =
-            chrono::Utc::now() + chrono::Duration::milliseconds(150);
-        grant.expires_at = grant.verified_at + chrono::Duration::hours(1);
-        let original = grant.clone();
+        let (mut state, server, _) = fixture().await;
+        let mut ahead = state.content_access.take().unwrap().snapshot().clone();
+        ahead.verified_at = chrono::Utc::now() + chrono::Duration::seconds(10);
+        ahead.expires_at = ahead.verified_at + chrono::Duration::hours(1);
+        *server.access.lock().unwrap() = ahead.clone();
+        let receipt = state
+            .api_service
+            .fetch_content_access_snapshot()
+            .await
+            .unwrap();
+        assert!(receipt.grant().is_lease());
+        assert!(chrono::Utc::now() < ahead.verified_at);
+        assert!(receipt.is_current(crate::host_now()), "current at once");
         let session = startup::SessionScope::capture(&state).unwrap();
-        let task = crate::update::update(
-            &mut state,
-            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                session,
-                snapshot: Some(grant),
-                unreachable: false,
-            }),
-        );
-        assert!(
-            state.content_access.is_none(),
-            "future verification grants no early access"
-        );
         if retire {
             drop(crate::update::update(
                 &mut state,
                 DomainMessage::Event(CrossDomainEvent::AuthenticationComplete),
             ));
         }
-        let replies = startup_outputs(task).await;
-        assert!(chrono::Utc::now() >= original.verified_at);
-        for reply in replies {
+        let task = crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                session,
+                snapshot: Some(receipt),
+                unreachable: false,
+            }),
+        );
+        if !retire {
+            assert_eq!(
+                state.content_access.as_deref(),
+                Some(&ahead),
+                "granted before verified_at, timestamps and libraries unchanged"
+            );
+        }
+        for reply in startup_outputs(task).await {
             drop(crate::update::update(&mut state, reply));
         }
+        assert!(chrono::Utc::now() < ahead.verified_at, "nothing waited");
         if retire {
             assert!(
                 state.content_access.is_none(),
-                "deferred verification cannot enter a replacement login"
+                "a receipt for the replaced login cannot enter the new one"
             );
         } else {
-            assert_eq!(
-                state.content_access.as_ref(),
-                Some(&original),
-                "timestamps and permitted libraries are unchanged"
-            );
+            assert_eq!(state.content_access.as_deref(), Some(&ahead));
+            assert!(state.domains.ui.state.error_message.is_none());
         }
     }
 }
@@ -1221,8 +1248,12 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
     .await;
     let session = startup::SessionScope::capture(&state).unwrap();
     let mut renewed = state.content_access.clone().unwrap();
-    renewed.verified_at = chrono::Utc::now();
-    renewed.expires_at += chrono::Duration::minutes(1);
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut renewed, |a| {
+        a.verified_at = chrono::Utc::now()
+    });
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut renewed, |a| {
+        a.expires_at += chrono::Duration::minutes(1)
+    });
     let outputs = startup_outputs(crate::update::update(
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
@@ -1242,8 +1273,12 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
     let old_metadata =
         startup_reply(crate::update::update(&mut state, list)).await;
     let mut revoked = renewed;
-    revoked.policy_revision += 1;
-    revoked.permitted_library_ids.clear();
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| {
+        a.policy_revision += 1
+    });
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| {
+        a.permitted_library_ids.clear()
+    });
     let fresh_list = startup_reply(crate::update::update(
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
@@ -1262,8 +1297,10 @@ async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
     drop(crate::update::update(&mut state, fresh_metadata));
     assert!(!state.domains.library.state.repo_accessor.is_initialized());
     assert!(catalogue_bootstrap::error(&state).is_some());
-    state.content_access.as_mut().unwrap().expires_at =
-        chrono::Utc::now() - chrono::Duration::seconds(1);
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1),
+    );
     drop(crate::update::update(
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessExpiryCheck),

@@ -19,7 +19,7 @@ fn pending(
         account_id: account,
         server_url: "http://qa.invalid".into(),
         api_identity: 1,
-        snapshot: Some(ContentAccessSnapshot {
+        snapshot: Some(ferrex_player_api::testing::stubs::api::access_receipt(ContentAccessSnapshot {
             account_id: account,
             server_id: server,
             policy_revision: 1,
@@ -27,7 +27,7 @@ fn pending(
             permitted_library_ids: vec![],
             verified_at: now,
             expires_at: now + chrono::Duration::hours(1),
-        }),
+        })),
     };
     let journal = journal::Journal::at(
         root.path().to_owned(),
@@ -558,7 +558,7 @@ async fn candidate_search_refuses_retired_requests_foreign_libraries_and_policy_
         original
     );
     // Even a valid page for the newest request cannot cross a real grant change.
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
     drop(update(
         &mut state,
         Message::CandidatesLoaded(

@@ -3,17 +3,15 @@ use super::{
     LibraryCard, MediaKey, SurfaceGeometry, ViewMode, index::BrowseIndex,
 };
 use crate::{domains::ui::messages::UiMessage, state::State};
-use ferrex_core::{
-    domain::content_access::ContentAccessSnapshot,
-    player_prelude::{MediaID, MediaIDLike},
-};
+use ferrex_core::player_prelude::{MediaID, MediaIDLike};
+use ferrex_player_api::content_access::ContentAccessReceipt;
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::Element;
 use std::sync::Arc;
 
 pub fn visible_card<'a>(
     state: &'a State,
-    grant: &ContentAccessSnapshot,
+    grant: &ContentAccessReceipt,
     media: MediaKey,
     geometry: SurfaceGeometry,
     mode: ViewMode,

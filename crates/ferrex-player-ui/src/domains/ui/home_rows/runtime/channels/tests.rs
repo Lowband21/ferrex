@@ -844,7 +844,10 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             "presentation return leaves the original pending command/CAS intact"
         );
         let original_id = original.command_id;
-        state.content_access.as_mut().unwrap().policy_revision += 1;
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         assert!(!play_capture.current(&state));
         drop(reconcile(&mut state));
         assert!(entries(&state).is_empty() && card(&state, keys[0]).is_none());

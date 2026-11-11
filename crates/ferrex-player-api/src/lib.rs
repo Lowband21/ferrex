@@ -29,6 +29,8 @@ pub use auth::SetupStatus;
 pub mod channels;
 pub mod discovery_events;
 
+/// The v2 content-access lease and its receipts (D6).
+pub mod content_access;
 /// Login-scoped portable history transport.
 pub mod history;
 /// Verified native-service capability negotiation.

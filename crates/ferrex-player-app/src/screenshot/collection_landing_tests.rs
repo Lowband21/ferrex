@@ -104,7 +104,7 @@ fn native_collection_shared_library_read_and_return() {
                 library.id,
                 crate::infra::repository::CatalogueReceipt {
                     origin: crate::infra::repository::CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )
@@ -121,7 +121,7 @@ fn native_collection_shared_library_read_and_return() {
             .unwrap()
             .is_empty()
     );
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let movie = crate::domains::ui::views::library::catalogue_cards(&state)
         .unwrap()
@@ -1737,7 +1737,7 @@ fn toolbar026_client(
     let join = std::thread::spawn(move || {
         let mut requests = vec![];
         for data in [
-            serde_json::to_value(grant).unwrap(),
+            serde_json::to_value(grant.snapshot()).unwrap(),
             serde_json::json!({"schema_version":1,"browse_query_v1":true,"atomic_edit_v1":true,"live_order_v1":true,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":1000,"max_batch_edits":1000}),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2333,7 +2333,7 @@ fn native_collection_edit035_candidate_return_and_undo() {
                 library.id,
                 crate::infra::repository::CatalogueReceipt {
                     origin: crate::infra::repository::CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )

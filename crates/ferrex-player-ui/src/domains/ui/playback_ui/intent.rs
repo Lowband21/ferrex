@@ -11,7 +11,7 @@ use super::{PlaybackMessage, start};
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::player_prelude::{EpisodeID, Media, MediaID, SeriesID};
 use ferrex_presentation::{
-    Authority, Controller, Now, OpId,
+    Authority, Controller, OpId,
     play_intent::{
         Activation, EffectResult, EpisodeChoice, LaunchDecision, MediaKey,
         PlayIntent, PlayIntentEffect, PlayIntentEvent, PlayIntentView,
@@ -101,61 +101,8 @@ pub(crate) struct DesktopPlayIntent {
     view: PlayIntentView,
 }
 
-/// Host time for `step`. `mono_us` keeps counting through suspend: on Linux it
-/// is `CLOCK_BOOTTIME` and on macOS `CLOCK_MONOTONIC` (which, unlike Linux's,
-/// counts sleep), read here and never in `ferrex-presentation` (user plan,
-/// section 2.5).
-pub(crate) fn now() -> Now {
-    Now {
-        mono_us: boot_clock_us(),
-        unix_ms: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as i64),
-    }
-}
-
-/// The clock that keeps counting through suspend on this target.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const SUSPEND_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-/// Darwin's `CLOCK_MONOTONIC` is `mach_continuous_time`, which counts sleep.
-#[cfg(target_os = "macos")]
-const SUSPEND_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn boot_clock_us() -> u64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `time` is a valid, writable timespec for the call.
-    let status = unsafe { libc::clock_gettime(SUSPEND_CLOCK, &mut time) };
-    if status != 0 {
-        return process_clock_us();
-    }
-    (time.tv_sec as u64)
-        .saturating_mul(1_000_000)
-        .saturating_add(time.tv_nsec as u64 / 1_000)
-}
-
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos"
-)))]
-fn boot_clock_us() -> u64 {
-    process_clock_us()
-}
-
-/// Monotonic microseconds since first use. This does not count suspend; it is
-/// the fallback where no suspend-inclusive clock is wired (no shipped target).
-fn process_clock_us() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> =
-        std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_micros() as u64
-}
+/// Host time for `step`, on the suspend-inclusive clock (user plan, 2.5).
+pub(crate) use crate::host_now as now;
 
 /// The current authority, minted with the navigation host's (until D6).
 pub(crate) fn authority(state: &mut State) -> Authority {

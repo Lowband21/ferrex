@@ -78,7 +78,7 @@ pub type RefreshTokenCallback = Arc<
     >,
 >;
 
-fn decode_api_response<T>(response: ApiResponse<T>) -> Result<T> {
+pub(crate) fn decode_api_response<T>(response: ApiResponse<T>) -> Result<T> {
     let ApiResponse {
         status,
         data,
@@ -106,6 +106,8 @@ pub struct ApiClient {
     refresh_callback: RefreshTokenCallback,
     refresh_gate: Arc<Mutex<()>>,
     session_generation: Arc<AtomicU64>,
+    /// `session_generation + 1` once that login held a content-access lease.
+    lease_generation: Arc<AtomicU64>,
     companion_epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
     /// Shared by every clone; keyed by login generation (see catalog_indices).
@@ -210,6 +212,7 @@ impl ApiClient {
             refresh_callback: Arc::new(parking_lot::RwLock::new(None)),
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
+            lease_generation: Arc::new(AtomicU64::new(0)),
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             index_capabilities: Default::default(),
@@ -595,6 +598,60 @@ impl ApiClient {
         } else {
             Delivery::ReadOnly
         };
+        let delete = method == reqwest::Method::DELETE;
+        let bytes = self
+            .native_request_bytes(
+                lineage,
+                method,
+                path,
+                query,
+                body,
+                mutation,
+                response_limit,
+                content_type,
+                &[],
+            )
+            .await?;
+        let envelope: ApiResponse<T> =
+            serde_json::from_slice(&bytes).map_err(|_| {
+                HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+            })?;
+        // Successful DELETE envelopes may intentionally carry JSON null.
+        if delete
+            && envelope.status == "success"
+            && envelope.error.is_none()
+            && envelope.data.is_none()
+        {
+            return serde_json::from_slice(b"null").map_err(|_| {
+                HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+            });
+        }
+        let result = decode_api_response(envelope).map_err(|_| {
+            HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+        })?;
+        self.check_native_lineage(lineage, after_dispatch)?;
+        Ok(result)
+    }
+
+    /// The native transport's successful response body, with extra headers.
+    pub(crate) async fn native_request_bytes(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+        content_type: &'static str,
+        headers: &[(&'static str, String)],
+    ) -> std::result::Result<Vec<u8>, crate::history::HistoryError> {
+        use crate::history::{Delivery, HistoryError, HistoryFailure};
+        let after_dispatch = if mutation {
+            Delivery::Uncertain
+        } else {
+            Delivery::ReadOnly
+        };
         for attempt in 0..2 {
             // Token and generation publication share this lock. The request owns
             // this bearer afterward, even if logout occurs before execute polls.
@@ -620,6 +677,9 @@ impl ApiClient {
                 .bearer_auth(&access)
                 .header("Accept", "application/json")
                 .query(query);
+            for (name, value) in headers {
+                builder = builder.header(*name, value);
+            }
             if let Some(body) = body {
                 builder = builder
                     .header("Content-Type", content_type)
@@ -707,25 +767,7 @@ impl ApiClient {
                     &bytes,
                 ));
             }
-            let envelope: ApiResponse<T> = serde_json::from_slice(&bytes)
-                .map_err(|_| {
-                    HistoryError::new(HistoryFailure::Protocol, after_dispatch)
-                })?;
-            // Successful DELETE envelopes may intentionally carry JSON null.
-            if method == reqwest::Method::DELETE
-                && envelope.status == "success"
-                && envelope.error.is_none()
-                && envelope.data.is_none()
-            {
-                return serde_json::from_slice(b"null").map_err(|_| {
-                    HistoryError::new(HistoryFailure::Protocol, after_dispatch)
-                });
-            }
-            let result = decode_api_response(envelope).map_err(|_| {
-                HistoryError::new(HistoryFailure::Protocol, after_dispatch)
-            })?;
-            self.check_native_lineage(lineage, after_dispatch)?;
-            return Ok(result);
+            return Ok(bytes);
         }
         unreachable!("second response is terminal")
     }
@@ -1819,25 +1861,106 @@ impl ApiClient {
             .await
     }
 
-    pub async fn content_access_snapshot(
+    /// Verify content access with a fresh v2 lease (D6). The receipt is
+    /// current for as long as its grant: the lease's deadline on the
+    /// suspend-inclusive clock or, from a server without leases, the wall.
+    pub async fn content_access_receipt(
         &self,
-    ) -> Result<ferrex_core::domain::content_access::ContentAccessSnapshot>
-    {
+    ) -> Result<crate::content_access::ContentAccessReceipt> {
+        use crate::content_access::CONTENT_ACCESS_PATH;
         let generation = self.session_generation.load(Ordering::SeqCst);
-        let snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot = self.get("/api/v1/users/me/content-access").await?;
-        if generation != self.session_generation.load(Ordering::SeqCst) {
-            anyhow::bail!("Account changed during content access verification");
+        let lease = self.lease_request(generation);
+        let mut request = self
+            .client
+            .get(self.build_url(CONTENT_ACCESS_PATH))
+            .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store");
+        for (name, value) in lease.headers() {
+            request = request.header(name, value);
         }
-        let token = self.token_store.read().await;
-        let token = token.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
+        let request = self.build_request(request).await;
+        let response = self.send_authenticated(request).await?;
+        if !response.status().is_success() {
+            return Err(Self::response_error(response).await);
+        }
+        let body = response.bytes().await?;
+        let account = self.token_store.read().await.as_ref().map(|t| t.user_id);
+        let Some(account) = account else {
+            anyhow::bail!(
                 "Authentication required for content access verification"
-            )
+            );
+        };
+        let receipt = lease.finish(&body, account, || {
+            !self.is_retired()
+                && generation == self.session_generation.load(Ordering::SeqCst)
         })?;
-        if token.user_id.is_some_and(|id| id != snapshot.account_id) {
-            anyhow::bail!("Content access snapshot belongs to another account");
+        self.note_lease(generation, &receipt);
+        Ok(receipt)
+    }
+
+    /// The content-access receipt for a captured native lineage (D6): a
+    /// changed login or a refused verification is an identity change.
+    pub(crate) async fn native_content_access(
+        &self,
+        lineage: &NativeLineage,
+        account_id: uuid::Uuid,
+    ) -> std::result::Result<
+        crate::content_access::ContentAccessReceipt,
+        crate::history::HistoryError,
+    > {
+        use crate::{
+            content_access::{CONTENT_ACCESS_PATH, LeaseError},
+            history::{Delivery, HistoryError, HistoryFailure},
+        };
+        let lease = self.lease_request(lineage.generation());
+        let body = self
+            .native_request_bytes(
+                lineage,
+                reqwest::Method::GET,
+                CONTENT_ACCESS_PATH,
+                &[],
+                None,
+                false,
+                1024 * 1024,
+                "application/json",
+                &lease.headers(),
+            )
+            .await?;
+        let receipt = lease
+            .finish(&body, Some(account_id), || {
+                self.check_native_lineage(lineage, Delivery::ReadOnly)
+                    .is_ok()
+            })
+            .map_err(|error| {
+                HistoryError::read(match error {
+                    LeaseError::Decode(_) => HistoryFailure::Protocol,
+                    LeaseError::Rejected(_) => HistoryFailure::IdentityChanged,
+                })
+            })?;
+        self.note_lease(lineage.generation(), &receipt);
+        Ok(receipt)
+    }
+
+    /// A verification request for login `generation`. Once that login held a
+    /// lease, a lease-less answer is a downgrade and is refused.
+    fn lease_request(
+        &self,
+        generation: u64,
+    ) -> crate::content_access::LeaseRequest {
+        crate::content_access::LeaseRequest::begin(
+            self.lease_generation.load(Ordering::SeqCst)
+                == generation.wrapping_add(1),
+        )
+    }
+
+    fn note_lease(
+        &self,
+        generation: u64,
+        receipt: &crate::content_access::ContentAccessReceipt,
+    ) {
+        if receipt.grant().is_lease() {
+            self.lease_generation
+                .store(generation.wrapping_add(1), Ordering::SeqCst);
         }
-        Ok(snapshot)
     }
 
     pub async fn refine_discovery(

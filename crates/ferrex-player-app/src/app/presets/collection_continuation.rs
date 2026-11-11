@@ -375,7 +375,7 @@ pub(crate) fn fixture(config: &AppConfig) -> (State, Arc<TestApiService>) {
         );
     }
     state.api_service = api.clone();
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_global_search_fixture(search_cards);
     state.domains.search.service =
         Arc::new(crate::domains::search::SearchService::new(

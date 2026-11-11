@@ -2048,8 +2048,8 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
     // This base always uses isolated test stubs. Give authored native previews
     // an explicit bounded fixture grant so production access checks stay intact.
     let verified_at = chrono::Utc::now();
-    state.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+    state.content_access = Some(crate::infra::preset_stubs::api::access_receipt(
+        ferrex_core::domain::content_access::ContentAccessSnapshot {
             account_id: user.id,
             server_id: Uuid::from_u128(0x66697874_7572_7000_8000_000000000001),
             policy_revision: 1,
@@ -2057,7 +2057,8 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
             permitted_library_ids: vec![seed_library_id(0), seed_library_id(1)],
             verified_at,
             expires_at: verified_at + chrono::Duration::hours(1),
-        });
+        },
+    ));
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,
@@ -2067,7 +2068,7 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
     let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
         "http://127.0.0.1:9",
     ));
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_all_library_indices_fixture(catalog_indices::response(
         state.content_access.as_ref().unwrap(),
     ));
@@ -2928,7 +2929,7 @@ mod tests {
                 .as_ref()
                 .expect("explicit fixture grant");
             assert_eq!(grant.account_id, user.id, "{scenario:?}");
-            assert!(grant.is_current_at(chrono::Utc::now()), "{scenario:?}");
+            assert!(grant.is_current(crate::infra::content_access::now()), "{scenario:?}");
             assert_eq!(
                 grant.permitted_library_ids,
                 vec![seed_library_id(0), seed_library_id(1)]
@@ -2985,10 +2986,11 @@ mod tests {
             {
                 assert!(!unreachable);
                 assert_eq!(session.account_id, grant.account_id);
-                assert_eq!(snapshot.as_ref(), Some(&grant));
+                // A renewal is a fresh lease over the same snapshot.
+                assert_eq!(snapshot.as_deref(), Some(grant.snapshot()));
             }
             let _ = crate::update::update(&mut state, renewal);
-            assert_eq!(state.content_access.as_ref(), Some(&grant));
+            assert_eq!(state.content_access.as_deref(), Some(grant.snapshot()));
             assert!(state.is_authenticated);
             assert!(matches!(
                 state.domains.ui.state.view,

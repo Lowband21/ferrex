@@ -440,15 +440,17 @@ mod tests {
             };
         let now = chrono::Utc::now();
         state.content_access =
-            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id: user.id,
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![],
-                verified_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-            });
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id: user.id,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         state
             .windows
             .set(WindowKind::Main, iced::window::Id::unique());
@@ -780,7 +782,10 @@ mod tests {
 
         drop(update(&mut state, personal::Message::OpenFollowing(series)));
         assert!(state.domains.ui.state.channels.personal_parent.is_some());
-        state.content_access.as_mut().unwrap().policy_revision += 1;
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         drop(update(&mut state, personal::Message::Back));
         assert!(
             matches!(state.domains.ui.state.view, ViewState::Channels),
@@ -796,7 +801,10 @@ mod tests {
             .personal
             .presentation_return()
             .unwrap();
-        state.content_access.as_mut().unwrap().policy_revision += 1;
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         let _ = synchronize(&mut state);
         assert!(
             !state

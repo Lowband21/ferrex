@@ -34,7 +34,7 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
     let api = std::sync::Arc::new(
         crate::infra::testing::stubs::TestApiService::new("http://127.0.0.1:9"),
     );
-    api.set_content_access_snapshot(Some(grant.clone()));
+    api.set_content_access_snapshot(Some(grant.snapshot().clone()));
     state.api_service = api.clone();
     drop(crate::update::update(&mut state, DomainMessage::NoOp));
     let movies_lib = state

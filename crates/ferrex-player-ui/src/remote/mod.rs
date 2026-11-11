@@ -1411,7 +1411,7 @@ mod tests {
         let mut app = State::new("http://127.0.0.1:9/remote-regression".into());
         let now = chrono::Utc::now();
         app.content_access =
-            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
                 account_id: Uuid::new_v4(),
                 server_id: Uuid::new_v4(),
                 policy_revision: 1,
@@ -1419,7 +1419,7 @@ mod tests {
                 permitted_library_ids: vec![],
                 verified_at: now,
                 expires_at: now + chrono::Duration::hours(1),
-            });
+            }));
         let s = session();
         let load = command(CommandBody::Load {
             session: s.id,
@@ -1652,7 +1652,7 @@ mod tests {
         // Replacement Load must have ordinary metadata-read authority; without
         // it the request correctly fails before the observation wait can start.
         app.content_access =
-            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
                 account_id: Uuid::new_v4(),
                 server_id: Uuid::new_v4(),
                 policy_revision: 1,
@@ -1660,7 +1660,7 @@ mod tests {
                 permitted_library_ids: vec![],
                 verified_at: chrono::Utc::now(),
                 expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            });
+            }));
         app.remote.linked = true;
         let mut current = session();
         current.rendering = Rendering::Buffering;

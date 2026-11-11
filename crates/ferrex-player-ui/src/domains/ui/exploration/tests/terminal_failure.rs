@@ -692,8 +692,13 @@ async fn failed_retry_rechecks_authority_operation_identity_and_model_availabili
         match change {
             "authority" => {
                 let mut changed = state.content_access.clone().unwrap();
-                changed.policy_revision += 1;
-                api.set_content_access_snapshot(Some(changed));
+                ferrex_player_api::testing::stubs::api::edit_receipt(
+                    &mut changed,
+                    |a| a.policy_revision += 1,
+                );
+                api.set_content_access_snapshot(Some(
+                    changed.snapshot().clone(),
+                ));
             }
             "run_identity" => {
                 let mut changed = state

@@ -219,7 +219,7 @@ mod tests {
         });
         assert!(api.card_capabilities().await.unwrap().home_row_windows);
         let mut request = HomeRowsRequest {
-            authority: grant,
+            authority: crate::testing::stubs::api::access_receipt(grant),
             wire: ReadHomeRowsRequest {
                 schema_version: HOME_ROWS_VERSION,
                 request_id: Uuid::new_v4(),
@@ -258,10 +258,16 @@ mod tests {
                 .is_empty()
         );
         request.wire.windows[0].start = 0;
-        request.authority.permitted_library_ids.clear();
+        crate::testing::stubs::api::edit_receipt(&mut request.authority, |a| {
+            a.permitted_library_ids.clear()
+        });
         assert!(api.read_home_rows(request.clone()).await.is_err());
-        request.authority.permitted_library_ids.push(library);
-        request.authority.account_id = Uuid::new_v4();
+        crate::testing::stubs::api::edit_receipt(&mut request.authority, |a| {
+            a.permitted_library_ids.push(library)
+        });
+        crate::testing::stubs::api::edit_receipt(&mut request.authority, |a| {
+            a.account_id = Uuid::new_v4()
+        });
         assert!(api.read_home_rows(request).await.is_err());
     }
 }

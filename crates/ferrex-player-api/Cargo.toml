@@ -51,6 +51,8 @@ ferrex-contracts = { path = "../ferrex-contracts", features = [
   "chrono",
 ] }
 ferrex-player-foundation = { workspace = true }
+ferrex-presentation = { path = "../ferrex-presentation" }
+thiserror.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

@@ -22,7 +22,7 @@ fn fixture() -> (Box<State>, Session) {
     native(&mut app, 7);
     let now = chrono::Utc::now();
     app.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
             account_id: Uuid::new_v4(),
             server_id: Uuid::new_v4(),
             policy_revision: 1,
@@ -30,7 +30,7 @@ fn fixture() -> (Box<State>, Session) {
             permitted_library_ids: vec![],
             verified_at: now,
             expires_at: now + chrono::Duration::hours(1),
-        });
+        }));
     (app, s)
 }
 fn native(app: &mut State, generation: u64) {

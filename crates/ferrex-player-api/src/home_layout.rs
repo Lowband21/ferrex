@@ -24,7 +24,7 @@ pub const HOME_LAYOUT_DEADLINE_SECONDS: u64 = 10;
 /// `limit` is the number of items per row, not a row count or pagination offset.
 #[derive(Debug, Clone)]
 pub struct HomeLayoutReadRequest {
-    pub authority: ContentAccessSnapshot,
+    pub authority: crate::content_access::ContentAccessReceipt,
     pub include_hidden: bool,
     pub limit: u16,
     sources_v2: Option<HomeSourcesProof>,
@@ -32,12 +32,12 @@ pub struct HomeLayoutReadRequest {
 }
 #[derive(Debug, Clone)]
 struct HomeSourcesProof {
-    authority: ContentAccessSnapshot,
+    authority: crate::content_access::ContentAccessReceipt,
     session_fence: CardSessionFence,
 }
 impl HomeLayoutReadRequest {
     /// Include hidden preferences for faithful layout readback, with 20 items per row.
-    pub fn new(authority: ContentAccessSnapshot) -> Self {
+    pub fn new(authority: crate::content_access::ContentAccessReceipt) -> Self {
         Self {
             authority,
             include_hidden: true,
@@ -73,10 +73,10 @@ impl HomeLayoutReadRequest {
         if !(1..=HOME_LAYOUT_MAX_LIMIT).contains(&self.limit)
             || self.authority.account_id.is_nil()
             || self.authority.server_id.is_nil()
-            || !self.authority.is_current_at(chrono::Utc::now())
+            || !self.authority.is_current(crate::content_access::now())
             || self.sources_v2.as_ref().is_some_and(|proof| {
                 !proof.session_fence.is_current()
-                    || !proof.authority.is_current_at(chrono::Utc::now())
+                    || !proof.authority.is_current(crate::content_access::now())
                     || !same_scope(&proof.authority, &self.authority)
             })
         {
@@ -192,7 +192,7 @@ impl HomeLayoutReadRequest {
 #[derive(Debug, Clone)]
 pub struct HomeLayoutReadResponse {
     pub wire: HomeResponse,
-    authority: ContentAccessSnapshot,
+    authority: crate::content_access::ContentAccessReceipt,
     session_fence: CardSessionFence,
     write_proof: write::HomeReadProof,
 }
@@ -201,7 +201,7 @@ impl HomeLayoutReadResponse {
     /// Absence, unsupported/invalid data or stale identity permits no editing proof.
     pub fn channels_config_for_editing(
         &self,
-        current: &ContentAccessSnapshot,
+        current: &crate::content_access::ContentAccessReceipt,
     ) -> Option<&HomeChannelsConfigStateV1> {
         if self.wire.schema_version != 2 || !self.is_current(current) {
             return None;
@@ -210,10 +210,10 @@ impl HomeLayoutReadResponse {
     }
 
     /// Recheck before installing or consuming a retained asynchronous response.
-    pub fn is_current(&self, current: &ContentAccessSnapshot) -> bool {
+    pub fn is_current(&self, current: &crate::content_access::ContentAccessReceipt) -> bool {
         self.session_fence.is_current()
-            && self.authority.is_current_at(chrono::Utc::now())
-            && current.is_current_at(chrono::Utc::now())
+            && self.authority.is_current(crate::content_access::now())
+            && current.is_current(crate::content_access::now())
             && self.authority.account_id == current.account_id
             && self.authority.server_id == current.server_id
             && self.authority.policy_revision == current.policy_revision

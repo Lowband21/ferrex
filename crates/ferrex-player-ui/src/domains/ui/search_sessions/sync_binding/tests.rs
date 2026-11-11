@@ -89,11 +89,9 @@ impl Http {
                             }
                         }
                     };
-                    let target = String::from_utf8_lossy(&bytes[..end])
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .to_string();
+                    let head =
+                        String::from_utf8_lossy(&bytes[..end]).to_string();
+                    let target = head.lines().next().unwrap().to_string();
                     let body = serde_json::from_slice::<Value>(
                         &bytes[end + 4..end + 4 + len],
                     )
@@ -146,7 +144,11 @@ impl Http {
                         json!({"schema_version":1,"server_id":SERVER,"epoch":1,"revision":1,"legacy_import_allowed":true,"entries":[],"next_cursor":null})
                     };
                     let reply =
-                        json!({"status":"success","data":data}).to_string();
+                        ferrex_player_api::testing::stubs::api::with_lease(
+                            json!({"status":"success","data":data}),
+                            &head,
+                        )
+                        .to_string();
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         reply.len(),
@@ -192,7 +194,10 @@ pub(crate) async fn fixture(http: &Http) -> (State, Arc<ApiClient>) {
         user,
         mode: AuthenticationMode::Online,
     };
-    state.content_access = Some(serde_json::from_value(access()).unwrap());
+    state.content_access =
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            serde_json::from_value(access()).unwrap(),
+        ));
     state.domains.ui.state.search_sessions.active = Uuid::new_v4();
     (state, client)
 }
@@ -358,11 +363,17 @@ async fn history_b2_root_rejects_expired_api_and_policy_completions() {
             },
         );
         match drift {
-            0 => {
-                state.content_access.as_mut().unwrap().expires_at =
-                    chrono::Utc::now() - chrono::Duration::seconds(1)
-            }
-            1 => state.content_access.as_mut().unwrap().policy_revision += 1,
+            0 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| {
+                    a.expires_at =
+                        chrono::Utc::now() - chrono::Duration::seconds(1)
+                },
+            ),
+            1 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.policy_revision += 1,
+            ),
             _ => {
                 state.api_service =
                     Arc::new(ApiClientAdapter::new(client.clone()))

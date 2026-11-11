@@ -2050,16 +2050,21 @@ mod tests {
             .unwrap(),
         );
         let now = Utc::now();
-        state.content_access = Some(ContentAccessSnapshot {
-            account_id: account(&state).unwrap().user,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![library],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
-        api.set_content_access_snapshot(state.content_access.clone());
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id: account(&state).unwrap().user,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![library],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
+        api.set_content_access_snapshot(
+            state.content_access.as_deref().cloned(),
+        );
         let movie = ferrex_player_api::testing::media_fixtures::movie_reference(
             library,
             MovieBatchId(1),
@@ -2215,15 +2220,20 @@ mod tests {
                     state.domains.search.state.results[0].library_id =
                         Some(LibraryId(Uuid::new_v4()))
                 }
-                "denied" => state
-                    .content_access
-                    .as_mut()
-                    .unwrap()
-                    .permitted_library_ids
-                    .clear(),
+                "denied" => {
+                    ferrex_player_api::testing::stubs::api::edit_receipt(
+                        state.content_access.as_mut().unwrap(),
+                        |a| a.permitted_library_ids.clear(),
+                    )
+                }
                 "expired" => {
-                    state.content_access.as_mut().unwrap().expires_at =
-                        Utc::now() - chrono::Duration::seconds(1)
+                    ferrex_player_api::testing::stubs::api::edit_receipt(
+                        state.content_access.as_mut().unwrap(),
+                        |a| {
+                            a.expires_at =
+                                Utc::now() - chrono::Duration::seconds(1)
+                        },
+                    )
                 }
                 "wrong-account" => {
                     state
@@ -2561,20 +2571,24 @@ mod tests {
         for variant in 0..5 {
             let (mut state, _, summary, _) = fixture().await;
             let now = Utc::now();
-            state.content_access = Some(ContentAccessSnapshot {
-                account_id: account(&state).unwrap().user,
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: Vec::new(),
-                verified_at: now,
-                expires_at: now + Duration::hours(24),
-            });
+            state.content_access =
+                Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                    ContentAccessSnapshot {
+                        account_id: account(&state).unwrap().user,
+                        server_id: Uuid::new_v4(),
+                        policy_revision: 1,
+                        corpus_revision: 1,
+                        permitted_library_ids: Vec::new(),
+                        verified_at: now,
+                        expires_at: now + Duration::hours(24),
+                    },
+                ));
             let authority = ContentTaskAuthority::capture(&state).unwrap();
             match variant {
-                1 => {
-                    state.content_access.as_mut().unwrap().policy_revision += 1
-                }
+                1 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                    state.content_access.as_mut().unwrap(),
+                    |a| a.policy_revision += 1,
+                ),
                 2 => {
                     if let AuthenticationFlow::Authenticated { user, .. } =
                         &mut state.domains.auth.state.auth_flow
@@ -2585,10 +2599,10 @@ mod tests {
                 3 => {
                     state.server_url = "https://replacement-server.test".into()
                 }
-                4 => {
-                    state.content_access.as_mut().unwrap().expires_at =
-                        now - Duration::seconds(1)
-                }
+                4 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                    state.content_access.as_mut().unwrap(),
+                    |a| a.expires_at = now - Duration::seconds(1),
+                ),
                 _ => {}
             }
             let id = summary.identity.id;
@@ -3408,15 +3422,18 @@ mod tests {
         // A second save whose check fails, then the collection is deleted.
         let (mut state, api, summary, media) = fixture().await;
         let now = Utc::now();
-        state.content_access = Some(ContentAccessSnapshot {
-            account_id: account(&state).unwrap().user,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: Vec::new(),
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id: account(&state).unwrap().user,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: Vec::new(),
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         unresolved(&mut state, &api, &summary, media).await;
         drop(
             api.delete_collection(summary.identity.id, Default::default())
@@ -3473,15 +3490,18 @@ mod tests {
         let (mut state, api, summary, media) =
             fixture_with(Some(SaveStore::at(path.clone()))).await;
         let now = Utc::now();
-        state.content_access = Some(ContentAccessSnapshot {
-            account_id: account(&state).unwrap().user,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: Vec::new(),
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id: account(&state).unwrap().user,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: Vec::new(),
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         api.lose_next_collection_add_response();
         choose(&mut state, media, summary.identity.id).await;
         let read = ui(
@@ -3503,7 +3523,10 @@ mod tests {
         );
         assert!(std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0));
         // The same account's content access is re-verified at a new revision.
-        state.content_access.as_mut().unwrap().policy_revision += 1;
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         let rebound = sync_account(&mut state);
         assert!(
             state

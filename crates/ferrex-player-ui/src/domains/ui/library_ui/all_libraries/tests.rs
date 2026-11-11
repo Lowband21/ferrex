@@ -18,18 +18,21 @@ pub(super) async fn state() -> State {
         user_id: user.id,
         ..Default::default()
     });
-    state.content_access = Some(ContentAccessSnapshot {
-        account_id: user.id,
-        server_id: Uuid::from_u128(12),
-        policy_revision: 1,
-        corpus_revision: 1,
-        permitted_library_ids: vec![
-            LibraryId(Uuid::from_u128(1)),
-            LibraryId(Uuid::from_u128(2)),
-        ],
-        verified_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-    });
+    state.content_access =
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::from_u128(12),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![
+                    LibraryId(Uuid::from_u128(1)),
+                    LibraryId(Uuid::from_u128(2)),
+                ],
+                verified_at: chrono::Utc::now(),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            },
+        ));
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,
@@ -205,20 +208,25 @@ async fn account_api_grant_revision_scope_and_expiry_invalidate_retained_ids() {
                     Arc::new(TestApiService::new("http://127.0.0.1:9"))
             }
             1 => state.server_url = "http://another.invalid".into(),
-            2 => state.content_access.as_mut().unwrap().policy_revision += 1,
-            3 => state.content_access.as_mut().unwrap().corpus_revision += 1,
-            4 => state
-                .content_access
-                .as_mut()
-                .unwrap()
-                .permitted_library_ids
-                .pop()
-                .map(|_| ())
-                .unwrap(),
-            _ => {
-                state.content_access.as_mut().unwrap().expires_at =
-                    chrono::Utc::now() - chrono::Duration::seconds(1)
-            }
+            2 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.policy_revision += 1,
+            ),
+            3 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.corpus_revision += 1,
+            ),
+            4 => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.permitted_library_ids.pop().map(|_| ()).unwrap(),
+            ),
+            _ => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| {
+                    a.expires_at =
+                        chrono::Utc::now() - chrono::Duration::seconds(1)
+                },
+            ),
         }
         assert!(applied(&state).is_none());
         drop(reconcile(&mut state));

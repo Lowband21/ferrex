@@ -12,6 +12,8 @@
 pub mod auth;
 /// Generic domain update/effect/event containers.
 pub mod domain;
+/// Suspend-inclusive and wall host clocks for presentation `Now`.
+pub mod host_clock;
 /// Shared repository error/result primitives.
 pub mod repository;
 /// Unit-formatting helpers shared by player crates.

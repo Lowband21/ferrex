@@ -260,7 +260,9 @@ pub(crate) async fn fixture_transport(
         user,
         mode: AuthenticationMode::Online,
     };
-    state.content_access = Some(grant);
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(grant),
+    );
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
@@ -968,7 +970,10 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
     };
     assert_eq!(home.focus.scroll_y, 127.0);
     // A real authority change must still revoke the retained projection.
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     assert!(snapshot(&state).is_none());
     assert!(begin(&mut state).is_some());
 }

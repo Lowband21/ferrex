@@ -146,11 +146,7 @@ pub struct PlayerDiskMediaRepoCache {
     bound_epoch: Option<u64>,
     known_revisions:
         Arc<parking_lot::RwLock<HashMap<(uuid::Uuid, uuid::Uuid), (i64, i64)>>>,
-    verification: Arc<
-        parking_lot::RwLock<
-            Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
-        >,
-    >,
+    verification: Arc<parking_lot::RwLock<Option<crate::ContentAccessReceipt>>>,
 }
 
 impl PlayerDiskMediaRepoCache {
@@ -198,7 +194,7 @@ impl PlayerDiskMediaRepoCache {
         let guard = self.verification.read();
         guard
             .as_ref()
-            .filter(|s| s.is_current_at(ferrex_model::chrono::Utc::now()))
+            .filter(|s| s.is_current(crate::host_now()))
             .map(|s| {
                 format!(
                     "{}:{}:{}:{}",
@@ -210,10 +206,7 @@ impl PlayerDiskMediaRepoCache {
             })
     }
 
-    fn verified(
-        &self,
-    ) -> Option<ferrex_core::domain::content_access::ContentAccessSnapshot>
-    {
+    fn verified(&self) -> Option<crate::ContentAccessReceipt> {
         let verification = self.verification.read();
         if self.bound_epoch.is_some_and(|epoch| {
             self.authority_epoch.load(Ordering::Acquire) != epoch
@@ -223,7 +216,7 @@ impl PlayerDiskMediaRepoCache {
         verification
             .as_ref()
             .filter(|s| {
-                s.is_current_at(ferrex_model::chrono::Utc::now())
+                s.is_current(crate::host_now())
                     && self.revision_is_known_current(s)
             })
             .cloned()
@@ -244,11 +237,8 @@ impl PlayerDiskMediaRepoCache {
 
     /// Remember a newly observed server revision even while browsing is revoked.
     /// Delayed responses cannot restore a generation already known to be stale.
-    pub fn observe(
-        &self,
-        snapshot: &ferrex_core::domain::content_access::ContentAccessSnapshot,
-    ) -> bool {
-        if !snapshot.is_current_at(ferrex_model::chrono::Utc::now()) {
+    pub fn observe(&self, snapshot: &crate::ContentAccessReceipt) -> bool {
+        if !snapshot.is_current(crate::host_now()) {
             return false;
         }
         let mut known = self.known_revisions.write();
@@ -291,7 +281,7 @@ impl PlayerDiskMediaRepoCache {
             anyhow::anyhow!("Content access verification required")
         })?;
         if self.bound_epoch.is_some_and(|bound| bound != epoch)
-            || !current.is_current_at(ferrex_model::chrono::Utc::now())
+            || !current.is_current(crate::host_now())
             || !self.revision_is_known_current(current)
             || current.account_id != snapshot.account_id
             || current.server_id != snapshot.server_id
@@ -313,17 +303,11 @@ impl PlayerDiskMediaRepoCache {
         })
     }
 
-    pub fn snapshot(
-        &self,
-    ) -> Option<ferrex_core::domain::content_access::ContentAccessSnapshot>
-    {
+    pub fn snapshot(&self) -> Option<crate::ContentAccessReceipt> {
         self.verified()
     }
 
-    pub fn renew(
-        &self,
-        snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot,
-    ) -> bool {
+    pub fn renew(&self, snapshot: crate::ContentAccessReceipt) -> bool {
         if !self.observe(&snapshot) {
             return false;
         }
@@ -336,7 +320,7 @@ impl PlayerDiskMediaRepoCache {
             || previous.policy_revision != snapshot.policy_revision
             || previous.corpus_revision != snapshot.corpus_revision
             || previous.permitted_library_ids != snapshot.permitted_library_ids
-            || !snapshot.is_current_at(ferrex_model::chrono::Utc::now())
+            || !snapshot.is_current(crate::host_now())
         {
             return false;
         }
@@ -362,7 +346,7 @@ impl PlayerDiskMediaRepoCache {
     /// cannot become the new account's browsing source.
     pub async fn authorize(
         &self,
-        snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot,
+        snapshot: crate::ContentAccessReceipt,
     ) -> anyhow::Result<()> {
         if !self.observe(&snapshot) {
             anyhow::bail!(
@@ -371,7 +355,7 @@ impl PlayerDiskMediaRepoCache {
         }
         self.revoke();
         let epoch = self.authority_epoch.load(Ordering::Acquire);
-        if !snapshot.is_current_at(ferrex_model::chrono::Utc::now()) {
+        if !snapshot.is_current(crate::host_now()) {
             anyhow::bail!("Content access verification has expired");
         }
         let mut index = load_index_file(&self.scoped_index_path(&snapshot))
@@ -944,7 +928,7 @@ mod tests {
             expires_at: now + Duration::hours(24),
         };
         assert!(cache.put_repo_snapshot(b"private catalog").await.is_err());
-        cache.authorize(snapshot.clone()).await.unwrap();
+        cache.authorize(crate::receipt(&snapshot)).await.unwrap();
         let integrity = cache
             .put_movie_batch(
                 library,
@@ -980,7 +964,7 @@ mod tests {
                 .await
                 .is_empty()
         );
-        cache.authorize(snapshot.clone()).await.unwrap();
+        cache.authorize(crate::receipt(&snapshot)).await.unwrap();
         assert_eq!(
             cache.read_hash(&integrity).await.unwrap(),
             b"private catalog"
@@ -1003,14 +987,14 @@ mod tests {
                 1 => changed.server_id = uuid::Uuid::new_v4(),
                 _ => changed.policy_revision += 1,
             }
-            cache.authorize(changed).await.unwrap();
+            cache.authorize(crate::receipt(&changed)).await.unwrap();
             assert!(cache.read_hash(&integrity).await.is_err());
             assert!(cache.read_repo_snapshot().await.is_none());
         }
         let mut revoked = snapshot.clone();
         revoked.policy_revision += 1;
         revoked.permitted_library_ids.clear();
-        cache.authorize(revoked).await.unwrap();
+        cache.authorize(crate::receipt(&revoked)).await.unwrap();
         assert!(
             cache
                 .list_movie_batches_for_library(library)
@@ -1029,14 +1013,14 @@ mod tests {
                 .is_err()
         );
         assert!(
-            cache.authorize(snapshot.clone()).await.is_err(),
+            cache.authorize(crate::receipt(&snapshot)).await.is_err(),
             "known revocation cannot be downgraded by a delayed snapshot"
         );
         cache.revoke();
         let mut expired = snapshot;
         expired.verified_at -= Duration::hours(24);
         expired.expires_at -= Duration::hours(24);
-        assert!(cache.authorize(expired).await.is_err());
+        assert!(cache.authorize(crate::receipt(&expired)).await.is_err());
         assert!(cache.read_hash(&integrity).await.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }

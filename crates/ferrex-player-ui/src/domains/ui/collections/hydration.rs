@@ -105,7 +105,7 @@ fn discard_stale_flight(state: &mut State, id: CollectionId) {
         .and_then(|w| w.media_hydration.flight.as_ref())
         .is_some_and(|f| {
             !f.authority.is_current(state)
-                || !f.request.authority.is_current_at(chrono::Utc::now())
+                || !f.request.authority.is_current(crate::host_now())
         });
     if stale {
         if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {

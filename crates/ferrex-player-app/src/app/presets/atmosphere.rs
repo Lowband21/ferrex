@@ -293,6 +293,6 @@ pub(crate) fn state(config: &AppConfig) -> State {
         members,
     );
     state.api_service = api.clone();
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state
 }

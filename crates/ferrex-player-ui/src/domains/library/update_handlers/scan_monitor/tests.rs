@@ -19,15 +19,18 @@ async fn state() -> State {
         ..Default::default()
     });
     let now = chrono::Utc::now();
-    state.content_access = Some(ContentAccessSnapshot {
-        account_id: user.id,
-        server_id: Uuid::new_v4(),
-        policy_revision: 1,
-        corpus_revision: 1,
-        permitted_library_ids: vec![],
-        verified_at: now,
-        expires_at: now + chrono::Duration::hours(1),
-    });
+    state.content_access =
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,
@@ -132,7 +135,10 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
     );
     assert!(iced_runtime::task::into_stream(fetch(&mut state)).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     let message = response(fetch(&mut state)).await;
     assert!(matches!(
         &message,
@@ -177,7 +183,10 @@ async fn scan_monitor_late_results_cannot_cross_grants_or_permissions() {
     let mut state = state().await;
     allow(&mut state);
     let old = response(fetch(&mut state)).await;
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     let current = fetch(&mut state);
     let request = state.scan_monitor.request_id;
     apply(&mut state, old);
@@ -264,9 +273,10 @@ async fn scan_monitor_authority_loss_clears_resident_data_and_rejects_late_resul
         assert_eq!(state.domains.library.state.active_scans.len(), 1);
         let late = response(fetch(&mut state)).await;
         match change {
-            "policy" => {
-                state.content_access.as_mut().unwrap().policy_revision += 1
-            }
+            "policy" => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| a.policy_revision += 1,
+            ),
             "server" => state.server_url = "http://other.invalid".into(),
             "account" => {
                 if let AuthenticationFlow::Authenticated { user, .. } =
@@ -288,10 +298,13 @@ async fn scan_monitor_authority_loss_clears_resident_data_and_rejects_late_resul
                 .unwrap()
                 .permissions
                 .clear(),
-            "expiry" => {
-                state.content_access.as_mut().unwrap().expires_at =
-                    chrono::Utc::now() - chrono::Duration::seconds(1)
-            }
+            "expiry" => ferrex_player_api::testing::stubs::api::edit_receipt(
+                state.content_access.as_mut().unwrap(),
+                |a| {
+                    a.expires_at =
+                        chrono::Utc::now() - chrono::Duration::seconds(1)
+                },
+            ),
             "login" => {
                 let AuthenticationFlow::Authenticated { user, .. } =
                     &state.domains.auth.state.auth_flow

@@ -144,7 +144,7 @@ pub(super) fn install(state: &mut State, seed: &SeededLibraryState) {
     let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
         "http://127.0.0.1:9",
     ));
-    api.set_content_access_snapshot(Some(grant));
+    api.set_content_access_snapshot(Some(grant.snapshot().clone()));
     api.push_library(seed.movies_library.clone());
     api.push_library(seed.series_library.clone());
     api.set_media_reference_fixture(

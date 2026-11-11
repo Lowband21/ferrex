@@ -569,15 +569,17 @@ mod filter_contract_tests {
         let id = LibraryId::new();
         let now = chrono::Utc::now();
         state.content_access =
-            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id,
-                server_id: uuid::Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![id],
-                verified_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-            });
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id,
+                    server_id: uuid::Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![id],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         state.tab_manager.register_library(id, kind);
         state.tab_manager.set_active_tab(TabId::Library(id));
         (state, api, id)
@@ -704,7 +706,10 @@ mod filter_contract_tests {
             update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
         )
         .await;
-        state.content_access.as_mut().unwrap().policy_revision += 1;
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         let _ = update_library_ui(&mut state, reply);
         let TabState::Library(tab) = state.tab_manager.active_tab() else {
             panic!()

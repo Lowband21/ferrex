@@ -97,7 +97,9 @@ pub(crate) async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
         },
     )]));
     *state.media_repo.write() = Some(repo);
-    state.content_access = Some(grant);
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(grant),
+    );
     state.window_size = iced::Size::new(1280.0, 900.0);
     collections::sync_collection_account(&mut state);
     let mut workspace = CollectionWorkspace::default();
@@ -514,7 +516,10 @@ async fn removed_or_replaced_occurrence_and_changed_authority_cannot_install_old
     let (mut state, id, media) = fixture(1).await;
     let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
-    state.content_access.as_mut().unwrap().policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     let reply = response(&first, &media);
     let _ = loaded(&mut state, id, first, Ok(reply));
     assert!(
@@ -697,7 +702,9 @@ async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_ne
     let _ = start_passive(&mut state, id);
     let old = flight(&state, id);
     let grant = state.content_access.as_mut().unwrap();
-    grant.policy_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(grant, |a| {
+        a.policy_revision += 1
+    });
     let grant = grant.clone();
     state
         .media_repo
@@ -713,7 +720,7 @@ async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_ne
                         *library,
                         CatalogueReceipt {
                             origin: CatalogueOrigin::Online,
-                            authority: Some(grant.clone()),
+                            authority: Some(grant.snapshot().clone()),
                             ..Default::default()
                         },
                     )
@@ -1031,7 +1038,7 @@ async fn real_shared_summary_consumer_keeps_cold_and_full_actions_separate() {
             }
         }
         let (url, server) = card_http_fixture(
-            state.content_access.clone().unwrap(),
+            state.content_access.clone().unwrap().snapshot().clone(),
             media.clone(),
             if full { 1 } else { 3 },
         );

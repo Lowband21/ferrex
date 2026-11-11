@@ -9,6 +9,9 @@
 //! installed binary/facade.
 
 /// Common UI messages, helpers, and presentation primitives.
+/// Host time for content-access grants and presentation steps (D6).
+pub(crate) use ferrex_player_api::content_access::now as host_now;
+
 pub mod common;
 pub mod companion_receiver_root;
 /// UI-facing domain modules and compatibility surfaces.

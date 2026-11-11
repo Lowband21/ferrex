@@ -39,6 +39,7 @@ ferrex-model = { path = "../ferrex-model", features = [
   "chrono",
 ] }
 ferrex-player-foundation = { workspace = true }
+ferrex-presentation = { path = "../ferrex-presentation" }
 
 anyhow.workspace = true
 base64.workspace = true

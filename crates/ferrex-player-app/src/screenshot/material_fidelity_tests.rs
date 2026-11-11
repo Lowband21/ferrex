@@ -44,7 +44,7 @@ fn receipts(state: &mut State) {
                 library.id,
                 crate::infra::repository::CatalogueReceipt {
                     origin: crate::infra::repository::CatalogueOrigin::Online,
-                    authority: Some(grant.clone()),
+                    authority: Some(grant.snapshot().clone()),
                     ..Default::default()
                 },
             )
@@ -249,7 +249,7 @@ fn native_shared_card_and_full_shell_naming_materials() {
     let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
     receipts(&mut state);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let cards =
         crate::domains::ui::views::library::catalogue_cards(&state).unwrap();
@@ -429,7 +429,7 @@ fn native_shared_card_and_full_shell_naming_materials() {
         let server = identity.server_id;
         let join = thread::spawn(move || {
             let replies = [
-                json!({"status":"success","data":identity}),
+                json!({"status":"success","data":identity.snapshot()}),
                 json!({"status":"success","data":{"schema_version":1,"browse_query_v1":true,"atomic_edit_v1":false,"live_order_v1":false,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":100,"max_batch_edits":0}}),
             ];
             let mut requests = vec![];

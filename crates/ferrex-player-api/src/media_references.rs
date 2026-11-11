@@ -15,7 +15,7 @@ pub const MAX_REFERENCE_RESPONSE_BYTES: usize =
 #[derive(Debug, Clone)]
 pub struct ReferenceHydrationRequest {
     pub request_id: Uuid,
-    pub authority: ContentAccessSnapshot,
+    pub authority: crate::content_access::ContentAccessReceipt,
     pub media_ids: Vec<MediaID>,
 }
 #[derive(Debug, Clone)]
@@ -27,7 +27,7 @@ pub struct HydratedReference {
 #[derive(Debug, Clone)]
 pub struct ReferenceHydrationResponse {
     pub request_id: Uuid,
-    pub authority: ContentAccessSnapshot,
+    pub authority: crate::content_access::ContentAccessReceipt,
     pub items: Vec<HydratedReference>,
     /// A decoded response can wait in the UI queue across logout/login.
     /// Real transport responses retain this opaque process-local fence.
@@ -61,7 +61,7 @@ impl ReferenceHydrationRequest {
             || self.media_ids.len() > MAX_REFERENCE_HYDRATION
             || self.media_ids.iter().copied().collect::<HashSet<_>>().len()
                 != self.media_ids.len()
-            || !self.authority.is_current_at(chrono::Utc::now())
+            || !self.authority.is_current(crate::content_access::now())
         {
             return Err(RepositoryError::QueryFailed(
                 "Invalid metadata request".into(),
@@ -76,7 +76,7 @@ impl ReferenceHydrationRequest {
         self.validate()?;
         if response.request_id != self.request_id
             || !same_authority(&self.authority, &response.authority)
-            || !response.authority.is_current_at(chrono::Utc::now())
+            || !response.authority.is_current(crate::content_access::now())
             || response.items.len() != self.media_ids.len()
             || response.session_fence.as_ref().is_some_and(|f| {
                 f.client

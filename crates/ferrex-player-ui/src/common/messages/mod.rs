@@ -46,8 +46,7 @@ pub struct ContentTaskAuthority {
     pub account_id: uuid::Uuid,
     pub server_url: String,
     pub api_identity: usize,
-    pub snapshot:
-        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+    pub snapshot: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
 }
 impl ContentTaskAuthority {
     pub fn capture(state: &crate::state::State) -> Option<Self> {
@@ -80,7 +79,7 @@ impl ContentTaskAuthority {
         match (&self.snapshot, &current.snapshot) {
             (None, None) => true,
             (Some(old), Some(current)) => {
-                current.is_current_at(chrono::Utc::now())
+                current.is_current(crate::host_now())
                     && old.account_id == current.account_id
                     && old.server_id == current.server_id
                     && old.policy_revision == current.policy_revision
@@ -376,8 +375,7 @@ pub enum CrossDomainEvent {
     UserLoggedOut,
     ContentAccessChecked {
         session: crate::domains::library::startup::SessionScope,
-        snapshot:
-            Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+        snapshot: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
         unreachable: bool,
     },
     ContentAccessExpiryCheck,

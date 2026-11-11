@@ -81,7 +81,7 @@ impl Http {
                 } else {
                     handler(&target, body)
                 };
-                let reply=if status==200 {json!({"status":"success","data":data})} else {json!({"error":{"message":"history_cursor_stale","status":status}})}.to_string();
+                let reply=if status==200 {ferrex_player_api::testing::stubs::api::with_lease(json!({"status":"success","data":data}), &headers)} else {json!({"error":{"message":"history_cursor_stale","status":status}})}.to_string();
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

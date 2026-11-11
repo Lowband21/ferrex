@@ -1,12 +1,10 @@
 //! Login-scoped collection authoring. No automatic submission or receipt replay.
 use crate::history::{Delivery, HistoryError, HistoryFailure};
 use crate::{ApiClient, api_client::NativeLineage};
+use ferrex_core::api::routes::v1;
 pub use ferrex_core::api::types::collection_authoring::*;
 use ferrex_core::api::types::collections::CollectionId;
 use ferrex_core::api::types::live_collections::LiveCollectionPolicyState;
-use ferrex_core::{
-    api::routes::v1, domain::content_access::ContentAccessSnapshot,
-};
 use ferrex_model::MediaID;
 use reqwest::Method;
 use std::collections::{HashMap, HashSet};
@@ -66,20 +64,9 @@ impl ApiClient {
                     HistoryFailure::InvalidRequest,
                 ));
             }
-            let identity: ContentAccessSnapshot = client
-                .native_request(
-                    &lineage,
-                    Method::GET,
-                    "/api/v1/users/me/content-access",
-                    &[],
-                    None,
-                    false,
-                )
-                .await?;
-            if identity.account_id != account_id
-                || identity.server_id != server_id
-                || !identity.is_current_at(chrono::Utc::now())
-            {
+            let identity =
+                client.native_content_access(&lineage, account_id).await?;
+            if identity.server_id != server_id {
                 return Err(HistoryError::read(
                     HistoryFailure::IdentityChanged,
                 ));
@@ -971,6 +958,7 @@ fn validate_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_core::domain::content_access::ContentAccessSnapshot;
     use ferrex_core::{
         player_prelude::AuthToken,
         query::types::{MediaFilters, SortCriteria},

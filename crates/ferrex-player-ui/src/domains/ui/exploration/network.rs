@@ -196,7 +196,7 @@ pub async fn verify(
         .fetch_content_access_snapshot()
         .await
         .map_err(|_| "Reconnect to verify library access.".to_owned())?;
-    if !snapshot.is_current_at(chrono::Utc::now())
+    if !snapshot.is_current(crate::host_now())
         || snapshot.account_id != authority.owner_id
         || snapshot.server_id != authority.server_id
         || snapshot.policy_revision != authority.policy_revision

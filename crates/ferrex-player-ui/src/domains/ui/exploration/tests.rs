@@ -36,7 +36,7 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
     };
     api.set_content_access_snapshot(Some(snapshot.clone()));
     api.set_discovery_pipeline_capabilities(model_recovery::capabilities());
-    state.content_access = Some(snapshot);
+    state.content_access = Some(ferrex_player_api::testing::stubs::api::access_receipt(snapshot));
     let (scope, grant) = authority(&state).unwrap();
     let task =
         restore_from_store(&mut state, scope, grant, Store::at(path.into()));
@@ -896,8 +896,8 @@ async fn cancel_before_dispatch_and_revoked_restore_never_publish_content() {
     assert!(state.domains.ui.state.exploration.pending().is_none());
     start(&mut state, &api).await;
     let mut revoked = state.content_access.clone().unwrap();
-    revoked.policy_revision += 1;
-    api.set_content_access_snapshot(Some(revoked));
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| a.policy_revision += 1);
+    api.set_content_access_snapshot(Some(revoked.snapshot().clone()));
     restart(&mut state, &path).await;
     assert!(state.domains.ui.state.exploration.blocked);
     assert!(state.domains.ui.state.exploration.current.is_none());
@@ -939,7 +939,7 @@ async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_resul
     let (scope, grant) = authority(&state).unwrap();
     let task = restore_from_store(&mut state, scope, grant, Store::at(path));
     let late = outputs(task).await;
-    state.content_access.as_mut().unwrap().corpus_revision += 1;
+    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.corpus_revision += 1);
     for message in late {
         let task = crate::update::update(&mut state, message);
         drain(&mut state, task).await;

@@ -145,7 +145,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         crate::domains::settings::update::refresh_scaled_runtime(&mut state);
     }
     state.api_service = api.clone();
-    api.set_content_access_snapshot(state.content_access.clone());
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     let target = MediaID::Movie(MovieID(uuid::Uuid::from_u128(
         0x2000_0000_0000_7000_8000_0000_0000_0000,
     )));

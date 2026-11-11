@@ -2943,7 +2943,7 @@ fn native_reliability_reviewed_membership() {
         .unwrap()
         .snapshot
         .unwrap();
-    api.set_content_access_snapshot(Some(snapshot));
+    api.set_content_access_snapshot(Some(snapshot.snapshot().clone()));
     api.set_discovery_considered_page(
         child.record.proposal_id,
         None,

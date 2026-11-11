@@ -7,7 +7,6 @@ use ferrex_core::{
         discovery::DiscoveryPlaybackHint, home_rows::*,
         media_cards::MEDIA_CARDS_SYNOPSIS_CHARACTERS,
     },
-    domain::content_access::ContentAccessSnapshot,
     query::types::{MediaFilters, MediaTypeFilter, SortCriteria},
 };
 use ferrex_model::MediaID;
@@ -16,7 +15,7 @@ use std::{collections::HashSet, time::Duration};
 
 #[derive(Debug, Clone)]
 pub struct HomeRowsRequest {
-    pub authority: ContentAccessSnapshot,
+    pub authority: crate::content_access::ContentAccessReceipt,
     pub wire: ReadHomeRowsRequest,
 }
 #[derive(Debug, Clone)]
@@ -49,7 +48,7 @@ impl HomeRowsRequest {
                 .map(|w| usize::from(w.limit))
                 .sum::<usize>()
                 > HOME_ROWS_MEMBER_LIMIT
-            || !self.authority.is_current_at(chrono::Utc::now())
+            || !self.authority.is_current(crate::content_access::now())
             || self
                 .wire
                 .expected

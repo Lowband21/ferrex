@@ -1,9 +1,6 @@
 //! Captured-session, bounded presentation summaries. Never canonical `Media`.
 use crate::{ApiClient, api_client::NativeLineage, history::Delivery};
-use ferrex_core::{
-    api::types::{catalog_indices::*, media_cards::*},
-    domain::content_access::ContentAccessSnapshot,
-};
+use ferrex_core::api::types::{catalog_indices::*, media_cards::*};
 use ferrex_model::MediaID;
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use std::{collections::HashSet, time::Duration};
@@ -44,7 +41,7 @@ impl CardCapabilities {
 }
 #[derive(Debug, Clone)]
 pub struct CardSummaryRequest {
-    pub authority: ContentAccessSnapshot,
+    pub authority: crate::content_access::ContentAccessReceipt,
     pub wire: ResolveMediaCardsRequest,
 }
 #[derive(Debug, Clone)]
@@ -78,7 +75,7 @@ impl CardSummaryRequest {
                 MediaID::Series(id) => id.0.is_nil(),
                 _ => true,
             })
-            || !self.authority.is_current_at(chrono::Utc::now())
+            || !self.authority.is_current(crate::content_access::now())
             || self
                 .wire
                 .expected
@@ -225,6 +222,7 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_core::domain::content_access::ContentAccessSnapshot;
     use ferrex_core::player_prelude::{
         AuthToken, LibraryId, MovieID, SeriesID,
     };
@@ -257,7 +255,7 @@ mod tests {
                     watch_sequence: 8,
                 }),
             },
-            authority,
+            authority: crate::testing::stubs::api::access_receipt(authority),
         }
     }
     fn response(request: &CardSummaryRequest) -> CardSummaryResponse {
@@ -333,8 +331,9 @@ mod tests {
         denied.wire.items[0].summary = None;
         request.validate_response(&denied).unwrap();
         let mut expired = request;
-        expired.authority.expires_at =
-            chrono::Utc::now() - chrono::Duration::seconds(1);
+        crate::testing::stubs::api::edit_receipt(&mut expired.authority, |a| {
+            a.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1)
+        });
         assert!(
             expired.validate_response(&valid).is_err(),
             "fresh reply cannot extend original grant"

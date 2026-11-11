@@ -110,14 +110,14 @@ pub(super) fn request(query: &str) -> GlobalSearchRequest {
 }
 pub(super) fn project(
     page: GlobalSearchResponse,
-    grant: &ContentAccessSnapshot,
+    grant: &ferrex_player_api::content_access::ContentAccessReceipt,
     variant: Variant,
 ) -> Result<Page, Failure> {
     if page.policy_revision > grant.policy_revision {
         return Err(Failure::NewPolicy);
     }
     if page.policy_revision != grant.policy_revision
-        || !grant.is_current_at(chrono::Utc::now())
+        || !grant.is_current(crate::host_now())
         || page.groups.len() > GROUPS
     {
         return Err(Failure::Invalid);

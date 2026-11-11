@@ -146,15 +146,17 @@ pub(crate) async fn completed_fixture() -> (State, Target) {
         };
     let now = chrono::Utc::now();
     state.content_access =
-        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: user.id,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![old.library],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        });
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![old.library],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     let mut intent = Intent::new(vec![]);
     intent.dispatched = true;
     let scan = Uuid::new_v4();

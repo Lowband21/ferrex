@@ -775,8 +775,8 @@ fn production_save_fixture(short: bool) {
         .as_mut()
         .unwrap()
         .user_id = current.id;
-    state.content_access.as_mut().unwrap().account_id = current.id;
-    api.set_content_access_snapshot(state.content_access.clone());
+    crate::infra::preset_stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.account_id = current.id);
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let origin = format!("{:?}", state.domains.ui.state.view);
     let history = (state.domains.ui.state.navigation.depth() as usize - 1);
