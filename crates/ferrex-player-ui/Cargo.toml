@@ -204,6 +204,9 @@ num-bigint = "0.4.6"
 # Native gamepad producer: synchronous, explicitly nonblocking, no helper threads.
 evdev = { version = "=0.13.2", default-features = false }
 udev = { version = "=0.9.3", default-features = false }
+# The network monitor portal (D6 NetworkAvailable). rfd already builds it, on
+# the async-std runtime its default features choose.
+ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"] }
 
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.

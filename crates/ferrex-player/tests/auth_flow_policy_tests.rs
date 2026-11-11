@@ -437,23 +437,30 @@ async fn pin_entry_can_fall_back_to_password_for_recovery() {
 }
 
 #[tokio::test]
-async fn reset_local_auth_completion_shows_the_probed_login_flow() {
+async fn reset_local_auth_completion_reconciles_server_setup_state() {
+    use ferrex_player::connection::testing;
     let mut state = State::default();
-    // The lifecycle's probe read a server that needs setup (D6).
-    ferrex_player::connection::testing::signed_out_with(
+    // Signed in to a server that was set up; Clear All Data then wiped it
+    // with the local credentials. The reset ends the lifecycle's session,
+    // which probes the server again (D6).
+    testing::sign_in(&mut state);
+    let _ = update_auth(&mut state, AuthMessage::ResetLocalAuthState);
+    assert!(state.connection.authority().is_none());
+    assert_eq!(testing::requested(&state), Some("probe"));
+    let _ = update_auth(&mut state, AuthMessage::LocalAuthStateReset(Ok(())));
+    // The wiped server needs setup and lists no account: the setup wizard.
+    drop(testing::answer_probe(
         &mut state,
         SetupStatus {
             needs_setup: true,
             ..Default::default()
         },
-    );
-    let task = auth_updates::handle_local_auth_state_reset(&mut state, Ok(()));
+    ));
+    let _ = update_auth(&mut state, AuthMessage::UsersLoaded(Ok(Vec::new())));
     assert!(matches!(
         state.domains.auth.state.auth_flow,
         AuthenticationFlow::FirstRunSetup { .. }
     ));
-    // The status is not read again: the probe is the only reachability check.
-    assert!(iced_runtime::task::into_stream(task).is_none());
 }
 
 #[tokio::test]

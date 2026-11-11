@@ -32,6 +32,8 @@ pub enum Message {
     },
     Connected,
     Disconnected,
+    /// The link's run ended, reporting why (D6).
+    Ended(ferrex_player_api::api_client::StreamEnd),
     Wire {
         frame: ServerFrame,
         received: Instant,
@@ -374,6 +376,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             state.remote.roster = None;
             cancel_unpromoted(state)
         }
+        Message::Ended(end) => Task::done(DomainMessage::Connection(
+            crate::connection::Message::StreamEnded {
+                stream: crate::connection::Stream::Remote,
+                end,
+            },
+        )),
         Message::Wire { frame, received } => match frame {
             ServerFrame::Welcome { you, boot_id, .. } => {
                 let task = cancel_unpromoted(state);

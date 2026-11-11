@@ -20,13 +20,16 @@
 //! token and a request that got no answer through the API client's signal
 //! channel, stamped with the epoch they were sent under. An artwork search
 //! whose answer names a newer access policy reports `AccessStale` with the
-//! epoch of the authority it was launched under.
+//! epoch of the authority it was launched under. On Linux the session bus's
+//! network monitor portal reports the network available again
+//! (`NetworkAvailable`); without the portal the lifecycle's backoff alone
+//! retries.
 //!
 //! **Streams.** The server streams (the live control socket, media and image
-//! events) never retry on their own timer: each runs while network actions
-//! are allowed, ends on its first failure and reports it here, under the
-//! epoch the root admitted it with (the one it ran under). [`Run`] says when
-//! one runs again.
+//! events, the remote link) never retry on their own timer: each runs while
+//! network actions are allowed, ends on its first failure and reports it
+//! here, under the epoch the root admitted it with (the one it ran under).
+//! [`Run`] says when one runs again.
 
 use std::time::Duration;
 
@@ -79,6 +82,8 @@ pub enum Stream {
     MediaEvents,
     /// Image readiness events.
     ImageEvents,
+    /// The remote link (`remote::link`).
+    Remote,
 }
 
 /// One stream's run. An outage removes every stream, and Ready starts them
@@ -110,10 +115,13 @@ pub struct ConnectionHost {
     /// The identity the last validation or login confirmed, and how.
     pub(crate) identity: Option<(User, UserPermissions, AuthenticationMode)>,
     /// The setup status the last answered probe read. The lifecycle probes
-    /// before every `SignedOut` that follows a stored-session read or a
-    /// server change, so it is the current server's when the login flow
-    /// starts.
+    /// before every `SignedOut` that follows a stored-session read, a server
+    /// change or a local reset, so it is the current server's when the login
+    /// flow starts.
     pub(crate) setup: Option<Box<ferrex_player_api::SetupStatus>>,
+    /// A message for the login flow the next `SignedOut` starts: a local
+    /// reset that could not clear everything.
+    pub(crate) notice: Option<String>,
     /// The typed snapshot of the verification just reported.
     pub(crate) verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
@@ -128,7 +136,7 @@ pub struct ConnectionHost {
     /// the app.
     pub(crate) fixture: Option<crate::testing::connection::Fixture>,
     /// The server streams, by [`Stream`].
-    pub(crate) streams: [Run; 3],
+    pub(crate) streams: [Run; 4],
     /// A `Tick` is being stepped: a verification it sends is periodic.
     ticking: bool,
     /// The periodic verification in flight.
@@ -222,6 +230,8 @@ pub enum Message {
     Activate(ConnectionActionKind),
     /// A server stream ended, reporting why (D6).
     StreamEnded { stream: Stream, end: StreamEnd },
+    /// The platform reports the network available again.
+    NetworkAvailable,
 }
 
 /// A native executor's result, before it is reported.
@@ -348,6 +358,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Activate(action) => activate(state, action),
         Message::StreamEnded { stream, end } => {
             stream_ended(state, stream, end)
+        }
+        Message::NetworkAvailable => {
+            step(state, ConnectionEvent::NetworkAvailable)
         }
     }
 }
@@ -1001,6 +1014,14 @@ pub fn login_succeeded(
     result
 }
 
+/// The host cleared the stored credentials itself, in a local auth reset
+/// (D6 `CredentialsCleared`): the session ends, its `AuthorityChanged(none)`
+/// runs the sign-out cleanup, and the lifecycle probes the server, so its
+/// `SignedOut` starts the login flow from the server's current setup status.
+pub fn credentials_cleared(state: &mut State) -> DomainUpdateResult {
+    step(state, ConnectionEvent::CredentialsCleared)
+}
+
 /// Take a recovery action; anything not listed and enabled is ignored.
 pub fn activate(
     state: &mut State,
@@ -1063,7 +1084,58 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             })
         }),
         signals(state),
+        Subscription::run(network),
     ])
+}
+
+/// The network monitor portal (`org.freedesktop.portal.NetworkMonitor`):
+/// each change that makes the network available again. Without the portal
+/// (under gamescope, for one) it logs once and ends.
+#[cfg(target_os = "linux")]
+fn network() -> impl futures::Stream<Item = DomainMessage> {
+    use ashpd::desktop::network_monitor::NetworkMonitor;
+    use futures::{SinkExt, StreamExt};
+    iced::stream::channel(4, async |mut output| {
+        let monitor = match NetworkMonitor::new().await {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                log::info!(
+                    "[Connection] No network monitor portal ({error}); reconnecting on the backoff alone"
+                );
+                return;
+            }
+        };
+        let (mut available, mut changes) = match (
+            monitor.is_available().await,
+            monitor.receive_changed().await,
+        ) {
+            (Ok(available), Ok(changes)) => (available, changes),
+            (Err(error), _) | (_, Err(error)) => {
+                log::info!(
+                    "[Connection] The network monitor portal cannot report availability ({error}); reconnecting on the backoff alone"
+                );
+                return;
+            }
+        };
+        while changes.next().await.is_some() {
+            let now = monitor.is_available().await.unwrap_or(available);
+            if now
+                && !available
+                && output
+                    .send(message(Message::NetworkAvailable))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            available = now;
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn network() -> impl futures::Stream<Item = DomainMessage> {
+    futures::stream::empty()
 }
 
 #[derive(Clone)]

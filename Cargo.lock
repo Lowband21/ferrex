@@ -2588,6 +2588,7 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "argon2",
+ "ashpd",
  "async-trait",
  "base64 0.22.1",
  "bytemuck",

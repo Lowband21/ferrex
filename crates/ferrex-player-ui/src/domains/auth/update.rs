@@ -274,16 +274,15 @@ pub fn update_auth(
             auth_task_with_current_focus(task, state)
         }
 
+        // The reset ends the lifecycle's session (D6): its
+        // AuthorityChanged(none) runs the sign-out cleanup, and its probe
+        // starts the login flow.
         auth::AuthMessage::ResetLocalAuthState => {
             let task = handle_reset_local_auth_state(state);
+            let cleared = crate::connection::credentials_cleared(state);
             DomainUpdateResult::with_events(
-                task.map(DomainMessage::Auth),
-                vec![
-                    CrossDomainEvent::ClearMediaStore,
-                    CrossDomainEvent::ClearLibraries,
-                    CrossDomainEvent::ClearCurrentShowData,
-                    CrossDomainEvent::UserLoggedOut,
-                ],
+                Task::batch([task.map(DomainMessage::Auth), cleared.task]),
+                cleared.events,
             )
         }
 

@@ -35,11 +35,15 @@ pub fn handle_users_loaded(
     state: &mut State,
     result: Result<Vec<crate::domains::auth::dto::UserListItemDto>, String>,
 ) -> Task<AuthMessage> {
+    let notice = state.connection.notice.take();
     match result {
         Ok(users) if !users.is_empty() => {
             log::info!("[Auth] Successfully loaded {} users", users.len());
             state.domains.auth.state.auth_flow =
-                AuthenticationFlow::SelectingUser { users, error: None };
+                AuthenticationFlow::SelectingUser {
+                    users,
+                    error: notice,
+                };
         }
         // No account to pick, or the list could not be read: the setup
         // wizard or the sign-in form, by the status the connection
@@ -52,6 +56,12 @@ pub fn handle_users_loaded(
             let status =
                 state.connection.setup_status().cloned().unwrap_or_default();
             super::first_run::handle_setup_status(state, &status);
+            if let AuthenticationFlow::FirstRunSetup { error, .. }
+            | AuthenticationFlow::PreAuthLogin { error, .. } =
+                &mut state.domains.auth.state.auth_flow
+            {
+                *error = notice;
+            }
         }
     }
     Task::none()
@@ -1179,35 +1189,38 @@ pub fn handle_reset_local_auth_state(state: &mut State) -> Task<AuthMessage> {
     )
 }
 
-/// Handle local auth/device reset completion.
+/// Handle local auth/device reset completion. The login flow starts from
+/// the connection lifecycle's probe, which the reset asked for (D6); only a
+/// reset that could not clear everything says so.
 pub fn handle_local_auth_state_reset(
     state: &mut State,
     result: Result<(), String>,
 ) -> Task<AuthMessage> {
-    match result {
-        // The setup wizard or the sign-in form, by the status the
-        // connection lifecycle's last probe read (D6).
-        Ok(()) => {
-            let status =
-                state.connection.setup_status().cloned().unwrap_or_default();
-            super::first_run::handle_setup_status(state, &status);
-        }
-        Err(error) => {
-            state.domains.auth.state.auth_flow =
-                AuthenticationFlow::PreAuthLogin {
-                    username: String::new(),
-                    password: SecureCredential::new(String::new()),
-                    show_password: false,
-                    remember_device: false,
-                    error: Some(format!(
-                        "Could not clear all local auth state: {}. You can still sign in with your password.",
-                        error
-                    )),
-                    loading: false,
-                };
-        }
+    use ferrex_presentation::connection_lifecycle::ConnectionState;
+    let Err(error) = result else {
+        return Task::none();
+    };
+    let error = format!(
+        "Could not clear all local auth state: {}. You can still sign in with your password.",
+        error
+    );
+    // The login flow the probe starts shows it; one already shown shows it
+    // now.
+    if matches!(
+        state.connection.state(),
+        Some(ConnectionState::Connecting { .. })
+    ) {
+        state.connection.notice = Some(error);
+    } else {
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: String::new(),
+            password: SecureCredential::new(String::new()),
+            show_password: false,
+            remember_device: false,
+            error: Some(error),
+            loading: false,
+        };
     }
-
     Task::none()
 }
 
