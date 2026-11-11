@@ -1,5 +1,5 @@
 {
-  "description": "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch; choosing the current server changes nothing.",
+  "description": "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch.",
   "events": [
     {
       "event": {
@@ -115,41 +115,14 @@
           "op": 5,
           "result": {
             "server_chosen": {
-              "server": "https://ferrex.test"
-            }
-          }
-        }
-      },
-      "now": {
-        "mono_us": 5000200000,
-        "unix_ms": 1794312000200
-      }
-    },
-    {
-      "event": {
-        "activate": {
-          "action": "change_server"
-        }
-      },
-      "now": {
-        "mono_us": 5000200000,
-        "unix_ms": 1794312000200
-      }
-    },
-    {
-      "event": {
-        "effect": {
-          "op": 6,
-          "result": {
-            "server_chosen": {
               "server": "https://other.test"
             }
           }
         }
       },
       "now": {
-        "mono_us": 5000240000,
-        "unix_ms": 1794312000240
+        "mono_us": 5000200000,
+        "unix_ms": 1794312000200
       }
     }
   ],
@@ -701,238 +674,6 @@
       "wake_at_us": 5030160000
     },
     {
-      "effects": [],
-      "revision": 5,
-      "view": {
-        "actions": [
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Sign out on this device.",
-              "key": "connection.action.sign_out.detail"
-            },
-            "kind": "sign_out",
-            "label": {
-              "en": "Sign out",
-              "key": "connection.action.sign_out"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Connect to a different server.",
-              "key": "connection.action.change_server.detail"
-            },
-            "kind": "change_server",
-            "label": {
-              "en": "Change server",
-              "key": "connection.action.change_server"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Remove cached images and media.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Forget the saved server and its cached data.",
-              "key": "connection.action.reset_connection.detail"
-            },
-            "kind": "reset_connection",
-            "label": {
-              "en": "Reset connection",
-              "key": "connection.action.reset_connection"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Save a report for support. It never includes passwords or tokens.",
-              "key": "connection.action.diagnostics.detail"
-            },
-            "kind": "diagnostics",
-            "label": {
-              "en": "Export diagnostics",
-              "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Close Ferrex.",
-              "key": "connection.action.quit.detail"
-            },
-            "kind": "quit",
-            "label": {
-              "en": "Quit",
-              "key": "connection.action.quit"
-            }
-          }
-        ],
-        "network_actions": true,
-        "network_message": null,
-        "state": {
-          "ready": {
-            "access": {
-              "account_id": "0195f1c2-7a00-7000-8000-000000000001",
-              "corpus_revision": 7,
-              "expires_at": "2026-11-11T12:00:00.125Z",
-              "permitted_library_ids": [
-                "0195f1c2-7a00-7000-8000-0000000000b1"
-              ],
-              "policy_revision": 3,
-              "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
-              "verified_at": "2026-11-10T12:00:00.125Z"
-            },
-            "authority": {
-              "account": "0195f1c2-7a00-7000-8000-000000000001",
-              "corpus_revision": 7,
-              "epoch": 1,
-              "server": "https://ferrex.test"
-            }
-          }
-        },
-        "status": {
-          "detail": "Connected.",
-          "key": "connection.ready",
-          "short": "Online"
-        }
-      },
-      "wake_at_us": 5030160000
-    },
-    {
-      "effects": [
-        {
-          "open_server_picker": {
-            "current": "https://ferrex.test",
-            "op": 6
-          }
-        }
-      ],
-      "revision": 6,
-      "view": {
-        "actions": [
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Sign out on this device.",
-              "key": "connection.action.sign_out.detail"
-            },
-            "kind": "sign_out",
-            "label": {
-              "en": "Sign out",
-              "key": "connection.action.sign_out"
-            }
-          },
-          {
-            "availability": {
-              "disabled": {
-                "reason": {
-                  "en": "The server picker is open.",
-                  "key": "connection.change_server.open"
-                }
-              }
-            },
-            "detail": {
-              "en": "Connect to a different server.",
-              "key": "connection.action.change_server.detail"
-            },
-            "kind": "change_server",
-            "label": {
-              "en": "Change server",
-              "key": "connection.action.change_server"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Remove cached images and media.",
-              "key": "connection.action.clear_cache.detail"
-            },
-            "kind": "clear_cache",
-            "label": {
-              "en": "Clear cache",
-              "key": "connection.action.clear_cache"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Forget the saved server and its cached data.",
-              "key": "connection.action.reset_connection.detail"
-            },
-            "kind": "reset_connection",
-            "label": {
-              "en": "Reset connection",
-              "key": "connection.action.reset_connection"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Save a report for support. It never includes passwords or tokens.",
-              "key": "connection.action.diagnostics.detail"
-            },
-            "kind": "diagnostics",
-            "label": {
-              "en": "Export diagnostics",
-              "key": "connection.action.diagnostics"
-            }
-          },
-          {
-            "availability": "enabled",
-            "detail": {
-              "en": "Close Ferrex.",
-              "key": "connection.action.quit.detail"
-            },
-            "kind": "quit",
-            "label": {
-              "en": "Quit",
-              "key": "connection.action.quit"
-            }
-          }
-        ],
-        "network_actions": true,
-        "network_message": null,
-        "state": {
-          "ready": {
-            "access": {
-              "account_id": "0195f1c2-7a00-7000-8000-000000000001",
-              "corpus_revision": 7,
-              "expires_at": "2026-11-11T12:00:00.125Z",
-              "permitted_library_ids": [
-                "0195f1c2-7a00-7000-8000-0000000000b1"
-              ],
-              "policy_revision": 3,
-              "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
-              "verified_at": "2026-11-10T12:00:00.125Z"
-            },
-            "authority": {
-              "account": "0195f1c2-7a00-7000-8000-000000000001",
-              "corpus_revision": 7,
-              "epoch": 1,
-              "server": "https://ferrex.test"
-            }
-          }
-        },
-        "status": {
-          "detail": "Connected.",
-          "key": "connection.ready",
-          "short": "Online"
-        }
-      },
-      "wake_at_us": 5030160000
-    },
-    {
       "effects": [
         {
           "authority_changed": {
@@ -947,13 +688,13 @@
         },
         {
           "clear_session": {
-            "op": 7,
+            "op": 6,
             "scope": "session",
             "server": "https://ferrex.test"
           }
         }
       ],
-      "revision": 7,
+      "revision": 5,
       "view": {
         "actions": [
           {

@@ -9,7 +9,9 @@
 //! touches the network, storage or a clock.
 //!
 //! **Epochs.** The epoch is the session fence. It bumps when the session
-//! ends or is replaced: another server, a new login ([`ConnectionEvent::SignedIn`]),
+//! ends or is replaced: another server, the host's server services replaced
+//! for the same server (`ServerChosen` naming the current one: the session
+//! starts over from what is stored), a new login ([`ConnectionEvent::SignedIn`]),
 //! sign-out, an expired login, a connection reset, and a verification whose
 //! access policy, permitted libraries or server identity differ from the
 //! session's (access changed, so results computed under the old access are
@@ -398,12 +400,18 @@ pub enum ConnectionResult {
         /// `Now::mono_us` read just before the request was sent.
         started_mono_us: u64,
     },
-    /// `OpenServerPicker`: the user chose this server; the host stored it.
+    /// `OpenServerPicker`: the host stored `server` and replaced its server
+    /// services (its HTTP clients and every server-scoped service). Another
+    /// server ends the session; the current one starts the session over
+    /// under a new epoch from what is stored, since nothing still fences the
+    /// requests of the replaced services.
     ServerChosen {
         /// The server.
         server: ServerKey,
     },
-    /// `OpenServerPicker`: closed without a choice.
+    /// `OpenServerPicker`: closed without a choice, or the host kept its
+    /// server services (for example, the current address was entered
+    /// again). Nothing changes.
     Cancelled,
     /// `ClearSession`: done.
     Done,
@@ -567,8 +575,10 @@ pub enum ConnectionEffect {
         /// What to remove.
         scope: ClearScope,
     },
-    /// Open the server picker; store and report `ServerChosen`, or report
-    /// `Cancelled`.
+    /// Open the server picker. Report `ServerChosen` once the chosen server
+    /// is stored and the server services were replaced for it, even when it
+    /// is the current server; report `Cancelled` when no choice was made or
+    /// the services were kept.
     OpenServerPicker {
         /// Operation to report back.
         op: OpId,
@@ -708,7 +718,8 @@ pub struct ConnectionLifecycle {
     /// The session's last verified access and its grant.
     access: Option<(AccessSnapshot, AccessGrant)>,
     requires_v2: bool,
-    /// The restored lease requirement: the login it belongs to.
+    /// The stored lease requirement (restored, or persisted since): the
+    /// login it belongs to.
     floor: Option<(ServerKey, AccountKey)>,
     restore_seen: bool,
     /// The slot holds a lease requirement.
@@ -865,6 +876,8 @@ impl ConnectionLifecycle {
             slot: PERSIST_SLOT.to_owned(),
             bytes: encode_floor(server, account),
         });
+        // The stored requirement, as a restart would restore it.
+        self.floor = Some((server.clone(), account.clone()));
     }
 
     fn clear_floor(&mut self, fx: &mut Vec<ConnectionEffect>) {
@@ -1017,7 +1030,7 @@ impl ConnectionLifecycle {
         }
         if self.picker == Some(op) {
             self.picker = None;
-            return self.picked(result, fx);
+            return self.picked(result, now, fx);
         }
         let Some(pending) = self.pending.take_if(|pending| pending.op == op)
         else {
@@ -1216,13 +1229,22 @@ impl ConnectionLifecycle {
     fn picked(
         &mut self,
         result: ConnectionResult,
+        now: Now,
         fx: &mut Vec<ConnectionEffect>,
     ) {
         let ConnectionResult::ServerChosen { server } = result else {
             return;
         };
         if self.server.as_ref() == Some(&server) {
-            return;
+            // The host replaced its services for the same server: start the
+            // session over under a new epoch, from what is stored. The lease
+            // requirement stays stored (this is not `end_session`), and the
+            // stored session's read adopts it again for its login.
+            self.next_epoch(fx);
+            self.account = None;
+            self.requires_v2 = false;
+            self.phase = Phase::Reading;
+            return self.send(Stage::Read, now, fx);
         }
         let had_server = self.server.is_some();
         let scope = self.account.is_some().then_some(ClearScope::Session);

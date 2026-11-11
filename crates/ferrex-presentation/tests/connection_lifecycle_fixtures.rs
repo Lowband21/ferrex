@@ -695,16 +695,9 @@ fn minting(f: &mut Fixtures) {
 fn epochs(f: &mut Fixtures) {
     let mut t = Trace::new(
         "epoch_server_change_bumps",
-        "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch; choosing the current server changes nothing.",
+        "Choosing another server ends the session: AuthorityChanged(none), its stored tokens cleared, and a new epoch.",
     );
     t.ready();
-    t.activate(ConnectionActionKind::ChangeServer);
-    t.answer(
-        Kind::Picker,
-        ConnectionResult::ServerChosen { server: server() },
-    );
-    assert!(t.last().effects.is_empty() && t.is_ready());
-    assert_eq!(t.life.epoch(), 1);
     t.activate(ConnectionActionKind::ChangeServer);
     t.answer(
         Kind::Picker,
@@ -731,6 +724,65 @@ fn epochs(f: &mut Fixtures) {
         } if server.0 == OTHER_SERVER
     ));
     assert_eq!(t.life.epoch(), 2);
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "epoch_same_server_chosen_restarts_the_session",
+        "ServerChosen naming the current server means the host replaced its server services: the session starts over under a new epoch from what is stored (AuthorityChanged(none), the stored session, probe, validation, verification, Ready), and no tokens are cleared. The lease requirement stays stored: Ready adopts it without persisting it again, and a later lease-less answer is refused (MissingV2).",
+    );
+    t.ready();
+    t.activate(ConnectionActionKind::ChangeServer);
+    t.answer(
+        Kind::Picker,
+        ConnectionResult::ServerChosen { server: server() },
+    );
+    assert_eq!(t.kinds(), [Kind::Changed, Kind::Read]);
+    assert_eq!(changed(&t.last().effects[0]), Some(None));
+    assert_eq!(t.life.epoch(), 2);
+    assert!(matches!(t.state(), ConnectionState::Connecting { .. }));
+    t.answer(Kind::Read, stored(Some(SERVER), Some(ACCOUNT)));
+    t.answer(Kind::Probe, ConnectionResult::Reachable);
+    t.answer(Kind::Validate, validated(ACCOUNT));
+    t.verify();
+    assert_eq!(t.kinds(), [Kind::Changed]);
+    assert_eq!(t.authority().epoch, 2);
+    assert_eq!((t.count(Kind::Persist), t.count(Kind::Clear)), (1, 0));
+    t.server.lease = Lease::Absent;
+    let due = t.wake().unwrap();
+    t.at(due);
+    t.send(ConnectionEvent::Tick);
+    t.verify();
+    assert!(matches!(
+        t.state(),
+        ConnectionState::AccessRejected {
+            refusal: AccessRefusal::Lease {
+                failure: VerificationFailure::MissingV2
+            },
+            ..
+        }
+    ));
+    t.finish(f);
+
+    let mut t = Trace::new(
+        "epoch_same_server_chosen_while_signed_out_reads_again",
+        "ServerChosen naming the current server while signed out reads the stored session again under a new epoch, with no authority to withdraw and nothing cleared, and lands signed out again.",
+    );
+    t.answer(Kind::Read, stored(Some(SERVER), None));
+    t.activate(ConnectionActionKind::ChangeServer);
+    t.answer(
+        Kind::Picker,
+        ConnectionResult::ServerChosen { server: server() },
+    );
+    assert_eq!(t.kinds(), [Kind::Read]);
+    assert_eq!(t.life.epoch(), 2);
+    t.answer(Kind::Read, stored(Some(SERVER), None));
+    assert!(matches!(
+        t.state(),
+        ConnectionState::SignedOut {
+            reason: SignedOutReason::NoSession,
+            ..
+        }
+    ));
     t.finish(f);
 
     let mut t = Trace::new(
