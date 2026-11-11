@@ -6,8 +6,6 @@ use iced::Task;
 use uuid::Uuid;
 
 use crate::common::messages::DomainMessage;
-#[cfg(feature = "demo")]
-use crate::domains::auth::messages as auth_messages;
 use crate::domains::auth::types::AuthenticationFlow;
 use crate::infra::service_registry::init_registry;
 use crate::state::{InterfaceMode, State};
@@ -293,52 +291,26 @@ fn apply_test_stubs(state: &mut State) {
 pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
     let mut state = base_state(config);
 
+    // In demo mode, prefer stored auth when available and permitted, else
+    // fall back to authenticating with the configured demo credentials:
+    // the host signs the demo account in once the lifecycle has found no
+    // session to restore, so it knows the server the sign-in names.
+    #[cfg(feature = "demo")]
+    if config.demo_mode {
+        let (username, password) = config.demo_credentials.clone();
+        state.connection.automatic_login =
+            Some(ferrex_player_ui::connection::AutomaticLogin {
+                username: username.to_string(),
+                password: password.to_string(),
+            });
+    }
+
     // The connection lifecycle reads the stored session, restores it and
     // verifies access; with none, it shows the login flow (D6).
     let auth_task = ferrex_player_ui::connection::start(&mut state);
 
-    #[cfg(feature = "demo")]
-    let tasks = {
-        if config.demo_mode {
-            // In demo mode, prefer stored auth when available and permitted, else
-            // fall back to authenticating with the configured demo credentials.
-            // The lifecycle restores a stored session; the demo account
-            // signs in through the native login flow otherwise.
-            let auth_service = state.domains.auth.state.auth_service.clone();
-            let (username, password) = config.demo_credentials.clone();
-            vec![
-                auth_task,
-                Task::perform(
-                    async move {
-                        auth_service
-                            .authenticate_device(
-                                username.to_string(),
-                                password.to_string(),
-                                true,
-                            )
-                            .await
-                            .map_err(|err| err.to_string())
-                    },
-                    |result| {
-                        DomainMessage::Auth(
-                            auth_messages::AuthMessage::AuthResult(result),
-                        )
-                    },
-                ),
-            ]
-        } else {
-            vec![auth_task]
-        }
-    };
-
-    #[cfg(not(feature = "demo"))]
-    let tasks = vec![auth_task];
-
     let epoch = state.connection.epoch();
-    (
-        state,
-        ferrex_player_ui::endpoint::fence(Task::batch(tasks), epoch),
-    )
+    (state, ferrex_player_ui::endpoint::fence(auth_task, epoch))
 }
 
 /// Utility helper for presets to reset authentication state.

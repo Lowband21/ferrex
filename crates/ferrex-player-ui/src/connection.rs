@@ -114,6 +114,22 @@ pub(crate) struct LoginNotice {
     pub(crate) password_form: bool,
 }
 
+/// An account the host signs in with instead of the first login flow the
+/// lifecycle starts (demo mode). Base tried it once no stored session was
+/// restored; tried then, its `SignedIn` names a server the lifecycle knows.
+#[derive(Clone, Default)]
+pub struct AutomaticLogin {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for AutomaticLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Credentials: name them only.
+        f.write_str("AutomaticLogin")
+    }
+}
+
 /// The desktop's connection lifecycle and the native facts it is fed from.
 #[derive(Debug, Default)]
 pub struct ConnectionHost {
@@ -135,6 +151,9 @@ pub struct ConnectionHost {
     /// What the login flow the next `SignedOut` starts shows: a local reset
     /// that could not clear everything, or a retired session.
     pub(crate) notice: Option<LoginNotice>,
+    /// Signs in in place of the first login flow; dropped once a session
+    /// is restored.
+    pub automatic_login: Option<AutomaticLogin>,
     /// The typed snapshot of the verification just reported.
     pub(crate) verified: Option<ContentAccessSnapshot>,
     /// The typed snapshot of the access the lifecycle accepted last.
@@ -1019,6 +1038,29 @@ fn entered_screen(
         security::secure_credential::SecureCredential,
         types::AuthenticationFlow,
     };
+    // The automatic login stands in for the first login flow the lifecycle
+    // starts; a restored session or a sign-out leaves none for it.
+    let automatic = match entered {
+        Some(
+            ConnectionState::SignedOut { .. }
+            | ConnectionState::LoginExpired { .. }
+            | ConnectionState::Ready { .. },
+        ) => state.connection.automatic_login.take(),
+        _ => None,
+    };
+    let login_flow = match entered {
+        Some(ConnectionState::SignedOut { reason, .. }) => {
+            *reason != SignedOutReason::SignedOut
+        }
+        Some(ConnectionState::LoginExpired { .. }) => true,
+        _ => false,
+    };
+    if let Some(login) = automatic
+        && login_flow
+    {
+        state.connection.identity = None;
+        return automatic_login(state, login);
+    }
     match entered {
         // A sign-out's own completion shows the login flow.
         Some(ConnectionState::SignedOut {
@@ -1064,6 +1106,36 @@ fn entered_screen(
         }
         _ => Task::none(),
     }
+}
+
+/// Sign the automatic login's account in, as the login flow would; its
+/// result reaches the lifecycle as `SignedIn`. Refused, the login flow runs.
+fn automatic_login(
+    state: &mut State,
+    login: AutomaticLogin,
+) -> Task<DomainMessage> {
+    use crate::domains::auth::{
+        messages::AuthMessage, types::AuthenticationFlow,
+    };
+    state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
+    let auth = state.domains.auth.state.auth_service.clone();
+    Task::perform(
+        async move {
+            auth.authenticate_device(login.username, login.password, true)
+                .await
+        },
+        |result| {
+            DomainMessage::Auth(match result {
+                Ok(result) => AuthMessage::AuthResult(Ok(result)),
+                Err(error) => {
+                    log::warn!(
+                        "[Connection] The automatic sign-in failed: {error}"
+                    );
+                    AuthMessage::LoadUsers
+                }
+            })
+        },
+    )
 }
 
 /// The host's login flow signed `user` in (D6 `SignedIn`): the lifecycle
@@ -1668,6 +1740,55 @@ mod tests {
         assert!(server_recovery::current(&state).is_none());
         assert!(!state.connection.picker_open());
         assert!(state.connection.offers(ConnectionActionKind::ChangeServer));
+    }
+
+    /// Demo mode's account signs in in place of the first login flow, once
+    /// the lifecycle found no stored session and the server answered, so
+    /// the lifecycle knows the server its `SignedIn` names and takes it.
+    #[tokio::test]
+    async fn the_automatic_login_signs_in_once_no_stored_session_is_found() {
+        use crate::domains::auth::{
+            messages::AuthMessage, update::update_auth,
+        };
+        use futures::StreamExt;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.auth.state.auth_service = std::sync::Arc::new(
+            crate::infra::preset_stubs::StubAuthService::new(),
+        );
+        state.connection.automatic_login = Some(AutomaticLogin {
+            username: "demo_admin".into(),
+            password: "demodemo".into(),
+        });
+        testing::fixture(&mut state);
+        drop(start(&mut state));
+        deliver(&mut state, Outcome::Stored(None));
+        // Not before the server answered.
+        assert!(state.connection.automatic_login.is_some());
+        let op = testing::take_pending(&mut state).expect("the probe").op();
+        let outcome =
+            Outcome::Reachable(Box::new(serde_json::from_str("{}").unwrap()));
+        let result = update(&mut state, Message::Done { op, outcome });
+        let login = settle(&mut state, result);
+        assert!(state.connection.automatic_login.is_none());
+        let mut outputs = iced_runtime::task::into_stream(login).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Auth(
+            signed_in @ AuthMessage::AuthResult(Ok(_)),
+        ))) = outputs.next().await
+        else {
+            panic!("the account signs in");
+        };
+        let result = update_auth(&mut state, signed_in);
+        let mut outputs = iced_runtime::task::into_stream(result.task).unwrap();
+        while let Some(action) = outputs.next().await {
+            if let iced_runtime::Action::Output(DomainMessage::Auth(
+                success @ AuthMessage::LoginSuccess(..),
+            )) = action
+            {
+                drop(update_auth(&mut state, success));
+            }
+        }
+        // The lifecycle took the login: access is verified next.
+        assert_eq!(testing::requested(&state), Some("verify"));
     }
 
     /// D6: each scan's progress runs on its own. A finished scan's 404 or
