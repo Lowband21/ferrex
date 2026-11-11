@@ -85,24 +85,9 @@ pub struct ConnectionHost {
     pub(crate) authority: Option<Authority>,
     /// Where the lifecycle's persisted slot lives (I5); none in isolated runs.
     pub(crate) store: Option<SaveStore>,
-    /// A fixture session: requests are answered by [`install_session`], never
-    /// sent.
-    pub(crate) fixture: bool,
-    /// The request a fixture session must answer next.
-    pub(crate) pending: Option<Pending>,
-    /// The fixture's first bind runs no sign-in: the fixture set it up.
-    pub(crate) quiet_bind: bool,
-    /// A fixture re-describes its session: no native consequences run.
-    pub(crate) quiet: bool,
-}
-
-/// A request a fixture session answers in place of the server.
-#[derive(Debug, Clone)]
-pub(crate) enum Pending {
-    Read(OpId),
-    Probe(OpId),
-    Validate(OpId),
-    Verify(OpId, String),
+    /// Test support standing in for the server (`crate::testing`); none in
+    /// the app.
+    pub(crate) fixture: Option<crate::testing::connection::Fixture>,
 }
 
 impl ConnectionHost {
@@ -148,7 +133,7 @@ impl ConnectionHost {
 }
 
 /// Host messages: the ticker, effect results and outside signals.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Message {
     /// The 1 s ticker: both clocks, read together.
     Clock { boot_us: u64, mono_us: u64 },
@@ -160,28 +145,6 @@ pub enum Message {
     Activate(ConnectionActionKind),
 }
 
-impl std::fmt::Debug for Message {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Clock { boot_us, mono_us } => f
-                .debug_struct("Clock")
-                .field("boot_us", boot_us)
-                .field("mono_us", mono_us)
-                .finish(),
-            // Results carry tokens and identities: name them only.
-            Self::Done { op, outcome } => f
-                .debug_struct("Done")
-                .field("op", op)
-                .field("outcome", &outcome.name())
-                .finish(),
-            Self::Signal(signal) => f.debug_tuple("Signal").field(signal).finish(),
-            Self::Activate(action) => {
-                f.debug_tuple("Activate").field(action).finish()
-            }
-        }
-    }
-}
-
 /// A native executor's result, before it is reported.
 #[derive(Clone)]
 pub enum Outcome {
@@ -191,33 +154,22 @@ pub enum Outcome {
     Reachable(Box<ferrex_player_api::SetupStatus>),
     /// `ValidateSession`: the server named this identity.
     Validated(Box<(User, UserPermissions)>),
-    /// `Refresh`: done.
-    Refreshed,
     /// `VerifyAccess`: the decoded reply.
     Verified(Box<VerifyReply>),
-    /// `ClearSession`: done.
-    Cleared,
-    /// The request failed.
-    Failed(ConnectionFailure),
+    /// A result with nothing native to keep: `Refresh` and `ClearSession`
+    /// done, or a failure.
+    Reported(ConnectionResult),
 }
 
 impl std::fmt::Debug for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Results carry tokens and identities: name them only.
-        f.write_str(self.name())
-    }
-}
-
-impl Outcome {
-    fn name(&self) -> &'static str {
+        // Native results carry tokens and identities: name them only.
         match self {
-            Self::Stored(_) => "Stored",
-            Self::Reachable(_) => "Reachable",
-            Self::Validated(_) => "Validated",
-            Self::Refreshed => "Refreshed",
-            Self::Verified(_) => "Verified",
-            Self::Cleared => "Cleared",
-            Self::Failed(_) => "Failed",
+            Self::Stored(_) => f.write_str("Stored"),
+            Self::Reachable(_) => f.write_str("Reachable"),
+            Self::Validated(_) => f.write_str("Validated"),
+            Self::Verified(_) => f.write_str("Verified"),
+            Self::Reported(result) => write!(f, "{result:?}"),
         }
     }
 }
@@ -373,7 +325,6 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
             host.identity = Some((user, permissions, mode));
             ConnectionResult::Validated { account }
         }
-        Outcome::Refreshed => ConnectionResult::Refreshed,
         Outcome::Verified(reply) => {
             let result = ConnectionResult::Verified {
                 snapshot: reply.shared(),
@@ -383,8 +334,7 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
             host.verified = Some(reply.snapshot);
             result
         }
-        Outcome::Cleared => ConnectionResult::Done,
-        Outcome::Failed(failure) => ConnectionResult::Failed { failure },
+        Outcome::Reported(result) => result,
     };
     step(state, ConnectionEvent::Effect { op, result })
 }
@@ -437,11 +387,13 @@ fn timed<T: Send + 'static>(
 ) -> Task<DomainMessage> {
     Task::perform(
         async move {
-            match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
-                Ok(Ok(value)) => outcome(value),
-                Ok(Err(failure)) => Outcome::Failed(failure),
-                Err(_) => Outcome::Failed(ConnectionFailure::Network),
-            }
+            let failure =
+                match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+                    Ok(Ok(value)) => return outcome(value),
+                    Ok(Err(failure)) => failure,
+                    Err(_) => ConnectionFailure::Network,
+                };
+            Outcome::Reported(ConnectionResult::Failed { failure })
         },
         move |outcome| message(Message::Done { op, outcome }),
     )
@@ -456,23 +408,12 @@ fn failure(failure: SessionFailure) -> ConnectionFailure {
 }
 
 fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
-    if state.connection.fixture {
-        let pending = match &effect {
-            ConnectionEffect::ReadStoredSession { op } => Some(Pending::Read(*op)),
-            ConnectionEffect::ProbeServer { op, .. } => Some(Pending::Probe(*op)),
-            ConnectionEffect::ValidateSession { op, .. } => {
-                Some(Pending::Validate(*op))
-            }
-            ConnectionEffect::VerifyAccess { op, nonce, .. } => {
-                Some(Pending::Verify(*op, nonce.clone()))
-            }
-            _ => None,
-        };
-        if let Some(pending) = pending {
-            state.connection.pending = Some(pending);
-            return DomainUpdateResult::task(Task::none());
-        }
-    }
+    // Test support answers requests itself, and binds the sessions it set
+    // up without their native consequences.
+    let Some(effect) = crate::testing::connection::intercept(state, effect)
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
     let task = match effect {
         ConnectionEffect::ReadStoredSession { op } => {
             let auth = state.domains.auth.state.auth_service.clone();
@@ -534,7 +475,7 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
             timed(
                 async move { auth.refresh_session().await.map_err(failure) },
                 op,
-                |()| Outcome::Refreshed,
+                |()| Outcome::Reported(ConnectionResult::Refreshed),
             )
         }
         ConnectionEffect::VerifyAccess { op, nonce, .. } => {
@@ -544,9 +485,6 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
                 op,
                 |reply| Outcome::Verified(Box::new(reply)),
             )
-        }
-        ConnectionEffect::ClearSession { .. } if state.connection.quiet => {
-            Task::none()
         }
         ConnectionEffect::ClearSession { op, scope, .. } => {
             clear_session(state, op, scope)
@@ -602,7 +540,7 @@ fn clear_session(
 ) -> Task<DomainMessage> {
     let cleared = Task::done(message(Message::Done {
         op,
-        outcome: Outcome::Cleared,
+        outcome: Outcome::Reported(ConnectionResult::Done),
     }));
     let signing_out = matches!(
         state.connection.state(),
@@ -637,9 +575,6 @@ fn authority_changed(
         authority.clone(),
     );
     publish_access(state);
-    if state.connection.quiet {
-        return DomainUpdateResult::task(Task::none());
-    }
     let same_login = |a: &Authority, b: &Authority| {
         a.account == b.account && a.server == b.server
     };
@@ -665,10 +600,6 @@ fn authority_changed(
                 )),
                 startup,
             ]))
-        }
-        // A fixture set its signed-in state up itself.
-        (None, Some(_)) if std::mem::take(&mut state.connection.quiet_bind) => {
-            DomainUpdateResult::task(Task::none())
         }
         (_, Some(_)) => signed_in(state),
         (Some(_), None) => DomainUpdateResult::with_events(
@@ -731,7 +662,7 @@ fn receipt(host: &ConnectionHost) -> Option<ContentAccessReceipt> {
 }
 
 /// Keep the native receipt and the API client's copy on the lifecycle's.
-fn publish_access(state: &mut State) {
+pub(crate) fn publish_access(state: &mut State) {
     let receipt = receipt(&state.connection);
     state.api_service.publish_content_access(receipt.clone());
     state.content_access = receipt;
@@ -787,7 +718,7 @@ fn reflect(
     }
     let entered = state.connection.state().cloned();
     let kind = |s: Option<&ConnectionState>| s.map(std::mem::discriminant);
-    if kind(before) != kind(entered.as_ref()) && !state.connection.quiet {
+    if kind(before) != kind(entered.as_ref()) {
         tasks.push(entered_screen(state, entered.as_ref()));
     }
     DomainUpdateResult::task(Task::batch(tasks))
@@ -957,7 +888,6 @@ fn signals(state: &State) -> Subscription<DomainMessage> {
 
 /// Fixture helpers that drive the real lifecycle (test support).
 pub use crate::testing::connection as testing;
-pub use crate::testing::connection::install_session;
 
 #[cfg(test)]
 mod tests {
@@ -994,18 +924,8 @@ mod tests {
         }
     }
 
-    fn pending_op(state: &State) -> OpId {
-        match state.connection.pending.as_ref().expect("a request") {
-            Pending::Read(op)
-            | Pending::Probe(op)
-            | Pending::Validate(op)
-            | Pending::Verify(op, _) => *op,
-        }
-    }
-
     fn deliver(state: &mut State, outcome: Outcome) {
-        let op = pending_op(state);
-        state.connection.pending = None;
+        let op = testing::take_pending(state).expect("a request").op();
         let result = update(state, Message::Done { op, outcome });
         drop(settle(state, result));
     }
@@ -1014,7 +934,7 @@ mod tests {
     async fn startup_reaches_ready_through_the_executors_and_mints_the_epoch() {
         let mut state = State::new("http://127.0.0.1:9".into());
         // Requests are answered here, in place of the server.
-        state.connection.fixture = true;
+        testing::fixture(&mut state);
         drop(start(&mut state));
         assert!(matches!(
             state.connection.state(),
@@ -1055,7 +975,8 @@ mod tests {
             &mut state,
             Outcome::Validated(Box::new((user.clone(), permissions(&user)))),
         );
-        let Some(Pending::Verify(_, nonce)) = state.connection.pending.clone()
+        let Some(testing::Pending::Verify(_, nonce)) =
+            testing::pending(&state).cloned()
         else {
             panic!("access is verified next");
         };
@@ -1130,10 +1051,15 @@ mod tests {
         assert_eq!(testing::requested(&state), Some("probe"));
 
         let mut state = State::new("http://127.0.0.1:9".into());
-        state.connection.fixture = true;
+        testing::fixture(&mut state);
         drop(start(&mut state));
         // The executor reports a keychain error as an unusable answer.
-        deliver(&mut state, Outcome::Failed(ConnectionFailure::Invalid));
+        deliver(
+            &mut state,
+            Outcome::Reported(ConnectionResult::Failed {
+                failure: ConnectionFailure::Invalid,
+            }),
+        );
         assert!(matches!(
             state.connection.state(),
             Some(ConnectionState::Unavailable {
@@ -1208,6 +1134,6 @@ mod tests {
         ));
         assert!(state.content_access.is_none());
         // The recheck went out at once (C5), not after a sleep.
-        assert!(matches!(state.connection.pending, Some(Pending::Verify(..))));
+        assert_eq!(testing::requested(&state), Some("verify"));
     }
 }

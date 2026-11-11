@@ -13,6 +13,7 @@ use ferrex_core::{
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ferrex_player_auth::errors::SessionFailure;
 use ferrex_player_api::auth::{
     AutoLoginScope, DeviceAuthStatus, PlayerAuthResult,
 };
@@ -479,6 +480,40 @@ impl AuthService for StubAuthService {
                 "No active session available".into(),
             )),
         }
+    }
+
+    async fn restore_session(
+        &self,
+        stored: StoredAuth,
+    ) -> Result<(User, UserPermissions), SessionFailure> {
+        self.apply_stored_auth(stored)
+            .await
+            .map_err(|_| SessionFailure::Invalid)?;
+        self.check_session().await
+    }
+
+    async fn check_session(
+        &self,
+    ) -> Result<(User, UserPermissions), SessionFailure> {
+        // No session is a missing token: a 401.
+        self.validate_session()
+            .await
+            .map_err(|_| SessionFailure::Status(401))
+    }
+
+    async fn refresh_session(&self) -> Result<(), SessionFailure> {
+        // As `refresh_access_token`: the stub's tokens never expire.
+        Ok(())
+    }
+
+    async fn forget_session(&self) -> RepositoryResult<()> {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.current_user = None;
+            guard.current_permissions = None;
+            guard.stored_auth = None;
+            guard.auth_token = None;
+        }
+        Ok(())
     }
 
     async fn is_current_user_auto_login_enabled(
