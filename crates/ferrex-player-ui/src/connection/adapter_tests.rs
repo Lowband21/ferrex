@@ -1,0 +1,713 @@
+//! The C1-C8 failure suite (user plan 2.5) on the desktop adapter: the real
+//! HTTP stack (the API client, its 401 hook and the auth manager's
+//! single-flight refresh), this host and the lifecycle, against a loopback
+//! server that injects faults. The lifecycle's decisions are its fixtures';
+//! these pin that the desktop runs them on its real clients. The physical
+//! halves (C5's real suspend, C7's controller and D-pad) stay with the
+//! device runs.
+use super::*;
+use crate::domains::{
+    auth::{messages::AuthMessage, types::AuthenticationFlow},
+    ui::{collection_save::CollectionSaveMessage, messages::UiMessage},
+};
+use ferrex_core::{api::routes::v1, player_prelude::AuthToken};
+use ferrex_player_api::{
+    ApiClient,
+    adapters::ApiClientAdapter,
+    content_access::CONTENT_ACCESS_PATH,
+    services::api::ApiService,
+    testing::http::{Http, Reply, Request},
+};
+use ferrex_player_auth::{
+    adapter::AuthManagerAdapter, manager::AuthManager, storage::AuthStorage,
+};
+use ferrex_player_foundation::host_clock;
+use ferrex_presentation::connection_lifecycle::OutageCause;
+use futures::{StreamExt, stream::SelectAll};
+use std::sync::{Arc, Mutex};
+
+const SERVER_ID: uuid::Uuid = uuid::Uuid::from_u128(0xc0de_0001);
+
+fn user() -> User {
+    let now = chrono::Utc::now();
+    let mut user = User {
+        id: uuid::Uuid::from_u128(0xc0de_0002),
+        username: "viewer".into(),
+        display_name: "Viewer".into(),
+        avatar_url: None,
+        created_at: now,
+        updated_at: now,
+        last_login: None,
+        is_active: true,
+        email: None,
+        preferences: Default::default(),
+    };
+    user.preferences.auto_login_enabled = true;
+    user
+}
+
+fn permissions() -> UserPermissions {
+    UserPermissions {
+        user_id: user().id,
+        roles: Vec::new(),
+        permissions: std::collections::HashMap::new(),
+        permission_details: None,
+    }
+}
+
+fn token(access: &str) -> AuthToken {
+    AuthToken {
+        access_token: access.into(),
+        refresh_token: format!("refresh-{access}"),
+        expires_in: 900,
+        session_id: None,
+        device_session_id: None,
+        user_id: Some(user().id),
+        scope: Default::default(),
+    }
+}
+
+/// What the loopback server answers and the faults it injects; tests change
+/// it as they go.
+#[derive(Default)]
+struct Script {
+    /// The server is down: every request goes unanswered.
+    down: bool,
+    /// The access token the server accepts; any other bearer gets 401.
+    token: String,
+    /// Refreshes answered, each issuing the next token.
+    refreshes: usize,
+    /// A refresh is refused with 401.
+    refuse_refresh: bool,
+    /// The next refresh answer's body is held until the test releases it.
+    hold_refresh:
+        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
+    /// Verifications are refused with this status.
+    refuse_access: Option<u16>,
+    /// Verification answers are cut off mid-body.
+    cut_access: bool,
+    /// The server clock's offset from the client's, in ms.
+    skew_ms: i64,
+    /// Verifications are answered without the v2 lease.
+    legacy: bool,
+    /// Each request's method, path and bearer, and its arrival on the boot
+    /// clock.
+    arrivals: Vec<Arrival>,
+}
+
+#[derive(Debug, Clone)]
+struct Arrival {
+    method: String,
+    path: String,
+    bearer: String,
+    at_us: u64,
+}
+
+fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
+    let mut script = script.lock().unwrap();
+    let path = request.target.split('?').next().unwrap_or("").to_owned();
+    script.arrivals.push(Arrival {
+        method: request.method.clone(),
+        path: path.clone(),
+        bearer: request.bearer.clone(),
+        at_us: host_clock::suspend_inclusive_us(),
+    });
+    if script.down {
+        return Reply::hang_up();
+    }
+    let bearer = format!("Bearer {}", script.token);
+    match path.as_str() {
+        v1::setup::STATUS => Reply::data(serde_json::json!({})),
+        v1::auth::REFRESH if script.refuse_refresh => {
+            Reply::error(401, "refresh refused")
+        }
+        v1::auth::REFRESH => {
+            script.refreshes += 1;
+            script.token = format!("access-{}", script.refreshes);
+            let mut reply = Reply::data(token(&script.token));
+            reply.body_gate = script.hold_refresh.take();
+            reply
+        }
+        v1::auth::LOGOUT => Reply::raw(204, String::new()),
+        _ if request.bearer != bearer => Reply::error(401, "expired"),
+        v1::users::CURRENT => Reply::data(user()),
+        v1::roles::MY_PERMISSIONS => Reply::data(permissions()),
+        CONTENT_ACCESS_PATH => {
+            if let Some(status) = script.refuse_access {
+                return Reply::error(status, "refused");
+            }
+            let now = chrono::Utc::now()
+                + chrono::Duration::milliseconds(script.skew_ms);
+            let snapshot = ContentAccessSnapshot {
+                account_id: user().id,
+                server_id: SERVER_ID,
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: Vec::new(),
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            };
+            let envelope =
+                serde_json::json!({"status": "success", "data": snapshot});
+            let body = if script.legacy {
+                envelope
+            } else {
+                ferrex_player_api::testing::stubs::api::with_lease(
+                    envelope,
+                    &request.head,
+                )
+            };
+            let mut reply = Reply::raw(200, body.to_string());
+            reply.truncate = script.cut_access;
+            reply
+        }
+        _ => Reply::error(404, "not found"),
+    }
+}
+
+/// The desktop host on the loopback server: a State whose API service and
+/// auth manager share one client, with a session stored for the server. It
+/// runs every task the host returns, routes the connection messages they
+/// yield back through the update (fenced as the root fences them), feeds
+/// the API client's signals and samples the clocks as the ticker does.
+struct Host {
+    state: Box<State>,
+    api: ApiClient,
+    script: Arc<Mutex<Script>>,
+    running: SelectAll<
+        futures::stream::BoxStream<
+            'static,
+            iced_runtime::Action<DomainMessage>,
+        >,
+    >,
+    signals: tokio::sync::broadcast::Receiver<ConnectionSignal>,
+    /// Outputs that are not the connection's (the native consequences).
+    others: Vec<DomainMessage>,
+    _storage: tempfile::TempDir,
+    _http: Http,
+}
+
+impl Host {
+    async fn new(configure: impl FnOnce(&mut Script)) -> Self {
+        let mut script = Script {
+            token: "access-0".into(),
+            ..Script::default()
+        };
+        configure(&mut script);
+        let script = Arc::new(Mutex::new(script));
+        let http = {
+            let script = script.clone();
+            Http::new(move |request| answer(&script, request))
+        };
+        let mut state = Box::new(State::new(http.url.clone()));
+        let api = ApiClient::new(http.url.clone());
+        let storage = tempfile::tempdir().unwrap();
+        let manager = Arc::new(AuthManager::with_context(
+            api.clone(),
+            Arc::new(AuthStorage::with_cache_path(
+                storage.path().join("auth.enc"),
+            )),
+            storage.path().join("device.json"),
+        ));
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(Arc::new(api.clone())));
+        state.api_service = service.clone();
+        state.domains.auth.state.api_service = service.clone();
+        state.domains.auth.state.auth_service =
+            Arc::new(AuthManagerAdapter::new(manager.clone()));
+        // The session a previous run stored for this server.
+        let user = user();
+        let fingerprint =
+            manager.device_auth_cache_fingerprint().await.unwrap();
+        manager
+            .auth_storage()
+            .set_auto_login(&user.id, true)
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        let stored = StoredAuth {
+            token: token("access-0"),
+            permissions: Some(permissions()),
+            user,
+            server_url: state.server_url.clone(),
+            stored_at: now,
+            device_trust_expires_at: Some(now + chrono::Duration::days(10)),
+            refresh_token: Some("refresh-access-0".into()),
+        };
+        manager
+            .auth_storage()
+            .save_auth(&stored, &fingerprint)
+            .await
+            .unwrap();
+        let signals = service.connection_signals().unwrap();
+        let mut host = Self {
+            state,
+            api,
+            script,
+            running: SelectAll::new(),
+            signals,
+            others: Vec::new(),
+            _storage: storage,
+            _http: http,
+        };
+        let started = start(&mut host.state);
+        host.run(started);
+        host
+    }
+
+    /// Start with the session restored: Ready.
+    async fn ready(configure: impl FnOnce(&mut Script)) -> Self {
+        let mut host = Self::new(configure).await;
+        host.until("Ready", |state| {
+            matches!(
+                state.connection.state(),
+                Some(ConnectionState::Ready { .. })
+            )
+        })
+        .await;
+        host
+    }
+
+    fn run(&mut self, task: Task<DomainMessage>) {
+        let task = crate::endpoint::fence(task, self.state.connection.epoch());
+        if let Some(stream) = iced_runtime::task::into_stream(task) {
+            self.running.push(stream);
+        }
+    }
+
+    /// Route a message as the root does.
+    fn send(&mut self, message: DomainMessage) {
+        let task = crate::update::update(&mut self.state, message);
+        self.run(task);
+    }
+
+    fn output(&mut self, message: DomainMessage) {
+        let epoch = self.state.connection.epoch();
+        match crate::endpoint::admit(message, epoch) {
+            Some(message @ DomainMessage::Connection(_)) => self.send(message),
+            Some(message) => self.others.push(message),
+            None => {}
+        }
+    }
+
+    /// Step the lifecycle with a host event and run its effects.
+    fn event(&mut self, event: ConnectionEvent) {
+        let result = step(&mut self.state, event);
+        let task = settle(&mut self.state, result);
+        self.run(task);
+    }
+
+    /// One ticker sample: both clocks, read together.
+    fn tick(&mut self) {
+        self.send(message(Message::Clock {
+            boot_us: host_clock::suspend_inclusive_us(),
+            mono_us: host_clock::monotonic_us(),
+        }));
+    }
+
+    /// Run one output, signal or ticker sample (the ticker after 50 ms
+    /// idle).
+    async fn turn(&mut self) {
+        tokio::select! {
+            Some(action) = self.running.next() => {
+                if let iced_runtime::Action::Output(message) = action {
+                    self.output(message);
+                }
+            }
+            Ok(signal) = self.signals.recv() => {
+                self.send(message(Message::Signal(signal)));
+            }
+            () = tokio::time::sleep(Duration::from_millis(50)) => self.tick(),
+        }
+    }
+
+    /// Run tasks, signals and the ticker until `done` holds (10 s at most).
+    async fn until(&mut self, what: &str, done: impl Fn(&State) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done(&self.state) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: still {:?}",
+                self.state.connection.state()
+            );
+            self.turn().await;
+        }
+    }
+
+    /// Run tasks, signals and the ticker for `period`.
+    async fn pump(&mut self, period: Duration) {
+        let end = std::time::Instant::now() + period;
+        while std::time::Instant::now() < end {
+            self.turn().await;
+        }
+    }
+
+    fn script(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.script.lock().unwrap()
+    }
+
+    /// The requests that arrived for `path` since `from` (an index into
+    /// the arrivals).
+    fn arrived(&self, path: &str, from: usize) -> Vec<Arrival> {
+        self.script().arrivals[from..]
+            .iter()
+            .filter(|arrival| arrival.path == path)
+            .cloned()
+            .collect()
+    }
+
+    fn arrivals(&self) -> usize {
+        self.script().arrivals.len()
+    }
+
+    /// A request outside the lifecycle, run on the API client: answered?
+    fn outside(&self) -> tokio::task::JoinHandle<bool> {
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            api.get::<serde_json::Value>(v1::users::CURRENT)
+                .await
+                .is_ok()
+        })
+    }
+}
+
+fn ready(state: &State) -> bool {
+    matches!(
+        state.connection.state(),
+        Some(ConnectionState::Ready { .. })
+    )
+}
+
+fn retry_at(state: &State) -> Option<u64> {
+    match state.connection.state() {
+        Some(ConnectionState::Unavailable {
+            next_retry_at_us, ..
+        }) => *next_retry_at_us,
+        _ => None,
+    }
+}
+
+/// C1: a verification whose answer is cut off mid-body is an unanswered
+/// request: the cached session stays browsable, the retry waits a jittered
+/// 0.5-1 s, and recovery reads; nothing is written.
+#[tokio::test]
+async fn c1_a_dropped_answer_retries_after_a_jittered_delay_and_writes_nothing()
+{
+    let mut host = Host::ready(|_| {}).await;
+    let authority = host.state.connection.authority().cloned().unwrap();
+    host.script().cut_access = true;
+    let from = host.arrivals();
+    host.event(ConnectionEvent::Resumed { slept_us: 1 });
+    host.until("the outage", |state| retry_at(state).is_some())
+        .await;
+    let seen = crate::host_now().mono_us;
+    let retry = retry_at(&host.state).unwrap();
+    assert!(matches!(
+        host.state.connection.state(),
+        Some(ConnectionState::Unavailable {
+            cause: OutageCause::Unreachable,
+            authority: Some(_),
+            cached: true,
+            ..
+        })
+    ));
+    assert!(retry > seen + 400_000 && retry <= seen + 1_000_000);
+    host.script().cut_access = false;
+    let failed = host.arrivals();
+    host.until("Ready again", ready).await;
+    // The server was probed again only once the jittered retry came due.
+    let probe = host.arrived(v1::setup::STATUS, failed)[0].at_us;
+    assert!(probe >= retry, "probed {}us early", retry - probe);
+    // The same session, read back: nothing was written.
+    assert_eq!(host.state.connection.authority(), Some(&authority));
+    let arrivals = host.script().arrivals[from..].to_vec();
+    assert!(
+        arrivals.iter().all(|arrival| arrival.method == "GET"),
+        "{arrivals:?}"
+    );
+}
+
+/// C2: two requests outside the lifecycle get 401 at once. The 401 hook's
+/// single-flight refreshes once, both replay with the new token, and the
+/// lifecycle's own refresh for the reported 401 joins it.
+#[tokio::test]
+async fn c2_two_401s_share_one_refresh_and_both_replay_with_the_new_token() {
+    let mut host = Host::ready(|_| {}).await;
+    let epoch = host.state.connection.epoch();
+    // The server rotates the session: the stored token is refused.
+    host.script().token = "rotated".into();
+    let from = host.arrivals();
+    let (a, b) = (host.outside(), host.outside());
+    // The hook refreshes and both replay before the host hears of the 401
+    // (the late order: the report waits in the signal channel). The
+    // lifecycle's refresh for it then joins the one already done.
+    while !(a.is_finished() && b.is_finished()) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    host.pump(Duration::from_millis(500)).await;
+    assert!(a.await.unwrap() && b.await.unwrap());
+    assert_eq!(host.script().refreshes, 1, "one refresh");
+    let replays = host.arrived(v1::users::CURRENT, from);
+    assert_eq!(
+        replays
+            .iter()
+            .filter(|arrival| arrival.bearer == "Bearer access-1")
+            .count(),
+        2,
+        "both replay with the new token: {replays:?}"
+    );
+    assert!(ready(&host.state));
+    assert_eq!(host.state.connection.epoch(), epoch);
+}
+
+/// C3: a refresh still in flight when the user signs out: its late result
+/// is dropped, and the token it brought is not kept.
+#[tokio::test]
+async fn c3_a_refresh_that_outlives_a_sign_out_is_dropped() {
+    let mut host = Host::ready(|_| {}).await;
+    let (started, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        std::sync::mpsc::channel(),
+    );
+    {
+        let mut script = host.script();
+        // The session's token is refused, and the refresh's answer is held.
+        script.token = "rotated".into();
+        script.hold_refresh = Some((started.clone(), release.1));
+    }
+    host.event(ConnectionEvent::Resumed { slept_us: 1 });
+    let refreshing = started.notified();
+    tokio::pin!(refreshing);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            () = &mut refreshing => break,
+            Some(iced_runtime::Action::Output(message)) = host.running.next() => {
+                host.output(message);
+            }
+            () = tokio::time::sleep(Duration::from_millis(50)) => {
+                assert!(std::time::Instant::now() < deadline, "no refresh");
+            }
+        }
+    }
+    let epoch = host.state.connection.epoch();
+    host.send(DomainMessage::Auth(AuthMessage::Logout));
+    assert!(host.state.connection.epoch() > epoch);
+    let signed_out = host.state.connection.epoch();
+    release.0.send(()).unwrap();
+    // The held refresh answers, and the sign-out finishes.
+    host.pump(Duration::from_millis(500)).await;
+    assert!(matches!(
+        host.state.connection.state(),
+        Some(ConnectionState::SignedOut {
+            reason: SignedOutReason::SignedOut,
+            ..
+        })
+    ));
+    assert_eq!(host.state.connection.epoch(), signed_out);
+    assert!(host.state.connection.authority().is_none());
+    assert!(
+        host.api.get_token().await.is_none(),
+        "the late token is not kept"
+    );
+}
+
+/// C4: the server restarts. A request outside the lifecycle gets no answer,
+/// probes fail and back off, then succeed: Ready with the same session, and
+/// collection save is told to check its unresolved writes (`Resumed`, a
+/// read), never bound again.
+#[tokio::test]
+async fn c4_a_restarted_server_backs_off_then_restores_the_same_session() {
+    let mut host = Host::ready(|_| {}).await;
+    let authority = host.state.connection.authority().cloned().unwrap();
+    host.script().down = true;
+    let lost = host.outside();
+    host.until("the outage", |state| retry_at(state).is_some())
+        .await;
+    assert!(!lost.await.unwrap());
+    let first = retry_at(&host.state).unwrap();
+    // The first retry fails too: the backoff grows.
+    host.until("the second outage", |state| {
+        retry_at(state).is_some_and(|at| at > first)
+    })
+    .await;
+    host.script().down = false;
+    host.others.clear();
+    host.until("Ready again", ready).await;
+    host.pump(Duration::from_millis(200)).await;
+    assert_eq!(host.state.connection.authority(), Some(&authority));
+    assert!(host.others.iter().any(|message| matches!(
+        message,
+        DomainMessage::Ui(UiMessage::CollectionSave(
+            CollectionSaveMessage::Resumed
+        ))
+    )));
+}
+
+/// C5: a wake from suspend, by the boot clock: the grant lapsed while the
+/// monotonic clock stood still, so content is hidden and access is checked
+/// again at once, not after a retry delay; the same session returns.
+#[tokio::test]
+async fn c5_a_wake_from_suspend_rechecks_at_once_on_the_suspend_inclusive_clock()
+ {
+    let mut host = Host::ready(|_| {}).await;
+    let authority = host.state.connection.authority().cloned().unwrap();
+    host.tick();
+    let from = host.arrivals();
+    // Two hours asleep: the boot clock counted them, the monotonic did not.
+    let slept = 2 * 3_600 * 1_000_000;
+    let boot = host_clock::suspend_inclusive_us();
+    host.send(message(Message::Clock {
+        boot_us: boot + slept,
+        mono_us: host_clock::monotonic_us(),
+    }));
+    assert!(host.state.content_access.is_none());
+    assert!(matches!(
+        host.state.connection.state(),
+        Some(ConnectionState::Unavailable {
+            cause: OutageCause::AccessLapsed,
+            cached: false,
+            ..
+        })
+    ));
+    host.until("Ready again", ready).await;
+    let checks = host.arrived(CONTENT_ACCESS_PATH, from);
+    assert!(
+        checks
+            .first()
+            .is_some_and(|check| check.at_us < boot + 400_000),
+        "the recheck waited: {checks:?}"
+    );
+    assert_eq!(host.state.connection.authority(), Some(&authority));
+}
+
+/// C6: with the v2 lease the client's wall clock never decides access:
+/// 2 s ahead and 5 min either way are Ready. Only a lease-less (legacy)
+/// answer is judged on the wall clock, and 5 min behind shows ClockMismatch.
+#[tokio::test]
+async fn c6_the_lease_ignores_clock_skew_and_a_legacy_answer_shows_clock_mismatch()
+ {
+    for skew_ms in [-2_000, 300_000, -300_000] {
+        let host = Host::ready(|script| script.skew_ms = skew_ms).await;
+        assert!(
+            host.state.content_access.is_some(),
+            "server {skew_ms} ms off"
+        );
+    }
+    let mut host = Host::new(|script| {
+        script.legacy = true;
+        script.skew_ms = 300_000;
+    })
+    .await;
+    host.until("ClockMismatch", |state| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::ClockMismatch { .. })
+        )
+    })
+    .await;
+    assert!(host.state.content_access.is_none());
+    assert!(crate::domains::ui::views::auth::access_error_shown(
+        &host.state
+    ));
+}
+
+/// C7: an unreachable server, an expired login and refused access reach
+/// three distinct desktop screens, each with its own actions (Quit always,
+/// as the desktop can quit). Their controller and D-pad reach is physical.
+#[tokio::test]
+async fn c7_unreachable_expired_and_refused_reach_distinct_screens() {
+    use ConnectionActionKind as K;
+    let kinds = |host: &Host| {
+        host.state
+            .connection
+            .actions()
+            .iter()
+            .filter(|action| action.availability == Availability::Enabled)
+            .map(|action| action.kind)
+            .collect::<Vec<_>>()
+    };
+    // The server does not answer: the recovery card. The stored session
+    // can still be signed out.
+    let mut host = Host::new(|script| script.down = true).await;
+    host.until("Unavailable", |state| retry_at(state).is_some())
+        .await;
+    assert!(crate::domains::ui::views::auth::recovery_shown(&host.state));
+    assert_eq!(
+        kinds(&host),
+        [K::Retry, K::SignOut, K::ChangeServer, K::Quit]
+    );
+
+    // The stored login is refused and cannot be refreshed: the sign-in
+    // form, saying why.
+    let mut host = Host::new(|script| {
+        script.token = "another".into();
+        script.refuse_refresh = true;
+    })
+    .await;
+    host.until("LoginExpired", |state| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::LoginExpired { .. })
+        )
+    })
+    .await;
+    assert!(matches!(
+        &host.state.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin { error: Some(error), .. }
+            if error.contains("session has ended")
+    ));
+    assert!(!crate::domains::ui::views::auth::recovery_shown(
+        &host.state
+    ));
+
+    // Access is refused: the access-error screen.
+    let mut host = Host::new(|script| script.refuse_access = Some(403)).await;
+    host.until("AccessRejected", |state| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::AccessRejected { .. })
+        )
+    })
+    .await;
+    assert!(crate::domains::ui::views::auth::access_error_shown(
+        &host.state
+    ));
+    assert_eq!(
+        kinds(&host),
+        [K::Retry, K::SignOut, K::ChangeServer, K::Quit]
+    );
+}
+
+/// C8: the network returns during the backoff (the network monitor
+/// portal's message): the server is probed at once, before the retry comes
+/// due, and the backoff starts over.
+#[tokio::test]
+async fn c8_the_network_returning_during_backoff_probes_at_once_and_resets_it()
+{
+    let mut host = Host::ready(|_| {}).await;
+    host.script().down = true;
+    drop(host.outside());
+    host.until("the outage", |state| retry_at(state).is_some())
+        .await;
+    let first = retry_at(&host.state).unwrap();
+    host.until("the second outage", |state| {
+        retry_at(state).is_some_and(|at| at > first)
+    })
+    .await;
+    let second = retry_at(&host.state).unwrap();
+    // Still down: the immediate probe fails, and the next delay is drawn
+    // from the first step again (at most 1 s).
+    let from = host.arrivals();
+    host.send(message(Message::NetworkAvailable));
+    host.until("probed", |state| {
+        retry_at(state).is_some_and(|at| at != second)
+    })
+    .await;
+    let now = crate::host_now().mono_us;
+    let probes = host.arrived(v1::setup::STATUS, from);
+    assert!(probes.first().is_some_and(|probe| probe.at_us < second));
+    assert!(retry_at(&host.state).unwrap() <= now + 1_000_000);
+    host.script().down = false;
+    host.until("Ready again", ready).await;
+}

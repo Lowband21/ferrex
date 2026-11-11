@@ -1202,6 +1202,10 @@ fn signals(state: &State) -> Subscription<DomainMessage> {
 pub use crate::testing::connection as testing;
 
 #[cfg(test)]
+#[path = "connection/adapter_tests.rs"]
+mod adapter_tests;
+
+#[cfg(test)]
 mod tests {
     //! The host wiring the lifecycle's fixtures cannot see: startup through
     //! the native executors' results, the epoch fence across a server
