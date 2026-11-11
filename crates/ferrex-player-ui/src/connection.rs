@@ -1104,6 +1104,47 @@ mod tests {
         ));
     }
 
+    /// A saved session that cannot be checked stays on screen as an outage,
+    /// never the login flow, and Retry checks it again: an unreachable server
+    /// is probed again, and an unreadable keychain is read again.
+    #[tokio::test]
+    async fn failed_restore_stays_visible_and_retry_rechecks_saved_session() {
+        let retry = |state: &mut State| {
+            let result = activate(state, ConnectionActionKind::Retry);
+            drop(settle(state, result));
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::restore(&mut state, user().id);
+        assert_eq!(testing::requested(&state), Some("probe"));
+        testing::fail(&mut state, ConnectionFailure::Network);
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Unavailable {
+                authority: None,
+                cause: OutageCause::Unreachable,
+                ..
+            })
+        ));
+        assert!(!state.is_authenticated);
+        retry(&mut state);
+        assert_eq!(testing::requested(&state), Some("probe"));
+
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.connection.fixture = true;
+        drop(start(&mut state));
+        // The executor reports a keychain error as an unusable answer.
+        deliver(&mut state, Outcome::Failed(ConnectionFailure::Invalid));
+        assert!(matches!(
+            state.connection.state(),
+            Some(ConnectionState::Unavailable {
+                cause: OutageCause::Storage,
+                ..
+            })
+        ));
+        retry(&mut state);
+        assert_eq!(testing::requested(&state), Some("read"));
+    }
+
     #[tokio::test]
     async fn a_server_change_bumps_the_epoch_and_fences_a_late_result() {
         let mut state = State::new("http://127.0.0.1:9".into());

@@ -485,11 +485,7 @@ pub fn update(
     tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(
         state,
     ));
-    // Bind the authority to the navigation controller, then report Back and
-    // authority changes to the play-intent controller, before any later
-    // result reaches either.
-    tasks.push(crate::domains::ui::shell_ui::navigation::synchronize(state));
-    crate::domains::ui::playback_ui::intent::synchronize(state);
+    tasks.push(bind_controllers(state));
     if refresh_personal {
         tasks.push(crate::domains::ui::channels::personal_root::invalidate(
             state,
@@ -569,6 +565,16 @@ pub fn update(
     } else {
         tasks
     }
+}
+
+/// Bind the lifecycle's authority to the navigation controller, then report
+/// Back and authority changes to the play-intent controller, before any later
+/// result reaches either. Runs after every message, and after test support
+/// binds a fixture session outside an update.
+pub(crate) fn bind_controllers(state: &mut State) -> Task<DomainMessage> {
+    let bound = crate::domains::ui::shell_ui::navigation::synchronize(state);
+    crate::domains::ui::playback_ui::intent::synchronize(state);
+    bound
 }
 
 fn personal_sources_changed(message: &DomainMessage) -> bool {

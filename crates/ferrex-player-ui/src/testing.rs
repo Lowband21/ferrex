@@ -35,28 +35,8 @@ pub mod connection {
         permissions: UserPermissions,
         snapshot: ContentAccessSnapshot,
     ) -> Task<DomainMessage> {
-        let mut tasks = Vec::new();
-        state.connection.fixture = true;
+        let mut tasks = vec![started(state)];
         state.connection.quiet_bind = state.connection.authority.is_none();
-        if state.connection.view.is_none() {
-            let seed = 0x5eed;
-            let result = step(
-                state,
-                ConnectionEvent::Start {
-                    seed,
-                    capabilities: capabilities(),
-                },
-            );
-            tasks.push(settle(state, result));
-            let result = step(
-                state,
-                ConnectionEvent::Restored {
-                    slot: PERSIST_SLOT.to_owned(),
-                    bytes: Vec::new(),
-                },
-            );
-            tasks.push(settle(state, result));
-        }
         let Some(server) = server_key(&state.server_url) else {
             return Task::batch(tasks);
         };
@@ -75,7 +55,34 @@ pub mod connection {
             tasks.push(settle(state, result));
         }
         tasks.push(answer_pending(state, &server, &account, Ok(snapshot)));
+        tasks.push(crate::update::bind_controllers(state));
         Task::batch(tasks)
+    }
+
+    /// Start a fixture session's lifecycle once: `Start`, then the (empty)
+    /// persisted slot, as the host contract orders them.
+    fn started(state: &mut State) -> Task<DomainMessage> {
+        state.connection.fixture = true;
+        if state.connection.view.is_some() {
+            return Task::none();
+        }
+        let started = step(
+            state,
+            ConnectionEvent::Start {
+                seed: 0x5eed,
+                capabilities: capabilities(),
+            },
+        );
+        let started = settle(state, started);
+        let restored = step(
+            state,
+            ConnectionEvent::Restored {
+                slot: PERSIST_SLOT.to_owned(),
+                bytes: Vec::new(),
+            },
+        );
+        let restored = settle(state, restored);
+        Task::batch([started, restored])
     }
 
     /// Answer the fixture session's pending requests as the server would, until
@@ -207,6 +214,7 @@ pub mod connection {
                 drop(answer_pending(state, &server, &account, Ok(snapshot)));
             }
             state.connection.quiet = false;
+            drop(crate::update::bind_controllers(state));
         }
 
         /// The fixture signed out natively: the lifecycle binds no session, with
@@ -216,6 +224,7 @@ pub mod connection {
             let result = activate(state, ConnectionActionKind::SignOut);
             drop(settle(state, result));
             state.connection.quiet = false;
+            drop(crate::update::bind_controllers(state));
         }
 
         /// Sign a fixture user in natively and bind it: for fixtures that only
@@ -248,25 +257,7 @@ pub mod connection {
         /// Start the lifecycle with no stored session: signed out, so the login
         /// flow and the server picker are offered.
         pub fn signed_out(state: &mut State) {
-            state.connection.fixture = true;
-            if state.connection.view.is_none() {
-                let started = step(
-                    state,
-                    ConnectionEvent::Start {
-                        seed: 0x5eed,
-                        capabilities: capabilities(),
-                    },
-                );
-                drop(settle(state, started));
-                let restored = step(
-                    state,
-                    ConnectionEvent::Restored {
-                        slot: PERSIST_SLOT.to_owned(),
-                        bytes: Vec::new(),
-                    },
-                );
-                drop(settle(state, restored));
-            }
+            drop(started(state));
             if let Some(Pending::Read(op)) = state.connection.pending.take() {
                 let result = ConnectionResult::StoredSession {
                     server: server_key(&state.server_url),
@@ -280,7 +271,7 @@ pub mod connection {
         /// Start with a stored session for `account`: the lifecycle probes the
         /// server next.
         pub fn restore(state: &mut State, account: uuid::Uuid) {
-            signed_out_or_start(state);
+            drop(started(state));
             if let Some(Pending::Read(op)) = state.connection.pending.take() {
                 let result = ConnectionResult::StoredSession {
                     server: server_key(&state.server_url),
@@ -311,20 +302,6 @@ pub mod connection {
                 Pending::Validate(_) => "validate",
                 Pending::Verify(..) => "verify",
             })
-        }
-
-        fn signed_out_or_start(state: &mut State) {
-            state.connection.fixture = true;
-            if state.connection.view.is_none() {
-                let started = step(
-                    state,
-                    ConnectionEvent::Start {
-                        seed: 0x5eed,
-                        capabilities: capabilities(),
-                    },
-                );
-                drop(settle(state, started));
-            }
         }
 
         /// A fresh hour-long grant for `account` on a fixture server.

@@ -365,6 +365,8 @@ async fn editor_return_rejects_previous_account_and_back_hides_keyboard_first()
         )),
     );
     state.server_url = "http://replacement-server.invalid".into();
+    // Another server is another session of the lifecycle (D6).
+    crate::connection::testing::bind(&mut state);
     drop(super::navigation::synchronize(&mut state));
     let _ =
         update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);

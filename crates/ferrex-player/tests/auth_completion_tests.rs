@@ -137,29 +137,3 @@ async fn unconfirmed_logout_and_local_reset_invalidate_playback_and_auth_ui() {
         }
     }
 }
-
-#[tokio::test]
-async fn failed_restore_stays_visible_and_retry_rechecks_saved_session() {
-    // The connection lifecycle owns the restore (D6): an unreachable server
-    // shows Unavailable with no session bound, and Retry probes again.
-    use ferrex_player::connection::{
-        presentation::connection_lifecycle::{
-            ConnectionActionKind, ConnectionFailure, ConnectionState,
-        },
-        testing,
-    };
-    let mut state = State::default();
-    testing::restore(&mut state, uuid::Uuid::from_u128(7));
-    assert_eq!(testing::requested(&state), Some("probe"));
-    testing::fail(&mut state, ConnectionFailure::Network);
-    assert!(matches!(
-        state.connection.state(),
-        Some(ConnectionState::Unavailable { authority: None, .. })
-    ));
-    assert!(!state.is_authenticated);
-    let _ = ferrex_player::connection::activate(
-        &mut state,
-        ConnectionActionKind::Retry,
-    );
-    assert_eq!(testing::requested(&state), Some("probe"));
-}

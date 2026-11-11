@@ -2949,9 +2949,15 @@ mod tests {
             PlayerScenario::DesktopMovieDetailScrolled,
         ] {
             let mut state = scenario.build(&test_config());
+            // The first root update binds nothing new: the detail page stays.
             let _ = crate::update::update(&mut state, DomainMessage::NoOp);
+            assert!(matches!(
+                state.domains.ui.state.view,
+                ViewState::MovieDetail { .. }
+            ));
             let view = format!("{:?}", state.domains.ui.state.view);
             let authority = state.connection.authority().cloned();
+            assert!(authority.is_some());
             let grant = state.content_access.clone().unwrap();
             drop(crate::connection::testing::reverify(
                 &mut state,

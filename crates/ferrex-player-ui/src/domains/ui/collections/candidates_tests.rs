@@ -70,6 +70,12 @@ async fn fixture(
             mode: ferrex_player_auth::types::AuthenticationMode::Online,
         };
     crate::connection::testing::bind(&mut state);
+    // The account change sent Navigation Home (D6); this account's page is
+    // the collection.
+    state.domains.ui.state.view =
+        crate::domains::ui::types::ViewState::CollectionDetail {
+            collection_id: id,
+        };
     state.domains.auth.state.user_permissions =
         Some(api.fetch_my_permissions().await.unwrap());
     ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.account_id = user.id);
