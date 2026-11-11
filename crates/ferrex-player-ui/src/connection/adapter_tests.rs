@@ -518,8 +518,13 @@ async fn c3_a_refresh_that_outlives_a_sign_out_is_dropped() {
 /// read), never bound again.
 #[tokio::test]
 async fn c4_a_restarted_server_backs_off_then_restores_the_same_session() {
+    use crate::domains::ui::collection_save::sync_account;
     let mut host = Host::ready(|_| {}).await;
     let authority = host.state.connection.authority().cloned().unwrap();
+    // Collection save's binding, as its next update would see it.
+    drop(sync_account(&mut host.state));
+    let bound = host.state.domains.ui.state.collection_save.bound().cloned();
+    assert!(bound.is_some());
     host.script().down = true;
     let lost = host.outside();
     host.until("the outage", |state| retry_at(state).is_some())
@@ -542,6 +547,12 @@ async fn c4_a_restarted_server_backs_off_then_restores_the_same_session() {
             CollectionSaveMessage::Resumed
         ))
     )));
+    // No Bind: Save's next update finds the binding it had.
+    drop(sync_account(&mut host.state));
+    assert_eq!(
+        host.state.domains.ui.state.collection_save.bound().cloned(),
+        bound
+    );
 }
 
 /// C5: a wake from suspend, by the boot clock: the grant lapsed while the
@@ -660,6 +671,8 @@ async fn c7_unreachable_expired_and_refused_reach_distinct_screens() {
     assert!(!crate::domains::ui::views::auth::recovery_shown(
         &host.state
     ));
+    // Nothing to retry and no session to sign out of.
+    assert_eq!(kinds(&host), [K::ChangeServer, K::Quit]);
 
     // Access is refused: the access-error screen.
     let mut host = Host::new(|script| script.refuse_access = Some(403)).await;

@@ -391,6 +391,12 @@ impl CollectionSaveState {
         self.store = SaveStore::default_location();
     }
 
+    /// The binding Save was last bound with.
+    #[cfg(test)]
+    pub(crate) fn bound(&self) -> Option<&SaveBinding> {
+        self.bound.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn with_store(store: SaveStore) -> Self {
         Self {
@@ -2603,29 +2609,35 @@ mod tests {
                 ));
             let authority = ContentTaskAuthority::capture(&state).unwrap();
             match variant {
-                1 => ferrex_player_api::testing::stubs::api::edit_receipt(
-                    state.content_access.as_mut().unwrap(),
-                    |a| a.policy_revision += 1,
-                ),
+                // A verification names a newer access policy: a new epoch.
+                1 => {
+                    let mut changed =
+                        state.connection.accepted.clone().unwrap();
+                    changed.policy_revision += 1;
+                    changed.verified_at = now;
+                    changed.expires_at = now + Duration::hours(1);
+                    drop(crate::connection::testing::reverify(
+                        &mut state,
+                        Ok(changed),
+                    ));
+                }
+                // Another account or server is a new session of the
+                // lifecycle (D6).
                 2 => {
                     if let AuthenticationFlow::Authenticated { user, .. } =
                         &mut state.domains.auth.state.auth_flow
                     {
                         user.id = Uuid::new_v4();
                     }
+                    crate::connection::testing::bind(&mut state);
                 }
                 3 => {
-                    state.server_url = "https://replacement-server.test".into()
+                    state.server_url = "https://replacement-server.test".into();
+                    crate::connection::testing::bind(&mut state);
                 }
-                4 => ferrex_player_api::testing::stubs::api::edit_receipt(
-                    state.content_access.as_mut().unwrap(),
-                    |a| a.expires_at = now - Duration::seconds(1),
-                ),
+                // The grant lapses: access is no longer verified.
+                4 => drop(crate::connection::testing::lapse(&mut state, 1)),
                 _ => {}
-            }
-            if variant != 0 {
-                // The changed session is a new one of the lifecycle (D6).
-                crate::connection::testing::bind(&mut state);
             }
             let id = summary.identity.id;
             let queued = DomainMessage::ContentScoped {
@@ -3485,7 +3497,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn s9_same_account_epoch_change_drops_pending_saves_without_restoring_them()
+    async fn s9_a_new_epoch_bind_of_the_same_account_drops_pending_saves_without_restoring_them()
      {
         use ferrex_core::domain::content_access::ContentAccessSnapshot;
         let dir = std::env::temp_dir()
@@ -3526,7 +3538,9 @@ mod tests {
             }
         );
         assert!(std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0));
-        // The same account's content access is re-verified at a new revision.
+        // Test support binds the same account again under a new epoch (a
+        // new login of the real lifecycle, with no native consequences), so
+        // Save is bound to another session of the same account.
         ferrex_player_api::testing::stubs::api::edit_receipt(
             state.content_access.as_mut().unwrap(),
             |a| a.policy_revision += 1,
