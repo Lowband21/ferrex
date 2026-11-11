@@ -458,7 +458,9 @@ fn progress_frame_has_recovery_affordance(frame: &ScanProgressEvent) -> bool {
         )
 }
 
-fn scan_status_from_progress(status: &str) -> Option<ScanLifecycleStatus> {
+pub(crate) fn scan_status_from_progress(
+    status: &str,
+) -> Option<ScanLifecycleStatus> {
     match status {
         "pending" | "initializing" => Some(ScanLifecycleStatus::Pending),
         "running" | "discovering" | "processing" | "quiescing" | "retrying" => {

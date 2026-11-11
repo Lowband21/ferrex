@@ -48,16 +48,22 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                         token,
                     )
                 }),
+            // Runs while network actions are allowed, until it ends (D6).
             LibraryStreamPlan::ScanProgress {
                 server_url,
                 api_service,
                 scan_id,
-            } => super::scan_subscription::scan_progress(
-                server_url,
-                api_service,
-                scan_id,
-            )
-            .map(DomainMessage::Library),
+            } => state
+                .connection
+                .stream(crate::connection::Stream::ScanProgress)
+                .map_or_else(Subscription::none, |token| {
+                    super::scan_subscription::scan_progress(
+                        server_url,
+                        api_service,
+                        scan_id,
+                        token,
+                    )
+                }),
         }
     }))
 }

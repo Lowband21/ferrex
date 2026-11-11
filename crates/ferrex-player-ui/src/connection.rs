@@ -26,10 +26,10 @@
 //! retries.
 //!
 //! **Streams.** The server streams (the live control socket, media and image
-//! events, the remote link) never retry on their own timer: each runs while
-//! network actions are allowed, ends on its first failure and reports it
-//! here, under the epoch the root admitted it with (the one it ran under).
-//! [`Run`] says when one runs again.
+//! events, the remote link, scan progress) never retry on their own timer:
+//! each runs while network actions are allowed, ends on its first failure and
+//! reports it here, under the epoch the root admitted it with (the one it ran
+//! under). [`Run`] says when one runs again.
 
 use std::time::Duration;
 
@@ -84,6 +84,8 @@ pub enum Stream {
     ImageEvents,
     /// The remote link (`remote::link`).
     Remote,
+    /// Library scan progress, one stream per active scan, run together.
+    ScanProgress,
 }
 
 /// One stream's run. An outage removes every stream, and Ready starts them
@@ -136,7 +138,7 @@ pub struct ConnectionHost {
     /// the app.
     pub(crate) fixture: Option<crate::testing::connection::Fixture>,
     /// The server streams, by [`Stream`].
-    pub(crate) streams: [Run; 4],
+    pub(crate) streams: [Run; 5],
     /// A `Tick` is being stepped: a verification it sends is periodic.
     ticking: bool,
     /// The periodic verification in flight.
