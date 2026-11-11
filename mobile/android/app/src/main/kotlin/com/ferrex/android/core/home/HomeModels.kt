@@ -22,7 +22,8 @@ internal fun homeKey(value: String) { require(value.matches(Regex("[a-zA-Z0-9_-]
 internal data class HomeBinding(val route: RouteRestoreBinding, val policyRevision: Long, val corpusRevision: Long) {
     val scope get() = HomeScope(route.identity.serverUrl, route.identity.serverId, route.identity.accountId)
 }
-internal class HomeCredentials(val bearer: String, val stillCurrent: () -> Boolean)
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
+internal class HomeCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
 @Serializable internal data class HomeServiceVersion(val version: Int,
     @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null)
 @Serializable internal data class HomeCapabilities(val schema_version: Int, val server_id: String, val home: HomeServiceVersion? = null)

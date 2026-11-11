@@ -28,7 +28,7 @@ class SearchAuthorityTest {
 
     @Test fun unverifiedColdStartDoesNotDispatchSearchOrDiscovery() = runTest {
         ContentAccessAuthority.beginSession("https://cold-search.example", "cold")
-        ContentAccessAuthority.revoke()
+        ContentAccessAuthority.lapse()
         val scope = ServerCacheScope.from("https://cold-search.example", "cold")
         val transport = object : MediaSearchTransport {
             override val supportsGlobalSearch = true
@@ -63,17 +63,21 @@ class SearchAuthorityTest {
         assertFalse(ContentAccessAuthority.isCurrent(scope))
     }
 
-    @Test fun newerSearchPolicyClosesGrantAndRejectsAnOlderVerification() = runTest {
+    /** An answer naming a newer policy than the grant's is AccessStale under the grant's epoch (D6); nothing closes natively. */
+    @Test fun newerSearchPolicyReportsAccessStaleUnderTheGrantsEpoch() = runTest {
         val scope = verifiedTestScope("https://search-revision.example", "search-revision", listOf(library))
-        val oldGrant = ContentAccessAuthority.snapshot(scope)!!
         val transport = object : MediaSearchTransport {
             override val supportsGlobalSearch = true
             override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
             override suspend fun globalSearch(request: GlobalSearchRequest) = ApiResult.Success(page(revision = 2))
         }
-        assertTrue(MediaSearchRepository(transport, noCache).search(scope, "private") is MediaSearchOutcome.Failure)
-        assertFalse(ContentAccessAuthority.isCurrent(scope))
-        assertFalse(ContentAccessAuthority.observe(scope.canonicalServerUrl, scope.userId!!, oldGrant))
+        val stale = mutableListOf<Long>()
+        ContentAccessAuthority.onStale = { stale += it }
+        try {
+            assertTrue(MediaSearchRepository(transport, noCache).search(scope, "private") is MediaSearchOutcome.Failure)
+        } finally { ContentAccessAuthority.onStale = null }
+        assertEquals(listOf(scope.authorizationEpoch), stale)
+        assertTrue("the lifecycle's verification decides, not this answer", ContentAccessAuthority.isCurrent(scope))
     }
 
     @Test fun delayedDiscoveryEvidenceClosesWithoutCoroutineCancellation() = runTest {
@@ -99,7 +103,7 @@ class SearchAuthorityTest {
         }
         val result = async { MediaSearchRepository(transport, noCache).discover(scope, "private") }
         started.await()
-        ContentAccessAuthority.revoke()
+        ContentAccessAuthority.lapse()
         release.complete(Unit)
         assertTrue(result.await() is MediaSearchOutcome.Failure)
         assertEquals(listOf("private-proposal"), cancellations)
@@ -125,7 +129,7 @@ class SearchAuthorityTest {
         }
         val result = async { MediaSearchRepository(transport, cache).search(scope, "private") }
         started.await()
-        ContentAccessAuthority.revoke()
+        ContentAccessAuthority.lapse()
         release.complete(Unit)
         assertTrue(result.await() is MediaSearchOutcome.Failure)
     }

@@ -41,7 +41,6 @@ internal class HomeController(
     private val transport: HomeTransport,
     private val store: HomePendingStore,
     private val authorityCurrent: (HomeBinding) -> Boolean,
-    private val onAuthFailure: (HomeBinding) -> Unit,
     io: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -231,12 +230,8 @@ internal class HomeController(
     }
     private fun readFailure(b: HomeBinding, result: ApiResult<*>, stage: String, response: HomeResponse? = null): HomeActionResult {
         diagnoseRead(b, stage, result, response)
-        authFailure(b, result)
         publish(b) { it.copy(status = HomeStatus.Error, home = null, message = "Home read failed; reload required") }
         return HomeActionResult.Rejected("Home read failed")
-    }
-    private fun authFailure(b: HomeBinding, result: ApiResult<*>) {
-        if (result is ApiResult.HttpError && result.code in listOf(401, 403) && valid(b)) onAuthFailure(b)
     }
     /** Recommendations seed only first-time choices. Saved choices, including Skip, always win. */
     fun beginChoices(): Deferred<HomeActionResult> = submit { b ->
@@ -414,7 +409,6 @@ internal class HomeController(
             if (valid(b)) refresh(b) // Server current layout, never reapply this command's old draft.
             return HomeActionResult.Done
         }
-        authFailure(b, result)
         // A restored unknown request remains unresolved even if this attempt is rejected.
         // A fresh, recognized CAS conflict is a definite noncommit, unlike a hash conflict.
         val freshCas = !recovering && result is ApiResult.HttpError && result.code == 409 &&

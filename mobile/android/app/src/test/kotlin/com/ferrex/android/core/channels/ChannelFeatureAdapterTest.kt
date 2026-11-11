@@ -78,7 +78,6 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
     val controller = ChannelController(transportPort(transport), store, scope, { it == active }, object : ChannelEffects {
         override fun onPlayback(context: ChannelPlaybackContext) { runtime.owned = context }
         override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { adapter.onAcknowledged(binding, mutation, value) }
-        override fun onAuthFailure(binding: ChannelBinding) {}
     })
     init {
         transport.previewAnswer = { ChannelResult.Success(featurePreview(active, it)) }
@@ -936,7 +935,6 @@ class ChannelFeatureAdapterTest {
         val controller = ChannelController(transport, store, backgroundScope, { it == binding }, object : ChannelEffects {
             override fun onPlayback(context: ChannelPlaybackContext) { playback += context }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { feature.onAcknowledged(binding, mutation, value) }
-            override fun onAuthFailure(binding: ChannelBinding) {}
         })
         feature = ChannelFeatureAdapter(controller, FeatureSources(), FeatureRuntime(), { _, _, _ -> null }, backgroundScope)
         controller.bind(binding); runCurrent()

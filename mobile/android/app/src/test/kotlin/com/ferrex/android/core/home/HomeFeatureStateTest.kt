@@ -1,5 +1,7 @@
 package com.ferrex.android.core.home
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.connection.testSession
@@ -51,12 +53,12 @@ class HomeFeatureStateTest {
             request.path == "/api/v1/home?include_hidden=true&limit=20" -> homeResponse(response.get())
             else -> { commands.incrementAndGet(); MockResponse().setResponseCode(500) }
         } }
-        val controller = HomeController(OkHttpHomeTransport({ HomeCredentials("test") { true } }), HomePendingStore(parent.resolve("v1")), { it == binding && ContentAccessAuthority.isCurrent(scope) }, {})
+        val controller = HomeController(OkHttpHomeTransport({ HomeCredentials("test") { true } }), HomePendingStore(parent.resolve("v1")), { it == binding && ContentAccessAuthority.isCurrent(scope) })
         controller.bind(binding)
         try {
             assertEquals(HomeActionResult.Done, controller.load().await())
             block(controller, session, repository(scope), response, commands)
-        } finally { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively(); ContentAccessAuthority.revoke() }
+        } finally { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively(); ContentAccessAuthority.lapse() }
     }
     @Test fun actualServerRowsDriveBothNativeProjectionsWithoutLocalMembershipOrFakeTargets() = runBlocking {
         fixture { controller, session, repo, _, commands ->
@@ -90,7 +92,7 @@ class HomeFeatureStateTest {
             val foreign = repo.copy(scope = ServerCacheScope.from(session.serverUrl, HOME_COLLECTION))
             assertNull(HomeFeatureState.project(controller, session, foreign).rows.first().items.single().openRoute)
             assertTrue(HomeFeatureState.project(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), repo).rows.isEmpty())
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             assertTrue(HomeFeatureState.project(controller, session, repo).rows.isEmpty())
             controller.bind(null)
             assertNull(HomeFeatureState.open(controller, session, repo, "optional", "movie:$HOME_COLLECTION"))
@@ -160,7 +162,7 @@ class HomeFeatureStateTest {
             controller.load().await()
             assertFalse(HomeFeatureState.isCurrentPlay(next, controller, session, repo))
             val latest = requireNotNull(HomeFeatureState.capturePlay(controller, session, repo, "continue_watching", itemKey))
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             assertFalse(HomeFeatureState.isCurrentPlay(latest, controller, session, repo))
             assertEquals(0, commands.get())
         }

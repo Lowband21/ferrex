@@ -210,7 +210,7 @@ class AndroidReceiverStopPublicationTest {
             override fun current() = true
             override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = error("No Begin")
             override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> = error("No watch mutation")
-        }, OrdinaryViewingFileStore({ directory.resolve("watch") }), scope, changes, { true }, { _, _ -> true }, { _, _ -> error("No new media preparation") }, { 0 }, {}, {})
+        }, OrdinaryViewingFileStore({ directory.resolve("watch") }), scope, changes, { true }, { _, _ -> true }, { _, _ -> error("No new media preparation") }, {}, {})
         val runtime = AndroidReceiverRuntimeRoot(host, scope, ReceiverExecutionFileStore({ directory.resolve("native") }),
             { endpoint }, { true }, ReceiverPlatform.AndroidPhone, now::get, { _, _ -> ordinary }, { route }, { true }, {}, { _, _ -> }, processLease = lease)
         val live = LivePlaybackTarget(host, scope, now::get, ::publish, { _, result, _ -> outcomes += result }, runtime::liveAuthority,

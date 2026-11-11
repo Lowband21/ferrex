@@ -11,8 +11,6 @@ import coil.ImageLoader
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.image.MediaArtImageState
 import com.ferrex.android.core.library.ServerCacheScope
-import com.ferrex.android.core.contentaccess.remainingValidityMillis
-import kotlinx.coroutines.delay
 
 /** One optional state per displayed poster occurrence; observing it never starts an image load. */
 @Composable
@@ -26,14 +24,9 @@ fun rememberMediaArtImageState(
     val jobs = rememberCoroutineScope()
     val owner = remember(scope, imageLoader, enabled, reflectionEnabled, authority.epoch) { MediaArtImageState(scope, imageLoader, enabled, jobs, reflectionEnabled) }
     DisposableEffect(owner) { onDispose { owner.close() } }
+    // Each publication of the lifecycle's access re-runs this: a lapse is one (D6).
     LaunchedEffect(owner, authority) {
-        val grant = ContentAccessAuthority.snapshot(scope)
-        if (grant == null) owner.invalidateAuthority() else {
-            while (ContentAccessAuthority.isCurrent(scope)) {
-                delay(ContentAccessAuthority.state.value.remainingValidityMillis().coerceAtLeast(1L))
-            }
-            owner.invalidateAuthority()
-        }
+        if (!ContentAccessAuthority.isCurrent(scope)) owner.invalidateAuthority()
     }
     return owner
 }

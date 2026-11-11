@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -241,15 +242,12 @@ internal class PlaybackSessionHost(
         returnSurface = caller
         _state.value = PlaybackPlayerState.Loading()
         _audioWarning.value = null
+        // Every authority publication emits a change, a lapse included: no deadline is slept on (D6). A
+        // current session's check stays pending until the next change, as the lease wait it replaces did.
         scope.launch {
             changes.collectLatest {
-                while (live?.id == id) {
-                    if (!dependencies.isCurrent()) {
-                        finish(id, authorized = false)
-                        break
-                    }
-                    delay(dependencies.expiresInMillis().coerceAtLeast(1))
-                }
+                if (live?.id != id) return@collectLatest
+                if (!dependencies.isCurrent()) finish(id, authorized = false) else awaitCancellation()
             }
         }
         scope.launch {

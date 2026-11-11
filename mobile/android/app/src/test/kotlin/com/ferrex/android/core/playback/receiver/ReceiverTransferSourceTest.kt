@@ -96,7 +96,7 @@ class ReceiverTransferSourceTest {
             val route = PlaybackRouteContract("file", rxId(10).value, BrowseMediaType.Movie, 0.0, false, "source")
             val ordinary = OrdinaryPlaybackOwner(host, endpoint, transport, OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined),
                 backgroundScope, changes, { true }, { _, _ -> true }, { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
-                    issued.route, "https://example.test/unused", hint ?: 0, 60)) }, { 60000 }, {}, {})
+                    issued.route, "https://example.test/unused", hint ?: 0, 60)) }, {}, {})
             val issued = (ordinary.begin(route) as OrdinaryStartResult.Issued).playback
             assertTrue(ordinary.launch(issued)); runCurrent()
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(scope.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId,

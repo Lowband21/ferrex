@@ -36,12 +36,17 @@ class AuthInterceptor : Interceptor {
     @Synchronized
     fun bindAuthRequest(baseUrl: String): AuthRequestBinding {
         check(ServerConfig.normalize(baseUrl) == origin) { "Auth origin changed" }
-        return AuthRequestBinding(origin, generation, sessionEpoch, accessToken)
+        return AuthRequestBinding(origin, generation, sessionEpoch, accessToken, revision = _credentialRevision.value,
+            connectionEpoch = connectionEpoch)
     }
 
     @Synchronized
     fun isCurrent(binding: AuthRequestBinding): Boolean =
         binding.generation == generation && binding.epoch == sessionEpoch && binding.baseUrl == origin
+
+    /** [binding]'s bearer is still the one sent: a refresh replaces it under the same epoch. */
+    @Synchronized
+    fun isCredentialCurrent(binding: AuthRequestBinding): Boolean = isCurrent(binding) && binding.revision == _credentialRevision.value
 
     @Synchronized
     internal fun contentAccessCredential() = ContentAccessCredential(accessToken, sessionEpoch, _credentialRevision.value)
@@ -80,6 +85,15 @@ class AuthInterceptor : Interceptor {
     /** A request outside the lifecycle, sent under this lifecycle epoch, got no answer. */
     @Volatile
     var onUnreachable: ((Long) -> Unit)? = null
+
+    /** A request outside the lifecycle that sent this credential was refused with this status (401 or 403). */
+    @Volatile
+    var onRefused: ((AuthRequestBinding, Int) -> Unit)? = null
+
+    /** A request that sent [credential] on its own client was answered with [status]; a refusal is reported (D6). */
+    fun answered(credential: AuthRequestBinding, status: Int) {
+        if (status == 401 || status == 403) onRefused?.invoke(credential, status)
+    }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val sent = connectionEpoch

@@ -2,6 +2,7 @@ package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.AuthRequestBinding
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.contentaccess.ContentAccessState
@@ -23,7 +24,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import com.ferrex.android.core.contentaccess.remainingValidityMillis
 
 /** Process-owned dispatch/flush lifetime; no Activity, view callback, or mutable shared HTTP auth. */
 internal class PlaybackSessionDependencies(
@@ -31,7 +31,8 @@ internal class PlaybackSessionDependencies(
     val authorities: StateFlow<ContentAccessState>,
     private val auth: AuthInterceptor,
     private val processScope: CoroutineScope,
-    private val onInvalidated: () -> Unit,
+    /** Hears each answer to a credential this session sent; a refusal reaches the connection lifecycle (D6). */
+    private val answered: (AuthRequestBinding, Int) -> Unit = auth::answered,
     private val onProgress: (PlaybackRouteContract) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
@@ -102,6 +103,7 @@ internal class PlaybackSessionDependencies(
                     }
                     dispatched?.set(true)
                     chain.proceed(request.newBuilder().header("Authorization", "Bearer $bearer").build())
+                        .also { answered(credential, it.code) }
                 }.build()
         }
         val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")
@@ -182,12 +184,9 @@ internal class PlaybackSessionDependencies(
             resume = resume,
             progress = progress,
             isCurrent = current,
-            onInvalidated = { if (current()) onInvalidated() },
+            onInvalidated = {},
             onProgress = { if (current()) onProgress(route) },
             sessionKey = binding.sessionKey,
-            expiresInMillis = {
-                authorities.value.remainingValidityMillis()
-            },
             flush = { position, duration ->
                 if (duration > 0) {
                     submitProgress(position / 1000.0, duration / 1000.0, terminal = true)
@@ -214,7 +213,6 @@ internal class BoundPlaybackSession(
     val onInvalidated: () -> Unit,
     val onProgress: () -> Unit,
     val flush: (Long, Long) -> Unit,
-    val expiresInMillis: () -> Long = { 60_000 },
     val sessionKey: String = "",
     val rearmProgress: () -> Unit = {},
     // Authoritative contexts must supply this and their own identified reporters. No legacy ticket fallback.

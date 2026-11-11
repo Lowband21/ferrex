@@ -303,7 +303,7 @@ class PhoneHomeChannelSelectionOwnerTest {
             override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> {
                 homeMutations++; error("A chooser must never persist Home")
             }
-        }, store, { authority && it == homeBinding }, { error("No authentication operation") },
+        }, store, { authority && it == homeBinding },
             io = StandardTestDispatcher(scope.testScheduler))
         val channelsTransport = FakeChannelTransport()
         private val channelStore = MemoryChannelStore()

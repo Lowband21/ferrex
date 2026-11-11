@@ -16,7 +16,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-internal class ChannelStreamCredentials(val bearer: String, val current: () -> Boolean) {
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
+internal class ChannelStreamCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val current: () -> Boolean) {
     override fun toString() = "ChannelStreamCredentials(redacted)"
 }
 
@@ -59,7 +60,7 @@ internal class CapturedPlaybackStreamPreparation {
             .header("Authorization", "Bearer ${credentials.bearer}").header("Accept", "application/json").get().build()
         val scoped = client.newBuilder().addNetworkInterceptor { chain ->
             if (!credentials.current()) throw IOException("Playback preparation authority changed")
-            chain.proceed(chain.request())
+            chain.proceed(chain.request()).also { credentials.answered(it.code) }
         }.build()
         return suspendCancellableCoroutine { waiter ->
             val call = scoped.newCall(request)

@@ -50,10 +50,9 @@ class ChannelCapturedSwitchTest {
                 return ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(ticket = ticket).copy(channel_id = channelId)))
             }
         }
-        val binding = ChannelRuntimeControllerBinding(host, channelTransport, MemoryChannelStore(), owner, { true }, changes,
-            { 60000 }, { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
+        val binding = ChannelRuntimeControllerBinding(host, channelTransport, MemoryChannelStore(), owner, { true }, changes, { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
             { _, route, offset -> ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", offset ?: 700, 60)) },
-            { _, _, _ -> }, {}, {}, { 100 })
+            { _, _, _ -> }, {}, { 100 })
         transport.answer = { mutation ->
             val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
             when (request.command) {

@@ -41,3 +41,6 @@ fun verifiedTestScope(serverUrl: String, userId: String, libraryIds: List<String
     )))
     return ServerCacheScope.from(serverUrl, userId)
 }
+
+/** Test support: the published grant lapses (the lifecycle left Ready); the session stays published. */
+fun ContentAccessAuthority.lapse() = state.value.let { publish(it.serverUrl, it.userId, null, it.epoch) }

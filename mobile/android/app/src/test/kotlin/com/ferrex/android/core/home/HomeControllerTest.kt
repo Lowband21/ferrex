@@ -56,8 +56,10 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
         create(ops)
     }
     fun create(files: HomeFileOps = HomeFileOps()) {
-        controller = HomeController(OkHttpHomeTransport({ b -> if (current.get() != b) null else HomeCredentials(b.route.sessionKey) { current.get() == b } }),
-            HomePendingStore(root, files), { current.get() == it }, { if (current.get() == it) invalidations.incrementAndGet() })
+        // A refusal is reported with the credential the request sent; the host then judges it (D6).
+        controller = HomeController(OkHttpHomeTransport({ b -> if (current.get() != b) null else HomeCredentials(b.route.sessionKey,
+            { status -> if (status in setOf(401, 403) && current.get() == b) invalidations.incrementAndGet() }) { current.get() == b } }),
+            HomePendingStore(root, files), { current.get() == it })
         controller.bind(current.get())
     }
     suspend fun ready() { assertEquals(HomeActionResult.Done, controller.load().await()) }
@@ -747,7 +749,7 @@ class HomeControllerTest {
             override suspend fun capabilities(binding: HomeBinding) = ApiResult.Success(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1)))
             override suspend fun read(binding: HomeBinding) = ApiResult.Success(homeFixture())
             override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> = error("No mutation requested")
-        }, store, { it == b }, {})
+        }, store, { it == b })
         try {
             controller.bind(b); assertEquals(HomeActionResult.Done, controller.load().await()); assertEquals(1, called.get())
         } finally { controller.close(); controller.awaitClosed(); parent.toFile().deleteRecursively() }

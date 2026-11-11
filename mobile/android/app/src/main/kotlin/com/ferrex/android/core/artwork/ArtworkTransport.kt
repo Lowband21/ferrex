@@ -70,11 +70,11 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
             chain.proceed(chain.request())
         }.build()
         val page = readCandidatePage(bound, request, ::current)
-        if (page is ApiResult.HttpError && page.code in setOf(401, 403)) ContentAccessAuthority.invalidate(scope)
+        if (page is ApiResult.HttpError && page.code == 403) ContentAccessAuthority.stale(scope)
         if (page !is ApiResult.Success) return@withLock page.failure()
         if (!current()) return@withLock ApiResult.HttpError(401, "Session changed")
         if (page.data.policyRevision != grant.policyRevision) {
-            if (page.data.policyRevision > grant.policyRevision) ContentAccessAuthority.invalidate(scope, page.data.policyRevision)
+            if (page.data.policyRevision > grant.policyRevision) ContentAccessAuthority.stale(scope)
             return@withLock ApiResult.HttpError(403, "Content access changed")
         }
         try {
@@ -94,7 +94,7 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
             val ids = page.data.groups.map { CollectionMediaId(it.card.mediaId.type.routeSegment, it.card.mediaId.id) }.distinct()
             val parents = if (ids.isEmpty()) ApiResult.Success(emptyList()) else summaries.resolve(authority, ids)
             currentCoroutineContext().ensureActive()
-            if (parents is ApiResult.HttpError && parents.code in setOf(401, 403)) ContentAccessAuthority.invalidate(scope)
+            if (parents is ApiResult.HttpError && parents.code == 403) ContentAccessAuthority.stale(scope)
             if (parents !is ApiResult.Success) return@withLock parents.failure()
             if (!current()) return@withLock ApiResult.HttpError(401, "Session changed")
             val choices = buildList {

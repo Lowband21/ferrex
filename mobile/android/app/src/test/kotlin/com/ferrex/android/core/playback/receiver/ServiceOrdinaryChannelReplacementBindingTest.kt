@@ -113,15 +113,15 @@ class ServiceOrdinaryChannelReplacementBindingTest {
             backgroundScope, changes, { true }, { _, _ -> true }, { playback, hint ->
                 ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/unused",
                     hint ?: playback.route.initialStartPositionMs, 60))
-            }, { 60000 }, {}, {})
+            }, {}, {})
         val nextTicket = personalTicket().copy(ticket = finiteTicket().copy(resume_position_ms = 60000))
         var mode = ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(personalSession(channelAuthority))))
         val delegate = FakeChannelTransport().apply { answer = { error("No normal channel command belongs to ordinary source replacement") } }
         val channels = ChannelRuntimeControllerBinding(host, object : ChannelTransport by delegate {
             override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(mode)
-        }, MemoryChannelStore(), backgroundScope, { true }, changes, { 60000 }, { targetRoute }, { _, route, hint ->
+        }, MemoryChannelStore(), backgroundScope, { true }, changes, { targetRoute }, { _, route, hint ->
             ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(route, "https://example.test/unused", hint ?: 0, 60))
-        }, { _, _, _ -> }, {}, {}, { 100 })
+        }, { _, _, _ -> }, {}, { 100 })
         var failNativeForce = false
         val store = ReceiverExecutionFileStore({ root.resolve("native") }, Dispatchers.Unconfined) { path ->
             if (failNativeForce) throw java.io.IOException("Controlled native retirement directory force failure")

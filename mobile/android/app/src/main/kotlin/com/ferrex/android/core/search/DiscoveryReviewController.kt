@@ -163,7 +163,7 @@ internal class DiscoveryReviewController(
             val denied = record.copy(submissionRejected = true)
             if (persist(b, token, denied)) mutable.value = state.value.copy(record = denied)
         }
-        if (result is ApiResult.HttpError && result.code in listOf(401, 403)) ContentAccessAuthority.invalidate(b.scope)
+        if (result is ApiResult.HttpError && result.code == 403) ContentAccessAuthority.stale(b.scope)
         // Submission alone cannot establish a proposal, refusal or absence. Read the request identity.
     }
 
@@ -220,7 +220,7 @@ internal class DiscoveryReviewController(
                 is ApiResult.HttpError -> {
                     if (!valid(b, token)) return
                     when {
-                        result.code in listOf(401, 403) -> { ContentAccessAuthority.invalidate(b.scope); return }
+                        result.code in listOf(401, 403) -> { if (result.code == 403) ContentAccessAuthority.stale(b.scope); return }
                         result.code == 410 -> {
                             val retired = record.copy(pending = null, cancelRequested = false, resolvedRequestId = command.requestId)
                             if (!persist(b, token, retired)) return
@@ -448,7 +448,7 @@ internal class DiscoveryReviewController(
         consideredJob = jobs.launch {
             val result = transport.readConsidered(b.scope, snapshot.proposalId, view.cursor, view.sort)
             if (!consideredCurrent(b, token, operation, view)) return@launch
-            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { ContentAccessAuthority.invalidate(b.scope); invalidate(); return@launch }
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { if (result.code == 403) ContentAccessAuthority.stale(b.scope); invalidate(); return@launch }
             val access = grant(b) ?: return@launch
             val page = (result as? ApiResult.Success)?.data
             val accepted = page?.takeIf { snapshot.admits(it, operation, access, view.cursor) && (it.nextCursor == null || it.nextCursor !in view.history) &&
@@ -495,7 +495,7 @@ internal class DiscoveryReviewController(
             val ids = chunk.map { it.mediaId }
             val result = transport.lookupConsidered(b.scope, snapshot.proposalId, ids)
             if (!valid(b, token)) return null
-            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { ContentAccessAuthority.invalidate(b.scope); invalidate(); return null }
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { if (result.code == 403) ContentAccessAuthority.stale(b.scope); invalidate(); return null }
             val page = (result as? ApiResult.Success)?.data
             val access = grant(b) ?: return null
             if (page == null || !snapshot.admits(page, operation, access, null, ids) || page.items.any { !it.addable } ||

@@ -93,7 +93,7 @@ class ReceiverBusyReplacementBindingTest {
             val ordinary = OrdinaryPlaybackOwner(host, endpoint, transport, OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined),
                 backgroundScope, changes, { true }, { _, _ -> true }, { issued, position ->
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", position ?: 60000, 60))
-                }, { 60000 }, {}, {})
+                }, {}, {})
             val executionStore = ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined)
             val barrier = CompletableDeferred<Unit>()
             var predecessor: ReceiverOrdinarySourceClosure? = null

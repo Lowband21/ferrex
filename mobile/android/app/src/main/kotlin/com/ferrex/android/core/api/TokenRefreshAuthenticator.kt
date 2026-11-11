@@ -85,9 +85,15 @@ class TokenRefreshAuthenticator(
         if (publish(tokens, epoch)) ConnectionResult.Refreshed else ConnectionResult.Failed(ConnectionFailure.Invalid)
     }
 
+    /** Only a 401 on the credential still current is reported, with its revision (C2). */
     private fun report(response: Response) {
         val sent = response.request.tag(ConnectionRequestEpoch::class.java)?.takeUnless { it.lifecycle } ?: return
-        onUnauthorized?.invoke(sent.value, authInterceptor.credentialRevision.value)
+        val revision = synchronized(authInterceptor) {
+            authInterceptor.credentialRevision.value.takeIf {
+                response.request.header("Authorization") == "Bearer ${authInterceptor.accessToken}"
+            }
+        } ?: return
+        onUnauthorized?.invoke(sent.value, revision)
     }
 
     /** The callback waits for the IO durability worker without holding the publication monitor. */

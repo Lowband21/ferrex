@@ -6,7 +6,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalFocusManager
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
-import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.*
@@ -14,7 +13,6 @@ import com.ferrex.android.navigation.*
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
 import com.ferrex.android.ui.search.*
 import coil.ImageLoader
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
@@ -72,11 +70,9 @@ internal fun rememberPhoneSearchPresentation(
     LaunchedEffect(owner, captured, query, resultTab, visible, online) {
         owner?.bind(captured, query, resultTab, owner.state.value.hardFilters, visible && online)
     }
+    // Each publication of the lifecycle's access re-runs this: a lapse is one (D6).
     LaunchedEffect(owner, captured, authority) {
-        if (captured != null) {
-            delay(authority.remainingValidityMillis().coerceAtLeast(1L))
-            if (liveBinding == captured && !ContentAccessAuthority.isCurrent(scope)) owner?.invalidate()
-        }
+        if (captured != null && liveBinding == captured && !ContentAccessAuthority.isCurrent(scope)) owner?.invalidate()
     }
     val admitted = captured != null && owner?.isBound(captured) == true && ContentAccessAuthority.isCurrent(scope) &&
         owner?.accepts(observed.identityKey, observed.generation) == true

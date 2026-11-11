@@ -1,5 +1,7 @@
 package com.ferrex.android.navigation
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.contentaccess.beginSession
 import com.ferrex.android.core.contentaccess.observe
 import android.app.Application
@@ -57,7 +59,7 @@ class ContentAccessGateTest {
                 assertEquals("home", gate.screen)
                 assertEquals(setOf(1), gate.activeHomes)
 
-                ContentAccessAuthority.revoke()
+                ContentAccessAuthority.lapse()
                 gate.drain()
                 assertEquals("reconnect", gate.screen)
                 assertTrue(gate.activeHomes.isEmpty())

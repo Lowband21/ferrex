@@ -58,7 +58,6 @@ internal class OrdinaryPlaybackOwner(
     private val authorized: (PlaybackRouteContract) -> Boolean,
     private val nativeOwnerCurrent: (ReceiverEndpointIdentity, PlaybackRouteContract) -> Boolean,
     private val prepareStream: suspend (IssuedOrdinaryPlayback, Long?) -> ApiResult<com.ferrex.android.core.playback.PreparedPlayback>,
-    private val leaseRemaining: () -> Long,
     private val invalidated: () -> Unit,
     private val progressCommitted: () -> Unit,
     private val newId: () -> WireUuid = { receiverUuidV7() },
@@ -234,7 +233,7 @@ internal class OrdinaryPlaybackOwner(
                     return observation(session, (positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong(), OrdinaryTerminal.Heartbeat)
                 }
             }, isCurrent = session::nativeCurrent, onInvalidated = invalidated, onProgress = progressCommitted,
-            sessionKey = endpoint.serverAuthSessionId.value, expiresInMillis = leaseRemaining,
+            sessionKey = endpoint.serverAuthSessionId.value,
             preparationSource = PlaybackPreparationSource { position ->
                 session.serial.withLock {
                     if (!session.current()) return@withLock stale()

@@ -288,7 +288,6 @@ internal class ChannelController(
                             is ChannelResult.Failure -> oldState.copy(loading = false, fresh = false, failure = result.error,
                                 summaries = oldState.summaries.takeUnless { result.error.httpStatus in setOf(401, 403) })
                         }
-                        mutableHome.value.failure?.let { authFailure(binding, it) }
                         null
                     }
                 } ?: return@launch
@@ -370,7 +369,6 @@ internal class ChannelController(
                                 else mutableFollowing.value.copy(loading = false, fresh = false, failure = ChannelFailure("channel_following_response_invalid", null, ChannelDelivery.ReadOnly))
                             is ChannelResult.Failure -> mutableFollowing.value.copy(loading = false, fresh = false, failure = result.error)
                         }
-                        mutableFollowing.value.failure?.let { authFailure(binding, it) }
                         null
                     }
                 } ?: return@launch
@@ -584,10 +582,6 @@ internal class ChannelController(
         if (!accepts(fence)) return@synchronized
         change { it.copy(failure = error, forecast = it.forecast?.copy(stale = true),
             status = if (it.pending != null) ChannelFeatureStatus.RecoveryRequired else ChannelFeatureStatus.Failed) }
-        authFailure(fence.binding, error)
-    }
-    private fun authFailure(binding: ChannelBinding, error: ChannelFailure) {
-        if (current(binding) && error.httpStatus == 401 && error.code != "channel_authority_changed") effects.onAuthFailure(binding)
     }
     fun beginAuthoring(draft: ChannelAuthoringDraft, editingChannelId: String? = null): Boolean = synchronized(lock) {
         val s = admittedState(); if (s.binding == null || !s.recoveryRestored || s.capabilities == null || s.pending != null || s.sending || mutationJob?.isActive == true) return false
@@ -764,7 +758,7 @@ internal class ChannelController(
                         admission.pending = it
                         admission.settled = if (!uncertain && result.error.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(result.error) else null
                         publishJournal(admission)
-                        if (current(binding)) { change { state -> state.copy(failure = result.error) }; authFailure(binding, result.error) }
+                        if (current(binding)) change { state -> state.copy(failure = result.error) }
                     }
                 }
                 val settled = synchronized(lock) { admission.settled }
@@ -876,7 +870,6 @@ internal class ChannelController(
         if (!accepts(fence)) return@synchronized
         // Future-only failure never replaces a mutation error or disables the current turn.
         change { it.copy(forecast = it.forecast?.copy(stale = true), forecastFailure = error) }
-        authFailure(fence.binding, error)
     }
     fun setForecastVisible(visible: Boolean) = synchronized(lock) {
         pollJob?.cancel(); pollJob = null

@@ -1,5 +1,7 @@
 package com.ferrex.android.qa
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.library.*
@@ -35,6 +37,6 @@ class CollectionSaveQaFixtureTest {
                     else -> fail("Grounded fixture failed production detail: $media $detail")
                 }
             }
-        } finally { ContentAccessAuthority.revoke(); directory.deleteRecursively() }
+        } finally { ContentAccessAuthority.lapse(); directory.deleteRecursively() }
     }
 }

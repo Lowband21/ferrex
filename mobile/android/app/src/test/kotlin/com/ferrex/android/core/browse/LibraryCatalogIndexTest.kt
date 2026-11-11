@@ -1,5 +1,7 @@
 package com.ferrex.android.core.browse
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.connection.testSession
 import com.ferrex.android.core.contentaccess.beginSession
 import com.ferrex.android.core.contentaccess.observe
@@ -81,7 +83,7 @@ class LibraryCatalogIndexTest {
             val newerGrant = grant(INDEX_ACCOUNT, 2)
             assertFalse(newerGrant.matchesCache(cache))
             assertTrue(newerGrant.matchesCache(ServerCacheScope.from(session.serverUrl, INDEX_ACCOUNT)))
-        } finally { ContentAccessAuthority.revoke() }
+        } finally { ContentAccessAuthority.lapse() }
     }
 
     @Test fun saved039PositionalMismatchResolvesByIdentityWithoutChangingRawMeasurementIndices() = runTest {

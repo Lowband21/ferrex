@@ -3,6 +3,7 @@ package com.ferrex.android.core.connection
 import android.os.SystemClock
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.AuthRequestBinding
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.api.FerrexApi
 import com.ferrex.android.core.api.ServerConfig
@@ -158,6 +159,8 @@ class ConnectionHost(
     init {
         authenticator.onUnauthorized = { epoch, revision -> unauthorized(epoch.toULong(), revision) }
         interceptor.onUnreachable = { epoch -> unreachable(epoch.toULong()) }
+        interceptor.onRefused = ::refused
+        ContentAccessAuthority.onStale = { epoch -> send(ConnectionEvent.AccessStale(epoch.toULong())) }
     }
 
     /** `Start` with the host's only randomness, then the persisted slot, before the stored session reports. */
@@ -192,10 +195,22 @@ class ConnectionHost(
      * A 401 answered the current token on a request outside the lifecycle, sent under [epoch] with
      * credential [revision]. The refresh it causes joins the one the authenticator runs for it (C2).
      */
-    fun unauthorized(epoch: ULong = this.epoch, revision: Long = interceptor.credentialRevision.value) = post {
+    fun unauthorized(epoch: ULong, revision: Long) = post {
         reported = revision
         step(ConnectionEvent.Unauthorized(epoch))
         reported = null
+    }
+
+    /**
+     * A request outside the lifecycle that sent [credential] on a client without the 401 hook was
+     * refused. A 403 says access changed (`AccessStale`). A 401 is `Unauthorized` only while that
+     * credential is still the current one; on a token already replaced the next request sends the
+     * new one, so it causes no second refresh (C2).
+     */
+    fun refused(credential: AuthRequestBinding, status: Int) {
+        val epoch = credential.connectionEpoch.toULong()
+        if (status == 403) send(ConnectionEvent.AccessStale(epoch))
+        else if (status == 401 && interceptor.isCredentialCurrent(credential)) unauthorized(epoch, credential.revision)
     }
 
     /** A request outside the lifecycle, sent under [epoch], got no answer. */

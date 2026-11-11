@@ -133,6 +133,7 @@ internal class OkHttpChannelTransport(
                     if (!credentials.stillCurrent() || target.scheme != origin.scheme || target.host != origin.host || target.port != origin.port ||
                         !target.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw ChannelAuthorityChanged()
                     chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+                        .also { credentials.answered(it.code) }
                 }.build()
                 val request = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
                     .method(method, body?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()

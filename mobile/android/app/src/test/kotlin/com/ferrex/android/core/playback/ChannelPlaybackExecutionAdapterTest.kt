@@ -44,7 +44,6 @@ class ChannelPlaybackExecutionAdapterTest {
     private fun adapter(scope: CoroutineScope, wrongRoute: Boolean = false) = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
         override val changes = this@ChannelPlaybackExecutionAdapterTest.changes
         override fun isCurrent(context: ChannelPlaybackContext) = current
-        override fun expiresInMillis(context: ChannelPlaybackContext) = 60000L
         override fun resolveRoute(context: ChannelPlaybackContext) = if (wrongRoute) route.copy(logicalMediaId = CH_SOURCE) else route
         override suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback> {
             offsets += positionMs
@@ -54,7 +53,6 @@ class ChannelPlaybackExecutionAdapterTest {
             commands += context to command
             return ApiResult.Success(Unit)
         }
-        override fun onAuthFailure(context: ChannelPlaybackContext) {}
     }, scope)
 
     @Test fun personalCheckpointAndEofRetainIndependentViewingAndNeverBecomeFiniteOrOrdinary() = runtimeTest {
@@ -128,7 +126,6 @@ class ChannelPlaybackExecutionAdapterTest {
         val adapter = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
             override val changes = this@ChannelPlaybackExecutionAdapterTest.changes
             override fun isCurrent(context: ChannelPlaybackContext) = true
-            override fun expiresInMillis(context: ChannelPlaybackContext) = 60000L
             override fun resolveRoute(context: ChannelPlaybackContext) = route
             override suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?) =
                 ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 700, 60))
@@ -136,7 +133,6 @@ class ChannelPlaybackExecutionAdapterTest {
                 commands += context to command
                 return ApiResult.NetworkError("Uncertain; owner retains original operation")
             }
-            override fun onAuthFailure(context: ChannelPlaybackContext) {}
         }, this)
         assertTrue(adapter.launch(personal)); runCurrent()
         position = 34567

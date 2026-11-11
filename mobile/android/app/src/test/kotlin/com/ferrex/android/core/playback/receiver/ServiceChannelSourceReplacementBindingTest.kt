@@ -120,10 +120,9 @@ class ServiceChannelSourceReplacementBindingTest {
                 memory.write(record); forced += record
             }
         }
-        val channels = ChannelRuntimeControllerBinding(host, transport, pendingStore, backgroundScope, { true }, changes,
-            { 60000 }, { route }, { _, resolved, hint ->
+        val channels = ChannelRuntimeControllerBinding(host, transport, pendingStore, backgroundScope, { true }, changes, { route }, { _, resolved, hint ->
                 ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(resolved, "https://example.test/unused", hint ?: 700, 60))
-            }, { _, _, value -> if (value is ChannelMutationValue.Command) facts = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, {}, { 100 })
+            }, { _, _, value -> if (value is ChannelMutationValue.Command) facts = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, { 100 })
         var firstNormalReturned = false
         delegate.answer = { mutation ->
             val command = channelJson.parseToJsonElement(mutation.body).jsonObject.getValue("command").jsonObject.getValue("kind").jsonPrimitive.content
@@ -148,8 +147,7 @@ class ServiceChannelSourceReplacementBindingTest {
             override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = error("Issued queued target cannot Begin")
             override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> = error("Channel EOF cannot use the ordinary SDK writer")
         }, OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined), backgroundScope, changes, { true }, { _, _ -> true },
-            { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", hint ?: issued.route.initialStartPositionMs, 60)) },
-            { 60000 }, {}, {})
+            { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", hint ?: issued.route.initialStartPositionMs, 60)) }, {}, {})
         var injectedCaptureCompletionFailure = false
         var injectedSettlementFailure = false
         var confirmedSettlementForces = 0

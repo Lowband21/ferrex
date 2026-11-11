@@ -98,8 +98,7 @@ class ReceiverBoundaryNativeRecoveryTest {
             }
             val ordinary = OrdinaryPlaybackOwner(host, rxEndpoint(), ordinaryTransport,
                 OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined), backgroundScope, changes, { true }, { _, _ -> true },
-                { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", hint ?: 0, 60)) },
-                { 60000 }, {}, {})
+                { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", hint ?: 0, 60)) }, {}, {})
             var channelFacts = ChannelModeResponse(ChannelMode(3, null, null, 3), emptyList())
             val channelBinding = ChannelBinding(RouteRestoreBinding(RouteRestoreIdentity(serverUrl = rxEndpoint().serverOrigin,
                 accountId = rxEndpoint().accountId.value, loginGeneration = "login", serverId = rxEndpoint().serverId.value),
@@ -107,10 +106,10 @@ class ReceiverBoundaryNativeRecoveryTest {
             val channelDelegate = FakeChannelTransport()
             val channel = if (personal) ChannelRuntimeControllerBinding(host, object : ChannelTransport by channelDelegate {
                 override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(channelFacts)
-            }, MemoryChannelStore(), backgroundScope, { true }, changes, { 60000 }, {
+            }, MemoryChannelStore(), backgroundScope, { true }, changes, {
                 route.copy(logicalMediaId = CH_MEDIA, mediaType = BrowseMediaType.Episode)
             }, { _, resolved, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(resolved, "https://example.test/unused", hint ?: 0, 60)) },
-                { _, _, _ -> }, {}, {}, { 100 }).also { it.controller.bind(channelBinding); runCurrent() } else null
+                { _, _, _ -> }, {}, { 100 }).also { it.controller.bind(channelBinding); runCurrent() } else null
             val sessions = mutableListOf<ServiceReceiverSession>()
             lateinit var latestSession: ServiceReceiverSession
             val supervisor = ReceiverAuthoritySupervisor(backgroundScope, {}, { true }, {}) { scope, enrollment ->

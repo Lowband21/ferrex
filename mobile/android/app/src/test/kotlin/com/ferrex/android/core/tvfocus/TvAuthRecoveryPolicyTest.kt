@@ -1,5 +1,7 @@
 package com.ferrex.android.core.tvfocus
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.contentaccess.beginSession
 import com.ferrex.android.core.contentaccess.observe
 import com.ferrex.presentation.core.ConnectionState
@@ -38,7 +40,7 @@ class TvAuthRecoveryPolicyTest {
         assertNull(com.ferrex.android.core.collections.CollectionAuthority.fromVerifiedSession(url, user, "session"))
         com.ferrex.android.core.contentaccess.verifiedTestScope(url, user)
         val verified = com.ferrex.android.core.collections.CollectionAuthority.fromVerifiedSession(url, user, "session")!!
-        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.lapse()
         assertNull(com.ferrex.android.core.collections.CollectionAuthority.fromVerifiedSession(url, user, "session"))
         // Restoring the same grant bytes cannot revive a captured pre-revocation authority.
         com.ferrex.android.core.contentaccess.verifiedTestScope(url, user)

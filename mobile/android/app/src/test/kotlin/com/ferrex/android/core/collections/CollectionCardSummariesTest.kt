@@ -1,5 +1,7 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.seriesFixtureBundle
 import com.ferrex.android.core.contentaccess.*
@@ -19,7 +21,7 @@ class CollectionCardSummariesTest {
     private val library = "30000000-0000-4000-8000-000000000001"
     private val archer = CollectionMediaId("series", "01a114a1-6458-7361-9bf8-cca6962715b2")
     private val goodPlace = CollectionMediaId("series", "01a114a6-39c2-7210-9325-c1d84c7e0a33")
-    @After fun revoke() { ContentAccessAuthority.revoke() }
+    @After fun revoke() { ContentAccessAuthority.lapse() }
     private fun admit(server: MockWebServer): CollectionAuthority {
         val origin = server.url("/").toString().trimEnd('/')
         ContentAccessAuthority.beginSession(origin, account)
@@ -121,7 +123,7 @@ class CollectionCardSummariesTest {
             assertTrue(resolver.resolveCards(authority, listOf(archer)) is ApiResult.ParseError)
             badOwner = false
             assertTrue(resolver.resolveCards(authority, listOf(archer)) is ApiResult.ParseError)
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             val reads = server.requestCount
             assertTrue(resolver.resolveCards(authority, listOf(goodPlace)) is ApiResult.HttpError)
             assertEquals(reads, server.requestCount)

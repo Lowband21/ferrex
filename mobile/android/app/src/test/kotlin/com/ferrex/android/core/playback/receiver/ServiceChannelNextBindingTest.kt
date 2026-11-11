@@ -106,13 +106,12 @@ class ServiceChannelNextBindingTest {
                 memory.write(record); forced += record
             }
         }
-        val channels = ChannelRuntimeControllerBinding(host, transport, pendingStore, backgroundScope, { true }, changes,
-            { 60000 }, { context ->
+        val channels = ChannelRuntimeControllerBinding(host, transport, pendingStore, backgroundScope, { true }, changes, { context ->
                 val media = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.media_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.media_id }
                 if (media.id == nextMedia.id.value) nextRoute else route
             }, { _, resolved, hint ->
                 ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(resolved, "https://example.test/unused", hint ?: 700, 60))
-            }, { _, _, value -> if (value is ChannelMutationValue.Command) facts = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, {}, { 100 })
+            }, { _, _, value -> if (value is ChannelMutationValue.Command) facts = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, { 100 })
         var firstNormalReturned = false
         delegate.answer = { mutation ->
             val command = channelJson.parseToJsonElement(mutation.body).jsonObject.getValue("command").jsonObject.getValue("kind").jsonPrimitive.content

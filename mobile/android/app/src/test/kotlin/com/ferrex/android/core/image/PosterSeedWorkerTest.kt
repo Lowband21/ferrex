@@ -1,5 +1,7 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import kotlinx.coroutines.CoroutineScope
@@ -116,7 +118,7 @@ class PosterSeedWorkerTest {
             val freshPermits = mutableListOf<PosterSeedPermit>()
             val next = Read(color = 0xff00ff00.toInt())
             val old = Read(hardware = true, onPrepare = {
-                ContentAccessAuthority.revoke()
+                ContentAccessAuthority.lapse()
                 val currentScope = verifiedTestScope("http://poster-seed-copy.test", "poster-owner")
                 freshPermits += PosterSeedPermit { ContentAccessAuthority.isCurrent(currentScope) }.also(memo::attach)
                 worker.submit(memo, Source(next))
@@ -133,7 +135,7 @@ class PosterSeedWorkerTest {
             assertEquals(2L, counters.snapshot().samplingStarts)
             assertEquals(1, counters.snapshot().activeMaximum)
             freshPermits.forEach(memo::release)
-        } finally { ContentAccessAuthority.revoke() }
+        } finally { ContentAccessAuthority.lapse() }
     }
 
     @Test

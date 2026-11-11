@@ -1,5 +1,7 @@
 package com.ferrex.android.core.library
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.contentaccess.observe
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.image.ImageCacheClearer
@@ -403,7 +405,7 @@ class LibraryRepositoryTest {
         val key = CachedMediaLookupKey(CachedMediaType.Movie, uuid(100).toString())
         assertNotNull(fixture.repository.resolveCachedMedia(fixture.scope, key))
 
-        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.lapse()
 
         assertNull(fixture.repository.resolveCachedMedia(fixture.scope, key))
         assertEquals(LibraryRepositoryState(), fixture.repository.syncMovieLibrary(fixture.scope, movies))
@@ -492,7 +494,7 @@ class LibraryRepositoryTest {
         val otherUser = verifiedTestScope("http://ferrex.local/", "user-${UUID.randomUUID()}", listOf(firstMovies.id, secondMovies.id, series.id))
         assertNull(fixture.repository.resolveCachedMedia(otherUser, key))
         assertNull(fixture.repository.resolveCachedMedia(scope, key))
-        com.ferrex.android.core.contentaccess.ContentAccessAuthority.revoke()
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.lapse()
         assertNull(fixture.repository.resolveCachedMedia(otherUser, key))
     }
 

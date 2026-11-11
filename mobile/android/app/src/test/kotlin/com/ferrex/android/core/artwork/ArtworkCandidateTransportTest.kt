@@ -87,9 +87,15 @@ class ArtworkCandidateTransportTest {
             val authority = configure(server, policy = if (scenario == 0) 2 else 1,
                 library = if (scenario == 1) id(99) else id(10), wrongStamp = scenario == 2, deniedCard = scenario == 3)
             val transport = OkHttpArtworkTransport(OkHttpClient()) { CollectionCredentials(authority, "fixture-token") }
-            assertFalse(transport.candidates(authority, ArtworkSlot.Poster, "Cold QA") is ApiResult.Success)
+            // A newer policy or a refused card reports AccessStale under the grant's epoch (D6); nothing closes natively.
+            val stale = mutableListOf<Long>()
+            ContentAccessAuthority.onStale = { stale += it }
+            try {
+                assertFalse(transport.candidates(authority, ArtworkSlot.Poster, "Cold QA") is ApiResult.Success)
+            } finally { ContentAccessAuthority.onStale = null }
             assertEquals(if (scenario >= 2) 3 else 1, server.requestCount)
-            if (scenario == 0 || scenario == 3) assertNull(ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId))
+            assertEquals(if (scenario == 0 || scenario == 3) listOf(ContentAccessAuthority.state.value.epoch) else emptyList<Long>(), stale)
+            assertNotNull(ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId))
         }
     }
 

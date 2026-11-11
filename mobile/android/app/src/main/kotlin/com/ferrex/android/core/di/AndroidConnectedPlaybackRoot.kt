@@ -368,7 +368,7 @@ internal class AndroidConnectedPlaybackRoot(
         val request = runCatching { interceptor.bindAuthRequest(binding.origin) }.getOrNull() ?: return@synchronized null
         val credential = interceptor.contentAccessCredential()
         val bearer = credential.bearer ?: return@synchronized null
-        ChannelStreamCredentials(bearer) {
+        ChannelStreamCredentials(bearer, { interceptor.answered(request, it) }) {
             val latest = interceptor.contentAccessCredential()
             current(binding) && auth.authenticatedDeviceIdentity() == device && interceptor.isCurrent(request) &&
                 latest.epoch == credential.epoch && latest.revision == credential.revision && latest.bearer == bearer
@@ -443,12 +443,10 @@ internal class AndroidConnectedPlaybackRoot(
         host = PlaybackServiceConnection.get(context, playback, streaming)
         val preparation = AcknowledgedChannelStreamPreparation { channelCredential(it.binding) }
         channelRuntime = ChannelRuntimeControllerBinding(host,
-            OkHttpChannelTransport(capture = { binding -> channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.current) } }),
+            OkHttpChannelTransport(capture = { binding -> channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) } }),
             ChannelPendingFileStore(directory = { context.noBackupFilesDir.toPath().resolve("ferrex/channel-commands/v1") }), scope,
             authorityCurrent = ::current, authorityChanges = changes,
-            leaseRemaining = { if (current(it)) ContentAccessAuthority.state.value.remainingValidityMillis() else 0L },
             routeResolver = ::route, streamPreparation = preparation::prepare, acknowledged = ::acknowledged,
-            authFailed = { if (current(it)) connection.unauthorized() },
             launchRejected = { context -> if (current(context.binding)) {
                 channelLaunchRefusalMutable.value = context
                 DiagnosticLog.warn("ChannelRuntime", "stage=acknowledged_launch_refused authority_current=true")
@@ -512,7 +510,6 @@ internal class AndroidConnectedPlaybackRoot(
                     streams.prepare(authority.content.origin, issued.route,
                         position ?: issued.route.initialStartPositionMs, credentials)
             }, localSelected = ::localChannelDestinationSelected,
-            leaseRemaining = { ContentAccessAuthority.state.value.remainingValidityMillis() },
             progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") },
             prepareAuthorized = { requested ->
                 val kind = when (requested.mediaType) {

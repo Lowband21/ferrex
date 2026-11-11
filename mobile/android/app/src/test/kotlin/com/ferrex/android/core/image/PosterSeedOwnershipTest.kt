@@ -1,5 +1,7 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.verifiedTestScope
 import org.junit.Assert.*
@@ -80,14 +82,14 @@ class PosterSeedOwnershipTest {
             val memo = PosterSeedMemo(1)
             val permit = PosterSeedPermit { ContentAccessAuthority.isCurrent(scope) }.also(memo::attach)
             val claim = checkNotNull(memo.claim())
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             val replacement = verifiedTestScope("http://poster-seed-ownership.test", "poster-owner")
             assertTrue(ContentAccessAuthority.isCurrent(replacement))
             assertFalse(ContentAccessAuthority.isCurrent(scope))
             memo.complete(claim, PosterSeedMemoValue.Ready(PosterSeed(0xffffffff.toInt())))
             assertEquals(PosterSeedMemoValue.Idle, memo.state.value)
             memo.release(permit)
-        } finally { ContentAccessAuthority.revoke() }
+        } finally { ContentAccessAuthority.lapse() }
     }
 
     @Test
@@ -97,7 +99,7 @@ class PosterSeedOwnershipTest {
             val memo = PosterSeedMemo(1)
             val oldPermit = PosterSeedPermit { ContentAccessAuthority.isCurrent(oldScope) }.also(memo::attach)
             val oldClaim = checkNotNull(memo.claim())
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             val currentScope = verifiedTestScope("http://poster-seed-attach.test", "poster-owner")
             assertEquals(oldScope.directoryName, currentScope.directoryName)
             val currentPermit = PosterSeedPermit { ContentAccessAuthority.isCurrent(currentScope) }.also(memo::attach)
@@ -111,7 +113,7 @@ class PosterSeedOwnershipTest {
             memo.complete(currentClaim, PosterSeedMemoValue.Ready(PosterSeed(0xff00ff00.toInt())))
             assertEquals(0xff00ff00.toInt(), (memo.state.value as PosterSeedMemoValue.Ready).seed.argb)
             memo.release(currentPermit)
-        } finally { ContentAccessAuthority.revoke() }
+        } finally { ContentAccessAuthority.lapse() }
     }
 
     @Test
@@ -122,14 +124,14 @@ class PosterSeedOwnershipTest {
             val oldPermit = PosterSeedPermit { ContentAccessAuthority.isCurrent(oldScope) }.also(memo::attach)
             val ready = PosterSeedMemoValue.Ready(PosterSeed(0xff123456.toInt()))
             memo.complete(checkNotNull(memo.claim()), ready)
-            ContentAccessAuthority.revoke()
+            ContentAccessAuthority.lapse()
             val currentScope = verifiedTestScope("http://poster-seed-ready.test", "poster-owner")
             val currentPermit = PosterSeedPermit { ContentAccessAuthority.isCurrent(currentScope) }.also(memo::attach)
             memo.release(oldPermit)
             assertEquals(ready, memo.state.value)
             assertNull(memo.claim())
             memo.release(currentPermit)
-        } finally { ContentAccessAuthority.revoke() }
+        } finally { ContentAccessAuthority.lapse() }
     }
 
     @Test

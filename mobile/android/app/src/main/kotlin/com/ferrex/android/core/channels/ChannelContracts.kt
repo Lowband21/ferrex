@@ -15,7 +15,8 @@ internal data class ChannelBinding(val route: RouteRestoreBinding, val policyRev
     }
 }
 /** Ephemeral. Never journal, log or save bearer credentials in presentation state. */
-internal class ChannelCredentials(val bearer: String, val stillCurrent: () -> Boolean)
+/** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
+internal class ChannelCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
 internal enum class ChannelDelivery { NotDispatched, Rejected, Uncertain, ReadOnly }
 internal enum class ChannelTransportCause { AuthorityChanged, Cancelled, Timeout, Interrupted, NameResolution, Connect, PeerClosed, Socket, Tls, Protocol, Io, RequestSetup }
 internal enum class ChannelTransportRequest { Capabilities, Mode, Directory, Other }
@@ -120,7 +121,6 @@ internal interface ChannelRuntimeSourcePort {
 internal interface ChannelEffects {
     fun onPlayback(context: ChannelPlaybackContext)
     fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue)
-    fun onAuthFailure(binding: ChannelBinding)
 }
 /** Supplied by foundation from authorized cached catalog summaries, never per-row Details IO. */
 internal fun interface ChannelMediaIdentityResolver {

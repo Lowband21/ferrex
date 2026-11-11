@@ -159,7 +159,7 @@ class AndroidOrdinaryPlaybackRootTest {
             }
             root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
-                    issued.route, "https://example.test/unused", position ?: 12000, 60)) }, { true }, { 60000 }, {}, { PlaybackAdmission.Ready(Unit) },
+                    issued.route, "https://example.test/unused", position ?: 12000, 60)) }, { true }, {}, { PlaybackAdmission.Ready(Unit) },
                 installEof = { owner, _ -> retain(owner) })
         }
         fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {

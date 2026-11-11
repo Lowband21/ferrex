@@ -69,7 +69,9 @@ class PlaybackSessionDispatchTest {
         })
         metadata += targets
         retainMetadata(targets)
-        return PlaybackSessionDependencies(sessions, authorities, auth, scope, { invalidated++ }, { committed++ }, dispatcher, { now }, targets)
+        // A refusal is reported with the credential it answered; only a current one counts (the host's rule, D6).
+        return PlaybackSessionDependencies(sessions, authorities, auth, scope, { credential, status ->
+            if (status in setOf(401, 403) && auth.isCurrent(credential)) invalidated++ }, { committed++ }, dispatcher, { now }, targets)
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 

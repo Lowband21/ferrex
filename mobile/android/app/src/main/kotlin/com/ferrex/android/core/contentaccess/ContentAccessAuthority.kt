@@ -39,14 +39,14 @@ object ContentAccessAuthority {
     private val lock = Any()
     private val _state = MutableStateFlow(ContentAccessState())
     val state: StateFlow<ContentAccessState> = _state.asStateFlow()
-    /** A grant a response refused; it stays closed until another verification is published. */
-    private var refused: ContentAccessSnapshot? = null
+
+    /** The connection host's `AccessStale` report (D6), by the epoch a grant was published under. */
+    @Volatile var onStale: ((Long) -> Unit)? = null
 
     /** The connection host's publication after a lifecycle step. */
     fun publish(serverUrl: String?, userId: String?, snapshot: ContentAccessSnapshot?, epoch: Long) = synchronized(lock) {
-        if (snapshot != null && snapshot != refused) refused = null
         _state.value = ContentAccessState(serverUrl?.let(ServerCacheScope::canonicalizeServerUrl), userId,
-            snapshot?.takeIf { it != refused && it.accountId == userId }, epoch)
+            snapshot?.takeIf { it.accountId == userId }, epoch)
     }
 
     fun snapshot(serverUrl: String, userId: String?): ContentAccessSnapshot? = synchronized(lock) {
@@ -70,18 +70,13 @@ object ContentAccessAuthority {
         snapshot(scope)?.permittedLibraryIds?.contains(libraryId) == true
     }
 
-    /** A denied or newer-policy response closes only the grant that sent it, until the next verification. */
-    fun invalidate(scope: ServerCacheScope, @Suppress("UNUSED_PARAMETER") policyRevision: Long? = null): Boolean = synchronized(lock) {
-        val grant = snapshot(scope) ?: return@synchronized false
-        refused = grant
-        _state.value = _state.value.copy(snapshot = null)
-        true
-    }
-
-    /** A refused read closes the published grant until the next verification. */
-    fun revoke() = synchronized(lock) {
-        _state.value.snapshot?.let { refused = it }
-        _state.value = _state.value.copy(snapshot = null)
+    /**
+     * A request under [scope]'s grant learned that access changed: its answer names a newer access
+     * policy than the grant's, or it was refused (403). The lifecycle verifies access again (D6
+     * `AccessStale`, under the epoch the grant was published under); nothing closes natively.
+     */
+    fun stale(scope: ServerCacheScope) {
+        if (isCurrent(scope)) onStale?.invoke(scope.authorizationEpoch)
     }
 }
 
@@ -91,10 +86,3 @@ fun ContentAccessState.currentGrant(): ContentAccessSnapshot? {
     if (serverUrl != ServerCacheScope.canonicalizeServerUrl(serverUrl ?: return null) || userId != grant.accountId) return null
     return grant
 }
-
-/**
- * How long the published grant stays usable without another publication. The native copy keeps no
- * deadline of its own: the lifecycle's timer ends Ready at the grant's lapse and the connection host
- * publishes that, so a loop waiting on this wakes on the next publication instead.
- */
-fun ContentAccessState.remainingValidityMillis(): Long = if (currentGrant() != null) Long.MAX_VALUE else 0L

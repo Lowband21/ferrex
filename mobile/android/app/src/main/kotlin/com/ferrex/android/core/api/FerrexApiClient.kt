@@ -19,6 +19,9 @@ class AuthRequestBinding internal constructor(
     val epoch: Long,
     internal val bearer: String?,
     internal val refreshAllowed: Boolean = true,
+    /** The credential revision and the connection lifecycle epoch (D6) it was captured under. */
+    internal val revision: Long = -1,
+    internal val connectionEpoch: Long = 0,
 ) {
     override fun toString() = "AuthRequestBinding(redacted)"
 }

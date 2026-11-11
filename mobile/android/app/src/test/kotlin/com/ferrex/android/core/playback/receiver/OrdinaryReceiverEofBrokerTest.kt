@@ -110,7 +110,7 @@ class OrdinaryReceiverEofBrokerTest {
         }
         val ordinary = OrdinaryPlaybackOwner(host, endpoint, viewingTransport, viewingStore, backgroundScope, changes,
             { true }, { _, _ -> true }, { issued, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route,
-                "https://example.test/unused", hint ?: 0, 60)) }, { 60000 }, {}, {})
+                "https://example.test/unused", hint ?: 0, 60)) }, {}, {})
         var failNativeForce = false
         val nativeStore = ReceiverExecutionFileStore({ root.resolve("native") }, Dispatchers.Unconfined) { path ->
             if (failNativeForce) throw java.io.IOException("Controlled original boundary retirement force failure")

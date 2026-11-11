@@ -45,11 +45,9 @@ internal class ChannelRuntimeControllerBinding(
     private val scope: CoroutineScope,
     private val authorityCurrent: (ChannelBinding) -> Boolean,
     authorityChanges: Flow<*>,
-    leaseRemaining: (ChannelBinding) -> Long,
     private val routeResolver: (ChannelPlaybackContext) -> PlaybackRouteContract?,
     streamPreparation: suspend (ChannelPlaybackContext, PlaybackRouteContract, Long?) -> ApiResult<PreparedPlayback>,
     acknowledged: (ChannelBinding, ChannelMutation, ChannelMutationValue) -> Unit,
-    authFailed: (ChannelBinding) -> Unit,
     private val launchRejected: (ChannelPlaybackContext) -> Unit,
     now: () -> Long = System::currentTimeMillis,
     private val prepareRoute: suspend (ChannelPlaybackContext) -> Boolean = { false },
@@ -127,7 +125,6 @@ internal class ChannelRuntimeControllerBinding(
                 if (value is ChannelMutationValue.Command) adapter.acknowledgedSource(binding, value.value)
                 acknowledged(binding, mutation, value)
             }
-            override fun onAuthFailure(binding: ChannelBinding) { if (authorityCurrent(binding)) authFailed(binding) }
         },
         playbackCurrent = { context ->
             authorityCurrent(context.binding) && (admitting == context || adapter.ownsPlayback(context))
@@ -140,11 +137,9 @@ internal class ChannelRuntimeControllerBinding(
         adapter = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
             override val changes: Flow<*> get() = this@ChannelRuntimeControllerBinding.changes
             override fun isCurrent(context: ChannelPlaybackContext) = current(context)
-            override fun expiresInMillis(context: ChannelPlaybackContext) = leaseRemaining(context.binding)
             override fun resolveRoute(context: ChannelPlaybackContext) = routeResolver(context)
             override suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?) = streamPreparation(context, route, positionMs)
             override suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand) = enqueue(context, command)
-            override fun onAuthFailure(context: ChannelPlaybackContext) { if (authorityCurrent(context.binding)) authFailed(context.binding) }
         }, scope)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             controller.sourceOutcomes.collect { outcome ->

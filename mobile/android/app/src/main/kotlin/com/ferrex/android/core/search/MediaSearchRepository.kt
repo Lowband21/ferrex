@@ -102,7 +102,7 @@ class MediaSearchRepository(
                 is ApiResult.Success -> {
                     val grant = ContentAccessAuthority.snapshot(scope) ?: return authorityFailure(query)
                     if (response.data.policyRevision != grant.policyRevision) {
-                        if (response.data.policyRevision > grant.policyRevision) ContentAccessAuthority.invalidate(scope, response.data.policyRevision)
+                        if (response.data.policyRevision > grant.policyRevision) ContentAccessAuthority.stale(scope)
                         return authorityFailure(query)
                     }
                     if (response.data.groups.any { group ->
@@ -174,7 +174,7 @@ class MediaSearchRepository(
     )
 
     private fun acceptResponse(scope: ServerCacheScope, response: ApiResult<*>): Boolean {
-        if (response is ApiResult.HttpError && response.code in listOf(401, 403)) ContentAccessAuthority.invalidate(scope)
+        if (response is ApiResult.HttpError && response.code == 403) ContentAccessAuthority.stale(scope)
         return ContentAccessAuthority.isCurrent(scope)
     }
 

@@ -45,7 +45,6 @@ class PlaybackSessionLifetimeTest {
                         progress++; return ApiResult.Success(Unit)
                     }
                 }, { authorized() }, {}, {}, { position, _ -> terminals++; terminalPosition = position },
-                expiresInMillis = { leaseState?.remainingValidityMillis() ?: 60_000L },
             )
         }, changes, { FakePlayer().also(players::add) }).also(hosts::add)).also { store.put("owner", it) }
     }

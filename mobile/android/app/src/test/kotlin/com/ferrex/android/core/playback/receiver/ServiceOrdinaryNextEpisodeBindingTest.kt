@@ -110,7 +110,7 @@ class ServiceOrdinaryNextEpisodeBindingTest {
             backgroundScope, changes, { true }, { _, _ -> true }, { playback, hint ->
                 ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/unused",
                     hint ?: playback.route.initialStartPositionMs, 60))
-            }, { 60000 }, {}, {})
+            }, {}, {})
         var failNativeForce = false
         val store = ReceiverExecutionFileStore({ root.resolve("native") }, Dispatchers.Unconfined) { path ->
             if (failNativeForce) throw java.io.IOException("Controlled native retirement directory force failure")

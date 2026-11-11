@@ -849,7 +849,7 @@ class LibraryRepository(
 
     private fun loadCachedLibraries(scope: ServerCacheScope, failure: LibrarySyncFailure): LibraryLoad {
         if (failure is LibrarySyncFailure.Http && failure.code in listOf(401, 403, 404)) {
-            ContentAccessAuthority.revoke()
+            if (failure.code == 403) ContentAccessAuthority.stale(scope)
             clearResidentAuthority()
             return LibraryLoad.Failed(failure)
         }

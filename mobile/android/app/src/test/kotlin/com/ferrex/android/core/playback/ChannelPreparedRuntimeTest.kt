@@ -44,11 +44,10 @@ class ChannelPreparedRuntimeTest {
                 override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(facts)
             }
             val route = PlaybackRouteContract("file", ticket.media_id.id, BrowseMediaType.Episode, 0.1, false, "source")
-            val binding = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), backgroundScope, { true }, changes,
-                { 60000 }, { route }, { _, resolved, position ->
+            val binding = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), backgroundScope, { true }, changes, { route }, { _, resolved, position ->
                     streamOffset = position; stream.await()
                     ApiResult.Success(PreparedPlayback(resolved, "https://example.test/unused", position ?: 0, 60))
-                }, { _, _, _ -> }, {}, {}, { 100 })
+                }, { _, _, _ -> }, {}, { 100 })
             binding.controller.bind(owner); runCurrent()
             facts = ChannelModeResponse(ChannelMode(9, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Finite(channel)))
             val prepared = com.ferrex.android.core.companion.wire.PreparedPlayback.FiniteChannel(9, 7,

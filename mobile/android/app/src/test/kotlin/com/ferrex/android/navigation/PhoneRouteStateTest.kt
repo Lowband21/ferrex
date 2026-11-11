@@ -185,8 +185,7 @@ class PhoneRouteStateTest {
                 }
                 override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> = error("No viewing installed")
             }, OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), process, changes,
-                { true }, { _, _ -> true }, { issued, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/stream", 0, 60)) },
-                { 60000 }, {}, {}, { rxId(20) })
+                { true }, { _, _ -> true }, { issued, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/stream", 0, 60)) }, {}, {}, { rxId(20) })
             val route = PlaybackRouteContract("file", detail.mediaId, BrowseMediaType.Movie, 0.0, false, detail.toRouteString())
             val delayed = process.async {
                 val issued = (owner.begin(route) as OrdinaryStartResult.Issued).playback
@@ -212,8 +211,7 @@ class PhoneRouteStateTest {
                         request.expectedViewingRevision + 1, 40, 41, false, request.terminal != OrdinaryTerminal.Heartbeat))
                 }
             }, OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), process, changes,
-                { true }, { _, _ -> true }, { playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/received-stream", 0, 60)) },
-                { 60000 }, {}, {}, { rxId(120) })
+                { true }, { _, _ -> true }, { playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/received-stream", 0, 60)) }, {}, {}, { rxId(120) })
             val beforeAllocation = host.nativeGeneration
             val generation = requireNotNull(host.allocateIdleReceiverRuntime(beforeAllocation) { true })
             val allocated = ReceiverSnapshot(1, ReceiverFence(rxScope().incarnation, rxScope().controlEpoch, generation), 8,
@@ -333,7 +331,7 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channels, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/stream", 0, 60)) },
-                        ::localSelected, { 60000 }, {}, { PlaybackAdmission.Ready(Unit) })
+                        ::localSelected, {}, { PlaybackAdmission.Ready(Unit) })
                     when (scenario) {
                         "remote-local" -> choose(local)
                         "local-remote" -> choose(remote)
@@ -442,10 +440,9 @@ class PhoneRouteStateTest {
                                 ChannelCommandReceipt(mutation.operationId, command.expected_mode_revision + 1, session.revision, false, true))))
                         } else channelTransport.acknowledge(mutation, directive = command.command is PersonalCommand.Resume)
                     }
-                    val channel = ChannelRuntimeControllerBinding(host, channelTransport, MemoryChannelStore(), process, { true }, changes,
-                        { 60000 }, { PlaybackRouteContract(rxId(220).value, CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
+                    val channel = ChannelRuntimeControllerBinding(host, channelTransport, MemoryChannelStore(), process, { true }, changes, { PlaybackRouteContract(rxId(220).value, CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
                         { _, route, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(route, "https://example.test/channel", position ?: 700, 60)) },
-                        { _, _, _ -> }, {}, {}, { 100 })
+                        { _, _, _ -> }, {}, { 100 })
                     withContext(main) { channel.controller.bind(content); channel.controller.open(CH_CHANNEL) }
                     withTimeout(5000) { channel.controller.state.first { it.recoveryRestored && it.mode != null } }
                     withContext(main) { assertTrue(channel.controller.personal(content, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))) }
@@ -462,7 +459,7 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channel.controller, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/ordinary", position ?: 0, 60)) },
-                        { true }, { 60000 }, {}, { PlaybackAdmission.Ready(Unit) })
+                        { true }, {}, { PlaybackAdmission.Ready(Unit) })
                     suspend fun installReceived(): PlaybackRouteContract = withContext(main) {
                         val b = a.copy(viewingId = rxId(209), mediaId = MediaId(MediaId.Kind.Movie, rxId(210)), deliveryId = rxId(211))
                         val bRoute = route.copy(targetMediaId = rxId(222).value, logicalMediaId = b.mediaId.id.value,
@@ -477,8 +474,7 @@ class PhoneRouteStateTest {
                                     observation.expectedViewingRevision + 1, 40, 41, false, observation.terminal != OrdinaryTerminal.Heartbeat))
                             }
                         }, OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), process, changes, { true }, { _, _ -> true },
-                            { issued, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/received", 0, 60)) },
-                            { 60000 }, {}, {}, { rxId(223) })
+                            { issued, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/received", 0, 60)) }, {}, {}, { rxId(223) })
                         val before = host.nativeGeneration
                         val generation = requireNotNull(host.allocateIdleReceiverRuntime(before) { true })
                         val snapshot = ReceiverSnapshot(1, ReceiverFence(rxScope().incarnation, rxScope().controlEpoch, generation), 8, null, RuntimeState.Idle,

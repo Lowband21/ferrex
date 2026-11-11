@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.home
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import android.app.Application
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
@@ -26,7 +28,7 @@ import org.robolectric.annotation.Config
 class PhoneBrowseHydrationTest {
     private val adventure = LibraryBrowseQuery(BrowseSortField.Runtime, BrowseSortDirection.Ascending, genres = listOf("adventure"))
 
-    @After fun revokeFixtureAuthority() { ContentAccessAuthority.revoke() }
+    @After fun revokeFixtureAuthority() { ContentAccessAuthority.lapse() }
 
     @Test fun completeIndexWithOneMissingCachedMovieAppliesAndHydratesWithoutChangingMembershipOrCache() = runTest {
         Fixture(this).use { f ->

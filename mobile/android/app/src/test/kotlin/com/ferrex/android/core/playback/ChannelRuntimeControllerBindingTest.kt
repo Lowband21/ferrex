@@ -45,10 +45,9 @@ class ChannelRuntimeControllerBindingTest {
         val acknowledgements = mutableListOf<ChannelMutation>()
         val rejectedLoads = mutableListOf<ChannelPlaybackContext>()
         val binding = ChannelRuntimeControllerBinding(host, transport, store, owner, { authority }, changes,
-            leaseRemaining = { 60000 },
             routeResolver = { if (routeReady) PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") else null },
             streamPreparation = { _, route, position -> ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", position ?: 700, 60)) },
-            acknowledged = { _, mutation, _ -> acknowledgements += mutation }, authFailed = {}, launchRejected = { rejectedLoads += it }, now = { 100 },
+            acknowledged = { _, mutation, _ -> acknowledgements += mutation }, launchRejected = { rejectedLoads += it }, now = { 100 },
             prepareRoute = { routeRequests++; resolveColdRoute() })
         val checkpointGate = CompletableDeferred<Unit>()
         init {
@@ -149,7 +148,7 @@ class ChannelRuntimeControllerBindingTest {
             val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.0, false, "different")
             val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null, progress = object : PlaybackProgressReporter {
                 override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double) = ApiResult.Success(Unit)
-            }, isCurrent = { true }, onInvalidated = {}, onProgress = {}, flush = { _, _ -> }, expiresInMillis = { 60000 }, sessionKey = "other",
+            }, isCurrent = { true }, onInvalidated = {}, onProgress = {}, flush = { _, _ -> }, sessionKey = "other",
                 preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", 0, 60)) })
             assertTrue(f.host.launchExecution(PlaybackExecution(ChannelExecutionContext(issued), route, binding, f.changes)))
             runCurrent()

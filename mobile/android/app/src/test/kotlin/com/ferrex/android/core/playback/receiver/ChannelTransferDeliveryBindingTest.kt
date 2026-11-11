@@ -107,10 +107,9 @@ class ChannelTransferDeliveryBindingTest {
             val pending = object : ChannelPendingStore by memory {
                 override suspend fun write(record: ChannelPendingRecord) { memory.write(record); if (source) forced += record }
             }
-            return ChannelRuntimeControllerBinding(if (source) sourceHost else destinationHost, transport, pending, backgroundScope, { true }, MutableStateFlow(0),
-                { 60000 }, { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
+            return ChannelRuntimeControllerBinding(if (source) sourceHost else destinationHost, transport, pending, backgroundScope, { true }, MutableStateFlow(0), { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
                 { _, route, hint -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(route, "https://example.test/unused", hint ?: 700, 60)) },
-                { _, _, value -> if (source && value is ChannelMutationValue.Command) sourceMode = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, {}, { 100 })
+                { _, _, value -> if (source && value is ChannelMutationValue.Command) sourceMode = ChannelModeResponse(value.value.mode, listOfNotNull(value.value.session)) }, {}, { 100 })
         }
         val sourceChannels = channels(true); val destinationChannels = channels(false)
         val checkpointGate = CompletableDeferred<Unit>()

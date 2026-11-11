@@ -69,7 +69,7 @@ class ServiceReceiverSessionTest {
             val ordinary = OrdinaryPlaybackOwner(host, endpoint, transport, OrdinaryViewingFileStore({ root.resolve("watch") }, Dispatchers.Unconfined),
                 backgroundScope, changes, { true }, { _, _ -> true }, { issued, position ->
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", position ?: 60000, 60))
-                }, { 60000 }, {}, {})
+                }, {}, {})
             val store = ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined)
             val facts = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(rxId(8), rxId(3), rxId(4), "Fixture", ReceiverPlatform.AndroidPhone,
                 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T12:00:00Z")

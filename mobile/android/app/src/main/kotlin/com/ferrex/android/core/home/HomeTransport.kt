@@ -60,6 +60,7 @@ internal class OkHttpHomeTransport(
                     if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                         !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Home authority changed")
                     chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+                        .also { credentials.answered(it.code) }
                 }.build()
                 val builder = Request.Builder().url(binding.scope.origin.trimEnd('/') + path).header("Accept", "application/json")
                 if (command == null) builder.get() else builder.method(command.method, command.body.toRequestBody("application/json; charset=utf-8".toMediaType()))

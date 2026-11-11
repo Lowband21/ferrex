@@ -72,7 +72,6 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val nativeCurrent: (OrdinaryRootAuthority, ReceiverEndpointIdentity, PlaybackRouteContract) -> Boolean,
     private val prepare: suspend (OrdinaryRootAuthority, IssuedOrdinaryPlayback, Long?) -> ApiResult<PreparedPlayback>,
     private val localSelected: () -> Boolean,
-    private val leaseRemaining: () -> Long,
     private val progressCommitted: () -> Unit,
     private val prepareAuthorized: suspend (PlaybackRouteContract) -> PlaybackAdmission<Unit>,
     private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
@@ -97,7 +96,7 @@ internal class AndroidOrdinaryPlaybackRoot(
         val transport = OrdinaryViewingHttpTransport(authority.endpoint, authority.http, http)
         return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
-            { issued, position -> prepareOwned(authority, issued, position) }, leaseRemaining,
+            { issued, position -> prepareOwned(authority, issued, position) },
             invalidated = {}, progressCommitted = progressCommitted)).also { entry ->
                 entry.owner.requestReplay = { route, current, complete ->
                     request(route, caller = returnSurface(host.activeRoute), callerCurrent = current) { result ->

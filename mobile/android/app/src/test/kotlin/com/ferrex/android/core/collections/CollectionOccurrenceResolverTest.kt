@@ -1,5 +1,7 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.detail.DetailLoadResult
@@ -20,7 +22,7 @@ class CollectionOccurrenceResolverTest {
     private val library = "20000000-0000-4000-8000-000000000001"
     private val movie = "30000000-0000-4000-8000-000000000001"
     private val file = "40000000-0000-4000-8000-000000000001"
-    @After fun revoke() { ContentAccessAuthority.revoke() }
+    @After fun revoke() { ContentAccessAuthority.lapse() }
 
     private fun admit(server: MockWebServer): CollectionAuthority {
         val url = server.url("/").toString().trimEnd('/')

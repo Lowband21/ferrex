@@ -1,5 +1,7 @@
 package com.ferrex.android.core.browse
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.collections.CardSummaryFacts
 import com.ferrex.android.core.collections.CollectionCardSummary
 import com.ferrex.android.core.collections.CollectionMediaId
@@ -19,7 +21,7 @@ class BrowseCardOverlayTest {
     private val cache = index039Library()
     private val other = "660a93a4-1098-54e1-a98b-a2a34a4c19be"
 
-    @After fun revokeFixtureAuthority() { ContentAccessAuthority.revoke() }
+    @After fun revokeFixtureAuthority() { ContentAccessAuthority.lapse() }
 
     private fun order(library: LibraryInfo, items: List<LibraryCatalogEntry>) = ResolvedLibraryQueryIndex(binding, library,
         LibraryBrowseQuery(), indexCapabilities(), LibraryIndexStamp(INDEX_ACCOUNT, INDEX_SERVER, 1, 1, 4, 2), items,

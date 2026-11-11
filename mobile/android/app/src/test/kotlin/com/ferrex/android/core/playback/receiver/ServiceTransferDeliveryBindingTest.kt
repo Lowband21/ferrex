@@ -127,7 +127,7 @@ class ServiceTransferDeliveryBindingTest {
             return OrdinaryPlaybackOwner(nativeHost, owner, transport, watch,
                 backgroundScope, MutableStateFlow(0), { true }, { _, _ -> true }, { playback, hint ->
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/unused", hint ?: playback.route.initialStartPositionMs, 60))
-                }, { 60000 }, {}, {})
+                }, {}, {})
         }
         val sourceOwner = ordinary(sourceHost, endpoint, "source"); val destinationOwner = ordinary(destinationHost, destinationEndpoint, "destination")
         val sourceStore = ReceiverExecutionFileStore({ root.resolve("source/native") }, Dispatchers.Unconfined)

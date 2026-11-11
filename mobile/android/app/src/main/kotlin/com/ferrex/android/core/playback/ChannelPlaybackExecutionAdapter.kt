@@ -52,12 +52,10 @@ internal sealed interface ChannelRuntimeCommand {
 internal interface ChannelPlaybackRuntimePort {
     val changes: Flow<*>
     fun isCurrent(context: ChannelPlaybackContext): Boolean
-    fun expiresInMillis(context: ChannelPlaybackContext): Long
     fun resolveRoute(context: ChannelPlaybackContext): PlaybackRouteContract?
     suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback>
     /** Success can mean local admission only; actual acknowledgement/effects remain with the command owner. */
     suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit>
-    fun onAuthFailure(context: ChannelPlaybackContext)
 }
 
 /** Maps real engine observations into existing Channel commands without an ordinary writer. */
@@ -139,10 +137,10 @@ internal class ChannelPlaybackExecutionAdapter(
                 }
             },
             isCurrent = ::current,
-            onInvalidated = { if (current()) port.onAuthFailure(context) }, onProgress = {},
+            onInvalidated = {}, onProgress = {},
             flush = { position, duration -> terminal(position, duration, eof = false) },
             ended = { position, duration -> terminal(position, duration, eof = true) },
-            expiresInMillis = { port.expiresInMillis(context) }, sessionKey = context.binding.route.sessionKey,
+            sessionKey = context.binding.route.sessionKey,
             preparationSource = PlaybackPreparationSource { position ->
                 if (!current()) return@PlaybackPreparationSource stale()
                 val first = attempt.generation == null

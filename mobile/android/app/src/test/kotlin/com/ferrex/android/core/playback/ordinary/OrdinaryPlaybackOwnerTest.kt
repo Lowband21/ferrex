@@ -98,8 +98,7 @@ class OrdinaryPlaybackOwnerTest {
         var id = 20
         val owner = makeOwner(scope)
         fun makeOwner(scope: CoroutineScope) = OrdinaryPlaybackOwner(host, endpoint, transport, store, scope, changes,
-            { true }, { _, _ -> nativeOwned }, { issued, offset -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", offset ?: 12000, 60)) },
-            { 60000 }, {}, {}, { rxId(id++) })
+            { true }, { _, _ -> nativeOwned }, { issued, offset -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", offset ?: 12000, 60)) }, {}, {}, { rxId(id++) })
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
     }
 

@@ -1,5 +1,7 @@
 package com.ferrex.android.core.channels
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.seriesFixtureBundle
 import com.ferrex.android.core.collections.*
@@ -54,7 +56,7 @@ private class SeriesCatalogRig(scheduler: TestCoroutineScheduler) {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelSourceCatalogTest {
-    @After fun revoke() { ContentAccessAuthority.revoke() }
+    @After fun revoke() { ContentAccessAuthority.lapse() }
 
     @Test fun missingResidentCatalogueWaitsForItsIoOwnerThenPagesWithoutReloadingAndInvalidatesOnNewState() = runTest {
         val rig = SeriesCatalogRig(testScheduler)
@@ -115,7 +117,7 @@ class ChannelSourceCatalogTest {
         val pending = async { rig.reader.read(old, rig.query) }
         runCurrent()
         // Re-verifying the same grant preserves its epoch; revoke it to replace this visit.
-        ContentAccessAuthority.revoke()
+        ContentAccessAuthority.lapse()
         val next = verifiedTestScope(old.origin, old.route.identity.accountId, listOf(rig.library.id))
         assertEquals(rig.scope.directoryName, next.directoryName)
         assertNotEquals(rig.scope.authorizationEpoch, next.authorizationEpoch)

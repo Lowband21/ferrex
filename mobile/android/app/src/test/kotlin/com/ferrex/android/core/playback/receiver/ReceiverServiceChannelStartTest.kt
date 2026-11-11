@@ -86,11 +86,10 @@ class ReceiverServiceChannelStartTest {
             }
             val ticket = finiteTicket()
             val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.1, false, "source")
-            val channel = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), backgroundScope, { true }, changes,
-                { 60000 }, { route }, { _, resolved, position ->
+            val channel = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), backgroundScope, { true }, changes, { route }, { _, resolved, position ->
                     assertEquals(711L, position)
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(resolved, "https://example.test/unused", position ?: 0, 60))
-                }, { _, _, _ -> }, {}, {}, { 100 })
+                }, { _, _, _ -> }, {}, { 100 })
             channel.controller.bind(binding); runCurrent()
             val session = if (personal) ChannelSessionDocument.Personal(personalSession(binding, revision = 7)) else
                 ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 7,

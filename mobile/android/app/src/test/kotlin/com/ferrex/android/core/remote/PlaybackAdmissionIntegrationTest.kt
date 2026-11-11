@@ -1,6 +1,8 @@
 @file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 package com.ferrex.android.core.remote
 
+import com.ferrex.android.core.contentaccess.lapse
+
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.connection.testSession
@@ -37,7 +39,7 @@ class PlaybackAdmissionIntegrationTest {
     private val dispatcher = StandardTestDispatcher()
     private val fixtures = mutableListOf<Fixture>()
     @Before fun main() { Dispatchers.setMain(dispatcher) }
-    @After fun close() { fixtures.forEach { it.close() }; ContentAccessAuthority.revoke(); Dispatchers.resetMain() }
+    @After fun close() { fixtures.forEach { it.close() }; ContentAccessAuthority.lapse(); Dispatchers.resetMain() }
 
     @Test fun coldAndWarmMovieAndEpisodeLoadsUseTheSameAdmissionAndNeverRequireAnArchive() = runTest(dispatcher) {
         for (type in listOf(BrowseMediaType.Movie, BrowseMediaType.Episode)) for (warm in listOf(false, true)) {
@@ -93,7 +95,7 @@ class PlaybackAdmissionIntegrationTest {
 
     @Test fun revokedAuthorityDuringMetadataReadCannotBindOrStartANativePlayer() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Movie).also(fixtures::add)
-        f.onReference = { ContentAccessAuthority.revoke() }
+        f.onReference = { ContentAccessAuthority.lapse() }
         f.adapter.command(f.load())
         settle(f) { f.results.isNotEmpty() }
         assertEquals(CommandResult.Err(Detail(PlaybackAdmissionFailure.AuthorityChanged.message)), f.results.single())
@@ -186,7 +188,7 @@ class PlaybackAdmissionIntegrationTest {
                 CollectionAuthority.fromVerifiedSession(origin, account, sessions.value!!.sessionKey)?.let { CollectionCredentials(it, "fixture-bearer") }
             })
             targets = PlaybackTargetAdmission({ LibraryIndexBinding.current(sessions.value, ContentAccessAuthority.state.value) }, { archive }, resolver)
-            dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, {}, {}, targets = targets)
+            dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, onProgress = {}, targets = targets)
             val boot = Id(uuid(8))
             val clock = RemoteClock().also { it.observe(boot, 0, 0, 0, 0) }
             adapter = RemoteAdapter(host, scope, clock, { boot }, { at }, { dependencies.admitVideo(it.id.value) }, {},

@@ -37,10 +37,8 @@ internal class MemoryChannelStore : ChannelPendingStore {
 internal class RecordingChannelEffects : ChannelEffects {
     val playback = mutableListOf<ChannelPlaybackContext>()
     val acknowledgements = mutableListOf<ChannelMutation>()
-    val auth = mutableListOf<ChannelBinding>()
     override fun onPlayback(context: ChannelPlaybackContext) { playback += context }
     override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { acknowledgements += mutation }
-    override fun onAuthFailure(binding: ChannelBinding) { auth += binding }
 }
 internal class FakeChannelTransport : ChannelTransport {
     var binding = channelBinding()
@@ -445,7 +443,7 @@ class ChannelControllerTest {
         controller.personal(active, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)); runCurrent()
         val operation = transport.mutations.single(); active = channelBinding(login = "replacement"); controller.bind(active); runCurrent()
         waiting.complete(transport.acknowledge(operation, true)); runCurrent()
-        assertEquals(active, controller.state.value.binding); assertTrue(effects.playback.isEmpty()); assertTrue(effects.auth.isEmpty())
+        assertEquals(active, controller.state.value.binding); assertTrue(effects.playback.isEmpty())
     }
     @Test fun stalePreviewCannotReplaceEditedDraftAndStartingChoiceBlocksSave() = runTest {
         val transport = FakeChannelTransport(); val effects = RecordingChannelEffects(); val waiting = CompletableDeferred<ChannelResult<PersonalChannelPreview>>()

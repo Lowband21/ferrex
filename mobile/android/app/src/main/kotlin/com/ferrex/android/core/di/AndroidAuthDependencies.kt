@@ -242,7 +242,6 @@ internal class AndroidAuthDependencies(
 
     val playbackSessions by lazy { com.ferrex.android.core.playback.PlaybackSessionDependencies(
         connection.session, ContentAccessAuthority.state, authInterceptor, collectionScope,
-        onInvalidated = { connection.unauthorized() },
         targets = playbackTargets,
         onProgress = { route ->
             watchStateInvalidationBus.notifyWatchStateChanged("playback progress:${route.logicalMediaId}")
@@ -328,7 +327,7 @@ internal class AndroidAuthDependencies(
         synchronized(authInterceptor) {
             if (homeBinding() != binding) null else runCatching {
                 val credential = authInterceptor.bindAuthRequest(binding.scope.origin)
-                credential.bearer?.let { bearer -> HomeCredentials(bearer) {
+                credential.bearer?.let { bearer -> HomeCredentials(bearer, { authInterceptor.answered(credential, it) }) {
                     homeBinding() == binding && authInterceptor.isCurrent(credential)
                 } }
             }.getOrNull()
@@ -338,11 +337,6 @@ internal class AndroidAuthDependencies(
         homeTransport,
         HomePendingStore({ homePendingRoot(context.noBackupFilesDir.toPath()) }),
         authorityCurrent = { homeBinding() == it },
-        onAuthFailure = { binding ->
-            authScope.launch(Dispatchers.Main.immediate) {
-                if (homeBinding() == binding) connection.unauthorized()
-            }
-        },
     )
 
     private fun globalWatchBinding() = homeBinding()?.let {
