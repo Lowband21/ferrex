@@ -1,0 +1,402 @@
+{
+  "description": "Failure mapping: http_403 on refresh shows Expired.",
+  "events": [
+    {
+      "event": {
+        "start": {
+          "capabilities": {
+            "can_change_server": true,
+            "can_clear_cache": true,
+            "can_export_diagnostics": true,
+            "can_quit": true,
+            "can_reset_connection": true
+          },
+          "seed": 54324596800094210
+        }
+      },
+      "now": {
+        "mono_us": 5000000000,
+        "unix_ms": 1794312000000
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 1,
+          "result": {
+            "stored_session": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000040000,
+        "unix_ms": 1794312000040
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": "reachable"
+        }
+      },
+      "now": {
+        "mono_us": 5000080000,
+        "unix_ms": 1794312000080
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 3,
+          "result": {
+            "failed": {
+              "failure": {
+                "http": {
+                  "status": 401
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000120000,
+        "unix_ms": 1794312000120
+      }
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "failed": {
+              "failure": {
+                "http": {
+                  "status": 403
+                }
+              }
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      }
+    }
+  ],
+  "kind": "trace",
+  "steps": [
+    {
+      "effects": [
+        {
+          "read_stored_session": {
+            "op": 1
+          }
+        }
+      ],
+      "revision": 1,
+      "view": {
+        "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try the connection again without changing saved Ferrex data.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
+        },
+        "state": {
+          "connecting": {
+            "server": null
+          }
+        },
+        "status": {
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "probe_server": {
+            "epoch": 1,
+            "op": 2,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
+      "revision": 2,
+      "view": {
+        "actions": [
+          {
+            "availability": {
+              "disabled": {
+                "reason": {
+                  "en": "Connecting…",
+                  "key": "connection.retry.connecting"
+                }
+              }
+            },
+            "detail": {
+              "en": "Try the connection again without changing saved Ferrex data.",
+              "key": "connection.action.retry.detail"
+            },
+            "kind": "retry",
+            "label": {
+              "en": "Retry",
+              "key": "connection.action.retry"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Clear only the local Ferrex session and return to sign in.",
+              "key": "connection.action.sign_out.detail"
+            },
+            "kind": "sign_out",
+            "label": {
+              "en": "Sign out",
+              "key": "connection.action.sign_out"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "key": "connection.action.reset_connection.detail"
+            },
+            "kind": "reset_connection",
+            "label": {
+              "en": "Reset connection",
+              "key": "connection.action.reset_connection"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+              "key": "connection.action.clear_cache.detail"
+            },
+            "kind": "clear_cache",
+            "label": {
+              "en": "Clear cache",
+              "key": "connection.action.clear_cache"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+          "key": "connection.network.connecting"
+        },
+        "state": {
+          "connecting": {
+            "server": "https://ferrex.test"
+          }
+        },
+        "status": {
+          "detail": "Connecting to the Ferrex server…",
+          "key": "connection.connecting",
+          "short": "Connecting…"
+        }
+      },
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "validate_session": {
+            "account": "0195f1c2-7a00-7000-8000-000000000001",
+            "epoch": 1,
+            "op": 3,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "refresh": {
+            "account": "0195f1c2-7a00-7000-8000-000000000001",
+            "epoch": 1,
+            "op": 4,
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
+      "revision": 2,
+      "view": null,
+      "wake_at_us": null
+    },
+    {
+      "effects": [
+        {
+          "clear_session": {
+            "op": 5,
+            "scope": "session",
+            "server": "https://ferrex.test"
+          }
+        }
+      ],
+      "revision": 3,
+      "view": {
+        "actions": [
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+              "key": "connection.action.change_server.detail"
+            },
+            "kind": "change_server",
+            "label": {
+              "en": "Change server",
+              "key": "connection.action.change_server"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+              "key": "connection.action.reset_connection.detail"
+            },
+            "kind": "reset_connection",
+            "label": {
+              "en": "Reset connection",
+              "key": "connection.action.reset_connection"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Export redacted diagnostics for support without exposing tokens.",
+              "key": "connection.action.diagnostics.detail"
+            },
+            "kind": "diagnostics",
+            "label": {
+              "en": "Export diagnostics",
+              "key": "connection.action.diagnostics"
+            }
+          },
+          {
+            "availability": "enabled",
+            "detail": {
+              "en": "Close Ferrex.",
+              "key": "connection.action.quit.detail"
+            },
+            "kind": "quit",
+            "label": {
+              "en": "Quit",
+              "key": "connection.action.quit"
+            }
+          }
+        ],
+        "network_actions": false,
+        "network_message": {
+          "en": "Playback and watch updates need a verified connection.",
+          "key": "connection.network.unavailable"
+        },
+        "state": {
+          "login_expired": {
+            "server": "https://ferrex.test"
+          }
+        },
+        "status": {
+          "detail": "Your session has ended. Sign in again to continue.",
+          "key": "connection.login_expired",
+          "short": "Sign in again"
+        }
+      },
+      "wake_at_us": null
+    }
+  ],
+  "version": 1
+}

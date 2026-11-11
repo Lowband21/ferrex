@@ -1,0 +1,2278 @@
+{
+  "description": "C1/C4 with collection save: an add whose answer is lost is unknown; the connection drops and returns with the same session; AuthorityRestored routed to Resumed makes the save read membership (its check step), never resend the add, and settle as saved.",
+  "events": [
+    {
+      "event": {
+        "start": {
+          "capabilities": {
+            "can_change_server": true,
+            "can_clear_cache": true,
+            "can_export_diagnostics": true,
+            "can_quit": true,
+            "can_reset_connection": true
+          },
+          "seed": 54324596800094210
+        }
+      },
+      "now": {
+        "mono_us": 5000000000,
+        "unix_ms": 1794312000000
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 1,
+          "result": {
+            "stored_session": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000040000,
+        "unix_ms": 1794312000040
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": "reachable"
+        }
+      },
+      "now": {
+        "mono_us": 5000080000,
+        "unix_ms": 1794312000080
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 3,
+          "result": {
+            "validated": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000120000,
+        "unix_ms": 1794312000120
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "verified": {
+              "lease": {
+                "lease": {
+                  "request_nonce": "cc2521d9a7878738d575419aab619874",
+                  "server_now": "2026-11-10T12:00:00.140Z",
+                  "version": 2
+                }
+              },
+              "snapshot": {
+                "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "expires_at": "2026-11-11T12:00:00.125Z",
+                "permitted_library_ids": [
+                  "0195f1c2-7a00-7000-8000-0000000000b1"
+                ],
+                "policy_revision": 3,
+                "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
+                "verified_at": "2026-11-10T12:00:00.125Z"
+              },
+              "started_mono_us": 5000120000
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "bind": {
+          "binding": {
+            "admin": false,
+            "authority": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "corpus_revision": 7,
+              "epoch": 1,
+              "server": "https://ferrex.test"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "open": {
+          "library": null,
+          "media": {
+            "id": "636f6c6c-7361-7000-8000-000000000001",
+            "kind": "movie"
+          },
+          "title": "Work 1"
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 2,
+          "result": {
+            "destinations": {
+              "destinations": [
+                {
+                  "archived": false,
+                  "key": "636f6c6c-7361-7000-8000-000000001001",
+                  "kind_manual": true,
+                  "media_scope": "all",
+                  "owner_user": "0195f1c2-7a00-7000-8000-000000000001",
+                  "private": true,
+                  "revision": 1,
+                  "source_manual": true,
+                  "title": "Keep",
+                  "user_scope": true
+                }
+              ],
+              "more": false
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "choose": {
+          "destination": "636f6c6c-7361-7000-8000-000000001001",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "activate": {
+          "action": "submit",
+          "layer": 1
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 4,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": false,
+              "revision": 1
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 5,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 6,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "unreachable": {
+          "epoch": 1
+        }
+      },
+      "now": {
+        "mono_us": 5000160000,
+        "unix_ms": 1794312000160
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 5,
+          "result": {
+            "failed": {
+              "failure": "network"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5000200000,
+        "unix_ms": 1794312000200
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": "tick",
+      "now": {
+        "mono_us": 5001099320,
+        "unix_ms": 1794312001099
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 6,
+          "result": "reachable"
+        }
+      },
+      "now": {
+        "mono_us": 5001139320,
+        "unix_ms": 1794312001139
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 7,
+          "result": {
+            "validated": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001"
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5001179320,
+        "unix_ms": 1794312001179
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 8,
+          "result": {
+            "verified": {
+              "lease": {
+                "lease": {
+                  "request_nonce": "1af63879a1363e0560362888e8faa7ae",
+                  "server_now": "2026-11-10T12:00:01.199Z",
+                  "version": 2
+                }
+              },
+              "snapshot": {
+                "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "expires_at": "2026-11-11T12:00:01.184Z",
+                "permitted_library_ids": [
+                  "0195f1c2-7a00-7000-8000-0000000000b1"
+                ],
+                "policy_revision": 3,
+                "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
+                "verified_at": "2026-11-10T12:00:01.184Z"
+              },
+              "started_mono_us": 5001179320
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5001219320,
+        "unix_ms": 1794312001219
+      },
+      "target": "lifecycle"
+    },
+    {
+      "event": "resumed",
+      "now": {
+        "mono_us": 5001219320,
+        "unix_ms": 1794312001219
+      },
+      "target": "save"
+    },
+    {
+      "event": {
+        "effect": {
+          "op": 7,
+          "result": {
+            "membership": {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "present": true,
+              "revision": 2
+            }
+          }
+        }
+      },
+      "now": {
+        "mono_us": 5001219320,
+        "unix_ms": 1794312001219
+      },
+      "target": "save"
+    }
+  ],
+  "kind": "composition",
+  "page_size": 256,
+  "steps": [
+    {
+      "step": {
+        "effects": [
+          {
+            "read_stored_session": {
+              "op": 1
+            }
+          }
+        ],
+        "revision": 1,
+        "view": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Connecting…",
+                    "key": "connection.retry.connecting"
+                  }
+                }
+              },
+              "detail": {
+                "en": "Try the connection again without changing saved Ferrex data.",
+                "key": "connection.action.retry.detail"
+              },
+              "kind": "retry",
+              "label": {
+                "en": "Retry",
+                "key": "connection.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": false,
+          "network_message": {
+            "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+            "key": "connection.network.connecting"
+          },
+          "state": {
+            "connecting": {
+              "server": null
+            }
+          },
+          "status": {
+            "detail": "Connecting to the Ferrex server…",
+            "key": "connection.connecting",
+            "short": "Connecting…"
+          }
+        },
+        "wake_at_us": null
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "probe_server": {
+              "epoch": 1,
+              "op": 2,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 2,
+        "view": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Connecting…",
+                    "key": "connection.retry.connecting"
+                  }
+                }
+              },
+              "detail": {
+                "en": "Try the connection again without changing saved Ferrex data.",
+                "key": "connection.action.retry.detail"
+              },
+              "kind": "retry",
+              "label": {
+                "en": "Retry",
+                "key": "connection.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear only the local Ferrex session and return to sign in.",
+                "key": "connection.action.sign_out.detail"
+              },
+              "kind": "sign_out",
+              "label": {
+                "en": "Sign out",
+                "key": "connection.action.sign_out"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+                "key": "connection.action.change_server.detail"
+              },
+              "kind": "change_server",
+              "label": {
+                "en": "Change server",
+                "key": "connection.action.change_server"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+                "key": "connection.action.reset_connection.detail"
+              },
+              "kind": "reset_connection",
+              "label": {
+                "en": "Reset connection",
+                "key": "connection.action.reset_connection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+                "key": "connection.action.clear_cache.detail"
+              },
+              "kind": "clear_cache",
+              "label": {
+                "en": "Clear cache",
+                "key": "connection.action.clear_cache"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": false,
+          "network_message": {
+            "en": "Ferrex is connecting; playback and watch updates start once it is online.",
+            "key": "connection.network.connecting"
+          },
+          "state": {
+            "connecting": {
+              "server": "https://ferrex.test"
+            }
+          },
+          "status": {
+            "detail": "Connecting to the Ferrex server…",
+            "key": "connection.connecting",
+            "short": "Connecting…"
+          }
+        },
+        "wake_at_us": null
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "validate_session": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "epoch": 1,
+              "op": 3,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 2,
+        "view": null,
+        "wake_at_us": null
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "verify_access": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "epoch": 1,
+              "nonce": "cc2521d9a7878738d575419aab619874",
+              "op": 4,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 2,
+        "view": null,
+        "wake_at_us": null
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "persist": {
+              "bytes": [
+                70,
+                88,
+                67,
+                76,
+                1,
+                19,
+                0,
+                0,
+                0,
+                104,
+                116,
+                116,
+                112,
+                115,
+                58,
+                47,
+                47,
+                102,
+                101,
+                114,
+                114,
+                101,
+                120,
+                46,
+                116,
+                101,
+                115,
+                116,
+                36,
+                0,
+                0,
+                0,
+                48,
+                49,
+                57,
+                53,
+                102,
+                49,
+                99,
+                50,
+                45,
+                55,
+                97,
+                48,
+                48,
+                45,
+                55,
+                48,
+                48,
+                48,
+                45,
+                56,
+                48,
+                48,
+                48,
+                45,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                49
+              ],
+              "slot": "connection_lifecycle.lease_floor"
+            }
+          },
+          {
+            "authority_changed": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              }
+            }
+          }
+        ],
+        "revision": 3,
+        "view": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear only the local Ferrex session and return to sign in.",
+                "key": "connection.action.sign_out.detail"
+              },
+              "kind": "sign_out",
+              "label": {
+                "en": "Sign out",
+                "key": "connection.action.sign_out"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+                "key": "connection.action.change_server.detail"
+              },
+              "kind": "change_server",
+              "label": {
+                "en": "Change server",
+                "key": "connection.action.change_server"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+                "key": "connection.action.reset_connection.detail"
+              },
+              "kind": "reset_connection",
+              "label": {
+                "en": "Reset connection",
+                "key": "connection.action.reset_connection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+                "key": "connection.action.clear_cache.detail"
+              },
+              "kind": "clear_cache",
+              "label": {
+                "en": "Clear cache",
+                "key": "connection.action.clear_cache"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": true,
+          "network_message": null,
+          "state": {
+            "ready": {
+              "access": {
+                "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "expires_at": "2026-11-11T12:00:00.125Z",
+                "permitted_library_ids": [
+                  "0195f1c2-7a00-7000-8000-0000000000b1"
+                ],
+                "policy_revision": 3,
+                "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
+                "verified_at": "2026-11-10T12:00:00.125Z"
+              },
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              }
+            }
+          },
+          "status": {
+            "detail": "Connected.",
+            "key": "connection.ready",
+            "short": "Online"
+          }
+        },
+        "wake_at_us": 5030160000
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [],
+        "revision": 0,
+        "view": null,
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "list_destinations": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "item_key": "movie:636f6c6c-7361-7000-8000-000000000001",
+              "op": 2
+            }
+          }
+        ],
+        "revision": 1,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": true,
+            "destination": null,
+            "destination_key": null,
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 1,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": false,
+            "page": null,
+            "phase": null,
+            "state": "loading",
+            "status": {
+              "detail": "Loading collections…",
+              "key": "collection_save.status.loading",
+              "short": "Loading collections…"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [],
+          "recent": []
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [],
+        "revision": 2,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "new_collection",
+                "label": {
+                  "en": "New collection",
+                  "key": "collection_save.action.new_collection"
+                },
+                "primary": false,
+                "short": {
+                  "en": "New collection",
+                  "key": "collection_save.action.new_collection"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": false,
+            "destination": null,
+            "destination_key": null,
+            "destinations": [
+              {
+                "key": "636f6c6c-7361-7000-8000-000000001001",
+                "label": "Keep",
+                "needs_check": false,
+                "selected": false,
+                "title": "Keep"
+              }
+            ],
+            "focus": {
+              "destination": {
+                "key": "636f6c6c-7361-7000-8000-000000001001"
+              }
+            },
+            "id": 1,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": false,
+            "page": {
+              "count": 1,
+              "index": 0,
+              "total": 1
+            },
+            "phase": null,
+            "state": "choosing",
+            "status": {
+              "detail": "Choose a collection",
+              "key": "collection_save.status.choose",
+              "short": "Choose a collection"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [],
+          "recent": []
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [],
+        "revision": 3,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "submit",
+                "label": {
+                  "en": "Save Work 1 → Keep",
+                  "key": "collection_save.action.save_to"
+                },
+                "primary": true,
+                "short": {
+                  "en": "Save",
+                  "key": "collection_save.action.save"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "new_collection",
+                "label": {
+                  "en": "New collection",
+                  "key": "collection_save.action.new_collection"
+                },
+                "primary": false,
+                "short": {
+                  "en": "New collection",
+                  "key": "collection_save.action.new_collection"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": false,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [
+              {
+                "key": "636f6c6c-7361-7000-8000-000000001001",
+                "label": "Selected · Keep",
+                "needs_check": false,
+                "selected": true,
+                "title": "Keep"
+              }
+            ],
+            "focus": {
+              "destination": {
+                "key": "636f6c6c-7361-7000-8000-000000001001"
+              }
+            },
+            "id": 1,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": false,
+            "page": {
+              "count": 1,
+              "index": 0,
+              "total": 1
+            },
+            "phase": null,
+            "state": "choosing",
+            "status": {
+              "detail": "Choose a collection",
+              "key": "collection_save.status.choose",
+              "short": "Choose a collection"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [],
+          "recent": []
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "read_membership": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 4
+            }
+          }
+        ],
+        "revision": 4,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": true,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": true,
+            "page": null,
+            "phase": "in_progress",
+            "state": "reading_before_save",
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "in_progress",
+              "state": "reading_before_save",
+              "status": {
+                "detail": "Saving to Keep…",
+                "key": "collection_save.status.saving",
+                "short": "Saving to Keep…"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "add": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "expected_revision": 1,
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 5
+            }
+          },
+          {
+            "persist": {
+              "bytes": [
+                70,
+                88,
+                67,
+                83,
+                1,
+                36,
+                0,
+                0,
+                0,
+                48,
+                49,
+                57,
+                53,
+                102,
+                49,
+                99,
+                50,
+                45,
+                55,
+                97,
+                48,
+                48,
+                45,
+                55,
+                48,
+                48,
+                48,
+                45,
+                56,
+                48,
+                48,
+                48,
+                45,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                48,
+                49,
+                19,
+                0,
+                0,
+                0,
+                104,
+                116,
+                116,
+                112,
+                115,
+                58,
+                47,
+                47,
+                102,
+                101,
+                114,
+                114,
+                101,
+                120,
+                46,
+                116,
+                101,
+                115,
+                116,
+                1,
+                0,
+                0,
+                99,
+                111,
+                108,
+                108,
+                115,
+                97,
+                112,
+                0,
+                128,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                6,
+                0,
+                0,
+                0,
+                87,
+                111,
+                114,
+                107,
+                32,
+                49,
+                0,
+                1,
+                99,
+                111,
+                108,
+                108,
+                115,
+                97,
+                112,
+                0,
+                128,
+                0,
+                0,
+                0,
+                0,
+                0,
+                16,
+                1,
+                4,
+                0,
+                0,
+                0,
+                75,
+                101,
+                101,
+                112,
+                0
+              ],
+              "slot": "collection_save.pending"
+            }
+          }
+        ],
+        "revision": 5,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": true,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": true,
+            "page": null,
+            "phase": "in_progress",
+            "state": "saving",
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [
+            {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "revision": 1
+            }
+          ],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "in_progress",
+              "state": "saving",
+              "status": {
+                "detail": "Saving to Keep…",
+                "key": "collection_save.status.saving",
+                "short": "Saving to Keep…"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "read_membership": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 6
+            }
+          }
+        ],
+        "revision": 6,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": true,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": true,
+            "page": null,
+            "phase": "in_progress",
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [
+            {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "revision": 1
+            }
+          ],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "in_progress",
+              "state": {
+                "reading": {
+                  "kind": "save"
+                }
+              },
+              "status": {
+                "detail": "Saving to Keep…",
+                "key": "collection_save.status.saving",
+                "short": "Saving to Keep…"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [],
+        "revision": 7,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "try_again",
+                "label": {
+                  "en": "Try again",
+                  "key": "collection_save.action.try_again"
+                },
+                "primary": true,
+                "short": {
+                  "en": "Try again",
+                  "key": "collection_save.action.try_again"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": false,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "try_again"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [
+              {
+                "en": "No connection.",
+                "key": "collection_save.reason.offline"
+              }
+            ],
+            "operation": true,
+            "page": null,
+            "phase": "failed",
+            "state": {
+              "unconfirmed": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Couldn't save to Keep",
+              "key": "collection_save.status.save_failed",
+              "short": "Couldn't save to Keep"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [
+            {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "revision": 1
+            }
+          ],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "failed",
+              "state": {
+                "unconfirmed": {
+                  "kind": "save"
+                }
+              },
+              "status": {
+                "detail": "Couldn't save to Keep",
+                "key": "collection_save.status.save_failed",
+                "short": "Couldn't save to Keep"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "probe_server": {
+              "epoch": 1,
+              "op": 5,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 3,
+        "view": null,
+        "wake_at_us": 91313791329
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [],
+        "revision": 4,
+        "view": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Try the connection again without changing saved Ferrex data.",
+                "key": "connection.action.retry.detail"
+              },
+              "kind": "retry",
+              "label": {
+                "en": "Retry",
+                "key": "connection.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear only the local Ferrex session and return to sign in.",
+                "key": "connection.action.sign_out.detail"
+              },
+              "kind": "sign_out",
+              "label": {
+                "en": "Sign out",
+                "key": "connection.action.sign_out"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+                "key": "connection.action.change_server.detail"
+              },
+              "kind": "change_server",
+              "label": {
+                "en": "Change server",
+                "key": "connection.action.change_server"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+                "key": "connection.action.reset_connection.detail"
+              },
+              "kind": "reset_connection",
+              "label": {
+                "en": "Reset connection",
+                "key": "connection.action.reset_connection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+                "key": "connection.action.clear_cache.detail"
+              },
+              "kind": "clear_cache",
+              "label": {
+                "en": "Clear cache",
+                "key": "connection.action.clear_cache"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": false,
+          "network_message": {
+            "en": "Reconnect before starting playback or updating watch state.",
+            "key": "connection.network.reconnect"
+          },
+          "state": {
+            "unavailable": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "cached": true,
+              "cause": "unreachable",
+              "checking": false,
+              "next_retry_at_us": 5001099320,
+              "server": "https://ferrex.test"
+            }
+          },
+          "status": {
+            "detail": "The server can't be reached. Ferrex will try again automatically.",
+            "key": "connection.unavailable.unreachable",
+            "short": "Offline"
+          }
+        },
+        "wake_at_us": 5001099320
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "probe_server": {
+              "epoch": 1,
+              "op": 6,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 5,
+        "view": {
+          "actions": [
+            {
+              "availability": {
+                "disabled": {
+                  "reason": {
+                    "en": "Checking the connection…",
+                    "key": "connection.retry.checking"
+                  }
+                }
+              },
+              "detail": {
+                "en": "Try the connection again without changing saved Ferrex data.",
+                "key": "connection.action.retry.detail"
+              },
+              "kind": "retry",
+              "label": {
+                "en": "Retry",
+                "key": "connection.action.retry"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear only the local Ferrex session and return to sign in.",
+                "key": "connection.action.sign_out.detail"
+              },
+              "kind": "sign_out",
+              "label": {
+                "en": "Sign out",
+                "key": "connection.action.sign_out"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+                "key": "connection.action.change_server.detail"
+              },
+              "kind": "change_server",
+              "label": {
+                "en": "Change server",
+                "key": "connection.action.change_server"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+                "key": "connection.action.reset_connection.detail"
+              },
+              "kind": "reset_connection",
+              "label": {
+                "en": "Reset connection",
+                "key": "connection.action.reset_connection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+                "key": "connection.action.clear_cache.detail"
+              },
+              "kind": "clear_cache",
+              "label": {
+                "en": "Clear cache",
+                "key": "connection.action.clear_cache"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": false,
+          "network_message": {
+            "en": "Reconnect before starting playback or updating watch state.",
+            "key": "connection.network.reconnect"
+          },
+          "state": {
+            "unavailable": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "cached": true,
+              "cause": "unreachable",
+              "checking": true,
+              "next_retry_at_us": null,
+              "server": "https://ferrex.test"
+            }
+          },
+          "status": {
+            "detail": "Checking the connection…",
+            "key": "connection.unavailable.checking",
+            "short": "Reconnecting…"
+          }
+        },
+        "wake_at_us": 91313791329
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "validate_session": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "epoch": 1,
+              "op": 7,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 5,
+        "view": null,
+        "wake_at_us": 91313791329
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "verify_access": {
+              "account": "0195f1c2-7a00-7000-8000-000000000001",
+              "epoch": 1,
+              "nonce": "1af63879a1363e0560362888e8faa7ae",
+              "op": 8,
+              "server": "https://ferrex.test"
+            }
+          }
+        ],
+        "revision": 5,
+        "view": null,
+        "wake_at_us": 91313791329
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "authority_restored": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              }
+            }
+          }
+        ],
+        "revision": 6,
+        "view": {
+          "actions": [
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear only the local Ferrex session and return to sign in.",
+                "key": "connection.action.sign_out.detail"
+              },
+              "kind": "sign_out",
+              "label": {
+                "en": "Sign out",
+                "key": "connection.action.sign_out"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Open the Ferrex server picker while keeping local recovery controls available.",
+                "key": "connection.action.change_server.detail"
+              },
+              "kind": "change_server",
+              "label": {
+                "en": "Change server",
+                "key": "connection.action.change_server"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Reset saved Ferrex connection metadata and scoped caches while preserving app data.",
+                "key": "connection.action.reset_connection.detail"
+              },
+              "kind": "reset_connection",
+              "label": {
+                "en": "Reset connection",
+                "key": "connection.action.reset_connection"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Export redacted diagnostics for support without exposing tokens.",
+                "key": "connection.action.diagnostics.detail"
+              },
+              "kind": "diagnostics",
+              "label": {
+                "en": "Export diagnostics",
+                "key": "connection.action.diagnostics"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Clear scoped Ferrex media or image cache entries while preserving app data.",
+                "key": "connection.action.clear_cache.detail"
+              },
+              "kind": "clear_cache",
+              "label": {
+                "en": "Clear cache",
+                "key": "connection.action.clear_cache"
+              }
+            },
+            {
+              "availability": "enabled",
+              "detail": {
+                "en": "Close Ferrex.",
+                "key": "connection.action.quit.detail"
+              },
+              "kind": "quit",
+              "label": {
+                "en": "Quit",
+                "key": "connection.action.quit"
+              }
+            }
+          ],
+          "network_actions": true,
+          "network_message": null,
+          "state": {
+            "ready": {
+              "access": {
+                "account_id": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "expires_at": "2026-11-11T12:00:01.184Z",
+                "permitted_library_ids": [
+                  "0195f1c2-7a00-7000-8000-0000000000b1"
+                ],
+                "policy_revision": 3,
+                "server_id": "0195f1c2-7a00-7000-8000-0000000000aa",
+                "verified_at": "2026-11-10T12:00:01.184Z"
+              },
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              }
+            }
+          },
+          "status": {
+            "detail": "Connected.",
+            "key": "connection.ready",
+            "short": "Online"
+          }
+        },
+        "wake_at_us": 5031219320
+      },
+      "target": "lifecycle"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "read_membership": {
+              "authority": {
+                "account": "0195f1c2-7a00-7000-8000-000000000001",
+                "corpus_revision": 7,
+                "epoch": 1,
+                "server": "https://ferrex.test"
+              },
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 7
+            }
+          }
+        ],
+        "revision": 8,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": true,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": true,
+            "page": null,
+            "phase": "in_progress",
+            "state": {
+              "reading": {
+                "kind": "save"
+              }
+            },
+            "status": {
+              "detail": "Saving to Keep…",
+              "key": "collection_save.status.saving",
+              "short": "Saving to Keep…"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [
+            {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "revision": 1
+            }
+          ],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "in_progress",
+              "state": {
+                "reading": {
+                  "kind": "save"
+                }
+              },
+              "status": {
+                "detail": "Saving to Keep…",
+                "key": "collection_save.status.saving",
+                "short": "Saving to Keep…"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    },
+    {
+      "step": {
+        "effects": [
+          {
+            "persist": {
+              "bytes": [],
+              "slot": "collection_save.pending"
+            }
+          }
+        ],
+        "revision": 9,
+        "view": {
+          "layer": {
+            "actions": [
+              {
+                "availability": "enabled",
+                "kind": "view_collection",
+                "label": {
+                  "en": "View Keep",
+                  "key": "collection_save.action.view"
+                },
+                "primary": false,
+                "short": {
+                  "en": "View collection",
+                  "key": "collection_save.action.view"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "change_destination",
+                "label": {
+                  "en": "Choose another collection",
+                  "key": "collection_save.action.change_destination"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Choose another collection",
+                  "key": "collection_save.action.change_destination"
+                }
+              },
+              {
+                "availability": "enabled",
+                "kind": "dismiss",
+                "label": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                },
+                "primary": false,
+                "short": {
+                  "en": "Close",
+                  "key": "collection_save.action.close"
+                }
+              }
+            ],
+            "busy": false,
+            "destination": "Keep",
+            "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+            "destinations": [],
+            "focus": {
+              "action": {
+                "kind": "dismiss"
+              }
+            },
+            "id": 3,
+            "media": {
+              "id": "636f6c6c-7361-7000-8000-000000000001",
+              "kind": "movie"
+            },
+            "name": null,
+            "notes": [],
+            "operation": true,
+            "page": null,
+            "phase": "done",
+            "state": {
+              "settled": {
+                "outcome": {
+                  "present_after_read": {
+                    "kind": "save"
+                  }
+                }
+              }
+            },
+            "status": {
+              "detail": "Saved to Keep",
+              "key": "collection_save.status.saved",
+              "short": "Saved to Keep"
+            },
+            "title": "Work 1"
+          },
+          "notice": null,
+          "observed": [
+            {
+              "collection": "636f6c6c-7361-7000-8000-000000001001",
+              "revision": 2
+            }
+          ],
+          "recent": [
+            {
+              "destination": "Keep",
+              "destination_key": "636f6c6c-7361-7000-8000-000000001001",
+              "media": {
+                "id": "636f6c6c-7361-7000-8000-000000000001",
+                "kind": "movie"
+              },
+              "op": 3,
+              "phase": "done",
+              "state": {
+                "settled": {
+                  "outcome": {
+                    "present_after_read": {
+                      "kind": "save"
+                    }
+                  }
+                }
+              },
+              "status": {
+                "detail": "Saved to Keep",
+                "key": "collection_save.status.saved",
+                "short": "Saved to Keep"
+              },
+              "title": "Work 1",
+              "undoable": false
+            }
+          ]
+        },
+        "wake_at_us": null
+      },
+      "target": "save"
+    }
+  ],
+  "version": 1
+}
