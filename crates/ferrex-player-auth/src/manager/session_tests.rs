@@ -440,7 +440,7 @@ async fn unremembered_login_refresh_and_validation_never_create_token_cache() {
 
 #[tokio::test]
 async fn refresh_failures_are_classified_and_only_clear_session_clears_the_cache()
-{
+ {
     // The connection lifecycle reads the failure (D6): a refused refresh is a
     // 401 and shows the login expired, whose ClearSession forgets the stored
     // session; a server error is transient and keeps it.

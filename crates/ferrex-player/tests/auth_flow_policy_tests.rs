@@ -10,7 +10,6 @@ use ferrex_player_auth::security::secure_credential::SecureCredential;
 use ferrex_player_auth::types::{
     AuthenticationFlow, CredentialType, SetupStep,
 };
-use futures::StreamExt;
 
 fn make_user(
     id: uuid::Uuid,
@@ -161,7 +160,10 @@ async fn setup_status_threads_configured_policy_into_first_run_pin_entry() {
         ..Default::default()
     };
 
-    let _ = auth_updates::handle_setup_status_checked(&mut state, status);
+    // The lifecycle's probe reads the status (D6) and, signed out, the
+    // login flow finds no account to list.
+    ferrex_player::connection::testing::signed_out_with(&mut state, status);
+    let _ = update_auth(&mut state, AuthMessage::UsersLoaded(Ok(Vec::new())));
 
     assert_eq!(state.domains.auth.state.pin_policy.min_length, 5);
     assert_eq!(state.domains.auth.state.pin_policy.max_length, 6);
@@ -349,9 +351,9 @@ async fn pin_lockout_error_stops_loading_and_decrements_attempts() {
 #[tokio::test]
 async fn first_run_skip_pin_clears_partial_pin_and_completes() {
     let mut state = State::default();
-    let _ = auth_updates::handle_setup_status_checked(
+    auth_updates::handle_setup_status(
         &mut state,
-        SetupStatus {
+        &SetupStatus {
             needs_setup: true,
             ..Default::default()
         },
@@ -435,19 +437,23 @@ async fn pin_entry_can_fall_back_to_password_for_recovery() {
 }
 
 #[tokio::test]
-async fn reset_local_auth_completion_reconciles_server_setup_state() {
+async fn reset_local_auth_completion_shows_the_probed_login_flow() {
     let mut state = State::default();
+    // The lifecycle's probe read a server that needs setup (D6).
+    ferrex_player::connection::testing::signed_out_with(
+        &mut state,
+        SetupStatus {
+            needs_setup: true,
+            ..Default::default()
+        },
+    );
     let task = auth_updates::handle_local_auth_state_reset(&mut state, Ok(()));
     assert!(matches!(
         state.domains.auth.state.auth_flow,
-        AuthenticationFlow::LoadingUsers
+        AuthenticationFlow::FirstRunSetup { .. }
     ));
-    let mut stream = iced_runtime::task::into_stream(task)
-        .expect("reset must reconcile whether the server needs setup");
-    assert!(matches!(
-        stream.next().await,
-        Some(iced_runtime::Action::Output(AuthMessage::CheckSetupStatus))
-    ));
+    // The status is not read again: the probe is the only reachability check.
+    assert!(iced_runtime::task::into_stream(task).is_none());
 }
 
 #[tokio::test]

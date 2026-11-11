@@ -48,175 +48,166 @@ pub fn view_auth<'a>(
     // the session, or the server being unavailable (D6). Its signed-out
     // states show the native login flow.
     let connection: Option<Element<'a, DomainMessage>> =
-        match state.connection.state() {
-            Some(Connection::Connecting { .. }) => {
-                Some(view_loading_users(state))
-            }
-            Some(
-                Connection::NoServer { .. }
-                | Connection::Unavailable {
-                    authority: None, ..
-                },
-            ) => {
-                let sizes = &state.domains.ui.state.size_provider;
-                Some(
-                    auth_container(
-                        auth_card(server_recovery::status(state), sizes),
-                        sizes,
-                    )
-                    .into(),
-                )
-            }
-            _ => None,
-        };
-    let content: Element<'a, DomainMessage> = if let Some(connection) =
-        connection
-    {
-        connection
-    } else {
-        match auth_flow {
-        SetupStatusUnavailable => {
+        if recovery_shown(state) {
             let sizes = &state.domains.ui.state.size_provider;
-            auth_container(
-                auth_card(server_recovery::status(state), sizes),
-                sizes,
+            Some(
+                auth_container(
+                    auth_card(server_recovery::status(state), sizes),
+                    sizes,
+                )
+                .into(),
             )
-            .into()
-        }
+        } else if matches!(
+            state.connection.state(),
+            Some(Connection::Connecting { .. })
+        ) {
+            Some(view_loading_users(state))
+        } else {
+            None
+        };
+    let content: Element<'a, DomainMessage> =
+        if let Some(connection) = connection {
+            connection
+        } else {
+            match auth_flow {
+                PreAuthLogin {
+                    username,
+                    password,
+                    show_password,
+                    remember_device,
+                    error,
+                    loading,
+                } => view_pre_auth_login(
+                    state,
+                    username,
+                    password,
+                    *show_password,
+                    *remember_device,
+                    error.as_deref(),
+                    *loading,
+                ),
 
-        PreAuthLogin {
-            username,
-            password,
-            show_password,
-            remember_device,
-            error,
-            loading,
-        } => view_pre_auth_login(
-            state,
-            username,
-            password,
-            *show_password,
-            *remember_device,
-            error.as_deref(),
-            *loading,
-        ),
+                FirstRunSetup {
+                    current_step,
+                    username,
+                    password,
+                    confirm_password,
+                    display_name,
+                    setup_token,
+                    show_password,
+                    claim_code,
+                    claim_status,
+                    claim_loading,
+                    pin,
+                    confirm_pin,
+                    pin_entry_target,
+                    error,
+                    loading,
+                    setup_token_required,
+                    transition_direction,
+                    transition_progress,
+                    ..
+                } => setup_wizard::view_setup_wizard(
+                    state,
+                    current_step,
+                    username,
+                    password,
+                    confirm_password,
+                    display_name,
+                    setup_token,
+                    *show_password,
+                    claim_code.as_deref(),
+                    claim_status,
+                    *claim_loading,
+                    pin,
+                    confirm_pin,
+                    *pin_entry_target,
+                    error.as_deref(),
+                    *loading,
+                    *setup_token_required,
+                    transition_direction,
+                    *transition_progress,
+                ),
 
-        FirstRunSetup {
-            current_step,
-            username,
-            password,
-            confirm_password,
-            display_name,
-            setup_token,
-            show_password,
-            claim_code,
-            claim_status,
-            claim_loading,
-            pin,
-            confirm_pin,
-            pin_entry_target,
-            error,
-            loading,
-            setup_token_required,
-            transition_direction,
-            transition_progress,
-            ..
-        } => setup_wizard::view_setup_wizard(
-            state,
-            current_step,
-            username,
-            password,
-            confirm_password,
-            display_name,
-            setup_token,
-            *show_password,
-            claim_code.as_deref(),
-            claim_status,
-            *claim_loading,
-            pin,
-            confirm_pin,
-            *pin_entry_target,
-            error.as_deref(),
-            *loading,
-            *setup_token_required,
-            transition_direction,
-            *transition_progress,
-        ),
+                LoadingUsers => view_loading_users(state),
 
-        LoadingUsers => view_loading_users(state),
+                SelectingUser { users, error } => {
+                    view_user_selection_with_carousel(
+                        state,
+                        users,
+                        error.as_deref(),
+                        user_permissions,
+                    )
+                }
 
-        SelectingUser { users, error } => view_user_selection_with_carousel(
-            state,
-            users,
-            error.as_deref(),
-            user_permissions,
-        ),
+                CheckingDevice { user: _user } => {
+                    view_loading_users(state) // Show loading while checking device
+                }
 
-        CheckingDevice { user: _user } => {
-            view_loading_users(state) // Show loading while checking device
-        }
+                EnteringCredentials {
+                    user,
+                    input_type,
+                    input,
+                    show_password,
+                    remember_device,
+                    error,
+                    attempts_remaining,
+                    loading,
+                } => view_credential_entry(
+                    state,
+                    user,
+                    input_type,
+                    input,
+                    *show_password,
+                    *remember_device,
+                    error.as_deref(),
+                    *attempts_remaining,
+                    *loading,
+                ),
 
-        EnteringCredentials {
-            user,
-            input_type,
-            input,
-            show_password,
-            remember_device,
-            error,
-            attempts_remaining,
-            loading,
-        } => view_credential_entry(
-            state,
-            user,
-            input_type,
-            input,
-            *show_password,
-            *remember_device,
-            error.as_deref(),
-            *attempts_remaining,
-            *loading,
-        ),
+                SettingUpPin {
+                    user,
+                    pin,
+                    confirm_pin,
+                    pin_entry_target,
+                    error,
+                } => view_pin_setup(
+                    state,
+                    user,
+                    pin,
+                    confirm_pin,
+                    *pin_entry_target,
+                    error.as_deref(),
+                ),
 
-        SettingUpPin {
-            user,
-            pin,
-            confirm_pin,
-            pin_entry_target,
-            error,
-        } => view_pin_setup(
-            state,
-            user,
-            pin,
-            confirm_pin,
-            *pin_entry_target,
-            error.as_deref(),
-        ),
-
-        Authenticated {
-            user: _user,
-            mode: _mode,
-        } => {
-            // This state should not render auth views - the app should show main content
-            view_loading_users(state) // Fallback
-        }
-    }
-    };
-    let content = if !state.interface_mode.is_tenfoot()
-        && state.domains.auth.state.setup_status_failed
-        && !matches!(auth_flow, SetupStatusUnavailable)
-    {
-        use iced::widget::column;
-        column![server_recovery::status(state), content,]
-            .spacing(16)
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill)
-            .into()
-    } else {
-        content
-    };
+                Authenticated {
+                    user: _user,
+                    mode: _mode,
+                } => {
+                    // This state should not render auth views - the app should show main content
+                    view_loading_users(state) // Fallback
+                }
+            }
+        };
     if state.interface_mode.is_tenfoot() {
         content
     } else {
         server_recovery::with_editor(state, content)
     }
+}
+
+/// The lifecycle has no server to sign in to, or cannot reach it with no
+/// session bound: its recovery card shows in place of the login flow (D6).
+pub fn recovery_shown(state: &crate::state::State) -> bool {
+    use ferrex_presentation::connection_lifecycle::ConnectionState as Connection;
+    matches!(
+        state.connection.state(),
+        Some(
+            Connection::NoServer { .. }
+                | Connection::Unavailable {
+                    authority: None,
+                    ..
+                }
+        )
+    )
 }

@@ -89,7 +89,10 @@ pub mod connection {
     /// The state's fixture session, installed on first use: from then on
     /// requests are answered here, never sent.
     pub(crate) fn fixture(state: &mut State) -> &mut Fixture {
-        state.connection.fixture.get_or_insert_with(Fixture::default)
+        state
+            .connection
+            .fixture
+            .get_or_insert_with(Fixture::default)
     }
 
     /// The request the lifecycle asked the fixture session for.
@@ -184,7 +187,8 @@ pub mod connection {
                 Ok(snapshot) => snapshot,
                 Err(failure) => {
                     let result = ConnectionResult::Failed { failure: *failure };
-                    let stepped = step(state, ConnectionEvent::Effect { op, result });
+                    let stepped =
+                        step(state, ConnectionEvent::Effect { op, result });
                     tasks.push(settle(state, stepped));
                     break;
                 }
@@ -311,21 +315,24 @@ pub mod connection {
         let now = chrono::Utc::now();
         state.is_authenticated = true;
         state.domains.auth.state.is_authenticated = true;
-        state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
-            user: User {
-                id: uuid::Uuid::from_u128(0xfe77_e500_0000_4000_8000_0000_0000_0002),
-                username: "fixture".into(),
-                display_name: "Fixture".into(),
-                avatar_url: None,
-                created_at: now,
-                updated_at: now,
-                last_login: None,
-                is_active: true,
-                email: None,
-                preferences: Default::default(),
-            },
-            mode: AuthenticationMode::Online,
-        };
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user: User {
+                    id: uuid::Uuid::from_u128(
+                        0xfe77_e500_0000_4000_8000_0000_0000_0002,
+                    ),
+                    username: "fixture".into(),
+                    display_name: "Fixture".into(),
+                    avatar_url: None,
+                    created_at: now,
+                    updated_at: now,
+                    last_login: None,
+                    is_active: true,
+                    email: None,
+                    preferences: Default::default(),
+                },
+                mode: AuthenticationMode::Online,
+            };
         bind(state);
     }
 
@@ -333,6 +340,14 @@ pub mod connection {
     /// its probe: signed out, so the login flow and the server picker are
     /// offered.
     pub fn signed_out(state: &mut State) {
+        signed_out_with(state, ferrex_player_api::SetupStatus::default());
+    }
+
+    /// [`signed_out`], with the server answering its probe with `status`.
+    pub fn signed_out_with(
+        state: &mut State,
+        status: ferrex_player_api::SetupStatus,
+    ) {
         drop(started(state));
         if let Some(Pending::Read(op)) = take_pending(state) {
             let result = ConnectionResult::StoredSession {
@@ -342,11 +357,41 @@ pub mod connection {
             let stepped = step(state, ConnectionEvent::Effect { op, result });
             drop(settle(state, stepped));
         }
-        if let Some(Pending::Probe(op)) = take_pending(state) {
-            let result = ConnectionResult::Reachable;
+        drop(answer_probe(state, status));
+    }
+
+    /// Answer the pending probe with the server's setup status, as the host
+    /// does: it keeps the status for the login flow.
+    pub fn answer_probe(
+        state: &mut State,
+        status: ferrex_player_api::SetupStatus,
+    ) -> Task<DomainMessage> {
+        match take_pending(state) {
+            Some(Pending::Probe(op)) => {
+                let outcome = Outcome::Reachable(Box::new(status));
+                let result = update(state, Message::Done { op, outcome });
+                settle(state, result)
+            }
+            other => {
+                fixture(state).pending = other;
+                Task::none()
+            }
+        }
+    }
+
+    /// Start with no stored session and a server that does not answer its
+    /// probe: unavailable with no session, the recovery card.
+    pub fn unreachable(state: &mut State) {
+        drop(started(state));
+        if let Some(Pending::Read(op)) = take_pending(state) {
+            let result = ConnectionResult::StoredSession {
+                server: server_key(&state.server_url),
+                account: None,
+            };
             let stepped = step(state, ConnectionEvent::Effect { op, result });
             drop(settle(state, stepped));
         }
+        fail(state, ConnectionFailure::Network);
     }
 
     /// Start with a stored session for `account`: the lifecycle probes the
@@ -390,7 +435,9 @@ pub mod connection {
         let now = chrono::Utc::now();
         ContentAccessSnapshot {
             account_id: account,
-            server_id: uuid::Uuid::from_u128(0xfe77_e500_0000_4000_8000_0000_0000_0001),
+            server_id: uuid::Uuid::from_u128(
+                0xfe77_e500_0000_4000_8000_0000_0000_0001,
+            ),
             policy_revision: 1,
             corpus_revision: 1,
             permitted_library_ids: Vec::new(),
@@ -430,7 +477,8 @@ pub mod connection {
         let Some(server) = server_key(&state.server_url) else {
             return Task::none();
         };
-        let pending = fixture(state).pending.replace(Pending::Verify(op, nonce));
+        let pending =
+            fixture(state).pending.replace(Pending::Verify(op, nonce));
         let task = answer_pending(state, &server, &account, answer);
         fixture(state).pending = pending;
         task
@@ -442,9 +490,10 @@ pub mod connection {
         state: &mut State,
         snapshot: ContentAccessSnapshot,
     ) -> Task<DomainMessage> {
-        let (Some(server), Some((user, permissions, _))) =
-            (server_key(&state.server_url), state.connection.identity.clone())
-        else {
+        let (Some(server), Some((user, permissions, _))) = (
+            server_key(&state.server_url),
+            state.connection.identity.clone(),
+        ) else {
             return Task::none();
         };
         let account = AccountKey(user.id.to_string());

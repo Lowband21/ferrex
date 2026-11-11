@@ -333,9 +333,10 @@ fn actions(state: &State) -> Vec<Action> {
             "Cancel".into(),
             message(Message::CloseServer),
         );
-        if let Some(window) = state.windows.get(
-            crate::domains::ui::windows::WindowKind::Main,
-        ) {
+        if let Some(window) = state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+        {
             push(
                 "quit".into(),
                 "Quit Ferrex".into(),
@@ -344,11 +345,13 @@ fn actions(state: &State) -> Vec<Action> {
         }
         return actions;
     }
-    if state.domains.auth.state.setup_status_failed {
+    if crate::domains::ui::views::auth::recovery_shown(state) {
         push(
             "retry-server-status".into(),
             "Retry".into(),
-            DomainMessage::Auth(AuthMessage::CheckSetupStatus),
+            DomainMessage::Connection(crate::connection::Message::Activate(
+                ferrex_presentation::connection_lifecycle::ConnectionActionKind::Retry,
+            )),
         );
     }
     match &state.domains.auth.state.auth_flow {
@@ -442,9 +445,10 @@ fn actions(state: &State) -> Vec<Action> {
         "Desktop mode".into(),
         shell(UiShellMessage::ToggleInterfaceMode),
     );
-    if let Some(window) = state.windows.get(
-        crate::domains::ui::windows::WindowKind::Main,
-    ) {
+    if let Some(window) = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+    {
         push(
             "quit".into(),
             "Quit Ferrex".into(),
@@ -650,9 +654,9 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             DomainUpdateResult::with_events(
                 Task::batch([
                     picker.task,
-                    input_focus::main(Field::Server.id(
-                        &state.domains.auth.state.auth_flow,
-                    )),
+                    input_focus::main(
+                        Field::Server.id(&state.domains.auth.state.auth_flow),
+                    ),
                 ]),
                 picker.events,
             )
@@ -1215,9 +1219,6 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         "Could not check server".to_owned()
     } else {
         match &state.domains.auth.state.auth_flow {
-            AuthenticationFlow::SetupStatusUnavailable => {
-                "Could not check server".to_owned()
-            }
             AuthenticationFlow::LoadingUsers => "Loading accounts…".to_owned(),
             AuthenticationFlow::CheckingDevice { .. } => {
                 "Checking device…".to_owned()
@@ -1242,16 +1243,6 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     if !server_editing(state) {
         form = form
             .push(text(state.server_url.as_str()).size(sizes.scale_font(22.0)));
-        if state.domains.auth.state.setup_status_failed
-            && !matches!(
-                state.domains.auth.state.auth_flow,
-                AuthenticationFlow::SetupStatusUnavailable
-            )
-        {
-            form = form.push(
-                text("Could not check server.").size(sizes.scale_font(22.0)),
-            );
-        }
     }
     let error = if server_editing(state) {
         state.endpoint.error.as_deref()

@@ -59,7 +59,7 @@ fn close(state: &mut State) -> Task<DomainMessage> {
     state.domains.auth.server_editor = None;
     state.focus.clear();
     let return_area = match state.domains.auth.state.auth_flow {
-        AuthenticationFlow::SetupStatusUnavailable => {
+        _ if crate::domains::ui::views::auth::recovery_shown(state) => {
             Some(FocusArea::AuthServerRecovery)
         }
         AuthenticationFlow::PreAuthLogin { .. } => {
@@ -84,8 +84,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     let task = match message {
         Message::Open { epoch }
             if epoch == state.connection.epoch()
-                && (state.domains.auth.state.setup_status_failed
-                    || matches!(
+                && (matches!(
                         state.connection.state(),
                         Some(
                             ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. }
@@ -137,12 +136,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 .zip(ApiClient::normalize_endpoint(&state.server_url).ok())
                 .is_some_and(|(draft, current)| draft == current);
             if same_address {
-                // The current address: no choice was made. The login flow
-                // reads its status again; the lifecycle retries itself.
-                state.domains.auth.server_editor = None;
-                state.focus.clear();
+                // The current address: no choice was made, and the
+                // lifecycle's own retry keeps checking it (D6).
                 picker = crate::connection::picker_cancelled(state);
-                Task::done(DomainMessage::Auth(AuthMessage::CheckSetupStatus))
+                close(state)
             } else {
                 // Validation, retirement and replacement all remain with Select.
                 // Keep the form mounted so its authoritative error can be fixed.

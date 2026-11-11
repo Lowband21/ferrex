@@ -45,9 +45,9 @@ fn replace_services(state: &mut State) {
 fn ready_state(url: String) -> State {
     assert_isolated_process();
     let mut state = State::new(url);
-    let _ = handlers::handle_setup_status_checked(
+    handlers::handle_setup_status(
         &mut state,
-        SetupStatus {
+        &SetupStatus {
             needs_setup: true,
             ..Default::default()
         },
@@ -163,10 +163,9 @@ fn click_domain(state: &State, label: &str) -> DomainMessage {
 fn login_state() -> State {
     assert_isolated_process();
     let mut state = State::new("http://127.0.0.1:39999".into());
-    drop(handlers::handle_setup_status_checked(
-        &mut state,
-        SetupStatus::default(),
-    ));
+    // Signed out on a server that answered the lifecycle's probe (D6).
+    ferrex_player_ui::connection::testing::signed_out(&mut state);
+    handlers::handle_setup_status(&mut state, &SetupStatus::default());
     if let AuthenticationFlow::PreAuthLogin {
         username, password, ..
     } = &mut state.domains.auth.state.auth_flow
@@ -189,7 +188,6 @@ async fn healthy_login_server_selection_preserves_cancel_draft_and_fences_visits
     };
 
     let mut state = login_state();
-    assert!(!state.domains.auth.state.setup_status_failed);
     let mut ui = iced_test::simulator(view_auth(
         &state,
         &state.domains.auth.state.auth_flow,
@@ -371,13 +369,9 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
 
     assert_isolated_process();
     let mut state = State::new("http://127.0.0.1:39999".into());
-    // No stored session: the lifecycle shows the login flow (D6).
-    ferrex_player_ui::connection::testing::signed_out(&mut state);
-    state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
-    drop(update_auth(
-        &mut state,
-        AuthMessage::SetupStatusFailed("refused".into()),
-    ));
+    // No stored session and no answer to the lifecycle's probe: its
+    // recovery card shows in place of the login flow (D6).
+    ferrex_player_ui::connection::testing::unreachable(&mut state);
     let original = state.server_url.clone();
     let api = state.api_service.clone();
     let auth = state.domains.auth.state.auth_service.clone();
@@ -391,8 +385,10 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
         .expect("the failed address is visible");
     drop(ui);
     assert!(matches!(
-        click(&state, "Retry"),
-        AuthMessage::CheckSetupStatus
+        click_domain(&state, "Retry"),
+        DomainMessage::Connection(ferrex_player_ui::connection::Message::Activate(
+            ferrex_player_ui::connection::presentation::connection_lifecycle::ConnectionActionKind::Retry
+        ))
     ));
 
     let open = click(&state, "Change server");
@@ -440,18 +436,24 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
             value: format!("{original}/"),
         }),
     ));
+    // The current address again: no choice was made, and nothing is read
+    // again; the lifecycle's own retry keeps checking it.
     let connect = click(&state, "Connect");
     let mut output =
         iced_runtime::task::into_stream(update_auth(&mut state, connect).task)
             .unwrap();
-    assert!(matches!(
-        output.next().await,
-        Some(iced_runtime::Action::Output(DomainMessage::Auth(
-            AuthMessage::CheckSetupStatus
-        )))
-    ));
-    assert!(output.next().await.is_none());
+    while let Some(action) = output.next().await {
+        assert!(
+            matches!(
+                action,
+                iced_runtime::Action::Output(DomainMessage::Focus(_))
+                    | iced_runtime::Action::Widget(_)
+            ),
+            "only the opener's focus returns"
+        );
+    }
     assert!(server_recovery::current(&state).is_none());
+    assert!(!state.connection.picker_open());
     assert_eq!(state.server_url, original);
     assert!(Arc::ptr_eq(&state.api_service, &api));
 }
@@ -464,10 +466,7 @@ async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
     };
 
     let mut state = ready_state("http://127.0.0.1:39999".into());
-    drop(update_auth(
-        &mut state,
-        AuthMessage::SetupStatusFailed("refused".into()),
-    ));
+    ferrex_player_ui::connection::testing::unreachable(&mut state);
     let original_epoch = state.connection.epoch();
     let open = click(&state, "Change server");
     drop(update_auth(&mut state, open.clone()));
@@ -498,7 +497,9 @@ async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
     assert!(matches!(&state.domains.auth.state.auth_flow,
         AuthenticationFlow::FirstRunSetup { username, display_name, .. }
         if username == "setup-regression" && display_name == "Setup Regression"));
-    assert!(state.domains.auth.state.setup_status_failed);
+    assert!(ferrex_player_ui::domains::ui::views::auth::recovery_shown(
+        &state
+    ));
 
     drop(update_auth(&mut state, open.clone()));
     let visit = server_recovery::current(&state).unwrap().visit;

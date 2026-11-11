@@ -14,7 +14,7 @@ use crate::{
     },
     state::State,
 };
-use ferrex_player_auth::messages::{AuthMessage, ServerRecoveryMessage};
+use ferrex_player_auth::messages::ServerRecoveryMessage;
 use iced::{
     Element, Length,
     keyboard::{Key, key::Named},
@@ -23,20 +23,10 @@ use iced::{
 
 pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    // The lifecycle's outage retries through the lifecycle; the login flow's
-    // own status read retries itself.
-    let retry = if matches!(
-        state.connection.state(),
-        Some(
-            ferrex_presentation::connection_lifecycle::ConnectionState::Unavailable { .. }
-        )
-    ) {
+    let retry =
         DomainMessage::Connection(crate::connection::Message::Activate(
             ferrex_presentation::connection_lifecycle::ConnectionActionKind::Retry,
-        ))
-    } else {
-        DomainMessage::Auth(AuthMessage::CheckSetupStatus)
-    };
+        ));
     let change = message(ServerRecoveryMessage::Open {
         epoch: state.connection.epoch(),
     });
@@ -72,9 +62,7 @@ pub(super) fn login_server(
     state: &State,
     loading: bool,
 ) -> Element<'_, DomainMessage> {
-    if state.interface_mode.is_tenfoot()
-        || state.domains.auth.state.setup_status_failed
-    {
+    if state.interface_mode.is_tenfoot() {
         return Space::new().into();
     }
     let sizes = &state.domains.ui.state.size_provider;

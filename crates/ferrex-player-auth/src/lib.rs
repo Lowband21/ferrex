@@ -69,8 +69,6 @@ pub struct AuthDomainState {
     pub is_authenticated: bool,
     /// Active authentication/setup flow shown by UI frontends.
     pub auth_flow: AuthenticationFlow,
-    /// The current endpoint's setup read failed; this is no setup/account verdict.
-    pub setup_status_failed: bool,
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,
     /// Whether device-bound automatic login is enabled locally.
@@ -95,7 +93,6 @@ impl AuthDomainState {
             api_service,
             is_authenticated: false,
             auth_flow: AuthenticationFlow::default(),
-            setup_status_failed: false,
             user_permissions: None,
             auto_login_enabled: false,
             remember_device_explicit_override: false,
@@ -110,7 +107,6 @@ impl AuthDomainState {
         self.is_authenticated = false;
         self.user_permissions = None;
         self.auth_flow = AuthenticationFlow::default();
-        self.setup_status_failed = false;
         self.auto_login_enabled = false;
         self.remember_device_explicit_override = false;
     }
@@ -122,7 +118,6 @@ impl std::fmt::Debug for AuthDomainState {
             .field("api_service", &"ApiService(..)")
             .field("is_authenticated", &self.is_authenticated)
             .field("auth_flow", &self.auth_flow)
-            .field("setup_status_failed", &self.setup_status_failed)
             .field("user_permissions", &self.user_permissions)
             .field("auto_login_enabled", &self.auto_login_enabled)
             .field(

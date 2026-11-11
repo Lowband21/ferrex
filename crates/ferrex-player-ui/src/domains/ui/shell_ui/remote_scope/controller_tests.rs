@@ -267,6 +267,12 @@ impl Frame {
                         DomainMessage::Focus(message),
                     );
                 }
+                DomainMessage::Connection(message) => {
+                    return crate::update::update(
+                        &mut self.state,
+                        DomainMessage::Connection(message),
+                    );
+                }
                 DomainMessage::Endpoint(crate::endpoint::Message::Select(
                     value,
                 )) => {
@@ -746,12 +752,15 @@ async fn d6_setup_native_tab_reverse_draft_and_resize_reveal() {
         frame.state.window_size = frame.size;
         frame.state.domains.ui.state.size_provider =
             SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
-        let task = frame.output(DomainMessage::Auth(
-            AuthMessage::SetupStatusChecked(SetupStatus {
-                needs_setup: true,
-                ..Default::default()
-            }),
-        ));
+        // The lifecycle's probe read a server that needs setup (D6), and
+        // the login flow lists no account.
+        frame.state.connection.setup = Some(Box::new(SetupStatus {
+            needs_setup: true,
+            ..Default::default()
+        }));
+        let task = frame.output(DomainMessage::Auth(AuthMessage::UsersLoaded(
+            Ok(Vec::new()),
+        )));
         frame.drain(task).await;
         let task =
             frame.output(DomainMessage::Auth(AuthMessage::SetupNextStep));
@@ -1309,7 +1318,10 @@ async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_own
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
     let current = state.domains.ui.state.view.clone();
-    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query.clear();
@@ -1431,11 +1443,15 @@ async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_own
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+    assert!(
+        frame.state.domains.ui.state.navigation.depth() == 2
             && matches!(
-                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                crate::domains::ui::shell_ui::navigation::below_view(
+                    &frame.state
+                ),
                 Some(ViewState::Library)
-            ));
+            )
+    );
 
     // A native caret also submits normally after the OSK has closed.
     let generation = frame.state.domains.search.state.generation;
@@ -1461,7 +1477,10 @@ async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_owners
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
     let current = state.domains.ui.state.view.clone();
-    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query.clear();
@@ -1529,11 +1548,15 @@ async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_owners
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+    assert!(
+        frame.state.domains.ui.state.navigation.depth() == 2
             && matches!(
-                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                crate::domains::ui::shell_ui::navigation::below_view(
+                    &frame.state
+                ),
                 Some(ViewState::Library)
-            ));
+            )
+    );
 }
 
 #[tokio::test]
@@ -1546,7 +1569,10 @@ async fn d6_couch_search_pointer_close_targets_current_editor_and_retains_exact_
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     state.domains.ui.state.view = ViewState::UserSettings;
     let current = state.domains.ui.state.view.clone();
-    crate::domains::ui::shell_ui::navigation::stack(&mut state, &[ViewState::Library, current]);
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, current],
+    );
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query = "Retained unsent intention".into();
@@ -1592,11 +1618,15 @@ async fn d6_couch_search_pointer_close_targets_current_editor_and_retains_exact_
         frame.state.domains.ui.state.view,
         ViewState::UserSettings
     ));
-    assert!(frame.state.domains.ui.state.navigation.depth() == 2
+    assert!(
+        frame.state.domains.ui.state.navigation.depth() == 2
             && matches!(
-                crate::domains::ui::shell_ui::navigation::below_view(&frame.state),
+                crate::domains::ui::shell_ui::navigation::below_view(
+                    &frame.state
+                ),
                 Some(ViewState::Library)
-            ));
+            )
+    );
 }
 
 #[tokio::test]
@@ -2203,13 +2233,10 @@ async fn completion_native_server_editor_uses_current_field_keyboard_and_typed_e
 async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_endpoint_fences()
  {
     use crate::common::focus::SemanticFocusKey;
-    use crate::domains::auth::{
-        messages::{AuthMessage, SetupField},
-        types::AuthenticationFlow,
-    };
     use crate::state::InterfaceMode;
-    use ferrex_player_api::auth::SetupStatus;
-    use ferrex_player_api::services::api::ApiService;
+    use ferrex_presentation::connection_lifecycle::{
+        ConnectionState, OutageCause,
+    };
 
     let root = std::env::var("FERREX_ENDPOINT_TEST_ROOT")
         .expect("fresh isolated root");
@@ -2234,27 +2261,33 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         "refused loopback only; no running service may be used"
     );
     // Reuse the retained native Frame with the ordinary State/service factory.
-    // Only its original setup GET runs; no registration/login/media write.
+    // The lifecycle runs on the ordinary executors (D6): the isolated profile
+    // stores no session, and its probe of the refused address, the only
+    // reachability check, is the one request; no registration/login/media
+    // write.
     let mut frame = Frame::new(Box::new(State::new_with_interface_mode(
         "http://127.0.0.1:9".into(),
         InterfaceMode::TenFoot,
     )))
     .await;
-    let epoch = frame.state.connection.epoch();
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::CheckSetupStatus),
-    );
+    let task = crate::connection::start(&mut frame.state);
     frame.drain(task).await;
-    assert!(matches!(
-        frame.state.domains.auth.state.auth_flow,
-        AuthenticationFlow::SetupStatusUnavailable
-    ));
-    assert!(frame.state.domains.auth.state.setup_status_failed);
+    let unavailable = |state: &State| {
+        matches!(
+            state.connection.state(),
+            Some(ConnectionState::Unavailable {
+                authority: None,
+                cause: OutageCause::Unreachable,
+                ..
+            })
+        )
+    };
+    assert!(unavailable(&frame.state));
     assert!(
         !frame.state.is_authenticated
             && frame.state.domains.auth.state.user_permissions.is_none()
     );
+    let epoch = frame.state.connection.epoch();
     access::synchronize(&mut frame.state);
     let retry = SemanticFocusKey::new(
         "access-actions",
@@ -2276,11 +2309,8 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
     frame.assert_control_visible(&input_focus::reveal_id(&retry));
     frame.controller(SpatialAction::Activate).await;
     assert!(
-        matches!(
-            frame.state.domains.auth.state.auth_flow,
-            AuthenticationFlow::SetupStatusUnavailable
-        ),
-        "the current native Retry runs the original refused read, never fabricating setup"
+        unavailable(&frame.state),
+        "Retry probes the refused address again, never fabricating setup"
     );
     assert_eq!(frame.state.server_url, "http://127.0.0.1:9");
     assert_eq!(frame.state.connection.epoch(), epoch);
@@ -2317,7 +2347,7 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
     assert!(!access::server_editing(&frame.state));
     assert_eq!(frame.state.server_url, "http://127.0.0.1:9");
     assert_eq!(frame.state.connection.epoch(), epoch);
-    assert!(frame.state.domains.auth.state.setup_status_failed);
+    assert!(unavailable(&frame.state));
     assert_eq!(
         frame
             .state
@@ -2332,82 +2362,6 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         "Cancel restores the still-valid Change server opener rather than the first Retry action"
     );
     frame.assert_control_visible(&input_focus::reveal_id(&opener));
-
-    let positive = SetupStatus {
-        needs_setup: true,
-        ..Default::default()
-    };
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::EndpointScoped {
-            epoch: epoch - 1,
-            message: Box::new(DomainMessage::Auth(
-                AuthMessage::SetupStatusChecked(positive.clone()),
-            )),
-        },
-    );
-    frame.drain(task).await;
-    assert!(
-        matches!(
-            frame.state.domains.auth.state.auth_flow,
-            AuthenticationFlow::SetupStatusUnavailable
-        ),
-        "an obsolete endpoint's status cannot diagnose this one"
-    );
-
-    // Separately supply an acknowledged status fixture to test preservation of
-    // known current-endpoint facts/draft when its next actual read fails.
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::SetupStatusChecked(positive.clone())),
-    );
-    frame.drain(task).await;
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::UpdateSetupField(
-            SetupField::Username("Retained setup draft".into()),
-        )),
-    );
-    frame.drain(task).await;
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::CheckSetupStatus),
-    );
-    frame.drain(task).await;
-    assert!(frame.state.domains.auth.state.setup_status_failed);
-    assert!(
-        matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::FirstRunSetup { username, loading: false, .. } if username == "Retained setup draft")
-    );
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::SetupStatusChecked(positive)),
-    );
-    frame.drain(task).await;
-    assert!(!frame.state.domains.auth.state.setup_status_failed);
-    assert!(
-        matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::FirstRunSetup { username, .. } if username == "Retained setup draft")
-    );
-
-    // Reuse the existing TestApiService's account data only. The current
-    // ordinary factory/service remains unchanged on refused endpoint9.
-    let known_user =
-        ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9")
-            .fetch_current_user()
-            .await
-            .unwrap();
-    let known_user_id = known_user.id;
-    frame.state.domains.auth.state.auth_flow =
-        AuthenticationFlow::CheckingDevice { user: known_user };
-    let task = crate::update::update(
-        &mut frame.state,
-        DomainMessage::Auth(AuthMessage::CheckSetupStatus),
-    );
-    frame.drain(task).await;
-    assert!(frame.state.domains.auth.state.setup_status_failed);
-    assert!(
-        matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::CheckingDevice { user } if user.id == known_user_id),
-        "a failed setup probe keeps the already selected current-endpoint account"
-    );
 }
 
 #[tokio::test]
@@ -2942,13 +2896,16 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
             // with one explicit reducer read so the callback key is available.
             p.reads.leave_target(&ReadTarget::Directory);
             let effects = personal::update(p, personal::Message::Load);
-            let key = effects.into_iter().find_map(|effect| match effect {
-                personal::Effect::Read {
-                    key,
-                    request: personal::ReadRequest::Directory,
-                } => Some(key),
-                _ => None,
-            }).expect("current Directory refresh");
+            let key = effects
+                .into_iter()
+                .find_map(|effect| match effect {
+                    personal::Effect::Read {
+                        key,
+                        request: personal::ReadRequest::Directory,
+                    } => Some(key),
+                    _ => None,
+                })
+                .expect("current Directory refresh");
             (key, p.limits.clone(), p.channels.clone())
         };
         frame.layout_tick().await;
@@ -2962,12 +2919,22 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
                         channels,
                     }),
                 },
-            ).into(),
+            )
+            .into(),
         ));
         frame.drain(task).await;
         frame.layout_tick().await;
-        assert!(!frame.state.domains.ui.state.channels.personal.reads
-            .in_flight(&ReadTarget::Directory));
+        assert!(
+            !frame
+                .state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .reads
+                .in_flight(&ReadTarget::Directory)
+        );
         frame.assert_native_action_visible(&opener);
         // A manual scroll is not content reflow and must remain under the
         // user's control on subsequent layouts with the same selected action.
@@ -2977,9 +2944,17 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 }.into(),
         )));
         frame.layout_tick().await;
-        assert_eq!(frame.measurement().regions.iter()
-            .find(|region| region.id.as_ref()==Some(&directory_scroll))
-            .unwrap().translation.y, 0.0);
+        assert_eq!(
+            frame
+                .measurement()
+                .regions
+                .iter()
+                .find(|region| region.id.as_ref() == Some(&directory_scroll))
+                .unwrap()
+                .translation
+                .y,
+            0.0
+        );
     }
     let p = &mut frame.state.domains.ui.state.channels.personal;
     assert!(

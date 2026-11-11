@@ -67,7 +67,9 @@ pub trait AuthService: Send + Sync {
 
     /// The connection lifecycle's `Refresh` (D6), through the native
     /// single-flight that the HTTP 401 hook shares.
-    async fn refresh_session(&self) -> Result<(), crate::errors::SessionFailure>;
+    async fn refresh_session(
+        &self,
+    ) -> Result<(), crate::errors::SessionFailure>;
 
     /// The connection lifecycle's `ClearSession` for a login that expired or
     /// whose server was replaced (D6): forget it on this device only.
@@ -151,9 +153,6 @@ pub trait AuthService: Send + Sync {
 
     /// Clear local auth/device caches so the client can recover from stale trust.
     async fn reset_local_auth_state(&self) -> RepositoryResult<()>;
-
-    /// Check if setup is needed (no admin exists)
-    async fn check_setup_status(&self) -> RepositoryResult<bool>;
 
     /// Enable admin PIN unlock
     async fn enable_admin_pin_unlock(&self) -> RepositoryResult<()>;

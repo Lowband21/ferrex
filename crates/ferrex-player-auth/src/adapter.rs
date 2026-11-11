@@ -141,7 +141,9 @@ impl AuthService for AuthManagerAdapter {
             .map_err(|error| error.session_failure())
     }
 
-    async fn refresh_session(&self) -> Result<(), crate::errors::SessionFailure> {
+    async fn refresh_session(
+        &self,
+    ) -> Result<(), crate::errors::SessionFailure> {
         self.manager
             .refresh_access_token()
             .await
@@ -280,15 +282,6 @@ impl AuthService for AuthManagerAdapter {
         self.manager.reset_local_auth_state().await.map_err(|e| {
             RepositoryError::QueryFailed(format!(
                 "Reset local auth state failed: {}",
-                e
-            ))
-        })
-    }
-
-    async fn check_setup_status(&self) -> RepositoryResult<bool> {
-        self.manager.check_setup_status().await.map_err(|e| {
-            RepositoryError::QueryFailed(format!(
-                "Check setup status failed: {}",
                 e
             ))
         })

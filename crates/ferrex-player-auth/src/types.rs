@@ -210,10 +210,6 @@ pub enum TransitionDirection {
 /// holds the login screens and the signed-in identity they produce.
 #[derive(Debug, Clone, Default)]
 pub enum AuthenticationFlow {
-    /// The login flow's setup/account read is unknown after an unsuccessful
-    /// current-endpoint read.
-    SetupStatusUnavailable,
-
     /// First-run admin setup wizard
     FirstRunSetup {
         // Wizard step tracking

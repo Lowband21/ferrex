@@ -2097,39 +2097,15 @@ impl AuthManager {
             }
             fetched
         } else {
+            // The connection lifecycle's probe answered before the login
+            // flow asked (D6: its probe is the only reachability check), so
+            // only this lookup's own failure decides whether cached users
+            // stand in as an offline hint.
             match self.get_known_device_users().await {
                 Ok(Some(users)) => return Ok(users),
-                Ok(None) => {}
+                Ok(None) => Vec::new(),
                 Err(err) => {
-                    warn!(
-                        "Known-device user lookup failed; falling back to setup/cache flow: {}",
-                        err
-                    );
-                }
-            }
-
-            // When unauthenticated, proactively check server setup status.
-            // If the server needs setup, cached users are certainly stale; clear and return empty.
-            // If the check fails with an authorization/HTTP error (common on fresh servers that
-            // restrict the setup endpoint), also clear cache to avoid showing users from a previous
-            // database instance. Only fall back to cached users when the error strongly suggests a
-            // connectivity problem (offline/timeout/connection refused), where cached users act as
-            // an offline hint.
-            match self.check_setup_status().await {
-                Ok(true) => {
-                    if let Err(e) = self
-                        .auth_storage
-                        .clear_user_summaries_for_server(
-                            self.api_client.base_url(),
-                        )
-                        .await
-                    {
-                        warn!("Failed to clear cached user summaries: {}", e);
-                    }
-                    Vec::new()
-                }
-                Ok(false) => Vec::new(),
-                Err(err) => {
+                    warn!("Known-device user lookup failed: {}", err);
                     let msg = err.to_string().to_ascii_lowercase();
                     let looks_like_connectivity = msg.contains("timeout")
                         || msg.contains("timed out")
@@ -2168,7 +2144,7 @@ impl AuthManager {
                             .await
                         {
                             warn!(
-                                "Failed to clear cached user summaries after setup-status error: {}",
+                                "Failed to clear cached user summaries after a known-device lookup error: {}",
                                 e
                             );
                         }
@@ -2179,24 +2155,6 @@ impl AuthManager {
         };
 
         Ok(users)
-    }
-
-    /// Check setup status
-    pub async fn check_setup_status(&self) -> AuthResult<bool> {
-        // TODO: Utilize setup statistics
-        #[derive(Debug, Deserialize)]
-        struct SetupStatus {
-            needs_setup: bool,
-            _has_admin: bool,
-            _user_count: usize,
-            _library_count: usize,
-        }
-
-        let status: SetupStatus =
-            self.api_client.get(v1::setup::STATUS).await.map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
-            })?;
-        Ok(status.needs_setup)
     }
 
     /// Clear the user cache for the current server base URL

@@ -23,12 +23,12 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
     if super::server_recovery::current(state).is_some() {
         return Some(FocusArea::AuthServerEditor);
     }
+    if crate::domains::ui::views::auth::recovery_shown(state)
+        && !state.interface_mode.is_tenfoot()
+    {
+        return Some(FocusArea::AuthServerRecovery);
+    }
     match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::SetupStatusUnavailable
-            if !state.interface_mode.is_tenfoot() =>
-        {
-            Some(FocusArea::AuthServerRecovery)
-        }
         AuthenticationFlow::PreAuthLogin { .. } => {
             Some(FocusArea::AuthPreAuthLogin)
         }
@@ -106,20 +106,6 @@ pub fn update_auth(
 ) -> DomainUpdateResult {
     match message {
         // Core auth flow
-        auth::AuthMessage::CheckSetupStatus => {
-            wrap_task!(handle_check_setup_status(state))
-        }
-
-        auth::AuthMessage::SetupStatusChecked(status) => {
-            let setup_task = handle_setup_status_checked(state, status);
-            auth_task_with_current_focus(setup_task, state)
-        }
-
-        auth::AuthMessage::SetupStatusFailed(error) => {
-            let task = handle_setup_status_failed(state, error);
-            auth_task_with_current_focus(task, state)
-        }
-
         auth::AuthMessage::ServerRecovery(message) => {
             super::server_recovery::update(state, message)
         }
@@ -128,7 +114,8 @@ pub fn update_auth(
         auth::AuthMessage::LoadUsers => wrap_task!(handle_load_users(state)),
 
         auth::AuthMessage::UsersLoaded(result) => {
-            wrap_task!(handle_users_loaded(state, result,))
+            let task = handle_users_loaded(state, result);
+            auth_task_with_current_focus(task, state)
         }
 
         // Pre-auth login

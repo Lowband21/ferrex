@@ -108,11 +108,15 @@ async fn completion_composed_endpoint_login_change_clears_password_and_rejects_o
             .expect("healthy desktop Login can open the existing editor")
             .visit;
     select_idle(&mut state, "http://127.0.0.1:3031", false).await;
+    // The new server answers the lifecycle's probe and lists no account:
+    // its login flow is the sign-in form.
+    drop(ferrex_player_ui::connection::testing::answer_probe(
+        &mut state,
+        ferrex_player_ui::infra::api_client::SetupStatus::default(),
+    ));
     drop(update(
         &mut state,
-        DomainMessage::Auth(AuthMessage::SetupStatusChecked(
-            ferrex_player_ui::infra::api_client::SetupStatus::default(),
-        )),
+        DomainMessage::Auth(AuthMessage::UsersLoaded(Ok(Vec::new()))),
     ));
     for message in [
         AuthMessage::PreAuthUpdateUsername("stale-account".into()),

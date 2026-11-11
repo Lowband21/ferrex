@@ -14,13 +14,11 @@ use iced::Task;
 
 /// Handle loading users for user selection screen
 pub fn handle_load_users(state: &mut State) -> Task<AuthMessage> {
-    state.domains.auth.state.setup_status_failed = false;
     log::info!("[Auth] handle_load_users called - loading users for selection");
 
     // Set auth flow to LoadingUsers to show the loading screen
     state.domains.auth.state.auth_flow = AuthenticationFlow::LoadingUsers;
 
-    // Directly load users - we'll check setup status only if no users exist
     let auth_service = &state.domains.auth.state.auth_service;
     let svc: Arc<dyn AuthService> = std::sync::Arc::clone(auth_service);
     Task::perform(
@@ -28,26 +26,7 @@ pub fn handle_load_users(state: &mut State) -> Task<AuthMessage> {
             log::info!("[Auth] Fetching all users from server via AuthService");
             svc.get_all_users().await.map_err(|e| e.to_string())
         },
-        |result| match result {
-            Ok(users) => {
-                if users.is_empty() {
-                    // No users found, check if setup is needed
-                    log::info!("[Auth] No users found, checking setup status");
-                    AuthMessage::CheckSetupStatus
-                } else {
-                    log::info!(
-                        "[Auth] Successfully loaded {} users",
-                        users.len()
-                    );
-                    AuthMessage::UsersLoaded(Ok(users))
-                }
-            }
-            Err(e) => {
-                log::error!("[Auth] Failed to load users: {}", e);
-                // On error, check setup status as fallback
-                AuthMessage::CheckSetupStatus
-            }
-        },
+        AuthMessage::UsersLoaded,
     )
 }
 
@@ -56,56 +35,25 @@ pub fn handle_users_loaded(
     state: &mut State,
     result: Result<Vec<crate::domains::auth::dto::UserListItemDto>, String>,
 ) -> Task<AuthMessage> {
-    use crate::domains::auth::types::AuthenticationFlow;
-
-    log::info!(
-        "[Auth] handle_users_loaded called with result: {:?}",
-        result.as_ref().map(|users| users.len())
-    );
-
     match result {
-        Ok(loaded_users) => {
-            log::info!(
-                "[Auth] Setting auth_flow to SelectingUser with {} users",
-                loaded_users.len()
-            );
-            if loaded_users.is_empty() {
-                // No cached users and not in setup flow -> show pre-auth login
-                state.domains.auth.state.auth_flow =
-                    AuthenticationFlow::PreAuthLogin {
-                        username: String::new(),
-                        password: SecureCredential::new(String::new()),
-                        show_password: false,
-                        remember_device: state
-                            .domains
-                            .auth
-                            .state
-                            .auto_login_enabled,
-                        error: None,
-                        loading: false,
-                    };
-            } else {
-                state.domains.auth.state.auth_flow =
-                    AuthenticationFlow::SelectingUser {
-                        users: loaded_users,
-                        error: None,
-                    };
-            }
-        }
-        Err(err) => {
-            log::error!("[Auth] Error loading users: {}", err);
+        Ok(users) if !users.is_empty() => {
+            log::info!("[Auth] Successfully loaded {} users", users.len());
             state.domains.auth.state.auth_flow =
-                AuthenticationFlow::SelectingUser {
-                    users: Vec::new(),
-                    error: Some(err),
-                };
+                AuthenticationFlow::SelectingUser { users, error: None };
+        }
+        // No account to pick, or the list could not be read: the setup
+        // wizard or the sign-in form, by the status the connection
+        // lifecycle's probe read (D6). Its probe is the only reachability
+        // check, so the status is never read again here.
+        result => {
+            if let Err(error) = result {
+                log::error!("[Auth] Failed to load users: {}", error);
+            }
+            let status =
+                state.connection.setup_status().cloned().unwrap_or_default();
+            super::first_run::handle_setup_status(state, &status);
         }
     }
-
-    log::info!(
-        "[Auth] Auth flow after update: {:?}",
-        state.domains.auth.state.auth_flow
-    );
     Task::none()
 }
 
@@ -328,7 +276,6 @@ pub fn handle_login_success(
     // Mark as authenticated (both top-level and domain state)
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
-    state.domains.auth.state.setup_status_failed = false;
 
     // Store permissions
     state.domains.auth.state.user_permissions = Some(permissions.clone());
@@ -1238,13 +1185,12 @@ pub fn handle_local_auth_state_reset(
     result: Result<(), String>,
 ) -> Task<AuthMessage> {
     match result {
+        // The setup wizard or the sign-in form, by the status the
+        // connection lifecycle's last probe read (D6).
         Ok(()) => {
-            // The server may have been reset at the same time as the local
-            // credentials (for example, Clear All Data). Reconcile setup
-            // status before choosing between login and first-run setup.
-            state.domains.auth.state.auth_flow =
-                AuthenticationFlow::LoadingUsers;
-            return Task::done(AuthMessage::CheckSetupStatus);
+            let status =
+                state.connection.setup_status().cloned().unwrap_or_default();
+            super::first_run::handle_setup_status(state, &status);
         }
         Err(error) => {
             state.domains.auth.state.auth_flow =
@@ -1314,7 +1260,6 @@ pub fn handle_auth_flow_back(state: &mut State) -> Task<AuthMessage> {
         _ => Task::none(),
     }
 }
-
 
 #[cfg(test)]
 mod remembered_transition_tests {

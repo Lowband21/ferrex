@@ -13,10 +13,10 @@ use ferrex_core::{
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
-use ferrex_player_auth::errors::SessionFailure;
 use ferrex_player_api::auth::{
     AutoLoginScope, DeviceAuthStatus, PlayerAuthResult,
 };
+use ferrex_player_auth::errors::SessionFailure;
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
@@ -362,10 +362,6 @@ impl AuthService for StubAuthService {
             guard.auto_login.clear();
         }
         Ok(())
-    }
-
-    async fn check_setup_status(&self) -> RepositoryResult<bool> {
-        Ok(self.inner.read().expect("lock poisoned").is_first_run)
     }
 
     async fn enable_admin_pin_unlock(&self) -> RepositoryResult<()> {

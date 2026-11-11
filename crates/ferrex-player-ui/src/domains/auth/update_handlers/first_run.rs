@@ -16,184 +16,53 @@ use ferrex_player_api::auth::SetupStatus;
 use iced::Task;
 use log::{error, info};
 
-/// Handle check setup status
-pub fn handle_check_setup_status(state: &mut State) -> Task<auth::AuthMessage> {
-    if state.is_authenticated || state.domains.auth.state.is_authenticated {
-        return Task::none();
-    }
-    state.domains.auth.state.setup_status_failed = false;
-    match &mut state.domains.auth.state.auth_flow {
-        AuthenticationFlow::FirstRunSetup { loading, .. }
-        | AuthenticationFlow::PreAuthLogin { loading, .. } => *loading = true,
-        AuthenticationFlow::SelectingUser { .. }
-        | AuthenticationFlow::CheckingDevice { .. }
-        | AuthenticationFlow::EnteringCredentials { .. }
-        | AuthenticationFlow::SettingUpPin { .. } => {}
-        _ => {
-            state.domains.auth.state.auth_flow =
-                AuthenticationFlow::LoadingUsers
-        }
-    }
+/// The login flow for the server's setup status, as the connection
+/// lifecycle's signed-out probe read it (D6: its probe is the only
+/// reachability check): the setup wizard while the server has no admin yet,
+/// otherwise the sign-in form.
+pub fn handle_setup_status(state: &mut State, status: &SetupStatus) {
     info!(
-        "[Auth] handle_check_setup_status called - checking if first-run setup is needed"
-    );
-
-    let api_service = state.domains.auth.state.api_service.clone();
-
-    Task::perform(
-        async move {
-            info!("[Auth] Calling api_service.check_setup_status()");
-            api_service
-                .check_setup_status()
-                .await
-                .map_err(|e| e.to_string())
-        },
-        |result| match result {
-            Ok(status) => {
-                info!(
-                    "[Auth] Setup status check result: needs_setup = {}",
-                    status.needs_setup
-                );
-                auth::AuthMessage::SetupStatusChecked(status)
-            }
-            Err(e) => {
-                error!("Failed to check setup status: {}", e);
-                auth::AuthMessage::SetupStatusFailed(e)
-            }
-        },
-    )
-}
-
-/// A failed read grants no setup/account diagnosis and clears no proven draft.
-pub fn handle_setup_status_failed(
-    state: &mut State,
-    _error: String,
-) -> Task<auth::AuthMessage> {
-    if state.is_authenticated || state.domains.auth.state.is_authenticated {
-        return Task::none();
-    }
-    state.domains.auth.state.setup_status_failed = true;
-    match &mut state.domains.auth.state.auth_flow {
-        AuthenticationFlow::FirstRunSetup { loading, .. }
-        | AuthenticationFlow::PreAuthLogin { loading, .. } => *loading = false,
-        AuthenticationFlow::SelectingUser { .. }
-        | AuthenticationFlow::CheckingDevice { .. }
-        | AuthenticationFlow::EnteringCredentials { .. }
-        | AuthenticationFlow::SettingUpPin { .. } => {}
-        _ => {
-            state.is_authenticated = false;
-            state.domains.auth.state.is_authenticated = false;
-            state.domains.auth.state.user_permissions = None;
-            state.domains.auth.state.auth_flow =
-                AuthenticationFlow::SetupStatusUnavailable;
-        }
-    }
-    Task::none()
-}
-
-/// Handle setup status checked response
-pub fn handle_setup_status_checked(
-    state: &mut State,
-    status: SetupStatus,
-) -> Task<auth::AuthMessage> {
-    if state.is_authenticated || state.domains.auth.state.is_authenticated {
-        return Task::none();
-    }
-    state.domains.auth.state.setup_status_failed = false;
-    info!(
-        "[Auth] handle_setup_status_checked called with needs_setup = {}, requires_setup_token = {}",
+        "[Auth] Login flow for needs_setup = {}, requires_setup_token = {}",
         status.needs_setup, status.requires_setup_token
     );
-
-    state.domains.auth.state.pin_policy = status.pin_policy.clone();
-    state.domains.auth.state.device_trust_policy =
-        status.device_trust_policy.clone();
-
-    // Matching successful reads refresh policy without discarding the current
-    // endpoint's already established setup/login state or edited draft.
-    match &mut state.domains.auth.state.auth_flow {
+    state.is_authenticated = false;
+    state.domains.auth.state.is_authenticated = false;
+    state.domains.auth.state.user_permissions = None;
+    let auth = &mut state.domains.auth.state;
+    auth.auth_flow = if status.needs_setup {
         AuthenticationFlow::FirstRunSetup {
-            setup_token_required,
-            loading,
-            ..
-        } if status.needs_setup => {
-            *setup_token_required = status.requires_setup_token;
-            *loading = false;
-            return Task::none();
+            current_step: SetupStep::Welcome,
+            username: String::new(),
+            password: SecureCredential::new(String::new()),
+            confirm_password: SecureCredential::new(String::new()),
+            display_name: String::new(),
+            setup_token: String::new(),
+            show_password: false,
+            claim_code: None,
+            claim_token: None,
+            claim_status: SetupClaimStatus::Idle,
+            claim_loading: false,
+            pin: SecureCredential::new(String::new()),
+            confirm_pin: SecureCredential::new(String::new()),
+            pin_entry_target: PinEntryTarget::Pin,
+            error: None,
+            loading: false,
+            setup_token_required: status.requires_setup_token,
+            transition_direction: TransitionDirection::None,
+            transition_progress: 0.0,
         }
-        AuthenticationFlow::PreAuthLogin { loading, .. }
-            if !status.needs_setup =>
-        {
-            *loading = false;
-            return Task::none();
-        }
-        AuthenticationFlow::SelectingUser { .. }
-        | AuthenticationFlow::CheckingDevice { .. }
-        | AuthenticationFlow::EnteringCredentials { .. }
-        | AuthenticationFlow::SettingUpPin { .. }
-            if !status.needs_setup =>
-        {
-            return Task::none();
-        }
-        _ => {}
-    }
-
-    if status.needs_setup {
-        info!("First-run setup needed, showing setup wizard");
-        state.is_authenticated = false;
-        state.domains.auth.state.is_authenticated = false;
-        state.domains.auth.state.user_permissions = None;
-        state.domains.auth.state.auth_flow =
-            AuthenticationFlow::FirstRunSetup {
-                current_step: SetupStep::Welcome,
-                username: String::new(),
-                password: SecureCredential::new(String::new()),
-                confirm_password: SecureCredential::new(String::new()),
-                display_name: String::new(),
-                setup_token: String::new(),
-                show_password: false,
-                claim_code: None,
-                claim_token: None,
-                claim_status: SetupClaimStatus::Idle,
-                claim_loading: false,
-                pin: SecureCredential::new(String::new()),
-                confirm_pin: SecureCredential::new(String::new()),
-                pin_entry_target: PinEntryTarget::Pin,
-                error: None,
-                loading: false,
-                setup_token_required: status.requires_setup_token,
-                transition_direction: TransitionDirection::None,
-                transition_progress: 0.0,
-            };
-        Task::none()
     } else {
-        // Rationale: When we checked setup due to an empty user list, this is
-        // not a first-run server. In that case we should not loop back into the
-        // auto-login check which simply re-triggers user loading and keeps the
-        // UI stuck on the "Loading users..." view with no cache. Instead, show
-        // the pre-auth login form so the user can enter username/password.
-        // Auto‑login (if applicable) is handled during bootstrap before we get here.
-
-        state.is_authenticated = false;
-        state.domains.auth.state.is_authenticated = false;
-        state.domains.auth.state.user_permissions = None;
-        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        AuthenticationFlow::PreAuthLogin {
             username: String::new(),
             password: SecureCredential::new(String::new()),
             show_password: false,
             // Mirror current device preference as default toggle state
-            remember_device: state.domains.auth.state.auto_login_enabled
-                || state
-                    .domains
-                    .auth
-                    .state
-                    .device_trust_policy
-                    .remember_device_default,
+            remember_device: auth.auto_login_enabled
+                || auth.device_trust_policy.remember_device_default,
             error: None,
             loading: false,
-        };
-        Task::none()
-    }
+        }
+    };
 }
 
 /// Handle setup field updates during first-run admin creation

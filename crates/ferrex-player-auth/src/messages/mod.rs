@@ -11,9 +11,7 @@ use uuid::Uuid;
 
 use crate::dto::UserListItemDto;
 use crate::types::PinEntryTarget;
-use ferrex_player_api::auth::{
-    DeviceAuthStatus, PlayerAuthResult, SetupStatus as ApiSetupStatus,
-};
+use ferrex_player_api::auth::{DeviceAuthStatus, PlayerAuthResult};
 
 pub mod commands;
 pub mod subscriptions;
@@ -43,9 +41,6 @@ pub enum ServerRecoveryMessage {
 #[derive(Clone)]
 pub enum AuthMessage {
     // Core auth flow
-    CheckSetupStatus,
-    SetupStatusChecked(ApiSetupStatus),
-    SetupStatusFailed(String),
     ServerRecovery(ServerRecoveryMessage),
 
     // User management
@@ -139,16 +134,7 @@ impl std::fmt::Debug for AuthMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             // Core auth flow
-            Self::CheckSetupStatus => write!(f, "CheckSetupStatus"),
-            Self::SetupStatusFailed(_) => write!(f, "SetupStatusFailed(...)"),
             Self::ServerRecovery(_) => write!(f, "ServerRecovery(...)"),
-            Self::SetupStatusChecked(status) => {
-                write!(
-                    f,
-                    "SetupStatusChecked(needs_setup={}, requires_token={})",
-                    status.needs_setup, status.requires_setup_token
-                )
-            }
 
             // User management
             Self::LoadUsers => write!(f, "LoadUsers"),
@@ -313,9 +299,6 @@ impl AuthMessage {
     pub fn name(&self) -> &'static str {
         match self {
             // Core auth flow
-            Self::CheckSetupStatus => "Auth::CheckSetupStatus",
-            Self::SetupStatusChecked(_) => "Auth::SetupStatusChecked",
-            Self::SetupStatusFailed(_) => "Auth::SetupStatusFailed",
             Self::ServerRecovery(_) => "Auth::ServerRecovery",
 
             // User management
