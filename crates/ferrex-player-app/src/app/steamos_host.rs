@@ -433,12 +433,22 @@ impl Host {
                 self.refresh_controller_focus(state);
                 if let Some(identity) = &self.identity {
                     match identity.close_requested() {
-                        Ok(true) => return iced::exit(),
+                        Ok(true) => {
+                            return iced::Task::done(Message::Domain(
+                                DomainMessage::AppQuit(
+                                    crate::common::quit::Message::Request,
+                                ),
+                            ));
+                        }
                         Err(error) => {
                             log::error!(
                                 "SteamOS window identity lost: {error}"
                             );
-                            return iced::exit();
+                            return iced::Task::done(Message::Domain(
+                                DomainMessage::AppQuit(
+                                    crate::common::quit::Message::Request,
+                                ),
+                            ));
                         }
                         Ok(false) => {}
                     }

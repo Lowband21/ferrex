@@ -18,7 +18,6 @@ import androidx.compose.runtime.setValue
 
 import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.ScrollState
@@ -103,6 +102,7 @@ import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.components.rememberScopedImageLoader
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.home.*
@@ -428,9 +428,11 @@ internal fun TvHomeScreen(
         if (browseVisible) queryOwner.loadVisible(libraryGridVisibleKeys.map { it.removePrefix("${TvGridFocusPolicy.SURFACE_CARDS}:") }.map { it.removeSuffix(":play") })
     }
     var browsePlayRequest by remember(browseBinding) { mutableStateOf<String?>(null) }
-    val channelInvalidation by produceState(0L, channelFeature) {
-        channelFeature?.feature?.changes?.collect { value = value + 1L }
+    val channelInvalidations = remember(channelFeature) {
+        channelFeature?.feature?.changes?.runningFold(0L) { revision, _ -> revision + 1L }
+            ?: kotlinx.coroutines.flow.flowOf(0L)
     }
+    val channelInvalidation by channelInvalidations.collectAsState(initial = 0L)
     val admittedChannels = remember(channelFeature, channelInvalidation) {
         channelFeature?.feature?.controller?.admittedState() ?: com.ferrex.android.core.channels.ChannelFeatureState()
     }

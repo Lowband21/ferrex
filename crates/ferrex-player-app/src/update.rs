@@ -9,17 +9,8 @@ pub fn update(
     state: &mut State,
     message: DomainMessage,
 ) -> Task<DomainMessage> {
-    // A local window's explicit Quit remains usable while auth expires or an
-    // endpoint drains. Those envelopes govern content, not closing this host.
-    if let Some(window) = quit_window(&message) {
-        return if state.windows.get(
-            crate::domains::ui::windows::WindowKind::Main,
-        ) == Some(window)
-        {
-            iced::exit()
-        } else {
-            Task::none()
-        };
+    if let Some(task) = crate::app::quit::intercept(state, &message) {
+        return task;
     }
     // One fence (D6): the connection lifecycle's epoch. An output of a task
     // started under another epoch is dropped; this update's outputs carry the
@@ -166,20 +157,6 @@ fn update_endpoint(
     task
 }
 
-fn quit_window(message: &DomainMessage) -> Option<iced::window::Id> {
-    let mut message = message;
-    loop {
-        match message {
-            DomainMessage::QuitRequested { window } => return Some(*window),
-            DomainMessage::EndpointScoped { message: inner, .. }
-            | DomainMessage::ContentScoped { message: inner, .. } => {
-                message = inner;
-            }
-            _ => return None,
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "update/endpoint_tests.rs"]
 mod endpoint_tests;
@@ -232,9 +209,15 @@ mod quit_tests {
         let mut actions = iced_runtime::task::into_stream(task).unwrap();
         assert!(matches!(
             actions.next().await,
-            Some(iced_runtime::Action::Exit)
+            Some(iced_runtime::Action::Window(iced_runtime::window::Action::SetMode(id, iced::window::Mode::Windowed))) if id == window
         ));
-        assert!(actions.next().await.is_none());
+        assert_eq!(
+            state.app_quit.as_ref().unwrap().stage,
+            crate::common::quit::Stage::LeavingFullscreen
+        );
+        // A mode read is still pending; native presentation, not this task's
+        // creation, must settle the sequence before the app may emit Exit.
+        drop(actions);
 
         let task = update(
             &mut state,

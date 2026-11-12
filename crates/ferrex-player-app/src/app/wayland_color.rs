@@ -60,6 +60,7 @@ impl WaylandSurfaceColorDecision {
 /// Structured reason that HDR/scRGB was not selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WaylandSdrFallbackReason {
+    ForcedSdr,
     MissingWaylandHandle,
     UnsupportedWindowSystem,
     ColorManagementUnavailable,

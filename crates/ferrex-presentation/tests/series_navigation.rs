@@ -404,3 +404,65 @@ fn selected_season_and_episode_survive_persist_and_restore_reads() {
     );
     assert_eq!(series_selection(&result.view.unwrap().top), Some(selection));
 }
+
+#[test]
+fn repeated_missing_series_siblings_stay_bounded_and_preserve_root_and_newest()
+{
+    let mut nav = Navigation::new(FormFactor::Desktop);
+    let root = view(&mut nav, NavEvent::Bind { authority: None });
+    let mut current = root.clone();
+    for n in 1..MAX_FRAMES {
+        current = view(
+            &mut nav,
+            NavEvent::Open {
+                caller: current.caller,
+                surface: Surface::Detail {
+                    item: item(ItemKind::Movie, n as u128),
+                },
+                destination: None,
+                anchor: None,
+                focus: None,
+            },
+        );
+    }
+    assert_eq!(current.depth as usize, MAX_FRAMES);
+    for n in 0..4 {
+        if n > 0 {
+            current = view(
+                &mut nav,
+                NavEvent::Open {
+                    caller: current.caller,
+                    surface: Surface::Detail {
+                        item: item(ItemKind::Movie, 4000 + n),
+                    },
+                    destination: None,
+                    anchor: None,
+                    focus: None,
+                },
+            );
+        }
+        current = view(
+            &mut nav,
+            NavEvent::SeriesNavigate {
+                caller: current.caller,
+                series: item(ItemKind::Series, 1000 + n),
+                selection: SeriesSelection {
+                    season: key(2000 + n),
+                    episode: Some(key(3000 + n)),
+                },
+                action: SeriesNavigation::Sibling,
+            },
+        );
+        assert_eq!(current.depth as usize, MAX_FRAMES);
+        assert!(
+            matches!(current.top.surface, Surface::Detail { item } if item.media == key(3000 + n))
+        );
+        assert!(
+            matches!(current.below.as_ref().unwrap().surface, Surface::Detail { item } if item.kind == ItemKind::Series && item.media == key(1000 + n))
+        );
+    }
+    while current.depth > 1 {
+        current = back(&mut nav);
+    }
+    assert_eq!(current.top.id, root.top.id);
+}

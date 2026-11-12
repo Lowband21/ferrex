@@ -1159,6 +1159,40 @@ impl PlaybackSession {
     }
 }
 
+impl PlaybackSession {
+    /// Start app-owned shutdown while leaving the native window event loop
+    /// serviceable. The caller must keep polling before releasing its GPU.
+    pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {
+        match &mut self.backend {
+            BackendSession::Subwave(adapter) => {
+                adapter.apply_command(PlaybackCommand::Shutdown)
+            }
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                #[cfg(all(
+                    feature = "ui",
+                    any(target_os = "windows", target_os = "macos")
+                ))]
+                if let Some(presentation) = adapter.presentation.as_ref() {
+                    // Preserve the native-view detach performed by the
+                    // ordinary Shutdown command before starting owner teardown.
+                    presentation.detach();
+                }
+                adapter.begin_app_shutdown()
+            }
+        }
+    }
+
+    /// True only after the native owner and its render context have stopped.
+    pub fn poll_app_shutdown(&mut self) -> Result<bool, PlaybackError> {
+        match &mut self.backend {
+            BackendSession::Subwave(_) => Ok(true),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => adapter.poll_app_shutdown(),
+        }
+    }
+}
+
 impl Drop for PlaybackSession {
     fn drop(&mut self) {
         let _ = self.apply_command(PlaybackCommand::Shutdown);

@@ -1156,7 +1156,7 @@ impl Controller for Navigation {
                         destination.unwrap_or(self.top().destination);
                     let frame = self.frame(destination, surface);
                     self.frames.push(frame);
-                    if self.frames.len() > MAX_FRAMES {
+                    while self.frames.len() > MAX_FRAMES {
                         // Keep the root; drop the oldest frame above it.
                         self.frames.remove(1);
                     }
@@ -1240,7 +1240,7 @@ impl Controller for Navigation {
                             }
                         }
                     }
-                    if self.frames.len() > MAX_FRAMES {
+                    while self.frames.len() > MAX_FRAMES {
                         self.frames.remove(1);
                     }
                     self.restore_top(&mut effects);

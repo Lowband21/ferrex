@@ -419,7 +419,7 @@ pub fn view_season_detail(
         series: play_intent::MediaKey(series_id.to_uuid()),
         series_title: series_detail_subtitle(state, series_id),
         season: play_intent::MediaKey(season_uuid),
-        season_number: u32::from(season.details.season_number),
+        season_number: u32::from(u16::from(season.details.season_number)),
         episode: None,
     };
     model.parent_links = detail_page::parent_actions(&parents)
@@ -608,7 +608,7 @@ pub fn view_episode_detail(
             .map(|s| s.get().title.to_string())
             .unwrap_or_else(|| "Series".into()),
         season: play_intent::MediaKey(parent_season.to_uuid()),
-        season_number: u32::from(episode.details.season_number),
+        season_number: u32::from(u16::from(episode.details.season_number)),
         episode: Some(play_intent::MediaKey(episode_uuid)),
     };
     model.parent_links = detail_page::parent_actions(&parents)

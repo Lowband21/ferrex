@@ -28,6 +28,7 @@ mod hdr_overlay;
 mod hdr_smoke_readback;
 pub(crate) mod native_service_qa;
 pub mod presets;
+pub(crate) mod quit;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 pub(crate) mod smoke_harness;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -106,7 +107,10 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
         })?;
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     {
-        run_composited(config)
+        let result = run_composited(config);
+        quit::runtime_finished();
+        log::info!("FERREX_QUIT milestone=runtime_released");
+        result
     }
     #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
     {
@@ -117,7 +121,10 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
                 ),
             )));
         }
-        run_standard(config)
+        let result = run_standard(config);
+        quit::runtime_finished();
+        log::info!("FERREX_QUIT milestone=runtime_released");
+        result
     }
 }
 
@@ -221,6 +228,16 @@ impl IcedProgram for CompositedProgram {
         state: &mut Self::State,
         message: Self::Message,
     ) -> Task<Self::Message> {
+        if let steamos_host::Message::Domain(message)
+        | steamos_host::Message::ForwardDomain(message) = &message
+        {
+            if quit::handles(state, message) {
+                return update::update(state, message.clone())
+                    .map(steamos_host::Message::Domain);
+            }
+        } else if state.app_quit.is_some() {
+            return Task::none();
+        }
         let mut message = match message {
             steamos_host::Message::Domain(message) => {
                 let mut host = self.host.lock().unwrap();
@@ -304,6 +321,10 @@ impl IcedProgram for CompositedProgram {
         &self,
         state: &Self::State,
     ) -> iced::Subscription<Self::Message> {
+        if state.app_quit.is_some() {
+            return subscriptions::subscription(state)
+                .map(steamos_host::Message::Domain);
+        }
         let host = if self.host.lock().unwrap().needs_tick() {
             iced::time::every(steamos_host::TICK_INTERVAL)
                 .map(|_| steamos_host::Message::Tick)
@@ -311,7 +332,10 @@ impl IcedProgram for CompositedProgram {
             iced::Subscription::none()
         };
         if smoke_harness::SmokeHarness::quiet_requested() {
-            return host;
+            return iced::Subscription::batch([
+                host,
+                quit::subscription(state).map(steamos_host::Message::Domain),
+            ]);
         }
         let normal = subscriptions::subscription_with_controller(
             state,
@@ -422,6 +446,7 @@ fn daemon_boot(
         resizable: true,
         decorations: !tenfoot_enabled,
         transparent: true,
+        exit_on_close_request: false,
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
             application_id: application_id().to_string(),
@@ -527,6 +552,7 @@ pub fn application(
         resizable: true,
         decorations: true,
         transparent: true,
+        exit_on_close_request: false,
         ..Default::default()
     })
     .presets(presets::collect(&config))
@@ -594,6 +620,7 @@ pub fn application_with_presets(
         resizable: true,
         decorations: true,
         transparent: true,
+        exit_on_close_request: false,
         ..Default::default()
     })
     .presets(custom_presets)

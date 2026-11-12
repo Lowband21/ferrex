@@ -581,7 +581,7 @@ impl MpvPlaybackAdapter {
                     true,
                 )
             })?;
-            let (mut worker, render_client) =
+            let (worker, render_client) =
                 MpvWorker::spawn_with_vulkan_renderer(
                     functions,
                     config,
@@ -598,7 +598,8 @@ impl MpvPlaybackAdapter {
             let lease = match start.commit(render_client) {
                 Ok(lease) => lease,
                 Err(error) => {
-                    let _ = worker.shutdown();
+                    let mut rejected = start.rejected_worker(worker);
+                    let _ = rejected.shutdown();
                     return Err(mpv_error(
                         PlaybackErrorKind::BackendInitialization,
                         format!(
@@ -2082,6 +2083,65 @@ impl MpvPlaybackAdapter {
                 "could not submit one-shot mpv native window-id refresh: {error}"
             );
         }
+    }
+
+    /// Begin process shutdown without joining the native owners on Iced's
+    /// event loop. Retain the Vulkan lease until actual context destruction.
+    pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {
+        self.absolute_seeks.clear();
+        if let Some(worker) = self.worker.as_ref() {
+            // Stop is queued before revoking render clients. The worker's
+            // own ordered shutdown also drains Stop/final events.
+            if let Err(error) = worker.command_async(["stop"]) {
+                log::warn!("App quit could not queue mpv stop: {error}");
+            }
+        }
+        #[cfg(feature = "mpv-vulkan-composited")]
+        if let Some(lease) = self.compositor_lease.as_mut() {
+            lease.detach().map_err(|error| {
+                mpv_error(PlaybackErrorKind::Shutdown, error.to_string(), false)
+            })?;
+        }
+        if let Some(worker) = self.worker.as_mut() {
+            worker.begin_shutdown().map_err(|error| {
+                worker_error(
+                    PlaybackErrorKind::Shutdown,
+                    "begin app shutdown",
+                    error,
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Completion witnesses both render-context free and control-owner join;
+    /// a submitted shutdown command alone is never sufficient.
+    pub fn poll_app_shutdown(&mut self) -> Result<bool, PlaybackError> {
+        let Some(worker) = self.worker.as_mut() else {
+            return Ok(true);
+        };
+        let Some(report) = worker.try_finish_shutdown().map_err(|error| {
+            worker_error(
+                PlaybackErrorKind::Shutdown,
+                "poll app shutdown",
+                error,
+            )
+        })?
+        else {
+            return Ok(false);
+        };
+        if report.timed_out {
+            log::warn!("libmpv stop drain reached its shutdown deadline");
+        }
+        self.worker.take();
+        if let Some(observer) = self.companion_worker_join.take() {
+            observer.complete();
+        }
+        #[cfg(feature = "mpv-vulkan-composited")]
+        self.compositor_lease.take();
+        self.mapper.terminal = true;
+        self.record(PlaybackEvent::StateChanged(PlaybackState::Terminated));
+        Ok(true)
     }
 
     fn shutdown(&mut self) -> Result<(), PlaybackError> {

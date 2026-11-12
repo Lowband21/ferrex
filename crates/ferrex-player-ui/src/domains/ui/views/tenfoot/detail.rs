@@ -1922,6 +1922,34 @@ impl TenFootDetailData {
             },
         );
 
+        if let Some(episode) = next_episode
+            .and_then(|id| episodes.iter().find(|episode| episode.id == id))
+            && let Some(primary) = actions
+                .iter_mut()
+                .find(|action| action.action == TenFootDetailAction::Primary)
+        {
+            let fact = crate::domains::ui::views::detail::page::progress(
+                state,
+                MediaID::Episode(episode.id),
+            );
+            let position = match ferrex_presentation::play_intent::start_choice(
+                &fact,
+                &ferrex_presentation::play_intent::ResumePolicy::SERVER_DEFAULT,
+            ) {
+                ferrex_presentation::play_intent::StartChoice::Resume {
+                    position_ms,
+                } => Some(position_ms),
+                _ => None,
+            };
+            primary.label =
+                ferrex_presentation::detail_page::episode_play_label(
+                    primary.label.starts_with("Resume"),
+                    u32::from(episode.season_number.value()),
+                    u32::from(episode.episode_number.value()),
+                    position,
+                );
+        }
+
         if let Some(season) = selected_season {
             let episode = episodes
                 .iter()

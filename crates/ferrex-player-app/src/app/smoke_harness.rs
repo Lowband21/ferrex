@@ -821,7 +821,11 @@ impl SmokeHarness {
                 "FERREX_SMOKE event=failed reason={}",
                 SmokeFailure::HarnessStateUnavailable
             );
-            return iced::exit();
+            return iced::Task::done(
+                crate::common::messages::DomainMessage::AppQuit(
+                    crate::common::quit::Message::Request,
+                ),
+            );
         };
         harness.poll(state)
     }
@@ -1314,7 +1318,11 @@ impl SmokeHarness {
                         self.config.reopen_count,
                     );
                 }
-                iced::exit()
+                iced::Task::done(
+                    crate::common::messages::DomainMessage::AppQuit(
+                        crate::common::quit::Message::Request,
+                    ),
+                )
             }
             Action::ExitFailure(failure) => {
                 self.outcome = Some(SmokeOutcome::Failed(failure));
@@ -1323,7 +1331,11 @@ impl SmokeHarness {
                 );
                 // Exit is intentionally not conditional on a graceful stop: a
                 // broken backend must not leave unattended validation hanging.
-                iced::exit()
+                iced::Task::done(
+                    crate::common::messages::DomainMessage::AppQuit(
+                        crate::common::quit::Message::Request,
+                    ),
+                )
             }
         }
     }

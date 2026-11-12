@@ -423,6 +423,7 @@ pub fn update(
         | DomainMessage::DesignPreview(_)
         | DomainMessage::Endpoint(_)
         | DomainMessage::QuitRequested { .. }
+        | DomainMessage::AppQuit(_)
         | DomainMessage::WindowFocusObserved { .. } => {
             DomainUpdateResult::task(Task::none())
         }

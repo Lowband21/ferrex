@@ -13,7 +13,8 @@ use std::{
 
 use ash::vk::{self, Handle as _};
 use ferrex_player_mpv::{
-    MpvVulkanRenderClient, MpvVulkanRenderStartup,
+    MpvShutdownReport, MpvVulkanRenderClient, MpvVulkanRenderStartup,
+    MpvWorker, MpvWorkerError,
     render::{MpvVulkanOutputMode, MpvVulkanOutputProfile, MpvVulkanTarget},
 };
 
@@ -68,6 +69,8 @@ impl MpvVulkanSurfaceColorProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MpvVulkanSdrFallbackReason {
+    /// The user or app-owned quit sequence requires an SDR surface.
+    ForcedSdr,
     /// The current surface preference describes an SDR output.
     OutputSdr,
     /// Current output color information has not been established.
@@ -93,6 +96,7 @@ impl MpvVulkanSdrFallbackReason {
                 FallbackReasonCode::UnsupportedPlatform
             }
             Self::ColorManagementUnavailable
+            | Self::ForcedSdr
             | Self::Rgba16FloatUnavailable
             | Self::OutputSdr
             | Self::OutputUnknown => FallbackReasonCode::MissingCapability,
@@ -106,6 +110,7 @@ impl MpvVulkanSdrFallbackReason {
 impl fmt::Display for MpvVulkanSdrFallbackReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::ForcedSdr => "SDR presentation was explicitly requested",
             Self::OutputSdr => "the current output is SDR",
             Self::OutputUnknown => "the current output color description is not yet known",
             Self::MissingWaylandHandle => {
@@ -131,7 +136,7 @@ impl fmt::Display for MpvVulkanSdrFallbackReason {
 ///
 /// Implementations retain the complete native ownership graph referenced by
 /// every returned [`MpvVulkanRenderStartup`] until all device and session
-/// leases have been dropped.
+/// and construction leases have been dropped.
 pub trait MpvVulkanCompositorDevice: Send + Sync + 'static {
     /// Presentation and fallback contract selected from the compositor and the
     /// actual advertised Vulkan surface capabilities.
@@ -325,6 +330,11 @@ struct ActiveSession {
 
 #[derive(Default)]
 struct BrokerState {
+    app_shutdown: bool,
+    shutdown_sdr_requested: bool,
+    shutdown_surface: Option<u64>,
+    shutdown_sdr_presented: Option<u64>,
+    retained_sessions: usize,
     next_device_id: u64,
     device: Option<RegisteredDevice>,
     reservation: Option<(SessionGeneration, u64)>,
@@ -371,10 +381,79 @@ impl MpvVulkanCompositorBroker {
         Self::default()
     }
 
+    /// Refuse new render owners for the remainder of this app lifetime.
+    pub fn begin_app_shutdown(&self) {
+        self.lock().app_shutdown = true;
+    }
+
+    /// Called after the host observes that its main window left fullscreen.
+    pub fn request_shutdown_sdr(&self) {
+        self.lock().shutdown_sdr_requested = true;
+    }
+
+    /// Force SDR through the normal surface configure/present path.
+    pub fn shutdown_sdr_requested(&self) -> bool {
+        self.lock().shutdown_sdr_requested
+    }
+
+    /// Presentation callback only: an acquired SDR image was actually presented.
+    pub fn record_shutdown_sdr_presented(&self, surface: u64) -> bool {
+        let mut state = self.lock();
+        if state.shutdown_sdr_requested
+            && state.shutdown_surface == Some(surface)
+            && state.shutdown_sdr_presented != Some(surface)
+        {
+            state.shutdown_sdr_presented = Some(surface);
+            return true;
+        }
+        false
+    }
+
+    pub fn shutdown_sdr_presented(&self) -> bool {
+        let state = self.lock();
+        state.shutdown_surface.is_some()
+            && state.shutdown_sdr_presented == state.shutdown_surface
+    }
+
+    /// Bind only a surface created for the retained main native window.
+    /// Replacing it invalidates a previous generation's presentation witness.
+    pub fn bind_shutdown_surface(&self, surface: u64) {
+        let mut state = self.lock();
+        if state.shutdown_surface != Some(surface) {
+            state.shutdown_surface = Some(surface);
+            state.shutdown_sdr_presented = None;
+        }
+    }
+
+    /// A late drop from an old generation must not retire its replacement.
+    pub fn retire_shutdown_surface(&self, surface: u64) {
+        let mut state = self.lock();
+        if state.shutdown_surface == Some(surface) {
+            state.shutdown_surface = None;
+            state.shutdown_sdr_presented = None;
+        }
+    }
+
+    pub fn shutdown_surface_needs_redraw(&self, surface: u64) -> bool {
+        let state = self.lock();
+        state.shutdown_sdr_requested
+            && state.shutdown_surface == Some(surface)
+            && state.shutdown_sdr_presented != Some(surface)
+    }
+
+    /// Includes construction, rejected startups and detached native reapers.
+    /// Detach/unregister does not witness context-free; every counted lifetime
+    /// must remain until its native worker, including a failed Drop, has joined.
+    pub fn shutdown_native_owners_released(&self) -> bool {
+        let state = self.lock();
+        state.reservation.is_none() && state.retained_sessions == 0
+    }
+
     /// Whether a validated app-owned Vulkan graph is ready for a new session.
     pub fn is_ready(&self) -> bool {
         let state = self.lock();
-        state.device.is_some()
+        !state.app_shutdown
+            && state.device.is_some()
             && state.reservation.is_none()
             && state.active.is_none()
     }
@@ -421,7 +500,10 @@ impl MpvVulkanCompositorBroker {
     ) -> Result<MpvVulkanSessionStart, MpvVulkanCompositorError> {
         let (device_id, device, output_profile) = {
             let mut state = self.lock();
-            if state.reservation.is_some() || state.active.is_some() {
+            if state.app_shutdown
+                || state.reservation.is_some()
+                || state.active.is_some()
+            {
                 return Err(MpvVulkanCompositorError::Busy(
                     "another playback generation owns the compositor".into(),
                 ));
@@ -436,27 +518,25 @@ impl MpvVulkanCompositorBroker {
                 .output_profile
                 .unwrap_or_else(|| device.output_profile());
             state.reservation = Some((generation, device_id));
+            // Count construction before exposing any borrowed GPU pointers.
+            // Failed native startup/commit retains this count through Drop.
+            state.retained_sessions += 1;
             (device_id, device, output_profile)
         };
 
-        let startup = match device.render_startup(notifier.clone()) {
-            Ok(startup) => startup,
-            Err(error) => {
-                self.cancel_reservation(generation, device_id);
-                return Err(error);
-            }
-        };
-
-        Ok(MpvVulkanSessionStart {
+        let mut start = MpvVulkanSessionStart {
             broker: Arc::clone(self),
             generation,
             device_id,
             device,
             notifier,
-            startup: Some(startup),
+            startup: None,
             output_profile,
             committed: false,
-        })
+        };
+        start.startup =
+            Some(start.device.render_startup(start.notifier.clone())?);
+        Ok(start)
     }
 
     /// Apply a display contract before acquiring or rendering the next image.
@@ -662,12 +742,14 @@ impl MpvVulkanCompositorBroker {
 
     fn commit_session(
         self: &Arc<Self>,
-        mut start: MpvVulkanSessionStart,
+        start: &mut MpvVulkanSessionStart,
         client: Arc<dyn RenderClient>,
     ) -> Result<MpvVulkanSessionLease, MpvVulkanCompositorError> {
         let mut state = self.lock();
         let current_device = state.device.as_ref().map(|device| device.id);
-        if state.reservation != Some((start.generation, start.device_id))
+        if start.committed
+            || state.app_shutdown
+            || state.reservation != Some((start.generation, start.device_id))
             || current_device != Some(start.device_id)
             || state.active.is_some()
         {
@@ -882,12 +964,39 @@ impl MpvVulkanSessionStart {
     }
 
     /// Attach the successfully started render owner to this generation.
+    /// Failure leaves this counted construction lease intact. Carry it and
+    /// the rejected worker in [`Self::rejected_worker`] until native teardown.
     pub fn commit(
-        self,
+        &mut self,
         client: MpvVulkanRenderClient,
     ) -> Result<MpvVulkanSessionLease, MpvVulkanCompositorError> {
         let broker = Arc::clone(&self.broker);
         broker.commit_session(self, Arc::new(client))
+    }
+
+    /// Keep the construction lease and its GPU graph until both explicit
+    /// shutdown and the worker's deliberately blocking Drop have completed.
+    /// In particular, an error/timeout is not a native-lifetime witness.
+    pub fn rejected_worker(self, worker: MpvWorker) -> MpvVulkanRejectedWorker {
+        MpvVulkanRejectedWorker {
+            worker,
+            _startup: self,
+        }
+    }
+}
+
+/// A rejected native startup still owns borrowed GPU handles. Field order
+/// retains the counted startup/graph through the worker's blocking Drop even
+/// after an explicit shutdown timeout or error.
+#[derive(Debug)]
+pub struct MpvVulkanRejectedWorker {
+    worker: MpvWorker,
+    _startup: MpvVulkanSessionStart,
+}
+
+impl MpvVulkanRejectedWorker {
+    pub fn shutdown(&mut self) -> Result<MpvShutdownReport, MpvWorkerError> {
+        self.worker.shutdown()
     }
 }
 
@@ -896,6 +1005,7 @@ impl Drop for MpvVulkanSessionStart {
         if !self.committed {
             self.broker
                 .cancel_reservation(self.generation, self.device_id);
+            self.broker.lock().retained_sessions -= 1;
         }
     }
 }
@@ -957,6 +1067,7 @@ impl MpvVulkanSessionLease {
 impl Drop for MpvVulkanSessionLease {
     fn drop(&mut self) {
         let _ = self.detach();
+        self.broker.lock().retained_sessions -= 1;
     }
 }
 
@@ -1128,8 +1239,9 @@ mod tests {
         let generation = SessionGeneration::new(7);
         let device_id = broker.lock().device.as_ref().unwrap().id;
         broker.lock().reservation = Some((generation, device_id));
+        broker.lock().retained_sessions += 1;
         let (notifier, _notifications) = mpsc::sync_channel(1);
-        let start = MpvVulkanSessionStart {
+        let mut start = MpvVulkanSessionStart {
             broker: Arc::clone(&broker),
             generation,
             device_id,
@@ -1145,7 +1257,7 @@ mod tests {
             fail_profile: false,
             events: Arc::clone(&events),
         });
-        let session_lease = broker.commit_session(start, client).unwrap();
+        let session_lease = broker.commit_session(&mut start, client).unwrap();
         (broker, device_lease, session_lease, dropped, events)
     }
 
@@ -1273,6 +1385,34 @@ mod tests {
         assert!(!dropped.load(Ordering::SeqCst));
 
         drop(session_lease);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn app_quit_waits_for_detached_native_reaper_and_rejects_new_sessions() {
+        let (broker, device_lease, mut session_lease, dropped, _) =
+            committed_fake_session(false, false, false);
+        broker.begin_app_shutdown();
+        assert!(!broker.is_ready());
+        session_lease.detach().unwrap();
+        assert!(!broker.shutdown_native_owners_released());
+        // Presenting SDR is a separate prerequisite from native context free.
+        broker.bind_shutdown_surface(1);
+        assert!(!broker.record_shutdown_sdr_presented(1));
+        broker.request_shutdown_sdr();
+        assert!(!broker.shutdown_sdr_presented());
+        assert!(broker.record_shutdown_sdr_presented(1));
+        assert!(!broker.shutdown_native_owners_released());
+        let (notify, _) = mpsc::sync_channel(1);
+        assert!(
+            broker
+                .prepare_session(SessionGeneration::new(99), notify)
+                .is_err()
+        );
+        drop(session_lease);
+        assert!(broker.shutdown_native_owners_released());
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(device_lease);
         assert!(dropped.load(Ordering::SeqCst));
     }
 

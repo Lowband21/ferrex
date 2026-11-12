@@ -48,7 +48,8 @@ pub struct ContentTaskAuthority {
     pub authority: ferrex_presentation::Authority,
     pub account_id: uuid::Uuid,
     pub server_url: String,
-    pub snapshot: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
+    pub snapshot:
+        Option<ferrex_player_api::content_access::ContentAccessReceipt>,
 }
 impl ContentTaskAuthority {
     /// The lifecycle's bound authority, if a session is bound.
@@ -100,6 +101,8 @@ pub enum DomainMessage {
     QuitRequested {
         window: iced::window::Id,
     },
+    /// Native shutdown progress, handled before account/content fences.
+    AppQuit(crate::common::quit::Message),
 
     /// Explicit development preview controls, handled by the application shell.
     DesignPreview(crate::infra::design_preview::DesignPreviewMessage),
@@ -266,6 +269,7 @@ impl DomainMessage {
             Self::CompanionBoundary(_) => "CompanionBoundary",
             Self::WindowFocusObserved { .. } => "WindowFocusObserved",
             Self::QuitRequested { .. } => "QuitRequested",
+            Self::AppQuit(_) => "AppQuit",
             Self::DesignPreview(_) => "DomainMessage::DesignPreview",
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
@@ -311,14 +315,14 @@ impl std::fmt::Debug for DomainMessage {
                 .field("window", window)
                 .field("focused", focused)
                 .finish(),
-            Self::QuitRequested { window } => {
-                f.debug_struct("QuitRequested")
-                    .field("window", window)
-                    .finish()
-            }
+            Self::QuitRequested { window } => f
+                .debug_struct("QuitRequested")
+                .field("window", window)
+                .finish(),
             Self::DesignPreview(msg) => {
                 f.debug_tuple("DesignPreview").field(msg).finish()
             }
+            Self::AppQuit(msg) => f.debug_tuple("AppQuit").field(msg).finish(),
             Self::Auth(msg) => write!(f, "DomainMessage::Auth({:?})", msg),
             Self::Library(msg) => {
                 write!(f, "DomainMessage::Library({:?})", msg)

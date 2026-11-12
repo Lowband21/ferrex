@@ -89,6 +89,8 @@ impl InterfaceMode {
 /// Application state - refactored to use domain-driven architecture
 #[derive(Debug)]
 pub struct State {
+    /// Process-local quit, owned by the desktop app independently of login.
+    pub app_quit: Option<crate::common::quit::State>,
     pub endpoint: crate::endpoint::Lifetime,
     /// The connection lifecycle: the only source of the session's authority.
     pub connection: crate::connection::ConnectionHost,
@@ -421,6 +423,7 @@ impl State {
         );
 
         let mut state = Self {
+            app_quit: None,
             endpoint: Default::default(),
             connection: Default::default(),
             companion_api: api_client.clone(),

@@ -1183,7 +1183,12 @@ pub fn back_label(state: &State) -> String {
                     .unwrap_or_else(|| "details".into())
             }
             Surface::Search => "Search".into(),
-            Surface::CollectionMembers { .. } => "collection".into(),
+            Surface::CollectionMembers { collection } => {
+                crate::domains::ui::collections::collections_tab(state)
+                    .and_then(|tab| tab.summary(CollectionId(collection.0)))
+                    .map(|summary| summary.title.clone())
+                    .unwrap_or_else(|| "collection".into())
+            }
             _ => match frame.destination {
                 NavDestination::Home => "Home",
                 NavDestination::Libraries => "library",

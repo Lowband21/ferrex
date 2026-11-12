@@ -729,11 +729,14 @@
                   --features ferrex-player-playback/mpv-vulkan-composited \
                   --lib "$hdr_module::"
               done
-              for hdr_module in gpu_host wayland_color hdr_smoke_readback smoke_harness; do
+              for hdr_module in gpu_host wayland_color hdr_smoke_readback smoke_harness quit; do
                 cargoWithProfile test --locked -p ferrex-player-app \
                   --features ferrex-player-app/mpv-vulkan-composited \
                   --lib "app::$hdr_module::tests::"
               done
+              cargoWithProfile test --locked -p ferrex-player-app \
+                --features ferrex-player-app/mpv-vulkan-composited \
+                --lib "update::quit_tests::"
             '';
 
             buildInputs =

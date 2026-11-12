@@ -4,10 +4,11 @@
 
 pub mod clear_database;
 pub mod controller_input;
-pub mod gamepad_transport;
 pub mod focus;
+pub mod gamepad_transport;
 pub mod messages;
 pub mod prelude;
+pub mod quit;
 pub mod task;
 pub mod ui_utils;
 

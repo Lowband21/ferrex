@@ -9,7 +9,11 @@ impl Probe {
     ) -> Result<Task<DomainMessage>, String> {
         if matches!(self.phase, Phase::Failed | Phase::Complete) {
             self.write_receipt()?;
-            return Ok(iced::exit());
+            return Ok(iced::Task::done(
+                crate::common::messages::DomainMessage::AppQuit(
+                    crate::common::quit::Message::Request,
+                ),
+            ));
         }
         if self.phase != Phase::PreAuth
             && state.is_authenticated
@@ -220,7 +224,11 @@ impl Probe {
                 }
                 self.enter(Phase::Complete,json!({"quiet_seconds":gates::QUIET.as_secs(),"no_restart":true}))?;
                 self.write_receipt()?;
-                Ok(iced::exit())
+                Ok(iced::Task::done(
+                    crate::common::messages::DomainMessage::AppQuit(
+                        crate::common::quit::Message::Request,
+                    ),
+                ))
             }
             Phase::Complete | Phase::Failed => unreachable!(),
         }

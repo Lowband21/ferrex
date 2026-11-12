@@ -16,17 +16,23 @@ pub fn subscription_with_controller(
     state: &State,
     controller_active: bool,
 ) -> Subscription<DomainMessage> {
+    let quit = crate::app::quit::subscription(state);
+    if state.app_quit.is_some() {
+        return quit;
+    }
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     if crate::app::smoke_harness::SmokeHarness::quiet_requested() {
-        return Subscription::none();
+        return quit;
     }
-    subscription_inner(state, controller_active)
+    let normal = subscription_inner(state, controller_active)
         .with(state.connection.epoch())
         .map(|(epoch, message)| DomainMessage::EndpointScoped {
             epoch,
             message: Box::new(message),
-        })
+        });
+    Subscription::batch([quit, normal])
 }
+
 fn subscription_inner(
     state: &State,
     controller_active: bool,

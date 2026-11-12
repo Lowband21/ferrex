@@ -528,7 +528,11 @@ impl Probe {
             Err(error) => {
                 probe.fail(error);
                 let _ = probe.write_receipt();
-                iced::exit()
+                iced::Task::done(
+                    crate::common::messages::DomainMessage::AppQuit(
+                        crate::common::quit::Message::Request,
+                    ),
+                )
             }
         }
     }
