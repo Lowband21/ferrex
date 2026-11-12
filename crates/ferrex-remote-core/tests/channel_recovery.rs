@@ -498,3 +498,186 @@ fn recovery_loading_does_not_extend_the_original_channel_loading_bound() {
     assert_eq!(terminal_statuses(&s).len(), 1);
     assert_unable(&terminal_statuses(&s)[0]);
 }
+
+#[test]
+fn target_reconnect_replays_exact_cleanup_before_restoration() {
+    for kind in [ChannelKind::Finite, ChannelKind::Personal] {
+        for paused in [false, true] {
+            for exit_committed in [false, true] {
+                let mut s = setup(kind, paused);
+                let (_, load, cleanup) = failed_destination(&mut s);
+                if exit_committed {
+                    assert_eq!(
+                        s.apply_only(link(3), &cleanup),
+                        CommandResult::Ok
+                    );
+                }
+                s.step(Event::Lost { link: link(3) });
+                assert_eq!(s.hub.counts().2, 1);
+                assert!(terminal_statuses(&s).is_empty());
+                s.advance(1_000_000);
+                no_resume(&s);
+                let reconnected = link(33);
+                s.reconnect_link(link(3), reconnected);
+                assert_eq!(take(&mut s, reconnected, false), cleanup);
+                // An old link's receipt has no authority after replacement.
+                reply(&mut s, link(3), &cleanup, CommandResult::Ok);
+                no_resume(&s);
+                assert!(!s.traffic.iter().any(|(_, c)| c.id == load.id));
+                s.execute(reconnected, cleanup);
+                let restore = take(&mut s, link(2), true);
+                s.execute(link(2), restore);
+                let current =
+                    s.players[&link(2)].state.session.as_ref().unwrap();
+                assert_eq!(current.id, SessionId(uuid(700)));
+                assert_eq!(
+                    current.rendering,
+                    if paused {
+                        Rendering::Paused
+                    } else {
+                        Rendering::Playing
+                    }
+                );
+                assert!(s.players[&reconnected].state.session.is_none());
+                assert_eq!(
+                    terminal_statuses(&s),
+                    [Status::Failed {
+                        reason: FailedReason::LoadFailed {
+                            detail: Text::new("This device cannot play HEVC.")
+                                .unwrap()
+                        }
+                    }]
+                );
+                assert_eq!(s.consumption_events, [intent_key()]);
+            }
+        }
+    }
+}
+
+#[test]
+fn target_loss_after_cleanup_does_not_cancel_source_restoration() {
+    for kind in [ChannelKind::Finite, ChannelKind::Personal] {
+        for paused in [false, true] {
+            let mut s = setup(kind, paused);
+            let (_, _, cleanup) = failed_destination(&mut s);
+            s.execute(link(3), cleanup);
+            let restore = take(&mut s, link(2), true);
+            s.traffic.clear();
+            s.begin_channel_load(link(2), restore.clone());
+            s.step(Event::Lost { link: link(3) });
+            assert_eq!(s.hub.counts().2, 1);
+            assert!(terminal_statuses(&s).is_empty());
+            s.advance(1_000_000);
+            assert_eq!(take(&mut s, link(2), true), restore);
+            // The former destination need not reconnect to finish the source's phase.
+            s.execute(link(2), restore);
+            assert_eq!(s.hub.counts().2, 0);
+            assert_eq!(
+                s.players[&link(2)]
+                    .state
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .rendering,
+                if paused {
+                    Rendering::Paused
+                } else {
+                    Rendering::Playing
+                }
+            );
+            assert_eq!(
+                terminal_statuses(&s),
+                [Status::Failed {
+                    reason: FailedReason::LoadFailed {
+                        detail: Text::new("This device cannot play HEVC.")
+                            .unwrap()
+                    }
+                }]
+            );
+            assert_eq!(s.consumption_events, [intent_key()]);
+        }
+    }
+}
+
+#[test]
+fn disconnected_channel_recovery_still_expires_at_the_original_deadline() {
+    for restoring in [false, true] {
+        let mut s = setup(ChannelKind::Personal, false);
+        let (_, _, cleanup) = failed_destination(&mut s);
+        let restore = if restoring {
+            s.execute(link(3), cleanup.clone());
+            let restore = take(&mut s, link(2), true);
+            s.begin_channel_load(link(2), restore.clone());
+            Some(restore)
+        } else {
+            assert_eq!(s.apply_only(link(3), &cleanup), CommandResult::Ok);
+            None
+        };
+        s.traffic.clear();
+        s.step(Event::Lost { link: link(3) });
+        advance_to(&mut s, 19_999_999);
+        assert_eq!(s.hub.counts().2, 1);
+        assert!(terminal_statuses(&s).is_empty());
+        s.traffic.clear();
+        s.advance(1);
+        assert_eq!(s.hub.counts().2, 0);
+        assert_eq!(terminal_statuses(&s).len(), 1);
+        assert_unable(&terminal_statuses(&s)[0]);
+        no_resume(&s);
+        if let Some(restore) = restore {
+            let cancel_restore = take(&mut s, link(2), false);
+            s.execute(link(2), cancel_restore);
+            assert!(matches!(
+                s.apply_only(link(2), &restore),
+                CommandResult::Err { .. }
+            ));
+            reply(&mut s, link(2), &restore, CommandResult::Ok);
+        }
+        // The cached target Exit may still settle factual cleanup after expiry,
+        // but reconnecting the same DeviceKey cannot revive source playback.
+        s.reconnect_link(link(3), link(33));
+        s.execute(link(33), cleanup);
+        s.drain();
+        assert!(s.players[&link(2)].state.session.is_none());
+        assert!(s.players[&link(33)].state.session.is_none());
+        assert_eq!(terminal_statuses(&s).len(), 1);
+        assert_eq!(s.consumption_events, [intent_key()]);
+    }
+}
+
+#[test]
+fn definite_recovery_termination_retires_pending_source_acquisition() {
+    for revoked in [false, true] {
+        let mut s = setup(ChannelKind::Personal, false);
+        let (_, _, cleanup) = failed_destination(&mut s);
+        s.execute(link(3), cleanup);
+        let restore = take(&mut s, link(2), true);
+        s.traffic.clear();
+        s.begin_channel_load(link(2), restore.clone());
+        if revoked {
+            s.step(Event::Revoke { key: key(3) });
+        } else {
+            reply(
+                &mut s,
+                link(2),
+                &restore,
+                error("Source restoration could not be confirmed."),
+            );
+        }
+        assert_eq!(s.hub.counts().2, 0);
+        assert_eq!(terminal_statuses(&s).len(), 1);
+        assert_unable(&terminal_statuses(&s)[0]);
+        let cancellation = take(&mut s, link(2), false);
+        s.execute(link(2), cancellation);
+        assert!(matches!(
+            s.apply_only(link(2), &restore),
+            CommandResult::Err { .. }
+        ));
+        reply(&mut s, link(2), &restore, CommandResult::Ok);
+        s.advance(1_000_000);
+        no_resume(&s);
+        assert!(s.players[&link(2)].state.session.is_none());
+        assert_eq!(terminal_statuses(&s).len(), 1);
+        assert_eq!(s.consumption_events, [intent_key()]);
+    }
+}

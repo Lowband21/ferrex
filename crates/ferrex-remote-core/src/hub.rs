@@ -382,8 +382,16 @@ impl HubCore {
                 .pending
                 .iter()
                 .filter_map(|(id, p)| {
-                    (p.target == key && matches!(p.intent, Intent::Move { .. }))
-                        .then_some(*id)
+                    (p.target == key
+                        && matches!(p.intent, Intent::Move { .. })
+                        // A failed channel Move already follows its retained
+                        // settlement/restoration executor. Losing the original
+                        // target cannot abandon that phase: its exact receipt
+                        // can arrive after reconnect, or restoration may already
+                        // be running on the source. The original deadline bounds
+                        // both; no new reconnect/recovery lifetime is created.
+                        && p.failure.is_none())
+                    .then_some(*id)
                 })
                 .collect();
             for id in affected {
@@ -829,10 +837,35 @@ impl HubCore {
         self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
     }
+    fn cancel_channel_acquisition(
+        &mut self,
+        key: IntentKey,
+        p: &Pending,
+        now: Now,
+    ) {
+        let executor = match p.stage {
+            Stage::LoadingChannel { .. } | Stage::CancellingChannel { .. } => {
+                p.target
+            }
+            Stage::RestoringChannel { .. } => p.source.as_ref().unwrap().key,
+            _ => return,
+        };
+        let source = p.source.as_ref().unwrap();
+        let command = self.command(
+            key,
+            b"cancel-channel",
+            CommandBody::ExitChannel {
+                session: source.session.id,
+                channel: source.session.channel.clone().unwrap(),
+            },
+        );
+        self.send_to(executor, ServerFrame::Command(command), now);
+    }
     fn finish(&mut self, key: IntentKey, outcome: IntentOutcome, now: Now) {
         let Some(mut p) = self.pending.remove(&key) else {
             return;
         };
+        let completed = matches!(outcome, IntentOutcome::Done);
         let mut outcome = outcome;
         if let Some(original) = p.failure.clone() {
             if now.us < p.deadline
@@ -967,41 +1000,18 @@ impl HubCore {
                     | Stage::CancellingChannel { .. }
                     | Stage::RestoringChannel { .. }
             )
-            && now.us >= p.deadline
+            && (now.us >= p.deadline || (p.failure.is_some() && !completed))
         {
-            // The original bound is final. Revoke an in-flight destination load
-            // once; its adapter's cached cancellation owns any late HTTP/native
-            // completion. No new recovery lifetime or deadline is created.
-            if matches!(p.stage, Stage::RestoringChannel { .. }) {
-                // The source Resume itself can still be awaiting HTTP/native
-                // admission. Retire that exact phase on its original relation;
-                // a late completion may settle facts but must not start playback.
-                let source = p.source.as_ref().unwrap();
-                let command = self.command(
-                    key,
-                    b"cancel-channel",
-                    CommandBody::ExitChannel {
-                        session: source.session.id,
-                        channel: source.session.channel.clone().unwrap(),
-                    },
+            // Expiry or definite recovery failure/revocation is terminal.
+            // Retire the outstanding acquisition on its actual executor;
+            // successful restoration must keep its restored native playback.
+            self.cancel_channel_acquisition(key, &p, now);
+            if now.us >= p.deadline {
+                outcome = Self::restoration_failed(
+                    outcome,
+                    "The original device could not be restored before the playback request timed out.",
                 );
-                self.send_to(source.key, ServerFrame::Command(command), now);
-            } else if !matches!(p.stage, Stage::ExitingChannel { .. }) {
-                let source = p.source.as_ref().unwrap();
-                let command = self.command(
-                    key,
-                    b"cancel-channel",
-                    CommandBody::ExitChannel {
-                        session: source.session.id,
-                        channel: source.session.channel.clone().unwrap(),
-                    },
-                );
-                self.send_to(p.target, ServerFrame::Command(command), now);
             }
-            outcome = Self::restoration_failed(
-                outcome,
-                "The original device could not be restored before the playback request timed out.",
-            );
         }
         self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
@@ -1147,6 +1157,7 @@ impl HubCore {
                 // evidence. Likewise an unconfirmed destination cleanup must
                 // never authorize a concurrent source Resume.
                 let p = self.pending.remove(&key).unwrap();
+                self.cancel_channel_acquisition(key, &p, now);
                 let original =
                     p.failure.unwrap_or_else(|| IntentOutcome::Failed {
                         reason: FailedReason::LoadFailed {
