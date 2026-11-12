@@ -73,7 +73,8 @@ internal class ChannelPlaybackExecutionAdapter(
     private data class ServiceCheckpoint(val executionId: WireUuid, val source: ReceiverSnapshot, val command: ChannelRuntimeCommand)
     private var active: Attempt? = null
 
-    fun launch(context: ChannelPlaybackContext): Boolean = launch(context, null, null) { true }
+    fun launch(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean = launch(context, null, null,
+        startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()), origin = origin) { true }
 
     /** Existing receiver dispatcher owns freshness; retain the SAME admitted seed/hint in this one reporter. */
     fun launchPreparedAllocated(issued: ChannelPreparedPlayback, nativeGeneration: Long, beforeEffectCurrent: () -> Boolean): Boolean {
@@ -84,10 +85,10 @@ internal class ChannelPlaybackExecutionAdapter(
     fun launchPreparedTransfer(issued: ChannelPreparedPlayback, nativeGeneration: Long, startState: PlaybackStartState,
         beforeEffectCurrent: () -> Boolean): Boolean {
         if (runCatching { issued.validate() }.isFailure || !beforeEffectCurrent()) return false
-        return launch(issued.context, issued, nativeGeneration, startState, beforeEffectCurrent)
+        return launch(issued.context, issued, nativeGeneration, startState, beforeEffectCurrent = beforeEffectCurrent)
     }
     private fun launch(context: ChannelPlaybackContext, issued: ChannelPreparedPlayback?, nativeGeneration: Long?,
-        startState: PlaybackStartState? = null, beforeEffectCurrent: () -> Boolean): Boolean {
+        startState: PlaybackStartState? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, beforeEffectCurrent: () -> Boolean): Boolean {
         if (!port.isCurrent(context)) return false
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket.also { it.validate() }
@@ -111,8 +112,14 @@ internal class ChannelPlaybackExecutionAdapter(
             }
         }
         fun terminal(position: Long, duration: Long, eof: Boolean) {
-            val observation = sample(position, duration) ?: return
+            val bounded = if (eof && duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
+            val observation = sample(bounded, duration)
+            if (observation == null && eof) return
             val command = when (observation) {
+                null -> when (context) {
+                    is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Exit())
+                    is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Exit())
+                }
                 is ChannelRuntimeCommand.Finite -> {
                     val value = (observation.command as FiniteCommand.Checkpoint).observation
                     ChannelRuntimeCommand.Finite(if (eof) FiniteCommand.Advance(value.ticket, FiniteAdvanceReason.Eof, value) else FiniteCommand.Exit(value))
@@ -124,13 +131,14 @@ internal class ChannelPlaybackExecutionAdapter(
             }
             // Capture the entire outgoing context/observation before any dispatcher hop or replacement.
             processScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                if (current()) port.submit(context, command)
+                if (!eof || current()) port.submit(context, command)
             }
         }
         val binding = BoundPlaybackSession(
             ticket = null, streamUrl = null, resume = null,
             progress = object : PlaybackProgressReporter {
                 override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
+                    if (attempt.steeringConsumed) return ApiResult.Success(Unit)
                     if (route != attempt.route || active !== attempt || !current()) return stale()
                     val command = sample((positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong()) ?: return stale()
                     return port.submit(context, command)
@@ -149,7 +157,7 @@ internal class ChannelPlaybackExecutionAdapter(
             },
         )
         val execution = PlaybackExecution(attempt.context, route, binding, port.changes, startState)
-        val admitted = if (nativeGeneration == null) host.launchExecution(execution)
+        val admitted = if (nativeGeneration == null) host.launchExecution(execution, origin = origin)
             else host.launchAllocatedExecution(execution, nativeGeneration, beforeEffectCurrent)
         if (!admitted) return false
         active = attempt
@@ -234,9 +242,9 @@ internal class ChannelPlaybackExecutionAdapter(
             is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Switch(destination,
                 PersonalObservation(expected.ticket, generation, sequence, position, duration)))
         }
-        if (!host.quiesceForTransfer(generation, attempt.context)) return stale()
         attempt.steeringConsumed = true
-        return port.submit(expected, command)
+        host.applyAuthorizedControl(PlaybackControl.SetPlaying(false), host.nativeGeneration) { ownsPlayback(expected) }
+        return port.submit(expected, command).also { if (it !is ApiResult.Success) attempt.steeringConsumed = false }
     }
 
     /** Personal Next is ONE skip_turn; finite Next is ONE advance(user_skip). No pre-checkpoint. */
@@ -256,10 +264,34 @@ internal class ChannelPlaybackExecutionAdapter(
             is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.SkipTurn(context.ticket,
                 PersonalObservation(context.ticket, generation, sequence, position, duration)))
         }
-        if (!host.quiesceForTransfer(generation, attempt.context)) return stale()
         attempt.steeringConsumed = true
-        // Rejected/unknown outcomes remain suspended for the command owner's explicit readback/recovery.
-        return port.submit(context, command)
+        host.applyAuthorizedControl(PlaybackControl.SetPlaying(false), host.nativeGeneration) { ownsPlayback(context) }
+        // A failure releases local steering; Resume/Next/Exit remain usable.
+        return port.submit(context, command).also { if (it !is ApiResult.Success) attempt.steeringConsumed = false }
+    }
+
+    fun capturedObservation(context: ChannelPlaybackContext): ChannelSourceSample? {
+        val attempt = active?.takeIf { ownsPlayback(context) } ?: return null
+        val generation = attempt.generation ?: return null
+        val player = host.player ?: return null
+        val position = player.currentPosition.coerceAtLeast(0)
+        val duration = player.duration.takeIf { it > 0 && it != androidx.media3.common.C.TIME_UNSET }
+        val sequence = ++attempt.sequence
+        return when (context) {
+            is ChannelPlaybackContext.Finite -> ChannelSourceSample.Finite(FiniteObservation(context.ticket, generation, sequence, position, duration))
+            is ChannelPlaybackContext.Personal -> ChannelSourceSample.Personal(PersonalObservation(context.ticket, generation, sequence, position, duration))
+        }
+    }
+    suspend fun pauseCurrent(context: ChannelPlaybackContext): ApiResult<Unit> {
+        val sample = capturedObservation(context) ?: return stale()
+        val attempt = active ?: return stale()
+        attempt.steeringConsumed = true
+        host.applyAuthorizedControl(PlaybackControl.SetPlaying(false), host.nativeGeneration) { ownsPlayback(context) }
+        val command = when (sample) {
+            is ChannelSourceSample.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Pause(sample.observation))
+            is ChannelSourceSample.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Pause(sample.observation))
+        }
+        return port.submit(context, command).also { attempt.steeringConsumed = false }
     }
 
     private fun stale(): ApiResult.HttpError = ApiResult.HttpError(409, "Channel execution is no longer current or needs reconciliation")

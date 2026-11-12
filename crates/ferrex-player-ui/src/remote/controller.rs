@@ -1,0 +1,716 @@
+//! Roster-only controller. Every target belongs to one explicit press.
+use super::*;
+use crate::common::ui_utils::icon_text;
+use ferrex_remote_core::controller::IntentWait;
+use iced::{
+    Alignment, Element, Length,
+    widget::{
+        Space, button, column, container, row, scrollable, text, text_input,
+    },
+};
+use lucide_icons::Icon;
+
+#[derive(Debug, Default)]
+pub(super) struct Controller {
+    pub open: bool,
+    pub staged: Option<(Item, From)>,
+    pub followed: Option<SessionId>,
+    pub operation: Option<(Uuid, Intent, Status)>,
+    waits: BTreeMap<Uuid, (Intent, IntentWait, Instant)>,
+    pub offline: bool,
+    pub names: BTreeMap<String, String>,
+    pub notice: Option<String>,
+}
+impl Owner {
+    pub fn proposed_name(&self) -> &str {
+        &self.proposed_name
+    }
+    pub fn device_name_draft<'a>(
+        &'a self,
+        id: &str,
+        fallback: &'a str,
+    ) -> &'a str {
+        self.controller
+            .names
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or(fallback)
+    }
+}
+fn action<'a>(
+    label: impl Into<String>,
+    message: Message,
+    id: impl Into<iced::advanced::widget::Id>,
+) -> Element<'a, DomainMessage> {
+    let message = msg(message);
+    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+        button(text(label.into()))
+            .padding([10, 16])
+            .on_press(message.clone()),
+        message,
+        1.0,
+        id,
+    )
+}
+fn device_name(device: &Device) -> String {
+    device
+        .display_name
+        .as_ref()
+        .unwrap_or(&device.state.name)
+        .as_str()
+        .to_owned()
+}
+fn platform(value: &Text) -> &'static str {
+    match value.as_str() {
+        "android-phone" => "Phone",
+        "android-tv" => "TV",
+        _ => "Desktop",
+    }
+}
+fn failure(reason: &FailedReason) -> String {
+    match reason {
+        FailedReason::DeviceOffline => "This device is offline.".into(),
+        FailedReason::NotAccepting => {
+            "Open Ferrex on this device to play here.".into()
+        }
+        FailedReason::NotCapable => "This device cannot play this item.".into(),
+        FailedReason::SessionGone => "This session has ended.".into(),
+        FailedReason::ItemMismatch => "The item changed.".into(),
+        FailedReason::Timeout => "Playback could not finish in time.".into(),
+        FailedReason::Superseded => "Playback request cancelled.".into(),
+        FailedReason::LoadFailed { detail } => detail.as_str().to_owned(),
+    }
+}
+fn current(state: &State) -> Option<(&Device, &Session)> {
+    let devices = &state.remote.roster.as_ref()?.devices;
+    let followed = state
+        .remote
+        .controller
+        .followed
+        .or_else(|| state.remote.state.session.as_ref().map(|s| s.id));
+    devices
+        .iter()
+        .filter_map(|d| {
+            d.state
+                .session
+                .as_ref()
+                .filter(|s| {
+                    s.role == Role::Leader
+                        && followed.is_none_or(|id| id == s.id)
+                })
+                .map(|s| (d, s))
+        })
+        .max_by_key(|(_, s)| s.owner_rev)
+}
+pub fn followed_session(state: &State) -> Option<&Session> {
+    current(state).map(|(_, session)| session)
+}
+pub fn is_open(state: &State) -> bool {
+    state.remote.controller.open
+}
+fn msg(message: Message) -> DomainMessage {
+    DomainMessage::Remote(message)
+}
+fn submit(state: &mut State, intent: Intent) {
+    let id = Uuid::new_v4();
+    let now = Instant::now();
+    let us = state.remote.us(now);
+    if state.remote.controller.waits.len() >= 64 {
+        return;
+    }
+    if let Intent::Move { session, .. } = &intent {
+        state.remote.controller.followed = Some(*session)
+    }
+    if matches!(
+        intent,
+        Intent::Play {
+            mode: Mode::Now,
+            ..
+        }
+    ) {
+        state.remote.controller.followed = None;
+    }
+    state
+        .remote
+        .controller
+        .waits
+        .insert(id, (intent.clone(), IntentWait::new(&intent, us), now));
+    state.remote.controller.operation =
+        Some((id, intent.clone(), Status::Accepted));
+    state.remote.send(ClientFrame::Intent { id, intent });
+}
+pub(super) fn status(state: &mut State, id: Uuid, status: Status) {
+    let Some((intent, wait, _)) =
+        state.remote.controller.waits.get(&id).cloned()
+    else {
+        return;
+    };
+    let Some(controller) = state.remote.you else {
+        return;
+    };
+    let now = state.remote.us(Instant::now());
+    if let Some(outcome) = wait.consume(
+        &mut state.remote.state,
+        IntentKey { controller, id },
+        now,
+        Some(&status),
+    ) {
+        state.remote.controller.waits.remove(&id);
+        if state
+            .remote
+            .controller
+            .operation
+            .as_ref()
+            .is_some_and(|(current, _, _)| *current == id)
+        {
+            if outcome == IntentOutcome::Done
+                && matches!(
+                    intent,
+                    Intent::Play {
+                        mode: Mode::Now,
+                        ..
+                    }
+                )
+            {
+                state.remote.controller.followed =
+                    Some(play_session(IntentKey { controller, id }));
+            }
+            state.remote.controller.operation =
+                Some((id, intent, outcome.into()));
+        }
+        state.remote.publish();
+    } else if state
+        .remote
+        .controller
+        .operation
+        .as_ref()
+        .is_some_and(|(current, _, _)| *current == id)
+    {
+        state.remote.controller.operation = Some((id, intent, status));
+    }
+}
+pub(super) fn tick(state: &mut State) {
+    let now = Instant::now();
+    let us = state.remote.us(now);
+    let ids = state
+        .remote
+        .controller
+        .waits
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    for id in ids {
+        let (intent, mut wait, sent) =
+            state.remote.controller.waits[&id].clone();
+        let target = match &intent {
+            Intent::Play { to, .. } | Intent::Move { to, .. } => Some(*to),
+            _ => None,
+        };
+        if state.remote.roster.as_ref().is_some_and(|r| {
+            r.devices.iter().any(|d| {
+                Some(d.key) == target
+                    && d.state.session.as_ref().is_some_and(|s| {
+                        s.rendering == Rendering::Loading
+                            && match &intent {
+                                Intent::Play { item, .. } => s.item == *item,
+                                Intent::Move { session, .. } => {
+                                    s.id == *session
+                                }
+                                _ => false,
+                            }
+                    })
+            })
+        }) {
+            wait.loading(us);
+        }
+        if wait.expired(us) {
+            status(
+                state,
+                id,
+                Status::Failed {
+                    reason: FailedReason::Timeout,
+                },
+            );
+            continue;
+        }
+        state.remote.controller.waits.get_mut(&id).unwrap().1 = wait;
+        if now.saturating_duration_since(sent) >= Duration::from_secs(1) {
+            state.remote.controller.waits.get_mut(&id).unwrap().2 = now;
+            state.remote.send(ClientFrame::Intent { id, intent });
+        }
+    }
+}
+pub(super) fn update(
+    state: &mut State,
+    message: Message,
+) -> Task<DomainMessage> {
+    match message {
+        Message::OpenController => {
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+            state.remote.controller.open = true;
+            state.remote.controller.staged = None;
+        }
+        Message::CloseController => state.remote.controller.open = false,
+        Message::PlayOn { item, from } => {
+            state.remote.controller.staged = Some((item, from));
+            state.remote.controller.open = true;
+        }
+        Message::ChooseDevice(to) => {
+            if let Some((item, from)) = state.remote.controller.staged.take() {
+                submit(
+                    state,
+                    Intent::Play {
+                        to,
+                        item,
+                        from,
+                        mode: Mode::Now,
+                        replace: false,
+                    },
+                );
+            } else if let Some((_, session)) = current(state) {
+                submit(
+                    state,
+                    Intent::Move {
+                        session: session.id,
+                        to,
+                        replace: false,
+                    },
+                );
+            }
+        }
+        Message::FollowSession(session) => {
+            state.remote.controller.followed = Some(session)
+        }
+        Message::SubmitIntent(intent) => submit(state, intent),
+        Message::CancelIntent => {
+            if let Some((id, _, _)) = state.remote.controller.operation {
+                status(
+                    state,
+                    id,
+                    Status::Failed {
+                        reason: FailedReason::Superseded,
+                    },
+                );
+            }
+        }
+        Message::ConfirmIntent => {
+            if let Some((id, mut intent, Status::Confirm { .. })) =
+                state.remote.controller.operation.clone()
+            {
+                match &mut intent {
+                    Intent::Play { replace, .. }
+                    | Intent::Move { replace, .. } => *replace = true,
+                    _ => return Task::none(),
+                };
+                if let Some((stored, _, sent)) =
+                    state.remote.controller.waits.get_mut(&id)
+                {
+                    *stored = intent.clone();
+                    *sent = Instant::now();
+                }
+                state.remote.controller.operation =
+                    Some((id, intent.clone(), Status::Accepted));
+                state.remote.send(ClientFrame::Intent { id, intent });
+            }
+        }
+        Message::ToggleOffline => {
+            state.remote.controller.offline = !state.remote.controller.offline
+        }
+        Message::ProposedName(name) => {
+            state.remote.proposed_name = name.chars().take(128).collect()
+        }
+        Message::DeviceNameDraft { id, name } => {
+            state
+                .remote
+                .controller
+                .names
+                .insert(id, name.chars().take(128).collect());
+        }
+        Message::SaveDeviceName(id) => {
+            let Some(name) = state.remote.controller.names.get(&id).cloned()
+            else {
+                return Task::none();
+            };
+            let Ok(device) = Uuid::parse_str(&id) else {
+                return Task::none();
+            };
+            let api = state.companion_api.clone();
+            return Task::perform(
+                async move {
+                    api.rename_device(device, name)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                |result| msg(Message::DeviceNameSaved(result)),
+            );
+        }
+        Message::DeviceNameSaved(result) => {
+            state.remote.controller.notice = Some(match result {
+                Ok(name) => format!("Device renamed to {name}."),
+                Err(error) => format!("Could not rename device: {error}"),
+            });
+            return Task::batch([
+                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices),
+                crate::domains::settings::workspace::update(state,crate::domains::settings::workspace::Message::Refresh).task,
+            ]);
+        }
+        _ => {}
+    }
+    Task::none()
+}
+fn title(state: &State, item: &Item) -> String {
+    for id in [
+        MediaID::Movie(MovieID(item.id)),
+        MediaID::Episode(EpisodeID(item.id)),
+    ] {
+        if let Ok(media) = state.domains.ui.state.repo_accessor.get(&id) {
+            return match media {
+                Media::Movie(m) => m.title.as_str().to_owned(),
+                Media::Episode(e) => format!(
+                    "{} · S{:02} E{:02}",
+                    e.details.name, e.season_number, e.episode_number
+                ),
+                _ => "Video".into(),
+            };
+        }
+    }
+    "Video".into()
+}
+fn status_line(state: &State, device: &Device) -> String {
+    let status = match device.presence {
+        Presence::Reconnecting => "Reconnecting…".into(),
+        Presence::Offline => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let days = device
+                .last_seen_unix_ms
+                .map(|at| now.saturating_sub(at) / 86_400_000)
+                .unwrap_or(0);
+            if days > 0 {
+                format!("Offline · last seen {days} d ago")
+            } else {
+                "Offline".into()
+            }
+        }
+        Presence::Online if !device.state.accepts_remote_start => {
+            "Open Ferrex on this device to play here".into()
+        }
+        Presence::Online if !device.caps.video => {
+            "This device cannot play video".into()
+        }
+        _ => device
+            .state
+            .session
+            .as_ref()
+            .map(|s| format!("Playing {}", title(state, &s.item)))
+            .unwrap_or("Ready".into()),
+    };
+    format!("{} · {status}", platform(&device.platform))
+}
+pub fn wrap<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+    window: iced::window::Id,
+) -> Element<'a, DomainMessage> {
+    if !state.is_authenticated
+        || !(state.windows.is_player_overlay_window(window)
+            || state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                == Some(window))
+    {
+        return content;
+    }
+    let mut entry = row![
+        button("Now Playing")
+            .on_press(msg(Message::OpenController))
+            .padding([8, 16])
+    ]
+    .spacing(8);
+    let item = match state.domains.ui.state.view {
+        crate::domains::ui::types::ViewState::MovieDetail { movie_id } => {
+            Some(*movie_id.as_uuid())
+        }
+        crate::domains::ui::types::ViewState::EpisodeDetail { episode_id } => {
+            Some(*episode_id.as_uuid())
+        }
+        _ => None,
+    };
+    if let Some(id) = item {
+        entry = entry.push(
+            button("Play on…")
+                .on_press(msg(Message::PlayOn {
+                    item: Item {
+                        id,
+                        kind: Kind::Video,
+                    },
+                    from: From::Start,
+                }))
+                .padding([8, 16]),
+        );
+    }
+    let body = iced::widget::stack![
+        content,
+        container(entry)
+            .padding(8)
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+    ]
+    .height(Length::Fill);
+    if !state.remote.controller.open {
+        return body.into();
+    }
+    let mut panel = column![
+        row![
+            text(if state.remote.controller.staged.is_some() {
+                "Play on…"
+            } else {
+                "Now Playing"
+            })
+            .size(24),
+            Space::new().width(Length::Fill),
+            action("Close", Message::CloseController, "remote-close")
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(16);
+    if let Some((device, session)) = current(state) {
+        panel = panel.push(
+            text(format!(
+                "{} · {}",
+                title(state, &session.item),
+                device_name(device)
+            ))
+            .size(20),
+        );
+        if let Some(channel) = &session.channel {
+            panel = panel
+                .push(text(format!("Channel · {}", channel.title.as_str())));
+        }
+        let position = server_now(state)
+            .map(|at| session.timeline.position_at(at))
+            .unwrap_or(session.timeline.position_us)
+            / 1_000_000;
+        panel =
+            panel.push(text(format!("{}:{:02}", position / 60, position % 60)));
+        panel = panel.push(
+            row![
+                button("Back 10 s").on_press(msg(Message::SubmitIntent(
+                    Intent::Control {
+                        session: session.id,
+                        action: Action::Seek {
+                            item: session.item.id,
+                            us: position.saturating_sub(10) * 1_000_000
+                        }
+                    }
+                ))),
+                button(if session.rendering == Rendering::Playing {
+                    "Pause"
+                } else {
+                    "Play"
+                })
+                .on_press(msg(Message::SubmitIntent(
+                    Intent::Control {
+                        session: session.id,
+                        action: if session.rendering == Rendering::Playing {
+                            Action::Pause
+                        } else {
+                            Action::Play
+                        }
+                    }
+                ))),
+                button("Forward 30 s").on_press(msg(Message::SubmitIntent(
+                    Intent::Control {
+                        session: session.id,
+                        action: Action::Seek {
+                            item: session.item.id,
+                            us: (position + 30) * 1_000_000
+                        }
+                    }
+                )))
+            ]
+            .spacing(8),
+        );
+    }
+    if let Some((_, intent, status)) = &state.remote.controller.operation {
+        let target = match intent {
+            Intent::Play { to, .. } | Intent::Move { to, .. } => state
+                .remote
+                .roster
+                .as_ref()
+                .and_then(|r| r.devices.iter().find(|d| d.key == *to)),
+            _ => None,
+        };
+        match status {
+            Status::Accepted => {
+                panel = panel
+                    .push(text(
+                        target
+                            .map(|d| {
+                                if d.state.session.as_ref().is_some_and(|s| {
+                                    s.rendering != Rendering::Loading
+                                }) {
+                                    "Syncing…".into()
+                                } else {
+                                    format!("Preparing on {}…", device_name(d))
+                                }
+                            })
+                            .unwrap_or("Updating playback…".into()),
+                    ))
+                    .push(action(
+                        "Cancel",
+                        Message::CancelIntent,
+                        "remote-cancel",
+                    ));
+            }
+            Status::Confirm { .. } => {
+                let replacing = target
+                    .and_then(|d| d.state.session.as_ref())
+                    .map(|s| title(state, &s.item))
+                    .unwrap_or("another session".into());
+                panel = panel
+                    .push(text(format!(
+                        "Replace {replacing} on {}?",
+                        target.map(device_name).unwrap_or("device".into())
+                    )))
+                    .push(
+                        row![
+                            button("Replace")
+                                .on_press(msg(Message::ConfirmIntent)),
+                            button("Cancel")
+                                .on_press(msg(Message::CancelIntent))
+                        ]
+                        .spacing(8),
+                    );
+            }
+            Status::Failed { reason } => {
+                panel = panel.push(text(failure(reason)))
+            }
+            Status::Done => {}
+        }
+    }
+    let followed = current(state).map(|(_, s)| s.id);
+    let mut devices = state
+        .remote
+        .roster
+        .as_ref()
+        .map(|r| r.devices.to_vec())
+        .unwrap_or_default();
+    devices.sort_by_key(|d| {
+        (
+            if Some(d.key) == state.remote.you {
+                0
+            } else if d.presence == Presence::Online
+                && d.state.accepts_remote_start
+                && d.caps.video
+            {
+                1
+            } else if d.presence == Presence::Online {
+                2
+            } else if d.presence == Presence::Reconnecting {
+                3
+            } else {
+                4
+            },
+            device_name(d).to_lowercase(),
+        )
+    });
+    let count = devices
+        .iter()
+        .filter(|d| d.presence == Presence::Offline)
+        .count();
+    for device in &devices {
+        if device.presence == Presence::Offline
+            && !state.remote.controller.offline
+        {
+            continue;
+        }
+        let rendering =
+            device.state.session.as_ref().is_some_and(|s| {
+                Some(s.id) == followed && s.role == Role::Leader
+            }) && state.remote.controller.staged.is_none();
+        let enabled = device.presence == Presence::Online
+            && device.state.accepts_remote_start
+            && device.caps.video
+            && !rendering;
+        let label = if rendering {
+            "Playing here"
+        } else if state.remote.controller.staged.is_some() {
+            "Play here"
+        } else {
+            "Move here"
+        };
+        let mut primary = button(text(label)).padding(12);
+        if enabled
+            && (followed.is_some() || state.remote.controller.staged.is_some())
+        {
+            primary = primary.on_press(msg(Message::ChooseDevice(device.key)));
+        }
+        let name = format!(
+            "{}{}",
+            device_name(device),
+            if Some(device.key) == state.remote.you {
+                " · This device"
+            } else {
+                ""
+            }
+        );
+        let mut details = column![
+            text(name).size(18),
+            text(status_line(state, device)).size(14)
+        ]
+        .spacing(4)
+        .width(Length::Fill);
+        if let Some(session) = &device.state.session {
+            details = details.push(
+                button("Show playback")
+                    .on_press(msg(Message::FollowSession(session.id))),
+            );
+        }
+        panel = panel.push(
+            container(
+                row![
+                    icon_text(match device.platform.as_str() {
+                        "android-phone" => Icon::Smartphone,
+                        "android-tv" => Icon::Tv,
+                        _ => Icon::Monitor,
+                    }),
+                    details,
+                    container(if enabled {crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(primary,msg(Message::ChooseDevice(device.key)),1.0,format!("remote-device:{}",device.key.client_device_id))} else {primary.into()}).width(140)
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding(16)
+            .style(crate::domains::ui::theme::Container::Card.style()),
+        );
+    }
+    if count > 0 {
+        panel = panel.push(
+            button(text(format!(
+                "Offline ({count}) · {}",
+                if state.remote.controller.offline {
+                    "Hide"
+                } else {
+                    "Show"
+                }
+            )))
+            .on_press(msg(Message::ToggleOffline)),
+        );
+    }
+    if devices.is_empty() {
+        panel =
+            panel.push(text("Open Ferrex on another device to play there."));
+    }
+    if let Some(notice) = &state.remote.controller.notice {
+        panel = panel.push(text(notice));
+    }
+    let content = container(scrollable(panel).id("remote-devices-scroll"))
+        .padding(24)
+        .max_width(720)
+        .height(Length::Fill)
+        .into();
+    crate::domains::ui::shell_ui::remote_scope::controller_scope(state, content)
+}

@@ -31,12 +31,69 @@ internal class PlaybackSessionHost(
     private val ownerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val requestService: () -> Boolean = { true },
     serviceReady: Boolean = true,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
     var onLocalPlayerChanged: (Player?) -> Unit = {}
     var onPlaybackChanged: () -> Unit = {}
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
+    var definiteAuthorityLoss: (PlaybackRouteContract) -> PlaybackEndReason? = { null }
+    var onPlaceChanged: (PlaybackRouteContract?, Long, Boolean, PlaybackEndReason?) -> Unit = { _, _, _, _ -> }
+    var onRestoreRetained: () -> Unit = {}
+    private var appVisible = true
+    private var pausedHiddenSince: Long? = null
+    private var retainedPausedRoute: PlaybackRouteContract? = null
+    val hasRetainedPlace get() = retainedPausedRoute != null
+    private val _feedback = MutableStateFlow(PlaybackFeedback())
+    val feedback = _feedback.asStateFlow()
+    private var feedbackMemory = PlaybackFeedbackMemory(clock())
+    val bufferedPositionMs get() = player?.bufferedPosition?.coerceAtLeast(0) ?: 0L
+
+    fun visibilityChanged(visible: Boolean) {
+        if (appVisible == visible) return
+        // Main-looper timers can be delayed by device sleep. Apply an elapsed hidden expiry
+        // before making the returning player visible, then re-enter through ordinary restore.
+        if (visible) checkPausedResources()
+        appVisible = visible
+        if (!visible) { checkpointBackground(); checkPausedResources() }
+        else {
+            pausedHiddenSince = null
+            if (retainedPausedRoute != null) onRestoreRetained()
+        }
+    }
+    fun authorityChanged() {
+        val route = activeRoute ?: return
+        definiteAuthorityLoss(route)?.let { finish(authorized = false, reason = it) }
+    }
+    fun checkpointBackground() {
+        live?.let { session -> report(session); savePlace(session) }
+    }
+    private fun savePlace(session: Live) {
+        if (session.context is ChannelExecutionContext) return
+        activeRoute?.let { onPlaceChanged(it, session.player?.positionMs ?: it.initialStartPositionMs,
+            session.player?.media3?.playWhenReady != true, null) }
+    }
+    fun surfaceAttached(id: Long, attached: Boolean) { live?.takeIf { it.id == id }?.player?.surfaceAttached(attached) }
+    internal fun checkPausedResources() {
+        val session = live ?: return
+        val actual = session.player ?: return
+        val paused = actual.media3?.let { !it.playWhenReady && it.playbackState != Player.STATE_ENDED } ?: !actual.playing
+        val hidden = !appVisible || currentAttachment == null
+        if (!paused || !hidden || session.context is ChannelExecutionContext) { pausedHiddenSince = null; return }
+        if (pausedHiddenSince == null) pausedHiddenSince = clock()
+        if (clock() - requireNotNull(pausedHiddenSince) >= 30 * 60 * 1000L) {
+            savePlace(session)
+            retainedPausedRoute = activeRoute
+            finish(session.id, priorityStop = true, reason = PlaybackEndReason.PausedResourceRelease, keepPlace = true)
+        }
+    }
+    internal var channelControl: (PlaybackControl) -> Boolean? = { null }
+    internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
+    internal var retryChannel: () -> Unit = {}
+    internal var skipChannel: () -> Unit = {}
+    internal var discardChannel: () -> Unit = {}
+
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
@@ -116,7 +173,7 @@ internal class PlaybackSessionHost(
     val notificationControlsCurrent get() = if (remoteSelected) remote?.isCurrent() == true
         else live?.let { !nativeObservationPending && !audioDecoderRecoveryPending && accepts(it.id) &&
             (!transferSuspended || transferResolutionRequired()) &&
-            (!it.terminalReported || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
+            (!it.terminalReported || it.context is ChannelExecutionContext || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
     val remoteControlSelected get() = remoteSelected
 
 
@@ -157,8 +214,8 @@ internal class PlaybackSessionHost(
         launchBound(target.route.copy(startPositionSeconds = positionSeconds, startOver = false), null,
             target.session, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
 
-    fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null): Boolean {
-        onOrdinarySourceSelection()
+    fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean {
+        if (origin == PlaybackInputOrigin.Local) onOrdinarySourceSelection()
         // Even ordinary connected contexts require an issued preparation/identified progress owner.
         if (execution.binding.preparationSource == null) return false
         return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState) is PlaybackAdmission.Ready
@@ -209,7 +266,11 @@ internal class PlaybackSessionHost(
                 return PlaybackAdmission.Refused(PlaybackAdmissionFailure.NativeChanged)
             allocated.also { allocated = null }
         } else null
-        finish(priorityStop = true)
+        finish(priorityStop = true, reason = PlaybackEndReason.Replaced)
+        retainedPausedRoute = null
+        pausedHiddenSince = null
+        feedbackMemory = PlaybackFeedbackMemory(clock())
+        _feedback.value = PlaybackFeedback()
         // Every new start is audible; only an acquiring remote follower mutes it again.
         outputGain = 1f
         transferSuspended = false
@@ -238,6 +299,7 @@ internal class PlaybackSessionHost(
         )
         val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
         live = session
+        dependencies.onInstalled()
         activeRoute = route
         returnSurface = caller
         _state.value = PlaybackPlayerState.Loading()
@@ -247,7 +309,11 @@ internal class PlaybackSessionHost(
         scope.launch {
             changes.collectLatest {
                 if (live?.id != id) return@collectLatest
-                if (!dependencies.isCurrent()) finish(id, authorized = false) else awaitCancellation()
+                val loss = definiteAuthorityLoss(route)
+                if (loss != null) finish(id, authorized = false, reason = loss)
+                else if (!dependencies.isCurrent() && context is ChannelExecutionContext)
+                    finish(id, authorized = false, reason = PlaybackEndReason.AuthorityLost)
+                else awaitCancellation()
             }
         }
         scope.launch {
@@ -264,7 +330,7 @@ internal class PlaybackSessionHost(
             session.screenPlayer = player.media3?.let { actual ->
                 FencedPlaybackPlayer(actual, {
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
-                        (!session.terminalReported || dependencies.preparationSource == null)
+                        (!session.terminalReported || session.context is ChannelExecutionContext || dependencies.preparationSource == null)
                 }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) },
                     replay = { requestReplay(id, actual) })
             }
@@ -302,12 +368,14 @@ internal class PlaybackSessionHost(
                         _updates.value += 1
                         player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, context, ++eventSequence, it, muted) }
                         onPlaybackChanged()
+                        savePlace(session)
                     }
                 }
                 override fun ready() {
                     if (accepts(id)) controller.onPlaybackReady()
                 }
                 override fun activity() {
+                    if (session.context is ChannelExecutionContext && accepts(id)) report(session)
                     if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
                         // A real seek/replay starts another reporting segment, not another player launch.
                         dependencies.rearmProgress()
@@ -322,6 +390,7 @@ internal class PlaybackSessionHost(
                 }
                 override fun paused() {
                     report(session)
+                    savePlace(session)
                 }
                 override fun error(failure: PlaybackFailure) {
                     if (accepts(id)) controller.onPlayerError(failure, player.positionMs)
@@ -333,7 +402,11 @@ internal class PlaybackSessionHost(
             launch {
                 controller.state.collect { state ->
                     if (!accepts(id)) return@collect
+                    if (state is PlaybackPlayerState.Loading && _state.value !is PlaybackPlayerState.Loading) {
+                        feedbackMemory = feedbackMemory.copy(startedAtMs = clock())
+                    }
                     if (state is PlaybackPlayerState.Ready && state.preparationId != session.preparation) {
+                        feedbackMemory = feedbackMemory.copy(startedAtMs = clock())
                         val first = session.preparation < 0
                         if (first && session.allocatedGeneration != null &&
                             (nativeGeneration != session.allocatedGeneration || !session.initialPreparationAuthorized())) {
@@ -354,7 +427,29 @@ internal class PlaybackSessionHost(
             scope.launch {
                 while (isActive) {
                     delay(10_000)
-                    if (session.player?.playing == true) report(session)
+                    if (session.player?.playing == true) { report(session); savePlace(session) }
+                }
+            }
+            scope.launch {
+                while (isActive && live === session) {
+                    val now = clock()
+                    val state = _state.value
+                    val failure = (state as? PlaybackPlayerState.Error)?.failure ?: (state as? PlaybackPlayerState.SessionInvalidated)?.failure
+                    val signals = session.player?.signals(now)?.copy(preparing = state is PlaybackPlayerState.Loading, failure = failure)
+                        ?: PlaybackFeedbackSignals(now, preparing = true, failure = failure)
+                    val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
+                    feedbackMemory = step.memory
+                    _feedback.value = step.feedback
+                    if (step.reconnect && accepts(id)) session.controller.retry(session.player?.positionMs)
+                    step.fail?.let { failure ->
+                        if (accepts(id)) {
+                            val position = session.player?.positionMs ?: 0
+                            session.player?.media3?.stop()
+                            session.controller.onPlayerError(failure, position)
+                        }
+                    }
+                    checkPausedResources()
+                    delay(250)
                 }
             }
             controller.prepare()
@@ -369,10 +464,11 @@ internal class PlaybackSessionHost(
         }
     }
     fun retry(id: Long) {
-        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.controller?.retry()
+        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.let { it.controller.retry(it.player?.positionMs) }
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null
+        pausedHiddenSince = null
         return (++attachmentSequence).also { currentAttachment = it }
     }
     fun detach(token: Long) {
@@ -386,7 +482,8 @@ internal class PlaybackSessionHost(
         transferSuspended = false
         finish(authorized = true, priorityStop = true)
     }
-    fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false) {
+    fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false,
+        reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost, keepPlace: Boolean = false) {
         if(!priorityStop && authorized) onOrdinarySourceSelection()
         if (!priorityStop && authorized && !cleared && live?.id == id && transferResolutionRequired()) {
             dispatchOrdinary(stillCurrent = { live?.id == id }) { finish(id, authorized) }
@@ -394,12 +491,20 @@ internal class PlaybackSessionHost(
         }
         val session = live?.takeIf { it.id == id }
         if (session == null) {
+            if (!keepPlace && id == launchId && live == null && retainedPausedRoute != null) {
+                retainedPausedRoute = null; activeRoute = null; onPlaceChanged(null, 0, true, reason)
+                _state.value = PlaybackPlayerState.Idle; _feedback.value = PlaybackFeedback(); _updates.value++
+                onPlaybackChanged()
+                PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} retained=true")
+            }
             if (live == null) allocated?.let { empty ->
                 allocated = null; rotateNativeOwnership(); _updates.value++
                 onLocalPlayerChanged(null); empty.release(); onPlaybackChanged()
             }
             return
         }
+        PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} launch=${session.id} positionMs=${session.player?.positionMs ?: 0}")
+        if (keepPlace) savePlace(session) else { retainedPausedRoute = null; onPlaceChanged(null, 0, true, reason) }
         if (authorized && !cleared) beforeLocalMutation()
         replayPending = null; _controlProblem.value = null
         transferSuspended = false // A positively released source no longer reserves the following idle output.
@@ -408,10 +513,12 @@ internal class PlaybackSessionHost(
         audioDecoderRecoveryPending = false
         rotateNativeOwnership()
         currentAttachment = null
-        activeRoute = null
+        activeRoute = if (keepPlace) retainedPausedRoute else null
         _engine.value = null
         returnSurface = null
-        _state.value = PlaybackPlayerState.Idle
+        _state.value = if (keepPlace) PlaybackPlayerState.Loading("Restoring paused playback…") else PlaybackPlayerState.Idle
+        _feedback.value = PlaybackFeedback()
+        pausedHiddenSince = null
         val position = session.player?.positionMs ?: 0
         val duration = session.player?.durationMs ?: 0
         session.controller.close()
@@ -419,7 +526,7 @@ internal class PlaybackSessionHost(
         onLocalPlayerChanged(null)
         session.player?.release()
         onPlaybackChanged()
-        if (authorized && !transferSuspended && !session.terminalReported && session.dependencies.isCurrent() && duration > 0) {
+        if (authorized && !transferSuspended && (session.context is ChannelExecutionContext || !session.terminalReported && duration > 0 && session.dependencies.isCurrent())) {
             session.terminalReported = true
             session.dependencies.flush(position, duration)
         }
@@ -429,7 +536,7 @@ internal class PlaybackSessionHost(
 
     /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
     fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
-        !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+        !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(id) && (live?.terminalReported == false || context is ChannelExecutionContext) && context == expectedContext && state.value is PlaybackPlayerState.Ready
 
     /** A canonical source context/readiness update is factual, with no human intent or native event synthesized. */
     internal fun refreshReceiverContext(id: Long, expectedContext: PlaybackContext) {
@@ -477,6 +584,10 @@ internal class PlaybackSessionHost(
     /** All ordinary input adapters enter the same generation-bound runtime admission. */
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
         origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
+        if (context is ChannelExecutionContext) channelControl(control)?.let { accepted ->
+            completed(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+            return accepted
+        }
         val captured = player
         if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
         var delivered = false
@@ -696,7 +807,10 @@ internal class PlaybackSessionHost(
     fun serviceDetached() {
         companion?.close()
         companion = null
-        finish(authorized = false)
+        live?.let { session ->
+            if (session.context !is ChannelExecutionContext) { savePlace(session); retainedPausedRoute = activeRoute }
+            finish(authorized = false, reason = PlaybackEndReason.ServiceDestroyed, keepPlace = retainedPausedRoute != null)
+        }
         selectLocal()
         readiness = CompletableDeferred()
         onLocalPlayerChanged = {}
@@ -708,7 +822,7 @@ internal class PlaybackSessionHost(
         companionConfiguration = null
         companionOwner = null
         cleared = true
-        finish()
+        finish(reason = PlaybackEndReason.ProcessGraphClosed)
         selectLocal()
         ownerScope.cancel()
     }

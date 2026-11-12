@@ -1,0 +1,103 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package com.ferrex.android.core.playback
+
+import android.app.Application
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class PlaybackMediaFailuresTest {
+    private fun group(mime: String, support: Int, selected: Boolean) = Tracks.Group(
+        TrackGroup(Format.Builder().setSampleMimeType(mime).build()), false, intArrayOf(support), booleanArrayOf(selected))
+
+    @Test fun unsupportedVideoCannotBeHiddenBySupportedSelectedAudio() {
+        val tracks = Tracks(listOf(group("video/dolby-vision", C.FORMAT_UNSUPPORTED_SUBTYPE, false),
+            group("audio/ac3", C.FORMAT_HANDLED, true)))
+        val failure = requireNotNull(tracks.unplayableTrackFailure())
+        assertEquals(PlaybackFailureKind.UnsupportedVideo, failure.kind)
+        assertTrue(failure.message.contains("Dolby Vision"))
+        assertFalse(failure.userRetryable)
+        assertNull(Tracks(listOf(group("audio/ac3", C.FORMAT_HANDLED, true))).unplayableTrackFailure())
+    }
+
+    @Test fun fileInaccessibleHeaderIsNotAnExpiredSignInAndHttpPolicyFailsFast() {
+        val error = HttpDataSource.InvalidResponseCodeException(403, "Forbidden", null,
+            mapOf("x-media-error" to listOf("file-inaccessible")), DataSpec.Builder().setUri("https://example.test/media").build(), byteArrayOf())
+        val failure = error.streamFailure()
+        assertEquals(PlaybackFailureKind.InaccessibleFile, failure.kind)
+        assertFalse(failure.isAuthFailure)
+        assertTrue(PlaybackFailureMapper.fromHttpStatus(403).isAuthFailure)
+        assertEquals(PlaybackFailureKind.MissingFile, PlaybackFailureMapper.fromHttpStatus(404).kind)
+    }
+
+    @Test fun loadPolicyStopsAuthAndMissingRequestsImmediatelyButRetriesNetworkAndServerErrors() {
+        val telemetry = PlaybackStreamTelemetry { 0L }
+        val policy = PlaybackLoadErrorPolicy(telemetry)
+        val spec = DataSpec.Builder().setUri("https://example.test/media").build()
+        fun info(error: java.io.IOException, count: Int = 1) = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
+            androidx.media3.exoplayer.source.LoadEventInfo(1, spec, 0),
+            androidx.media3.exoplayer.source.MediaLoadData(C.DATA_TYPE_MEDIA), error, count)
+        fun http(status: Int) = HttpDataSource.InvalidResponseCodeException(status, "fixture", null, emptyMap(), spec, byteArrayOf())
+        for (status in listOf(401, 403, 404, 410)) assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info(http(status))))
+        assertTrue(policy.getRetryDelayMsFor(info(http(503), 2)) > 0)
+        assertTrue(policy.getRetryDelayMsFor(info(java.net.SocketTimeoutException(), 2)) > 0)
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info(java.net.SocketTimeoutException(), 7)))
+        assertEquals(7, telemetry.sample(0).retryCount)
+        assertEquals(PlaybackFailureKind.Timeout, telemetry.sample(0).failure?.kind)
+    }
+
+    @Test fun transferSamplesMeasureRealNetworkBytesAndClearRecoveredLoadErrors() {
+        var now = 0L
+        val telemetry = PlaybackStreamTelemetry { now }
+        val source = object : androidx.media3.datasource.DataSource {
+            override fun addTransferListener(listener: androidx.media3.datasource.TransferListener) {}
+            override fun open(spec: DataSpec) = 0L
+            override fun read(buffer: ByteArray, offset: Int, length: Int) = -1
+            override fun getUri(): android.net.Uri? = null
+            override fun close() {}
+        }
+        val spec = DataSpec.Builder().setUri("https://example.test/media").build()
+        telemetry.onBytesTransferred(source, spec, false, 5000)
+        assertEquals(0L, telemetry.sample(0).bytes)
+        telemetry.loadFailure(java.net.SocketTimeoutException(), 2)
+        now = 1000
+        telemetry.onBytesTransferred(source, spec, true, 125_000)
+        val sample = telemetry.sample(now)
+        assertEquals(125_000L, sample.bytes)
+        assertEquals(1_000_000L, sample.rateBps)
+        assertEquals(1000L, sample.lastByteAtMs)
+        assertNull(sample.failure); assertEquals(0, sample.retryCount)
+        now = 2000
+        assertEquals(0L, telemetry.sample(now).rateBps)
+    }
+
+    @Test fun firstFrameDeadlineRequiresReadyAndAttachedOutputEvenForPausedPrepare() {
+        val waiting = VideoReadinessPolicy.reduce(VideoReadiness(), 0, true, true, true, true, false)
+        assertNull(VideoReadinessPolicy.reduce(waiting.state, 7999, true, true, true, true, false).failure)
+        assertEquals(PlaybackFailureKind.VideoDecoder,
+            VideoReadinessPolicy.reduce(waiting.state, 8000, true, true, true, true, false).failure?.kind)
+        assertNull(VideoReadinessPolicy.reduce(waiting.state, 8000, true, true, true, true, true).failure)
+        assertNull(VideoReadinessPolicy.reduce(waiting.state, 8000, false, false, true, true, false).failure)
+        val noSurface = VideoReadinessPolicy.reduce(VideoReadiness(), 0, true, true, true, false, false)
+        assertEquals(PlaybackFailureKind.Output,
+            VideoReadinessPolicy.reduce(noSurface.state, 20_000, true, true, true, false, false).failure?.kind)
+    }
+
+    @Test fun memoryClassCapsLeaveHeapHeadroomWithoutTimeOverSizePriority() {
+        assertEquals(160 * 1024 * 1024, playbackBufferBytes(true, 512))
+        assertEquals(128 * 1024 * 1024, playbackBufferBytes(true, 384))
+        assertEquals(96 * 1024 * 1024, playbackBufferBytes(false, 512))
+        assertEquals(64 * 1024 * 1024, playbackBufferBytes(false, 256))
+        assertEquals(32 * 1024 * 1024, playbackBufferBytes(true, 64))
+    }
+}

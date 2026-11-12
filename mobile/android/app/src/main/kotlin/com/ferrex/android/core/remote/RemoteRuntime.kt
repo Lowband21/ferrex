@@ -22,16 +22,15 @@ import java.util.UUID
 
 /** Main-looper remote owner retained by the application/service graph. */
 internal class RemoteRuntime(context: Context,private val auth: AuthManager,private val credentials: AuthInterceptor,
-    private val host: PlaybackSessionHost,http: OkHttpClient,parent: CoroutineScope,admit: suspend (Item)->PlaybackAdmission<BoundPlaybackTarget>) : AutoCloseable {
+    private val host: PlaybackSessionHost,http: OkHttpClient,parent: CoroutineScope,admit: suspend (Item)->PlaybackAdmission<BoundPlaybackTarget>,
+    private val definiteIdentityLoss: () -> Boolean = { false },
+    channels: com.ferrex.android.core.playback.ChannelRemotePlaybackPort? = null) : AutoCloseable {
     private val scope=CoroutineScope(parent.coroutineContext+SupervisorJob(parent.coroutineContext[Job])+Dispatchers.Main.immediate)
     private val link=RemoteLink(http)
     private val clock=RemoteClock()
-    private val preferences=context.getSharedPreferences("remote-targets-v1",Context.MODE_PRIVATE)
     val roster=RosterStore()
     private val _you=MutableStateFlow<DeviceKey?>(null)
     val you=_you.asStateFlow()
-    private val _selected=MutableStateFlow<DeviceKey?>(null)
-    val selected=_selected.asStateFlow()
     val followed get() = intents.followedState
     private val _state=MutableStateFlow<DeviceState?>(null)
     val state=_state.asStateFlow()
@@ -68,8 +67,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,admit,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
-        initial=DeviceState(if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Ferrex TV" else "Ferrex phone",false,false,1_000_000u,null),overflow={ lost() },
-        outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 })
+        initial=DeviceState(friendlyDeviceName(context),false,false,1_000_000u,null),overflow={ lost() },
+        outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 },channels=channels)
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch { if(!link.connected) retryAt=0L } } }
     init {
@@ -83,7 +82,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 when(val event=envelope.event) {
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
-                    link.send(ClientFrame.Hello(HelloPayload(1u,run,listOf(LinkRole.Controller,LinkRole.Output),"android",Caps(true,false),adapter.state)))
+                    link.send(ClientFrame.Hello(HelloPayload(1u,run,listOf(LinkRole.Controller,LinkRole.Output),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
                 is RemoteLink.Event.Frame -> onFrame(event.frame,event.receivedUs)
@@ -94,8 +93,9 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
             while(isActive) {
                 val device=auth.authenticatedDeviceIdentity()
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
-                if(identity!=next) {
-                    link.close(); welcomed=false; connecting=false; adapter.identityChanged(); roster.replace(null); _you.value=null; controller=null; _selected.value=null; intents.clear(); identity=next; retryAt=0L
+                val definite=definiteIdentityLoss()
+                if(identity!=next && (next!=null || definite)) {
+                    link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; retryAt=0L
                 }
                 val now=now()
                 if(link.terminated) lost()
@@ -110,7 +110,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 adapter.availability(device!=null && visible,!visible)
                 // A Follow pings quickly so the clock mapping is tight while it acquires.
                 val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
-                if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong()))) }
+                if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong(),clock.rttUs()))) }
                 intents.tick(roster.roster.value)
                 adapter.tick()
                 delay(10) // Main-looper work: a frozen application cannot renew presence.
@@ -123,9 +123,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         when(frame) {
             is ServerFrame.Welcome -> {
                 adapter.reset(); welcomed=true; controller=frame.value.you; _you.value=frame.value.you; boot=frame.value.boot_id; clock.reset(boot); roster.replace(null); intents.reconnect()
-                if(_selected.value==null) _selected.value=preferences.getString("selected:${frame.value.you.account_id.value}",null)?.let { runCatching { RemoteWire.json.decodeFromString<DeviceKey>(it) }.getOrNull() } ?: frame.value.you
                 trace("welcome","device" to frame.value.you.client_device_id.value,"boot" to boot.value)
-                lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong())))
+                lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong(),clock.rttUs())))
             }
             is ServerFrame.Roster -> {
                 roster.replace(frame.value)
@@ -185,16 +184,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         adopted=newest; intents.followed=newest
     }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
-    fun select(device: DeviceKey) {
-        _selected.value=device
-        preferences.edit().putString("selected:${device.account_id.value}",RemoteWire.json.encodeToString(device)).apply()
-
-    }
     fun follow(session: Id) { intents.followed=session }
-    fun play(item: Item,from: From=From.Start): Boolean {
-        val target=_selected.value ?: _you.value ?: return false
-        return submit(Intent.Play(PlayIntent(target,item,from,Mode.Now,false)))
-    }
+    /** This target belongs to this press only; ordinary Play is always local. */
+    fun play(to: DeviceKey,item: Item,from: From=From.Start): Boolean =
+        submit(Intent.Play(PlayIntent(to,item,from,Mode.Now,false)))
     fun move(session: Id,to: DeviceKey): Boolean {
         val submitted=submit(Intent.Move(MoveIntent(session,to,false)))
         return submitted
@@ -228,3 +221,8 @@ private val WIRELESS_OUTPUTS=setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,AudioDevi
     AudioDeviceInfo.TYPE_BLE_SPEAKER,AudioDeviceInfo.TYPE_BLE_BROADCAST,AudioDeviceInfo.TYPE_HEARING_AID)
 /** Above SYNC_US: a follower on such a route completes at best alignment rather than claim proof. */
 private const val WIRELESS_OUTPUT_UNCERTAINTY_US=25_000L
+
+internal fun friendlyDeviceName(context: Context): String = runCatching {
+    android.provider.Settings.Global.getString(context.contentResolver, "device_name")
+}.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+    ?: android.os.Build.MODEL.trim().take(128).ifEmpty { if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "Android TV" else "Android phone" }

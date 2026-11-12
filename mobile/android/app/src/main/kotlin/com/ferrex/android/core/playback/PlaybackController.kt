@@ -42,6 +42,7 @@ class PlaybackController(
     private var lastKnownPositionMs: Long = route.initialStartPositionMs
     private var autoRetryCount: Int = 0
     private var invalidatedSession: Boolean = false
+    private var authRetryUsed = false
 
     fun prepare() {
         if (closed || !isCurrent()) return
@@ -50,7 +51,8 @@ class PlaybackController(
         prepareInitial()
     }
 
-    fun retry() {
+    fun retry(positionMs: Long? = null) {
+        if (positionMs != null) lastKnownPositionMs = positionMs.coerceAtLeast(0)
         if (closed || !isCurrent()) return
         autoRetryCount = 0
         invalidatedSession = false
@@ -95,7 +97,7 @@ class PlaybackController(
                 is ApiResult.HttpError -> {
                     val failure = PlaybackFailureMapper.fromHttpStatus(result.code, result.message)
                     if (failure.isAuthFailure) {
-                        invalidateSession(failure)
+                        _state.value = PlaybackPlayerState.Error(failure)
                     } else {
                         PlaybackDiagnosticLog.warn(PLAYBACK_CONTROLLER_TAG, "Progress report failed: HTTP ${result.code}")
                     }
@@ -167,7 +169,7 @@ class PlaybackController(
             is ApiResult.HttpError -> {
                 val failure = PlaybackFailureMapper.fromHttpStatus(result.code, result.message)
                 if (failure.isAuthFailure) {
-                    invalidateSession(failure)
+                    handleFailure(failure)
                     null
                 } else {
                     PlaybackDiagnosticLog.warn(
@@ -249,13 +251,15 @@ class PlaybackController(
 
     private fun handleFailure(failure: PlaybackFailure) {
         if (closed || !isCurrent()) return
-        if ((failure.isAuthFailure || failure.autoRetryable) && autoRetryCount < retryPolicy.maxAutoRetries) {
-            scheduleRetry(failure)
+        if (failure.isAuthFailure) {
+            if (!authRetryUsed) {
+                authRetryUsed = true
+                scheduleRetry(failure)
+            } else _state.value = PlaybackPlayerState.Error(failure)
             return
         }
-
-        if (failure.isAuthFailure) {
-            invalidateSession(failure)
+        if (failure.autoRetryable && autoRetryCount < retryPolicy.maxAutoRetries) {
+            scheduleRetry(failure)
             return
         }
 
@@ -277,7 +281,8 @@ class PlaybackController(
                 maxRetryAttempts = retryPolicy.maxAutoRetries,
             )
             delay(delayMs)
-            fetchTicketAndPublish(lastKnownPositionMs)
+            if (preparationSource != null) prepareAuthoritative(lastKnownPositionMs)
+            else fetchTicketAndPublish(lastKnownPositionMs)
         }
     }
 

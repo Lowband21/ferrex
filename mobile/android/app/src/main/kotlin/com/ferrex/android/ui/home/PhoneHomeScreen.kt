@@ -295,6 +295,28 @@ internal fun PhoneHomeScreen(
     val seriesFilter by routes::seriesFilter
     val selectedDetailRoute by routes::selectedDetailRoute
     val activePlaybackContract by routes::activePlaybackContract
+    val restoredPlayback = ordinaryPlayback?.restored?.collectAsState()?.value
+    LaunchedEffect(restoredPlayback, shell?.admissionGeneration) {
+        val restored = restoredPlayback ?: return@LaunchedEffect
+        if (shell?.isAdmitted() == false || playbackSession?.launchId != restored.first || playbackSession.activeRoute == null) return@LaunchedEffect
+        val place = restored.second
+        // Navigation's stored stack is admitted first. Recents removal can discard that stack;
+        // in that case the saved caller route restores its detail before the player layer opens.
+        val caller = place.callerFrame?.let(com.ferrex.android.core.playback.MediaRoutePersistence::decodeRouteString)
+        if (routes.navigation.installedLayer == null) {
+            if (routes.selectedDetailRoute == null) {
+                val destination = when (place.caller) {
+                    "Search" -> PhoneShellDestination.Search
+                    "Collections" -> PhoneShellDestination.Collections
+                    "Movies", "Series" -> PhoneShellDestination.Libraries
+                    else -> PhoneShellDestination.Home
+                }
+                routes.selectDestination(destination)
+                if (caller != null) routes.openDetail(caller)
+            }
+            activePlaybackContract?.let { routes.startPlayback(it, routes.caller) }
+        }
+    }
     var channelPlayerRequest by remember(channelFeature, routePersistenceScope) { mutableStateOf<com.ferrex.android.core.channels.ChannelFeatureFence?>(null) }
     var homeChannelPlayerRequest by remember(channelFeature, routePersistenceScope) { mutableStateOf<PhoneHomeChannelPlayerRequest?>(null) }
     var homeChannelReturnId by rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
@@ -981,11 +1003,6 @@ internal fun PhoneHomeScreen(
 
     fun launchPlayback(contract: PlaybackRouteContract, entered: com.ferrex.android.navigation.PhoneDetailPlayEntry? = null) {
         if (entered != null && !entered.current(routes)) return
-        if(!companionRoot.playbackDestination.local) {
-            if(!companionRoot.playbackDestinationCurrent() || companionRoot.stageRoute?.invoke(contract)!=true)
-                showPlaybackFailure("The selected device cannot play here right now.")
-            return
-        }
         // The surface where Play was pressed, captured at the press (S6, D15): a progress read
         // reports Back to Rust once it is no longer current, and the launch keeps it as caller.
         val pressedCaller = entered?.caller ?: routes.caller
@@ -1014,7 +1031,14 @@ internal fun PhoneHomeScreen(
                     fun authorized() = companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
                     val current = { routes.isCurrent(pressedCaller) && entered?.current(routes) != false && authorized() }
-                    if (!ordinaryPlayback.request(route, callerCurrent = current) { result ->
+                    if (!ordinaryPlayback.request(route,
+                            caller = when (routes.selectedDestination) {
+                                PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
+                                PhoneShellDestination.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
+                                PhoneShellDestination.Libraries -> if (routes.selectedTab == HomeLibraryTab.Movies)
+                                    com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
+                                else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
+                            }, frame = routes.selectedDetailRoute?.toRouteString().orEmpty(), callerCurrent = current) { result ->
                             // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2).
                             when (result) {
                                 com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> if (authorized()) routes.startPlayback(route, pressedCaller)
@@ -1558,7 +1582,7 @@ internal fun PhoneHomeScreen(
                 imageLoader = imageLoader,
                 scope = scope,
                 preparedPlaybackContract = null,
-                remotePlaybackEnabled = if(companionRoot.playbackDestination.local) null else companionRoot.acceptsPlay,
+                onPlayOn = companionRoot.stageRoute,
                 connectionStatus = detailConnectionUi,
                 actionNotice = playbackNotice,
                 onOpenNowPlaying = openPlaybackRecovery,

@@ -56,7 +56,7 @@ object SafeServerDiagnostics {
 }
 
 object PlaybackDiagnosticsSummaryProvider {
-    fun summarize(entries: List<DiagnosticLog.Entry> = DiagnosticLog.recentEntries(source = DiagnosticLog.Source.Playback)): PlaybackDiagnosticsSummary =
+    fun summarize(entries: List<DiagnosticLog.Entry> = DiagnosticLog.recentEntries(DiagnosticLog.MAX_PLAYBACK_ENTRIES, source = DiagnosticLog.Source.Playback)): PlaybackDiagnosticsSummary =
         PlaybackDiagnosticsSummary(
             retainedEntryCount = entries.size,
             warningCount = entries.count { it.level == DiagnosticLog.Level.Warn },

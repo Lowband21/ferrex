@@ -1,26 +1,32 @@
 {
-  "description": "The server's playable next-up wins over local state.",
-  "expected": "00000000-0000-4000-8000-0000000000c8",
+  "description": "A known regular server next-up wins over local state.",
+  "expected": "00000000-0000-4000-8000-000000000066",
   "kind": "next_episode",
   "rows": [
     {
+      "episode_number": 1,
       "media": "00000000-0000-4000-8000-000000000064",
+      "season_number": 1,
       "watch": "completed"
     },
     {
+      "episode_number": 2,
       "media": "00000000-0000-4000-8000-000000000065",
+      "season_number": 1,
       "watch": "in_progress"
     },
     {
+      "episode_number": 3,
       "media": "00000000-0000-4000-8000-000000000066",
+      "season_number": 1,
       "watch": "unwatched"
     }
   ],
-  "server_playable": "00000000-0000-4000-8000-0000000000c8",
+  "server_playable": "00000000-0000-4000-8000-000000000066",
   "version": 1,
   "windows": [
     {
-      "next": "00000000-0000-4000-8000-0000000000c8",
+      "next": "00000000-0000-4000-8000-000000000066",
       "read": 0,
       "settled": true
     }

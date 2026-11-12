@@ -25,15 +25,25 @@ internal enum class ChannelTransportConnection { None, New, Reused }
 internal data class ChannelTransportFailure(val cause: ChannelTransportCause, val request: ChannelTransportRequest,
     val headersStarted: Boolean, val connection: ChannelTransportConnection)
 internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val delivery: ChannelDelivery, val operationId: String? = null,
-    val transport: ChannelTransportFailure? = null) {
+    val transport: ChannelTransportFailure? = null, val message: String? = null) {
     val displayMessage get() = when (code) {
         "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
         "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."
         "channel_preview_stale" -> "The sources changed. Review a fresh forecast before saving."
-        "command_id_reused" -> "This action needs reconciliation with the server."
+        "channel_playback_owned_by_another_device" -> "This channel is playing on another device. Choose Play this channel here to move it."
+        "channel_stale_ticket" -> "This channel moved or advanced. Reload to continue."
+        "channel_mode_revision_changed", "channel_session_revision_changed", "channel_definition_changed" -> "The channel changed. Reload and try again."
+        "channel_retry", "watch_retry" -> "The server is busy. Retry this action."
+        "channel_duplicate_observation" -> "This position was already saved. Continue playback or reload."
+        "channel_load_not_confirmed" -> "Playback did not start. Retry, skip, or exit this channel."
+        "channel_exhausted" -> "This channel has finished. Start it again to replay."
+        "channel_response_invalid" -> "The server response could not be read. Retry or discard and reload."
+        "channel_transport_unavailable" -> "Couldn’t reach the server. Retry when connected."
+        "command_id_reused", "channel_command_id_reused" -> "This action needs reconciliation with the server."
         "channel_authentication_required" -> "Sign in again to continue."
         "channel_access_denied", "channel_target_unavailable" -> "This channel is no longer available."
-        else -> if (delivery == ChannelDelivery.Uncertain) "The result is unconfirmed. Keep this action for recovery." else "The channel action could not be completed."
+        else -> message?.takeIf { it.isNotBlank() } ?: if (delivery == ChannelDelivery.Uncertain) "The server result is unconfirmed. Retry or discard and reload."
+            else if (delivery == ChannelDelivery.NotDispatched) "This action could not be sent. Reload and try again." else "The server rejected this channel action. Reload and try again."
     }
 }
 internal sealed interface ChannelResult<out T> {
@@ -120,6 +130,7 @@ internal interface ChannelRuntimeSourcePort {
 /** No engine effects on reads. Invoked only for an acknowledged, current, unconsumed directive. */
 internal interface ChannelEffects {
     fun onPlayback(context: ChannelPlaybackContext)
+    fun onPlaybackWithState(context: ChannelPlaybackContext, startPaused: Boolean, remoteOrigin: Boolean = false, commandId: String? = null) = onPlayback(context)
     fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue)
 }
 /** Supplied by foundation from authorized cached catalog summaries, never per-row Details IO. */

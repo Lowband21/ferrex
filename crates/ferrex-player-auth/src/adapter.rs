@@ -305,6 +305,23 @@ impl AuthService for AuthManagerAdapter {
         })
     }
 
+    async fn authenticate_device_named(
+        &self,
+        username: String,
+        password: String,
+        remember: bool,
+        name: String,
+    ) -> RepositoryResult<PlayerAuthResult> {
+        self.manager
+            .authenticate_device_named(username, password, remember, Some(name))
+            .await
+            .map_err(|e| {
+                RepositoryError::QueryFailed(format!(
+                    "Device authentication failed: {e}"
+                ))
+            })
+    }
+
     async fn authenticate_device(
         &self,
         username: String,

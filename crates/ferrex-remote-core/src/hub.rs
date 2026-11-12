@@ -44,6 +44,11 @@ pub enum Event {
     Revoke {
         key: DeviceKey,
     },
+    /// Display-only metadata from the authenticated shell, never a playback gate.
+    Rename {
+        key: DeviceKey,
+        name: Text,
+    },
     Tick,
     Shutdown,
 }
@@ -69,6 +74,10 @@ struct LiveDevice {
     last_ping: u64,
     caps: Caps,
     state: DeviceState,
+    display_name: Option<Text>,
+    platform: Text,
+    last_seen_unix_ms: u64,
+    rtt_us: u64,
     // One existing ownership correction per live device; no additional ordering fact.
     tie_adopt: Option<Command>,
     /// Commands delivered on `link` (id, when), bounded.
@@ -114,6 +123,34 @@ enum Stage {
     Executing {
         command: Command,
     },
+    PausingSource {
+        command: Command,
+        until: u64,
+    },
+    PausingTarget {
+        command: Command,
+    },
+    Seeking {
+        command: Command,
+    },
+    Resuming {
+        command: Command,
+    },
+    ExitingChannel {
+        command: Command,
+    },
+    LoadingChannel {
+        command: Command,
+    },
+}
+#[derive(Clone, Debug)]
+struct Convergence {
+    ready_at: u64,
+    sampled_at: u64,
+    rebuffer_us: u64,
+    buffering: bool,
+    source_playing: bool,
+    fallback: bool,
 }
 #[derive(Clone, Debug)]
 struct Pending {
@@ -123,6 +160,7 @@ struct Pending {
     created: u64,
     deadline: u64,
     stage: Stage,
+    convergence: Option<Convergence>,
 }
 #[derive(Clone, Debug)]
 struct Completed {
@@ -182,6 +220,17 @@ impl HubCore {
                 if let Some(link) = self.devices.get(&key).and_then(|d| d.link)
                 {
                     self.close(link, ErrorCode::Revoked, now);
+                }
+                if self.devices.remove(&key).is_some() {
+                    self.changed();
+                }
+            }
+            Event::Rename { key, name } => {
+                if let Some(device) = self.devices.get_mut(&key) {
+                    if device.display_name.as_ref() != Some(&name) {
+                        device.display_name = Some(name);
+                        self.changed();
+                    }
                 }
             }
             Event::Shutdown => {
@@ -370,6 +419,8 @@ impl HubCore {
         if let Some(old) = self.devices.get(&key).and_then(|d| d.link) {
             self.close(old, ErrorCode::Replaced, now);
         }
+        let display_name =
+            self.devices.get(&key).and_then(|d| d.display_name.clone());
         self.devices.insert(
             key,
             LiveDevice {
@@ -378,6 +429,10 @@ impl HubCore {
                 last_ping: now.us,
                 caps: hello.caps,
                 state: hello.state,
+                display_name,
+                platform: hello.platform,
+                last_seen_unix_ms: now.unix_ms,
+                rtt_us: 0,
                 tie_adopt: None,
                 sent: VecDeque::new(),
             },
@@ -423,8 +478,13 @@ impl HubCore {
             ClientFrame::Hello(_) => {
                 self.close(link, ErrorCode::InvalidData, now)
             }
-            ClientFrame::Ping { c0 } => {
-                self.devices.get_mut(&key).unwrap().last_ping = now.us;
+            ClientFrame::Ping { c0, rtt_us } => {
+                let device = self.devices.get_mut(&key).unwrap();
+                device.last_ping = now.us;
+                device.last_seen_unix_ms = now.unix_ms;
+                if let Some(rtt) = rtt_us {
+                    device.rtt_us = rtt.min(10 * SECOND);
+                }
                 self.send(
                     link,
                     ServerFrame::Pong {
@@ -710,6 +770,7 @@ impl HubCore {
                 created: now.us,
                 deadline: now.us.saturating_add(duration * SECOND),
                 stage: Stage::Waiting,
+                convergence: None,
             },
         );
         for old in earlier {
@@ -762,6 +823,10 @@ impl HubCore {
                 Stage::Preparing { .. }
                     | Stage::Following { .. }
                     | Stage::Promoting { .. }
+                    | Stage::PausingSource { .. }
+                    | Stage::PausingTarget { .. }
+                    | Stage::Seeking { .. }
+                    | Stage::Resuming { .. }
             )
             && let Some(source) = &p.source
         {
@@ -776,6 +841,107 @@ impl HubCore {
             );
             command.intent = None;
             self.send_to(p.target, ServerFrame::Command(command), now);
+            // The fallback's Pause is reversible. Restore only the same natural
+            // source; a newer local selection always wins. Adopt restores P9 if
+            // a destination promotion raced with this failure.
+            if p.convergence
+                .as_ref()
+                .is_some_and(|c| c.fallback && c.source_playing)
+                && self.current_source(&p).is_some()
+            {
+                if self
+                    .devices
+                    .get(&p.target)
+                    .and_then(|d| d.state.session.as_ref())
+                    .is_some_and(|s| {
+                        s.id == source.session.id
+                            && s.role == Role::Leader
+                            && s.owner_rev > source.session.owner_rev
+                    })
+                    && let Some(owner_rev) = self.mint(
+                        key.controller.account_id,
+                        source.session.id,
+                        now,
+                    )
+                {
+                    let mut adopt = self.command(
+                        key,
+                        b"restore-source",
+                        CommandBody::Adopt {
+                            session: source.session.id,
+                            item: source.session.item.clone(),
+                            owner_rev,
+                        },
+                    );
+                    adopt.intent = None;
+                    self.send_to(source.key, ServerFrame::Command(adopt), now);
+                }
+                let mut resume = self.command(
+                    key,
+                    b"resume-source",
+                    CommandBody::Control {
+                        session: source.session.id,
+                        action: Action::Play,
+                    },
+                );
+                resume.intent = None;
+                self.send_to(source.key, ServerFrame::Command(resume), now);
+            }
+        }
+        if !matches!(outcome, IntentOutcome::Done)
+            && matches!(
+                p.stage,
+                Stage::ExitingChannel { .. } | Stage::LoadingChannel { .. }
+            )
+        {
+            if let Some(source) = &p.source
+                && let Some(channel) = &source.session.channel
+            {
+                let mut exit = self.command(
+                    key,
+                    b"cancel-channel",
+                    CommandBody::ExitChannel {
+                        session: source.session.id,
+                        channel: channel.clone(),
+                    },
+                );
+                exit.intent = None;
+                self.send_to(p.target, ServerFrame::Command(exit), now);
+                // Restore only after this move exited the source. A different local
+                // session must never be replaced by cleanup.
+                if self.devices.get(&source.key).is_some_and(|d| {
+                    d.link.is_some() && d.state.session.is_none()
+                }) {
+                    if let Some(owner_rev) = self.mint(
+                        key.controller.account_id,
+                        source.session.id,
+                        now,
+                    ) {
+                        let mut resume = self.command(
+                            key,
+                            b"restore-channel",
+                            CommandBody::LoadChannel {
+                                session: source.session.id,
+                                owner_rev,
+                                channel: channel.clone(),
+                                start: if source.session.rendering
+                                    == Rendering::Paused
+                                {
+                                    Start::Paused
+                                } else {
+                                    Start::Playing
+                                },
+                            },
+                        );
+                        resume.intent = None;
+                        self.send_to(
+                            source.key,
+                            ServerFrame::Command(resume),
+                            now,
+                        );
+                    }
+                }
+            }
         }
         self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
@@ -792,10 +958,24 @@ impl HubCore {
                 Stage::Executing { command }
                 | Stage::Preparing { command, .. }
                 | Stage::Following { command, .. }
-                | Stage::Promoting { command } => command,
+                | Stage::Promoting { command }
+                | Stage::PausingSource { command, .. }
+                | Stage::PausingTarget { command }
+                | Stage::Seeking { command }
+                | Stage::Resuming { command }
+                | Stage::ExitingChannel { command }
+                | Stage::LoadingChannel { command } => command,
                 _ => return None,
             };
-            (p.target == from && current.id == command).then_some(*key)
+            let executor = if matches!(
+                p.stage,
+                Stage::PausingSource { .. } | Stage::ExitingChannel { .. }
+            ) {
+                p.source.as_ref().map(|s| s.key).unwrap_or(p.target)
+            } else {
+                p.target
+            };
+            (executor == from && current.id == command).then_some(*key)
         });
         let Some(key) = matched else {
             return;
@@ -862,6 +1042,56 @@ impl HubCore {
                 ) =>
             {
                 self.finish(key, IntentOutcome::Done, now)
+            }
+            Stage::PausingSource { .. } => {
+                if self
+                    .current_source(&p)
+                    .is_some_and(|s| s.rendering == Rendering::Paused)
+                {
+                    self.fallback_target(
+                        key,
+                        &p,
+                        b"pause-target",
+                        Action::Pause,
+                        now,
+                    );
+                }
+            }
+            Stage::PausingTarget { .. } => {
+                if let Some(source) = self
+                    .current_source(&p)
+                    .filter(|s| s.rendering == Rendering::Paused)
+                {
+                    self.fallback_target(
+                        key,
+                        &p,
+                        b"seek-target",
+                        Action::Seek {
+                            item: source.item.id,
+                            us: source.timeline.position_us,
+                        },
+                        now,
+                    );
+                }
+            }
+            Stage::Seeking { .. } => {
+                if p.convergence.as_ref().is_some_and(|c| c.source_playing) {
+                    self.fallback_target(
+                        key,
+                        &p,
+                        b"play-target",
+                        Action::Play,
+                        now,
+                    );
+                } else {
+                    self.promote(key, &p, now);
+                }
+            }
+            Stage::Resuming { .. } => self.promote(key, &p, now),
+            Stage::ExitingChannel { .. } => {
+                self.load_channel(key, &p, p.target, now)
+            }
+            Stage::LoadingChannel { .. } => { /* A rendered matching channel report completes it. */
             }
             _ => {}
         }
@@ -945,6 +1175,167 @@ impl HubCore {
         };
         self.send_to(p.target, ServerFrame::Command(command), now);
     }
+    fn promote(&mut self, key: IntentKey, p: &Pending, now: Now) {
+        let source = p.source.as_ref().unwrap();
+        let Some(owner_rev) =
+            self.mint(key.controller.account_id, source.session.id, now)
+        else {
+            self.overflow_controller(key, now);
+            return;
+        };
+        let command = self.command(
+            key,
+            b"promote",
+            CommandBody::Adopt {
+                session: source.session.id,
+                item: source.session.item.clone(),
+                owner_rev,
+            },
+        );
+        self.pending.get_mut(&key).unwrap().stage = Stage::Promoting {
+            command: command.clone(),
+        };
+        self.send_to(p.target, ServerFrame::Command(command), now);
+    }
+    fn fallback_target(
+        &mut self,
+        key: IntentKey,
+        p: &Pending,
+        label: &[u8],
+        action: Action,
+        now: Now,
+    ) {
+        let mut command = self.command(
+            key,
+            label,
+            CommandBody::Control {
+                session: p.source.as_ref().unwrap().session.id,
+                action: action.clone(),
+            },
+        );
+        command.intent = None;
+        self.pending.get_mut(&key).unwrap().stage = match action {
+            Action::Pause => Stage::PausingTarget {
+                command: command.clone(),
+            },
+            Action::Seek { .. } => Stage::Seeking {
+                command: command.clone(),
+            },
+            _ => Stage::Resuming {
+                command: command.clone(),
+            },
+        };
+        self.send_to(p.target, ServerFrame::Command(command), now);
+    }
+    fn load_channel(
+        &mut self,
+        key: IntentKey,
+        p: &Pending,
+        target: DeviceKey,
+        now: Now,
+    ) {
+        let source = p.source.as_ref().unwrap();
+        let Some(owner_rev) =
+            self.mint(key.controller.account_id, source.session.id, now)
+        else {
+            self.overflow_controller(key, now);
+            return;
+        };
+        let command = self.command(
+            key,
+            b"load-channel",
+            CommandBody::LoadChannel {
+                session: source.session.id,
+                owner_rev,
+                channel: source.session.channel.clone().unwrap(),
+                start: if source.session.rendering == Rendering::Paused {
+                    Start::Paused
+                } else {
+                    Start::Playing
+                },
+            },
+        );
+        self.pending.get_mut(&key).unwrap().stage = Stage::LoadingChannel {
+            command: command.clone(),
+        };
+        self.send_to(target, ServerFrame::Command(command), now);
+    }
+    fn converge(&mut self, key: IntentKey, now: Now) -> bool {
+        let p = &self.pending[&key];
+        if self.move_source_replaced(p) {
+            return false;
+        }
+        let source_playing = self
+            .current_source(p)
+            .is_some_and(|s| s.rendering != Rendering::Paused);
+        if !matches!(p.stage, Stage::Preparing { .. } | Stage::Following { .. })
+        {
+            return false;
+        }
+        let Some(source) = p.source.clone() else {
+            return false;
+        };
+        let target = self.devices.get(&p.target);
+        let rendered =
+            target.and_then(|d| d.state.session.as_ref()).filter(|s| {
+                s.id == source.session.id
+                    && s.item == source.session.item
+                    && s.role == Role::Follower
+            });
+        let prepared = rendered.is_some_and(|s| {
+            matches!(s.rendering, Rendering::Paused | Rendering::Playing)
+        });
+        let buffering = rendered.is_some_and(|s| {
+            matches!(s.rendering, Rendering::Buffering | Rendering::Loading)
+        });
+        let rtt = target.map_or(0, |d| d.rtt_us);
+        let p = self.pending.get_mut(&key).unwrap();
+        if p.convergence.is_none() && prepared {
+            p.convergence = Some(Convergence {
+                ready_at: now.us,
+                sampled_at: now.us,
+                rebuffer_us: 0,
+                buffering: false,
+                source_playing: source.session.rendering != Rendering::Paused,
+                fallback: false,
+            });
+        }
+        let Some(c) = p.convergence.as_mut() else {
+            return false;
+        };
+        if c.buffering {
+            c.rebuffer_us = c
+                .rebuffer_us
+                .saturating_add(now.us.saturating_sub(c.sampled_at));
+        }
+        c.sampled_at = now.us;
+        c.buffering = buffering;
+        let budget = (4 * SECOND)
+            .saturating_add(4 * rtt)
+            .saturating_add(c.rebuffer_us)
+            .clamp(4 * SECOND, 10 * SECOND);
+        if now.us.saturating_sub(c.ready_at) < budget {
+            return false;
+        }
+        c.fallback = true;
+        c.source_playing = source_playing;
+        let source = p.source.clone().unwrap();
+        let mut command = self.command(
+            key,
+            b"pause-source",
+            CommandBody::Control {
+                session: source.session.id,
+                action: Action::Pause,
+            },
+        );
+        command.intent = None;
+        self.pending.get_mut(&key).unwrap().stage = Stage::PausingSource {
+            command: command.clone(),
+            until: now.us.saturating_add(1_500_000),
+        };
+        self.send_to(source.key, ServerFrame::Command(command), now);
+        true
+    }
     fn expire(&mut self, now: Now) {
         let links: Vec<_> = self
             .devices
@@ -975,6 +1366,21 @@ impl HubCore {
         if changed {
             self.changed();
         }
+        let expired_devices: Vec<_> = self
+            .devices
+            .iter()
+            .filter_map(|(key, d)| {
+                (d.link.is_none()
+                    && now.unix_ms.saturating_sub(d.last_seen_unix_ms)
+                        >= 30 * 24 * 60 * 60 * 1000
+                    && !self.referenced_device(*key))
+                .then_some(*key)
+            })
+            .collect();
+        for key in expired_devices {
+            self.devices.remove(&key);
+            self.changed();
+        }
         let expired: Vec<_> = self
             .pending
             .iter()
@@ -998,6 +1404,9 @@ impl HubCore {
             };
             if let Some(outcome) = self.controller_outcome(key) {
                 self.finish(key, outcome, now);
+                continue;
+            }
+            if self.converge(key, now) {
                 continue;
             }
             match p.stage.clone() {
@@ -1133,6 +1542,81 @@ impl HubCore {
                         }
                     }
                     self.send_to(p.target, ServerFrame::Command(command), now);
+                }
+                Stage::PausingSource { command, until } => {
+                    if self
+                        .current_source(&p)
+                        .is_some_and(|s| s.rendering == Rendering::Paused)
+                    {
+                        self.fallback_target(
+                            key,
+                            &p,
+                            b"pause-target",
+                            Action::Pause,
+                            now,
+                        );
+                    } else if now.us >= until {
+                        self.finish(
+                            key,
+                            IntentOutcome::Failed {
+                                reason: FailedReason::Timeout,
+                            },
+                            now,
+                        );
+                    } else {
+                        self.send_to(
+                            p.source.as_ref().unwrap().key,
+                            ServerFrame::Command(command),
+                            now,
+                        );
+                    }
+                }
+                Stage::ExitingChannel { command } => self.send_to(
+                    p.source.as_ref().unwrap().key,
+                    ServerFrame::Command(command),
+                    now,
+                ),
+                Stage::LoadingChannel { command } => {
+                    let channel = p
+                        .source
+                        .as_ref()
+                        .and_then(|s| s.session.channel.as_ref());
+                    if self
+                        .devices
+                        .get(&p.target)
+                        .and_then(|d| d.state.session.as_ref())
+                        .is_some_and(|s| {
+                            s.channel.as_ref() == channel
+                                && s.rendering.steady()
+                        })
+                    {
+                        self.finish(key, IntentOutcome::Done, now);
+                    } else {
+                        self.send_to(
+                            p.target,
+                            ServerFrame::Command(command),
+                            now,
+                        );
+                    }
+                }
+                Stage::PausingTarget { command }
+                | Stage::Seeking { command }
+                | Stage::Resuming { command } => {
+                    if self.move_source_replaced(&p) {
+                        self.finish(
+                            key,
+                            IntentOutcome::Failed {
+                                reason: FailedReason::Superseded,
+                            },
+                            now,
+                        );
+                    } else {
+                        self.send_to(
+                            p.target,
+                            ServerFrame::Command(command),
+                            now,
+                        );
+                    }
                 }
             }
         }
@@ -1341,6 +1825,26 @@ impl HubCore {
         let Some(source) = self.current_source(&p) else {
             return;
         };
+        if let Some(channel) = source.channel.clone() {
+            let mut command = self.command(
+                key,
+                b"exit-channel",
+                CommandBody::ExitChannel {
+                    session: source.id,
+                    channel,
+                },
+            );
+            command.intent = None;
+            self.pending.get_mut(&key).unwrap().stage = Stage::ExitingChannel {
+                command: command.clone(),
+            };
+            self.send_to(
+                p.source.as_ref().unwrap().key,
+                ServerFrame::Command(command),
+                now,
+            );
+            return;
+        }
         let mut command = self.command(
             key,
             b"prepare",
@@ -1579,6 +2083,9 @@ impl HubCore {
                     presence: d.presence(now),
                     caps: d.caps,
                     state: d.state.clone(),
+                    display_name: d.display_name.clone(),
+                    platform: d.platform.clone(),
+                    last_seen_unix_ms: Some(d.last_seen_unix_ms),
                 })
                 .collect();
             self.effects.push(Effect::Roster {
@@ -1590,6 +2097,10 @@ impl HubCore {
                 },
             });
         }
+    }
+    /// Stable keys for bounded shell revocation delivery, including cached offline rows.
+    pub fn device_keys(&self) -> Vec<DeviceKey> {
+        self.devices.keys().copied().collect()
     }
     /// Observable bounded-state counts for simulator assertions and shell diagnostics.
     pub fn counts(&self) -> (usize, usize, usize, usize) {

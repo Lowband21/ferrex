@@ -292,6 +292,11 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         sessions = transport.read(identity, path)
         if (sessions.none { it.id == id }) notice = "Session signed out." else { write.getOrThrow(); throw AdminFailure(null, "This session is still active. Refresh before trying again.") }
     }
+    fun renameDevice(id: String, name: String) = execute {
+        require(name.isNotBlank()) { "Enter a device name." }
+        transport.request(identity,"/auth/device/list","PATCH",payload("device_id" to id,"device_name" to name.trim()))
+        load("devices");notice="Device name saved."
+    }
     fun revokeDevice(id: String, trustOnly: Boolean) = execute {
         val write = runCatching { transport.request(identity, if (trustOnly) "/auth/device/revoke-trust" else "/auth/device/revoke", "POST", payload("device_id" to id)) }
         load("devices")

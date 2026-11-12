@@ -161,7 +161,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         .route(
             v1::auth::device::LIST,
-            get(auth::device_handlers::list_user_devices),
+            get(auth::device_handlers::list_user_devices).patch(auth::device_handlers::rename_device),
         )
         .route(
             v1::auth::device::REVOKE,

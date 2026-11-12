@@ -159,8 +159,10 @@ internal class OkHttpChannelTransport(
                                             val error = envelope["error"] as? JsonObject
                                             val code = (error?.get("code") as? JsonPrimitive)?.contentOrNull
                                                 ?.takeIf { it.matches(Regex("[a-z0-9_]{1,96}")) }
-                                            val rejection = code != null && r.code in 400..499 && error?.get("delivery")?.jsonPrimitive?.contentOrNull == "rejected"
-                                            channelFailure(mutation, dispatched, code, r.code, rejection)
+                                            val rejection = code != null && error?.get("delivery")?.jsonPrimitive?.contentOrNull == "rejected"
+                                            val message = error?.get("message")?.jsonPrimitive?.contentOrNull?.take(1024)
+                                            android.util.Log.w("FerrexChannel", "request_failed code=$code status=${r.code} delivery=${if (rejection) "rejected" else "uncertain"} message=$message")
+                                            channelFailure(mutation, dispatched, code, r.code, rejection, message = message)
                                         } else {
                                             require(envelope["status"]?.jsonPrimitive?.content == "success")
                                             val data = envelope["data"]?.takeIf { it != JsonNull } ?: error("Missing channel data")
@@ -204,9 +206,9 @@ private fun channelTransportFailure(path: String, cause: ChannelTransportCause, 
         else -> ChannelTransportRequest.Other
     }, dispatched.get(), when { !acquired.get() -> ChannelTransportConnection.None; connecting.get() -> ChannelTransportConnection.New; else -> ChannelTransportConnection.Reused })
 private fun channelFailure(mutation: ChannelMutation?, dispatched: AtomicBoolean, code: String?, status: Int? = null, rejected: Boolean = false,
-    transport: ChannelTransportFailure? = null) =
+    transport: ChannelTransportFailure? = null, message: String? = null) =
     ChannelResult.Failure(ChannelFailure(code, status, if (mutation == null) ChannelDelivery.ReadOnly else if (rejected) ChannelDelivery.Rejected
-        else if (dispatched.get()) ChannelDelivery.Uncertain else ChannelDelivery.NotDispatched, mutation?.operationId, transport))
+        else if (dispatched.get()) ChannelDelivery.Uncertain else ChannelDelivery.NotDispatched, mutation?.operationId, transport, message))
 private fun negotiated(path: String, negotiation: ChannelNegotiation) = path + if (negotiation.query.isEmpty()) "" else (if ('?' in path) "&" else "?") + negotiation.query
 private fun validId(value: String) = runCatching { channelUuid(value) }.isSuccess
 private inline fun <T, R> ChannelResult<T>.map(block: (T) -> R): ChannelResult<R> = when (this) {

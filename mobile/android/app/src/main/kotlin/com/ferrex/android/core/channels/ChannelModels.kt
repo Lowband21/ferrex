@@ -255,10 +255,11 @@ internal object PersonalTicketSerializer : KSerializer<PersonalPlaybackTicket> {
     val has_started: Boolean = false, val position_ms: Long, val duration_ms: Long? = null,
     val status: FiniteSessionStatus, val ticket: FinitePlaybackTicket? = null, val last_engine_generation: Long? = null, val last_event_sequence: Long? = null,
 )
+@Serializable internal data class ChannelItemNotice(val code: String, val message: String)
 @Serializable internal data class CommittedTurnItem(
     val occurrence_id: String, val viewing_id: String, val media_id: CollectionMediaId, val canonical_media_key: CanonicalMediaKey,
     val canonical_series_key: CanonicalSeriesKey? = null, val title: String, val duration_ms: Long? = null,
-    val initial_position_ms: Long, val progress_policy: ProgressPolicy, val cursor_id: String? = null, val cursor_cycle: Long? = null,
+    val initial_position_ms: Long, val progress_policy: ProgressPolicy, val cursor_id: String? = null, val cursor_cycle: Long? = null, val notice: ChannelItemNotice? = null,
 )
 @Serializable internal data class CommittedTurn(
     val turn_id: String, val source_id: String, val round_id_at_commit: String, val definition_revision: Long,

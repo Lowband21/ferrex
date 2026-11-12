@@ -112,6 +112,11 @@ pub fn update(
     {
         return Task::none();
     }
+    if crate::remote::controller::is_open(state) && matches!(&message,
+        DomainMessage::Player(crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)
+        | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))) {
+        return crate::remote::update(state,crate::remote::Message::CloseController);
+    }
     let local_start = if matches!(&message, DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
         crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithId(_)
         | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdAt(..)

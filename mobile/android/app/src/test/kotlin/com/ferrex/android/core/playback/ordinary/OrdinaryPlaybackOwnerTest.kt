@@ -102,6 +102,26 @@ class OrdinaryPlaybackOwnerTest {
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
     }
 
+    @Test fun uncertainHeartbeatRetriesAutomaticallyWithOriginalBodyBeforeNextCheckpoint() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            f.loseObservation = true
+            f.events.paused(); runCurrent()
+            assertEquals(1, f.observations.size)
+            assertNotNull(f.owner.state.value!!.pending)
+            advanceTimeBy(1000); runCurrent()
+            assertEquals(2, f.observations.size)
+            assertEquals(f.observations[0], f.observations[1])
+            assertNull(f.owner.state.value!!.pending)
+            f.position = 23_000; f.events.paused(); runCurrent()
+            assertEquals(3, f.observations.size)
+            assertEquals(23_000L, f.observations.last().positionMs)
+            assertEquals(f.observations[0].eventSequence + 1, f.observations.last().eventSequence)
+        } finally { f.host.close(); process.cancel() }
+    }
+
     @Test fun firstNormalOwnerForcesOneDelegationBeforeTheOriginalSdkAndRetainsExactUncertainRecovery() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)
@@ -325,6 +345,7 @@ class OrdinaryPlaybackOwnerTest {
             assertEquals(replacement.scope, facts.lastDispatchEndpoint)
             assertEquals(1, f.beginBodies.size)
             assertEquals(1, f.preparations)
+            f.host.definiteAuthorityLoss = { if (!f.nativeOwned) PlaybackEndReason.AccountChanged else null }
             f.nativeOwned = false; f.changes.value++; runCurrent()
             assertNull(f.host.activeRoute)
         } finally { f.host.close(); process.cancel() }

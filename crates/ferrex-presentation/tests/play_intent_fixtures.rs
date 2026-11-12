@@ -126,7 +126,14 @@ fn progress(op: u64, fact: ProgressFact) -> PlayIntentEvent {
 }
 
 fn next_up(op: u64, playable: Option<MediaKey>) -> PlayIntentEvent {
-    effect(op, EffectResult::NextUp { playable })
+    effect(
+        op,
+        EffectResult::NextUp {
+            playable,
+            season_number: 1,
+            episode_number: 0,
+        },
+    )
 }
 
 fn effect(op: u64, result: EffectResult) -> PlayIntentEvent {
@@ -178,7 +185,10 @@ impl Fixtures {
         let expected = next_episode(&rows, server);
         // A bridged host's fold (I3): windows of at most MAX_WINDOW rows, in
         // order, until the scan settles or the rows run out.
-        let mut scan = EpisodeScan::new(server);
+        let candidate = server.and_then(|media| {
+            rows.iter().find(|row| row.media == media).copied()
+        });
+        let mut scan = EpisodeScan::new(candidate);
         let mut windows = Vec::new();
         loop {
             let start = scan.read as usize;
@@ -603,6 +613,8 @@ fn build() -> BTreeMap<String, Value> {
             .iter()
             .enumerate()
             .map(|(i, watch)| EpisodeRow {
+                season_number: 1,
+                episode_number: i as u32 + 1,
                 media: media(100 + i as u128),
                 watch: *watch,
             })
@@ -612,11 +624,11 @@ fn build() -> BTreeMap<String, Value> {
     assert_eq!(
         f.next(
             "next_episode_server_first",
-            "The server's playable next-up wins over local state.",
+            "A known regular server next-up wins over local state.",
             rows(&[Completed, InProgress, Unwatched]),
-            Some(media(200))
+            Some(media(102))
         ),
-        Some(media(200))
+        Some(media(102))
     );
     assert_eq!(
         f.next(

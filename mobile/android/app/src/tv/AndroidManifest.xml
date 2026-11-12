@@ -16,7 +16,7 @@
         </intent>
     </queries>
 
-    <application android:banner="@drawable/tv_banner">
+    <application android:largeHeap="true" android:banner="@drawable/tv_banner">
         <activity
             android:name=".MainActivity"
             tools:node="remove" />

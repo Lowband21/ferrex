@@ -122,7 +122,8 @@
   },
   {
     "Ping": {
-      "c0": 123
+      "c0": 123,
+      "rtt_us": 72000
     }
   },
   "Bye",
@@ -258,6 +259,52 @@
     "Result": {
       "command": "00000000-0000-0000-0000-00000000f002",
       "result": "Ok"
+    }
+  },
+  {
+    "State": {
+      "name": "Desktop",
+      "accepts_remote_start": true,
+      "background": false,
+      "volume_ppm": 500000,
+      "session": {
+        "id": "00000000-0000-0000-0000-0000000002bc",
+        "owner_rev": 1,
+        "item": {
+          "id": "00000000-0000-0000-0000-0000000001f4",
+          "kind": "Video"
+        },
+        "rendering": "Playing",
+        "timeline": {
+          "clock_id": "00000000-0000-0000-0000-0000000003e7",
+          "anchor_us": 0,
+          "position_us": 12000000,
+          "rate_ppm": 1000000
+        },
+        "queue": [],
+        "outputs": [
+          {
+            "device": {
+              "account_id": "00000000-0000-0000-0000-000000000064",
+              "client_device_id": "00000000-0000-0000-0000-000000000002"
+            },
+            "role": "Leader"
+          }
+        ],
+        "members": [
+          {
+            "user": "00000000-0000-0000-0000-000000000064",
+            "role": "Leader"
+          }
+        ],
+        "role": "Leader",
+        "channel": {
+          "channel_id": "00000000-0000-0000-0000-000000000384",
+          "kind": "Personal",
+          "title": "Evening comedies"
+        }
+      },
+      "last_intents": []
     }
   }
 ]

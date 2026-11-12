@@ -89,6 +89,11 @@ internal class AndroidConnectedPlaybackRoot(
     )
     val localPlaybackSelected get() = localChannelDestinationSelected()
     fun monotonicNow() = now()
+    fun visibilityChanged(visible: Boolean) {
+        host.visibilityChanged(visible)
+        remote.visible = visible
+        ordinaryPlayback.visibilityChanged(visible)
+    }
     private val channelLaunchRefusalMutable = MutableStateFlow<ChannelPlaybackContext?>(null)
     val channelLaunchRefusal: StateFlow<ChannelPlaybackContext?> = channelLaunchRefusalMutable.asStateFlow()
     internal data class ChannelDispatchFailure(val fence: ChannelFeatureFence, val nextTurn: Boolean)
@@ -249,8 +254,7 @@ internal class AndroidConnectedPlaybackRoot(
         ordinaryPlayback.nativeAuthorityFor(route)?.let { proof ->
             val device = auth.authenticatedDeviceIdentity()
             if (device != null && device.loginGeneration == proof.device.loginGeneration &&
-                proof.endpoint.sameNativePlaybackOwner(endpoint(device, content)) &&
-                proof.content.policyRevision == content.policyRevision && proof.content.corpusRevision == content.corpusRevision) return true
+                proof.endpoint.sameNativePlaybackOwner(endpoint(device, content))) return true
         }
         return false
     }
@@ -269,11 +273,12 @@ internal class AndroidConnectedPlaybackRoot(
         val device = auth.authenticatedDeviceIdentity() ?: return false
         val content = channelBinding() ?: return false
         val owner = MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute)?.libraryId ?: return false
+        // The installed local viewing survives a new grant/corpus publication. A new request
+        // still resolves its target; this predicate only retains this exact admitted native owner.
         return device.loginGeneration == original.device.loginGeneration && captured.sameNativePlaybackOwner(endpoint(device, content)) &&
-            owner in content.route.permittedLibraries &&
-            ((content.policyRevision == original.content.policyRevision && content.corpusRevision == original.content.corpusRevision) || authorizedOrdinaryRoute(route))
+            owner in content.route.permittedLibraries
     }
-    private fun localChannelDestinationSelected(): Boolean = !::remote.isInitialized || remote.selected.value==null || remote.selected.value==remote.you.value
+    private fun localChannelDestinationSelected(): Boolean = true // Play always targets the device in hand.
     /** Read admitted Current/Next plus visible board rows, never authoring or identity-cover demand. */
     private fun programmeDemand(): ProgrammeMetadataDemand? {
         val binding = channelBinding() ?: return null
@@ -509,8 +514,9 @@ internal class AndroidConnectedPlaybackRoot(
                 if (credentials == null) ApiResult.NetworkError("Viewing preparation authority changed") else
                     streams.prepare(authority.content.origin, issued.route,
                         position ?: issued.route.initialStartPositionMs, credentials)
-            }, localSelected = ::localChannelDestinationSelected,
+            },
             progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") },
+            placeStore = PlaybackPlaceStore(File(context.noBackupFilesDir, "ferrex/navigation/player-place-v1.json")),
             prepareAuthorized = { requested ->
                 val kind = when (requested.mediaType) {
                     BrowseMediaType.Movie -> com.ferrex.android.core.companion.wire.MediaId.Kind.Movie
@@ -524,10 +530,37 @@ internal class AndroidConnectedPlaybackRoot(
                         else PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetChanged)
                 }
             })
-        remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope,::admitRemotePlayback)
+        host.onPlaceChanged = ordinaryPlayback::retainPlace
+        host.onRestoreRetained = ordinaryPlayback::restorePlace
+        host.definiteAuthorityLoss = { route ->
+            val saved = ordinaryPlayback.placeIdentity()
+            val session = connection.session.value
+            val state = connection.view.value?.state
+            val grant = ContentAccessAuthority.state.value.snapshot
+            val owner = ordinaryPlaybackTarget(route)?.libraryId
+            when {
+                state is com.ferrex.presentation.core.ConnectionState.SignedOut ||
+                    state is com.ferrex.presentation.core.ConnectionState.LoginExpired -> PlaybackEndReason.SignOut
+                state is com.ferrex.presentation.core.ConnectionState.NoServer -> PlaybackEndReason.ServerChanged
+                saved != null && session != null && session.serverUrl != saved.first -> PlaybackEndReason.ServerChanged
+                saved != null && session != null && session.user.id != saved.second -> PlaybackEndReason.AccountChanged
+                saved != null && session != null && session.loginGeneration != saved.third -> PlaybackEndReason.SignOut
+                grant != null && owner != null && owner !in grant.permittedLibraryIds -> PlaybackEndReason.LibraryPermissionLost
+                else -> null
+            }
+        }
+        remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope,::admitRemotePlayback,
+            definiteIdentityLoss = {
+                val state=connection.view.value?.state
+                state is com.ferrex.presentation.core.ConnectionState.SignedOut ||
+                    state is com.ferrex.presentation.core.ConnectionState.LoginExpired ||
+                    state is com.ferrex.presentation.core.ConnectionState.NoServer
+            },channels=channelRuntime)
         scope.launch { changes.collect {
             channels.bind(channelBinding())
             ordinaryPlayback.publicationChanged()
+            host.authorityChanged()
+            ordinaryPlayback.restorePlace()
         } }
     }
 

@@ -92,7 +92,7 @@ internal fun PhoneDetailScreen(
     seriesFollow: PhoneDetailFollow? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState? = null,
-    remotePlaybackEnabled: Boolean? = null,
+    onPlayOn: ((PlaybackRouteContract) -> Boolean)? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
@@ -104,7 +104,6 @@ internal fun PhoneDetailScreen(
         surfacedFreshness,
         connectionStatus.networkActionsEnabled,
         connectionStatus.networkActionMessage,
-        remotePlaybackEnabled,
     ) {
         DetailPageMapper.toPage(
             result = detailResult,
@@ -113,9 +112,7 @@ internal fun PhoneDetailScreen(
             imageResolutions = imageResolutions,
             networkActionsEnabled = connectionStatus.networkActionsEnabled,
             networkActionMessage = connectionStatus.networkActionMessage,
-        ).let { page -> if(remotePlaybackEnabled==null) page else page.copy(actions=page.actions.map { action ->
-            if(action.playbackContract==null) action else action.copy(enabled=remotePlaybackEnabled,disabledReason=if(remotePlaybackEnabled) null else "The selected device cannot play here right now.")
-        }) }
+        )
     }
     // D11: the manual record's toggle, Undo last and Retry watch action are Rust's. Keyed on what
     // the projection reads (the page's route and kind, never its artwork), so an image emission
@@ -130,12 +127,11 @@ internal fun PhoneDetailScreen(
     } + manual?.actions.orEmpty().map { it.first }) }
     // This visit's DetailPage controllers (D17, I2): the page's, and the global watch record's. Each
     // is shown the facts behind the actions it renders, so a tap carries that view's revision and only
-    // an effect Rust returns for it is carried out. A selected remote device plays whatever the local
-    // launch gate says, so the page's controller sees that gate open while a remote is selected.
+    // an effect Rust returns for it is carried out.
     val pageSession = remember(ordinaryPage.route) { com.ferrex.android.core.detail.DetailPageSession() }
     val watchSession = remember(ordinaryPage.route) { com.ferrex.android.core.detail.DetailPageSession() }
     val pageRevision = ordinaryPage.detailFacts?.let { facts ->
-        pageSession.show(if (remotePlaybackEnabled == true) facts.copy(readiness = com.ferrex.presentation.core.Readiness(true, null, true)) else facts)
+        pageSession.show(facts)
     }
     val watchRevision = manual?.facts?.let(watchSession::show)
     val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
@@ -151,7 +147,9 @@ internal fun PhoneDetailScreen(
     val followActions = remember(seriesFollow) { seriesFollow?.let {
         listOf(PhoneDetailSecondaryAction(it.label, it.canFollow, it.onFollow, "phone-detail-follow"))
     }.orEmpty() }
-    val secondaryActions = followActions
+    val playOn = page.actions.firstOrNull { it.enabled && it.playbackContract != null }?.playbackContract
+    val secondaryActions = followActions + if (onPlayOn != null && playOn != null)
+        listOf(PhoneDetailSecondaryAction("Play on…", true, { onPlayOn(playOn) }, "phone-detail-play-on")) else emptyList()
     val effectiveImageLoader = imageLoader.takeIf { imageLoaderAvailable }
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }

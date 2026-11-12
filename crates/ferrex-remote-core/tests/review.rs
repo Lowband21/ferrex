@@ -91,7 +91,10 @@ fn ping_tick_and_identical_state_do_not_publish_rosters_but_changes_and_welcome_
         assert!(!e.iter().any(|e| matches!(e, Effect::Roster { .. })));
         let e = s.step(Event::Frame {
             link: link(2),
-            frame: ClientFrame::Ping { c0: 0 },
+            frame: ClientFrame::Ping {
+                c0: 0,
+                rtt_us: None,
+            },
         });
         assert!(!e.iter().any(|e| matches!(e, Effect::Roster { .. })));
     }

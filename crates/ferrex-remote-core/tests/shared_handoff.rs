@@ -301,7 +301,13 @@ fn pre_promotion_failure_and_deadline_leave_source_unchanged_and_discard_only_fo
             s.outcomes[&(link(1), uuid(800))],
             Status::Failed { .. }
         ));
-        assert_eq!(s.players[&link(2)].state, original);
+        if fail {
+            assert_eq!(s.players[&link(2)].state, original);
+        } else {
+            let source = s.players[&link(2)].state.session.as_ref().unwrap();
+            assert_eq!(source.id, original.session.as_ref().unwrap().id);
+            assert_eq!(source.rendering, Rendering::Playing);
+        }
         assert!(s.players[&link(3)].state.session.is_none());
         no_promotion(&s.trace);
     }

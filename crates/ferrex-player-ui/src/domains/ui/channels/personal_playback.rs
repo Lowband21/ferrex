@@ -17,7 +17,17 @@ pub enum Message {
     Engine(PersonalChannelCommand),
     Context(Uuid, PersonalResult<Context>),
     Completed(bridge::Completion),
+    MetadataReady(
+        bridge::Completion,
+        Result<
+            ferrex_player_api::media_references::ReferenceHydrationResponse,
+            String,
+        >,
+    ),
     Retry,
+    RecoverControl {
+        skip: bool,
+    },
     ReturnToChannel,
 }
 #[derive(Debug, Clone)]
@@ -114,6 +124,15 @@ impl Controller {
     pub(super) fn waiting_finite_exit(&self) -> bool {
         self.finite_exit_id.is_some()
     }
+    pub(super) fn session(&self, id: Uuid) -> Option<PersonalChannelSessionV2> {
+        self.sessions.get(&id).cloned()
+    }
+    pub(super) fn definition(
+        &self,
+        id: Uuid,
+    ) -> Option<PersonalChannelDefinitionV2> {
+        self.definitions.get(&id).cloned()
+    }
     pub(super) fn api(&self) -> Option<PersonalChannelApi> {
         self.api.clone()
     }
@@ -121,6 +140,7 @@ impl Controller {
         self.pending.is_some()
             || self.preparing.is_some()
             || self.finite_exit_id.is_some()
+            || self.failed_control.is_some()
     }
     pub(super) fn is_sending(&self) -> bool {
         self.sending
@@ -244,7 +264,8 @@ fn target(intent: personal::PlaybackIntent) -> Uuid {
         | personal::PlaybackIntent::Resume(id)
         | personal::PlaybackIntent::NextTurn(id)
         | personal::PlaybackIntent::Exit(id)
-        | personal::PlaybackIntent::Retry(id) => id,
+        | personal::PlaybackIntent::Retry(id)
+        | personal::PlaybackIntent::TakeOver(id) => id,
     }
 }
 fn result(
@@ -825,7 +846,10 @@ pub(crate) fn update(
                     );
                     c.error = Some(error.clone());
                     let user_intent = queued.capture.is_user_intent();
-                    c.preparing = Some(queued);
+                    if !queued.checkpoint {
+                        c.preparing = Some(queued);
+                    }
+                    c.context_valid = false;
                     let done = if user_intent {
                         result(state, id, Err(error))
                     } else {
@@ -835,7 +859,13 @@ pub(crate) fn update(
                 }
             };
             let finite_active = context.mode.mode.active_channel_id.is_some_and(|id| context.mode.sessions.iter().any(|s| matches!(s, ChannelSessionDocument::Finite(s) if s.channel_id == id)));
-            if finite_active && queued.capture.is_user_intent() {
+            if finite_active
+                && queued.capture.is_user_intent()
+                && !matches!(
+                    queued.intent,
+                    Some(personal::PlaybackIntent::TakeOver(_))
+                )
+            {
                 let Some(
                     intent @ (personal::PlaybackIntent::Play(_)
                     | personal::PlaybackIntent::Resume(_)),
@@ -931,6 +961,39 @@ pub(crate) fn update(
             c.failed_control = None;
             update(state, Message::Retry)
         }
+        Message::RecoverControl { skip } => {
+            let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+                return Task::none();
+            };
+            let channels = &mut state.domains.ui.state.channels;
+            let c = &mut channels.personal_playback;
+            if c.sending {
+                return Task::none();
+            }
+            c.pending = None;
+            c.pending_target = None;
+            c.preparing = None;
+            c.queue.clear();
+            c.failed_control = None;
+            c.error = None;
+            c.context_valid = false;
+            if let Some(runtime) = channels.personal_runtime.as_mut() {
+                runtime.discard_pending();
+            }
+            let Some(authority) = channels.personal.authority.clone() else {
+                return Task::none();
+            };
+            control(
+                state,
+                authority,
+                Uuid::new_v4(),
+                if skip {
+                    personal::PlaybackIntent::NextTurn(ticket.ticket.channel_id)
+                } else {
+                    personal::PlaybackIntent::Exit(ticket.ticket.channel_id)
+                },
+            )
+        }
         Message::Retry => {
             if let Some(b) = state
                 .domains
@@ -975,6 +1038,22 @@ pub(crate) fn update(
                 c.sending = true;
                 return context_task(state);
             }
+            if c.pending.is_none()
+                && let Some(capture) = c.failed_control.take()
+            {
+                c.context_valid = false;
+                let target = capture.channel_id();
+                return enqueue(
+                    state,
+                    Queued {
+                        capture,
+                        target,
+                        checkpoint: false,
+                        ticket: None,
+                        intent: None,
+                    },
+                );
+            }
             let (Some(pending), Some(runtime)) =
                 (&c.pending, &channels.personal_runtime)
             else {
@@ -998,7 +1077,52 @@ pub(crate) fn update(
                 )
             })
         }
-        Message::Completed(completion) => complete(state, completion),
+        Message::Completed(completion) => {
+            let media = completion
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.directive.as_ref())
+                .map(|t| t.ticket.media_id);
+            if let Some(media) =
+                media.filter(|id| !super::playback_metadata::cached(state, id))
+            {
+                let epoch = state.domains.ui.state.channels.epoch;
+                return super::playback_metadata::fetch(state, media).map(
+                    move |result| {
+                        DomainMessage::Ui(
+                            ChannelsMessage::Scoped(
+                                epoch,
+                                Box::new(ChannelsMessage::PersonalPlayback(
+                                    Message::MetadataReady(
+                                        completion.clone(),
+                                        result,
+                                    ),
+                                )),
+                            )
+                            .into(),
+                        )
+                    },
+                );
+            }
+            complete(state, completion)
+        }
+        Message::MetadataReady(completion, response) => {
+            if state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.command_id() != completion.command_id)
+            {
+                return Task::none();
+            }
+            super::playback_metadata::install(state, response);
+            complete(state, completion)
+        }
         Message::ReturnToChannel => {
             if !state
                 .domains
@@ -1134,6 +1258,16 @@ fn complete(
                 completion.command_id,
                 ack.may_apply(state)
             );
+            // Even a receipt which cannot affect this player settles the server revisions.
+            if ack.response.mode.revision >= c.mode.revision {
+                c.mode = ack.response.mode.clone();
+                if let Some(session) = &ack.response.session {
+                    c.sessions.insert(session.channel_id, session.clone());
+                }
+                c.context_valid = true;
+            }
+            state.domains.ui.state.channels.mode.mode =
+                ack.response.mode.clone();
             if !ack.may_apply(state) {
                 let done = if pending.is_user_intent() {
                     target

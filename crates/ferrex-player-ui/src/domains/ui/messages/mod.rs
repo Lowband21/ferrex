@@ -44,6 +44,7 @@ pub enum UiMessage {
     SearchSession(super::search_sessions::Message),
     Channels(super::channels::ChannelsMessage),
     Artwork(super::artwork::Message),
+    Remote(crate::remote::Message),
 
     // Virtual carousel events (new module)
     VirtualCarousel(VirtualCarouselMessage),
@@ -90,6 +91,7 @@ impl UiMessage {
             Self::SearchSession(_) => "UI::SearchSession",
             Self::Channels(_) => "UI::Channels",
             Self::Artwork(_) => "UI::Artwork",
+            Self::Remote(_) => "UI::Remote",
 
             Self::VirtualCarousel(_) => "UI::VirtualCarousel",
             Self::TenFootHome(_) => "UI::TenFootHome",
@@ -122,6 +124,7 @@ impl std::fmt::Debug for UiMessage {
             Self::Feedback(msg) => write!(f, "UI::Feedback({:?})", msg),
             Self::Channels(msg) => write!(f, "UI::Channels({:?})", msg),
             Self::Artwork(_) => write!(f, "UI::Artwork"),
+            Self::Remote(message) => write!(f, "UI::Remote({message:?})"),
             Self::Exploration(msg) => write!(f, "UI::{:?}", msg),
             Self::SearchSession(msg) => write!(f, "UI::{:?}", msg),
             Self::CollectionSave(msg) => {

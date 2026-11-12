@@ -592,15 +592,17 @@ pub fn handle_auth_flow_submit_credential(
         let auth_service = &state.domains.auth.state.auth_service;
         let svc: Arc<dyn AuthService> = std::sync::Arc::clone(auth_service);
         let input_clone = input.clone();
+        let device_name = state.remote.proposed_name().to_owned();
 
         match input_type {
             CredentialType::Password => {
                 return Task::perform(
                     async move {
-                        svc.authenticate_device(
+                        svc.authenticate_device_named(
                             user.username,
                             input_clone.as_str().to_string(),
                             remember_device,
+                            device_name,
                         )
                         .await
                         .map_err(|e| e.to_string())
@@ -699,13 +701,19 @@ pub fn handle_pre_auth_submit(state: &mut State) -> Task<AuthMessage> {
         let username = username.clone();
         let password = password.as_str().to_string();
         let remember = *remember_device;
+        let device_name = state.remote.proposed_name().to_owned();
         *loading = true;
 
         return Task::perform(
             async move {
-                svc.authenticate_device(username, password, remember)
-                    .await
-                    .map_err(|e| e.to_string())
+                svc.authenticate_device_named(
+                    username,
+                    password,
+                    remember,
+                    device_name,
+                )
+                .await
+                .map_err(|e| e.to_string())
             },
             AuthMessage::AuthResult,
         );

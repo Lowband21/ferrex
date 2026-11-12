@@ -133,11 +133,11 @@ class DiagnosticsCoreTest {
         ZipFile(zip).use { archive ->
             val names = archive.entries().asSequence().map { it.name }.toList()
             assertEquals(
-                listOf("manifest.json", "diagnostics.txt", "logs/diagnostic-log.txt", "crashes/crash-0000000000010.txt"),
+                listOf("manifest.json", "diagnostics.txt", "logs/diagnostic-log.txt", "logs/playback-log.txt", "crashes/crash-0000000000010.txt"),
                 names,
             )
             val manifest = archive.readText("manifest.json")
-            val logs = archive.readText("logs/diagnostic-log.txt")
+            val logs = archive.readText("logs/playback-log.txt")
             val crash = archive.readText("crashes/crash-0000000000010.txt")
             assertTrue(manifest.contains("\"retainedLogCount\": 2"))
             assertTrue(logs.contains("ticket=<redacted>"))
@@ -289,6 +289,19 @@ class DiagnosticsCoreTest {
         assertTrue(playbackEntry.message.contains("access_token=<redacted>"))
         assertEquals(playbackEntry.message, retainedEntry.message)
         assertEquals(DiagnosticLog.Source.Playback, retainedEntry.source)
+    }
+
+    @Test
+    fun playbackSamplerRingDoesNotEvictAppOrCrashDiagnostics() {
+        DiagnosticLog.clear()
+        DiagnosticLog.info("App", "retained app event")
+        repeat(DiagnosticLog.MAX_PLAYBACK_ENTRIES + 10) { index ->
+            PlaybackDiagnosticLog.debug("PlaybackSample", "bufferedAheadMs=$index byteRateBps=80000000")
+        }
+        assertEquals("retained app event", DiagnosticLog.recentEntries().single().message)
+        val playback = DiagnosticLog.recentEntries(DiagnosticLog.MAX_PLAYBACK_ENTRIES, DiagnosticLog.Source.Playback)
+        assertEquals(DiagnosticLog.MAX_PLAYBACK_ENTRIES, playback.size)
+        assertTrue(playback.last().message.contains("byteRateBps="))
     }
 
     private fun ZipFile.readText(name: String): String = getInputStream(getEntry(name)).bufferedReader().use { it.readText() }

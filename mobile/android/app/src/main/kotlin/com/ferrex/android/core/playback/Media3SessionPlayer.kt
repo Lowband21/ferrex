@@ -14,7 +14,9 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import okhttp3.OkHttpClient
 import com.ferrex.android.ui.player.unsupportedAudioWarning
-import com.ferrex.android.ui.player.toPlaybackFailure
+import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 
 
 /** Only operations consumed by the owner; the production instance below owns the actual Media3 player. */
@@ -24,6 +26,8 @@ internal interface SessionPlayer {
     val durationMs: Long
     val renderingObserved: Boolean get() = false
     val playing: Boolean
+    fun signals(nowMs: Long): PlaybackFeedbackSignals? = null
+    fun surfaceAttached(attached: Boolean) {}
     fun prepare(playback: PreparedPlayback)
     fun listen(events: Events)
     fun release()
@@ -43,6 +47,23 @@ internal interface SessionPlayer {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
     private val renderers = FerrexRenderersFactory(context)
+    private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
+    private val baseStreaming = streaming
+    @Volatile private var connection = freshConnection()
+    private fun freshConnection() = baseStreaming.newBuilder().connectionPool(okhttp3.ConnectionPool())
+        .dispatcher(okhttp3.Dispatcher()).build()
+    private val handler = Handler(Looper.getMainLooper())
+    private var callbacks: SessionPlayer.Events? = null
+    private var hasVideo = false
+    private var firstVideoFrame = false
+    private var audioAdvancing = false
+    private var surface = false
+    private var videoReadiness = VideoReadiness()
+    private var droppedFrames = 0
+    private var lastDiagnosticMs = 0L
+    private val watchdog = object : Runnable {
+        override fun run() { sampleWatchdog(); handler.postDelayed(this, 250) }
+    }
     private val audioRecovery = AudioDecoderRecovery(renderers::preferSoftware)
     private var recoveringAudio = false
     private var errorDelivered = false
@@ -59,12 +80,19 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     .build(),
             )
         }
-        val dataSource = OkHttpDataSource.Factory(streaming).setUserAgent("Ferrex-Android/0.1")
+        val dataSource = OkHttpDataSource.Factory(object : okhttp3.Call.Factory {
+            override fun newCall(request: okhttp3.Request): okhttp3.Call = connection.newCall(request)
+        }).setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
         val mediaSource = DefaultMediaSourceFactory(dataSource)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry))
+        val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        val memory = context.getSystemService(android.app.ActivityManager::class.java).let { if (tv) it.largeMemoryClass else it.memoryClass }
+        val bufferBytes = playbackBufferBytes(tv, memory)
+        PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes memoryClassMb=$memory tv=$tv")
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
-            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setBufferDurationsMs(30_000, 120_000, 2_500, 8_000)
+            .setTargetBufferBytes(bufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         media3 = ExoPlayer.Builder(context, renderers)
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
@@ -76,8 +104,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .build()
             .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
                 it.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-                    override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) { renderingObserved=true }
-                    override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) { renderingObserved=true }
+                    override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) { firstVideoFrame = true; renderingObserved = true; videoReadiness = VideoReadiness() }
+                    override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                        audioAdvancing = true
+                        if (!hasVideo && media3.currentTracks.groups.isNotEmpty() && media3.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) renderingObserved = true
+                    }
+                    override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, dropped: Int, elapsedMs: Long) { droppedFrames += dropped }
                 })
             }
     }
@@ -90,6 +122,13 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         recoveringAudio = false
         errorDelivered = false
         renderingObserved = false
+        firstVideoFrame = false; audioAdvancing = false; hasVideo = false
+        videoReadiness = VideoReadiness(); droppedFrames = 0
+        telemetry.reset()
+        connection.dispatcher.cancelAll()
+        connection.connectionPool.evictAll()
+        connection = freshConnection()
+        handler.removeCallbacks(watchdog); handler.post(watchdog)
         playback.trackPreferences?.let { preferences ->
             media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -104,6 +143,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     }
     override fun listen(events: SessionPlayer.Events) {
         check(listener == null)
+        callbacks = events
         listener = object : Player.Listener {
             override fun onEvents(player: Player, eventsMask: Player.Events) {
                 if (!recoveringAudio) events.changed()
@@ -134,7 +174,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
+                hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                renderingObserved = if (hasVideo) firstVideoFrame else audioAdvancing && tracks.groups.isNotEmpty()
                 events.audioWarning(tracks.unsupportedAudioWarning())
+                tracks.unplayableTrackFailure()?.let(::deliverFailure)
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (errorDelivered) return
@@ -147,12 +190,53 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 }
                 recoveringAudio = false
                 events.audioDecoderRetryCompleted()
-                errorDelivered = true
-                events.error(error.toPlaybackFailure())
+                deliverFailure(error.mediaFailure())
             }
         }.also(media3::addListener)
     }
+    override fun surfaceAttached(attached: Boolean) {
+        surface = attached
+        if (!attached) videoReadiness = VideoReadiness()
+    }
+    override fun signals(nowMs: Long): PlaybackFeedbackSignals {
+        val sample = telemetry.sample(nowMs)
+        val bitrate = media3.currentTracks.groups.filter { it.type in listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO) }
+            .sumOf { group -> (0 until group.length).filter(group::isTrackSelected).sumOf { group.getTrackFormat(it).bitrate.coerceAtLeast(0).toLong() } }
+        return PlaybackFeedbackSignals(nowMs, rendered = renderingObserved, wanted = media3.playWhenReady,
+            buffering = media3.playbackState == Player.STATE_BUFFERING, loading = media3.isLoading,
+            ended = media3.playbackState == Player.STATE_ENDED, bufferedAheadMs = media3.totalBufferedDuration.coerceAtLeast(0),
+            lastByteAtMs = sample.lastByteAtMs, throughputBps = sample.rateBps, bitrateBps = bitrate,
+            retryCount = sample.retryCount, loadFailure = sample.failure)
+    }
+    private fun deliverFailure(failure: PlaybackFailure) {
+        if (errorDelivered) return
+        errorDelivered = true
+        // Synthetic track/output failures must silence native playback just like a Media3
+        // fatal error. Stop retains the item/position and wanted state for an explicit Retry.
+        media3.stop()
+        PlaybackDiagnosticLog.warn("Media3Playback", "failure kind=${failure.kind}: ${failure.message}")
+        callbacks?.error(failure)
+    }
+    private fun sampleWatchdog() {
+        val now = SystemClock.elapsedRealtime()
+        val ready = media3.playbackState == Player.STATE_READY
+        val selectedVideo = media3.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+        val readiness = VideoReadinessPolicy.reduce(videoReadiness, now, hasVideo, selectedVideo,
+            ready && !recoveringAudio, surface, firstVideoFrame,
+            media3.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.getTrackFormat(0)?.codecLabel())
+        videoReadiness = readiness.state
+        readiness.failure?.let(::deliverFailure)
+        if (now - lastDiagnosticMs >= 1_000) {
+            lastDiagnosticMs = now
+            val sample = signals(now)
+            val network = telemetry.sample(now)
+            PlaybackDiagnosticLog.debug("PlaybackSample", "positionMs=$positionMs bufferedAheadMs=${sample.bufferedAheadMs} loading=${sample.loading} buffering=${sample.buffering} wanted=${sample.wanted} droppedFrames=$droppedFrames bytes=${network.bytes} throughputBitsPerSecond=${sample.throughputBps} byteRateBytesPerSecond=${sample.throughputBps / 8} bitrateBps=${sample.bitrateBps} surface=$surface firstVideoFrame=$firstVideoFrame")
+        }
+    }
     override fun release() {
+        handler.removeCallbacks(watchdog)
+        callbacks = null
+        connection.dispatcher.cancelAll(); connection.connectionPool.evictAll()
         listener?.let(media3::removeListener)
         listener = null
         media3.release()

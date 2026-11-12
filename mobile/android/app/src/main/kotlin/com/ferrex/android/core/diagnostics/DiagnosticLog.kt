@@ -33,6 +33,8 @@ object DiagnosticLog {
     }
 
     private val entries = ConcurrentLinkedDeque<Entry>()
+    private val playbackEntries = ConcurrentLinkedDeque<Entry>()
+    const val MAX_PLAYBACK_ENTRIES = 3600
 
     fun debug(tag: String, message: String, throwable: Throwable? = null, source: Source = Source.App) =
         record(Level.Debug, tag, message, throwable, source)
@@ -62,30 +64,41 @@ object DiagnosticLog {
             throwable = throwable?.let { DiagnosticsRedactor.redactThrowable(it, maxChars = 4_000) },
             source = source,
         )
-        entries.addLast(entry)
-        trimTo(DEFAULT_MAX_ENTRIES)
+        if (source == Source.Playback) {
+            playbackEntries.addLast(entry)
+            while (playbackEntries.size > MAX_PLAYBACK_ENTRIES) playbackEntries.pollFirst()
+        } else {
+            entries.addLast(entry)
+            trimTo(DEFAULT_MAX_ENTRIES)
+        }
     }
 
     fun appendRedacted(entry: Entry) {
-        entries.addLast(
+        val destination = if (entry.source == Source.Playback) playbackEntries else entries
+        destination.addLast(
             entry.copy(
                 tag = DiagnosticsRedactor.redactText(entry.tag).take(80),
                 message = DiagnosticsRedactor.redactText(entry.message),
                 throwable = entry.throwable?.let(DiagnosticsRedactor::redactText),
             ),
         )
-        trimTo(DEFAULT_MAX_ENTRIES)
+        while (destination.size > if (entry.source == Source.Playback) MAX_PLAYBACK_ENTRIES else DEFAULT_MAX_ENTRIES) destination.pollFirst()
     }
 
     fun recentEntries(limit: Int = DEFAULT_MAX_ENTRIES, source: Source? = null): List<Entry> {
         val boundedLimit = limit.coerceAtLeast(0)
         if (boundedLimit == 0) return emptyList()
-        val snapshot = entries.toList().let { all -> source?.let { src -> all.filter { it.source == src } } ?: all }
+        val snapshot = when (source) {
+            Source.Playback -> playbackEntries.toList()
+            null -> entries.toList()
+            else -> entries.filter { it.source == source }
+        }
         return if (snapshot.size <= boundedLimit) snapshot else snapshot.takeLast(boundedLimit)
     }
 
     fun clear() {
         entries.clear()
+        playbackEntries.clear()
     }
 
     fun render(entries: List<Entry> = recentEntries()): String = buildString {

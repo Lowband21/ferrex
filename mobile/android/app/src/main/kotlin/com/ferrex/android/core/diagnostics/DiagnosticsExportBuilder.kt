@@ -16,17 +16,19 @@ class DiagnosticsExportBuilder(
         files.exportDir.mkdirs()
         val generatedAt = clockMillis()
         val logEntries = DiagnosticLog.recentEntries()
+        val playbackEntries = DiagnosticLog.recentEntries(DiagnosticLog.MAX_PLAYBACK_ENTRIES, DiagnosticLog.Source.Playback)
         val crashes = crashStore.retainedCrashFiles().sortedBy { it.name }
         val zipEntries = buildList {
             add("manifest.json")
             add("diagnostics.txt")
             add("logs/diagnostic-log.txt")
+            add("logs/playback-log.txt")
             crashes.forEach { crash -> add("crashes/${crash.name}") }
         }
         val manifest = DiagnosticsBundleManifest(
             generatedAtEpochMs = generatedAt,
             snapshot = snapshot.copy(generatedAtEpochMs = generatedAt),
-            retainedLogCount = logEntries.size,
+            retainedLogCount = logEntries.size + playbackEntries.size,
             retainedCrashFiles = crashes.map { crash ->
                 RetainedCrashDiagnosticsFile(
                     name = crash.name,
@@ -41,6 +43,7 @@ class DiagnosticsExportBuilder(
             zip.putText("manifest.json", JSON.encodeToString(manifest))
             zip.putText("diagnostics.txt", renderHumanSummary(manifest))
             zip.putText("logs/diagnostic-log.txt", DiagnosticLog.render(logEntries))
+            zip.putText("logs/playback-log.txt", DiagnosticLog.render(playbackEntries))
             crashes.forEach { crash ->
                 zip.putText("crashes/${crash.name}", crash.readText())
             }

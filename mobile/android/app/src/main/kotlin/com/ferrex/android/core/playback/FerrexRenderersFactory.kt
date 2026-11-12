@@ -20,11 +20,14 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /** Shared Media3 output readiness and platform-first audio with an audio-only software fallback. */
 internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+    @Volatile var outputReady: Boolean = false
+        private set
     @Volatile private var softwareMime: String? = null
 
     init {
         // Explicitly add only the audio extension. No experimental FFmpeg video renderer.
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
+        setEnableDecoderFallback(true)
         // Continuous ordinary rate changes must affect queued AudioTrack audio,
         // rather than wait for a software time-stretch processor to drain.
         // Native position observations still establish completion/alignment.
@@ -56,8 +59,14 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
             // The service may prepare before a screen exists. Keep video samples in Media3's
             // queue until its caller supplies an output, instead of decoding onto an implicit
             // placeholder and migrating that codec later. Explicit preflight surfaces still qualify.
-            override fun shouldInitCodec(codecInfo: MediaCodecInfo): Boolean =
-                getSurface()?.isValid == true && super.shouldInitCodec(codecInfo)
+            override fun shouldInitCodec(codecInfo: MediaCodecInfo): Boolean {
+                val ready = getSurface()?.isValid == true
+                if (outputReady != ready) {
+                    outputReady = ready
+                    PlaybackDiagnosticLog.debug("Media3Playback", "video_output ready=$ready")
+                }
+                return ready && super.shouldInitCodec(codecInfo)
+            }
         }
     }
 

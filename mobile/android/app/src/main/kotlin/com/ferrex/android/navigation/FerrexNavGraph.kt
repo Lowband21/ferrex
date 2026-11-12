@@ -165,6 +165,8 @@ internal fun FerrexNavGraph(
                     setup = setup,
                     notice = notice,
                     onLogin = authManager::loginWithPassword,
+                    proposedDeviceName = authManager.proposedDeviceName,
+                    onDeviceNameChanged = { authManager.proposedDeviceName=it },
                     onRefreshSetup = connection::refreshSetup,
                     onAction = connection::activate,
                 )

@@ -68,7 +68,8 @@ class AndroidOrdinaryPlaybackRootTest {
                 assertSame(owner, f.root.receiverOwner(f.endpoint, false))
                 assertFalse(reenrolledOwner.hasInstalledContext(issued.context.issued))
                 assertCapabilities(projection, false)
-                assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
+                val retried = owner.retryObservation(issued.operationId)
+                assertTrue("Retry result: $retried; phase=${owner.state.value?.phase}; observed=${f.observations.size}", retried is ApiResult.Success)
             }
             assertNull(owner.state.value!!.pending)
             assertTrue(reenrolledOwner.hasInstalledContext(issued.context.issued))
@@ -86,6 +87,38 @@ class AndroidOrdinaryPlaybackRootTest {
         }
     }
 
+    @Test fun coldPlayerPlaceRestoresThroughFreshOrdinaryAdmissionPausedAtExactPosition() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, restore = true)
+        try {
+            repeat(200) {
+                if (f.root.restored.value == null) { withContext(Dispatchers.IO) { Thread.sleep(10) }; runCurrent() }
+            }
+            val restored = requireNotNull(f.root.restored.value)
+            assertEquals(f.host.launchId, restored.first)
+            assertEquals(42_000L, restored.second.positionMs)
+            assertEquals(f.route.sourceDetailRoute, restored.second.callerFrame)
+            assertEquals(1, f.begins.size)
+            assertEquals(1, f.prepared.size)
+            assertEquals(42_000L, f.prepared.single().startPositionMs)
+            assertFalse(f.prepared.single().playWhenReady)
+            assertNotNull(f.host.context as? ServiceIssuedPlaybackContext)
+            assertEquals(com.ferrex.android.ui.player.PlaybackReturnSurface.Search, f.host.returnSurface)
+        } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
+    }
+
+    @Test fun savedPlayerFromPreviousLoginCannotReopenAfterSigningInAgainToSameAccount() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, restore = true, restoreLogin = "previous-login")
+        try {
+            repeat(100) { if (f.placeFile.exists()) { withContext(Dispatchers.IO) { Thread.sleep(10) }; runCurrent() } }
+            assertNull(f.host.activeRoute)
+            assertNull(f.root.restored.value)
+            assertTrue(f.begins.isEmpty())
+            assertNull(PlaybackPlaceStore(f.placeFile).read())
+        } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
+    }
+
     private fun assertCapabilities(projection: ReceiverNativeSnapshotOwner, available: Boolean) {
         val snapshot = requireNotNull(projection.captureAllocation())
         assertEquals(RuntimeState.Paused, snapshot.state)
@@ -93,14 +126,17 @@ class AndroidOrdinaryPlaybackRootTest {
         assertEquals(available, ActionKind.Transfer in snapshot.capabilities.actions)
     }
 
-    private class Fixture(scope: CoroutineScope, private val lost: Boolean) {
+    private class Fixture(scope: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login") {
         val server = MockWebServer().apply { start() }
         val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
         val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
-        val route = PlaybackRouteContract("file", binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "source")
+        val route = PlaybackRouteContract(CH_MEDIA, binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "media/movie/${binding.mediaId.id.value}?libraryId=$CH_CHANNEL&source=home_shelf")
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val observations = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val begins = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val prepared = mutableListOf<com.ferrex.android.core.playback.PreparedPlayback>()
+        val placeFile = java.io.File.createTempFile("ferrex-player-place", ".json").apply { delete() }
         var nativeCurrent = true
         lateinit var events: SessionPlayer.Events
         val changes = MutableStateFlow(0)
@@ -126,7 +162,7 @@ class AndroidOrdinaryPlaybackRootTest {
                 override val positionMs = 12000L
                 override val durationMs = 100000L
                 override val playing = false
-                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) {}
+                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { prepared += playback }
                 override fun listen(value: SessionPlayer.Events) { events = value }
                 override fun release() {}
             }
@@ -136,7 +172,7 @@ class AndroidOrdinaryPlaybackRootTest {
         init {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (request.path == "/api/v1/watch/viewings") return reply(binding)
+                    if (request.path == "/api/v1/watch/viewings") { begins += request.body.readUtf8(); return reply(binding) }
                     val body = request.body.readUtf8()
                     val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                     observations += body; entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
@@ -157,10 +193,14 @@ class AndroidOrdinaryPlaybackRootTest {
                 override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = records[id]
                 override suspend fun write(record: OrdinaryViewingRecord) { record.validate(); records[record.operationId] = record }
             }
+            val place = if (restore) PlaybackPlaceStore(placeFile).also { slot -> slot.write(PlaybackPlace(
+                serverUrl = endpoint.serverOrigin, accountId = endpoint.accountId.value,
+                route = PlaybackRoutePersistence.encode(route), positionMs = 42_000, paused = false,
+                caller = "Search", callerFrame = route.sourceDetailRoute, loginGeneration = restoreLogin)) } else null
             root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
-                    issued.route, "https://example.test/unused", position ?: 12000, 60)) }, { true }, {}, { PlaybackAdmission.Ready(Unit) },
-                installEof = { owner, _ -> retain(owner) })
+                    issued.route, "https://example.test/unused", position ?: issued.route.initialStartPositionMs, 60)) }, {}, { PlaybackAdmission.Ready(Unit) },
+                placeStore = place, installEof = { owner, _ -> retain(owner) })
         }
         fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {
             val execution = rxScope().copy(endpoint = endpoint, controlEpoch = 1)

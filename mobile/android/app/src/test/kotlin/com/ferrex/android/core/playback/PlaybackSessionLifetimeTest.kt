@@ -46,10 +46,36 @@ class PlaybackSessionLifetimeTest {
                     }
                 }, { authorized() }, {}, {}, { position, _ -> terminals++; terminalPosition = position },
             )
-        }, changes, { FakePlayer().also(players::add) }).also(hosts::add)).also { store.put("owner", it) }
+        }, changes, { FakePlayer().also(players::add) }).also { host -> host.definiteAuthorityLoss = { if (!current) PlaybackEndReason.AuthorityLost else null }; hosts += host }).also { store.put("owner", it) }
     }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { store.clear(); hosts.forEach { it.close() }; Dispatchers.resetMain() }
+
+    @Test fun backClosesLoadingReadyAndErrorEvenWithoutAttachmentAndCannotCloseANewerLoad() = runTest(dispatcher) {
+        val owner = owner()
+        var backs = 0
+        for (mode in listOf("loading", "ready", "error")) {
+            ticketFailure = mode == "error"
+            gate = if (mode == "loading") CompletableDeferred() else null
+            owner.launch(route); runCurrent()
+            val id = owner.launchId
+            owner.exitToCaller(id) { backs++ }
+            assertNull(owner.activeRoute)
+            gate?.complete(Unit); runCurrent()
+        }
+        assertEquals(3, backs)
+        gate = null; ticketFailure = false
+        owner.launch(route); runCurrent()
+        val stale = owner.launchId
+        owner.launch(route); runCurrent()
+        owner.exitToCaller(stale) { fail("Stale Back cannot navigate") }
+        assertNotNull(owner.activeRoute)
+        val current = owner.launchId
+        owner.exitToCaller(current) { owner.launch(route) }
+        assertNotEquals(current, owner.launchId)
+        assertNotNull(owner.activeRoute)
+        owner.finish(); runCurrent()
+    }
 
     @Test fun ordinaryStartPausedIsAppliedToInitialNativePrepareAndCancelledLoadCannotAttach() = runTest(dispatcher) {
         val owner=owner()
@@ -254,7 +280,7 @@ class PlaybackSessionLifetimeTest {
                     }
                 }, PlaybackStreamUrlFactory(config), null, null, { current }, {}, {}, { _, _ -> terminals++ },
             ) }, changes = changes, makePlayer = { FakePlayer().also(players::add) }, serviceReady = false,
-        ).also(hosts::add)
+        ).also { it.definiteAuthorityLoss = { if (!current) PlaybackEndReason.AuthorityLost else null }; hosts += it }
         assertTrue(host.launch(route)); runCurrent()
         assertEquals(0, tickets)
         assertTrue(players.isEmpty())

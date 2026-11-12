@@ -37,9 +37,11 @@ class FerrexPlaybackService : MediaSessionService() {
     private var delegated: Player? = null
     private var foreground = false
         set(value) { field=value; PlaybackServiceConnection.isForeground=value }
-    private var pausedSince: Long? = null
-    private val retentionHandler=android.os.Handler(Looper.getMainLooper())
-    private val retentionTick=object:Runnable { override fun run() { updateNotification(); retentionHandler.postDelayed(this,1000) } }
+    private data class NotificationState(val generation: Long, val launch: Long, val title: String?, val subtitle: String?,
+        val wanted: Boolean, val state: Int?, val loaded: Boolean, val playing: Boolean,
+        val controls: Boolean, val remote: Boolean, val next: CompanionDisplayedCommand?)
+    private var lastNotification: NotificationState? = null
+    private var foregroundState: Boolean? = null
     private var notificationNonce = java.util.UUID.randomUUID().toString()
     private var notificationFence: Pair<Long, Long>? = null
     private var nextAction: CompanionDisplayedCommand? = null
@@ -56,7 +58,8 @@ class FerrexPlaybackService : MediaSessionService() {
             return
         }
         host = owner
-        retentionHandler.postDelayed(retentionTick,1000)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
         session = MediaSession.Builder(this, guarded(empty))
             .setCallback(object : MediaSession.Callback {
@@ -177,8 +180,16 @@ class FerrexPlaybackService : MediaSessionService() {
         val mediaSession = session ?: return
         val owner = host ?: return
         val selected = owner.notificationPlayer
-        val fence = owner.controlGeneration to owner.launchId
+        val loaded = owner.activeRoute != null && owner.player?.currentMediaItem != null
+        val playing = ongoing(owner.player) || ongoing(selected)
         val displayedNext = owner.captureRemoteNext(owner.controlGeneration)
+        val current = NotificationState(owner.controlGeneration, owner.launchId, selected?.mediaMetadata?.title?.toString(),
+            selected?.mediaMetadata?.subtitle?.toString(), selected?.playWhenReady == true, selected?.playbackState,
+            loaded, playing, owner.notificationControlsCurrent, owner.remoteControlSelected, displayedNext)
+        if (lastNotification == current) return
+        val previousPlaying = lastNotification?.playing == true
+        lastNotification = current
+        val fence = owner.controlGeneration to owner.launchId
         if (notificationFence != fence || nextAction != displayedNext) {
             notificationFence = fence
             notificationNonce = java.util.UUID.randomUUID().toString()
@@ -193,19 +204,14 @@ class FerrexPlaybackService : MediaSessionService() {
                 .setSessionCommand(nextSessionCommand()).build())
         } ?: emptyList()
         mediaSession.setCustomLayout(nextLayout)
-        val loaded = owner.activeRoute != null && owner.player?.currentMediaItem != null
-        val playing = ongoing(owner.player) || ongoing(selected)
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (playing || !loaded) pausedSince=null else if(pausedSince==null) pausedSince=now
-        val expired = pausedSince?.let { now-it>=30*60*1000L }==true
-        if(expired) { owner.finish(priorityStop=true); pausedSince=null; return }
         val needsForeground = playing || loaded
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
         if (selected?.currentMediaItem == null && !needsForeground) {
             if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
+            foregroundState = false
             manager.cancel(NOTIFICATION_ID)
+            if (owner.hasRetainedPlace) stopSelf()
             return
         }
         val notification = Notification.Builder(this, CHANNEL)
@@ -239,14 +245,26 @@ class FerrexPlaybackService : MediaSessionService() {
             notification.addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_media_next),
                 nextLabel(displayedNext), pending).build())
         }
-        if (needsForeground) {
-            startForeground(NOTIFICATION_ID, notification.build())
-            foreground = true
-        } else {
-            if (foreground) stopForeground(STOP_FOREGROUND_DETACH)
-            foreground = false
-            manager.notify(NOTIFICATION_ID, notification.build())
+        val built = notification.build()
+        // The platform may demote paused media services. Events can update the notification;
+        // only a transition into loaded/playing is allowed to request foreground again.
+        val foregroundTransition = foregroundState != needsForeground || needsForeground && current.playing && !previousPlaying
+        foregroundState = needsForeground
+        if (needsForeground && foregroundTransition) {
+            try {
+                startForeground(NOTIFICATION_ID, built)
+                foreground = true
+                return
+            } catch (denied: IllegalStateException) {
+                com.ferrex.android.core.playback.PlaybackDiagnosticLog.warn("PlaybackService", "foreground_start_denied fallback=notification class=${denied.javaClass.simpleName}")
+                foreground = false
+            } catch (denied: SecurityException) {
+                com.ferrex.android.core.playback.PlaybackDiagnosticLog.warn("PlaybackService", "foreground_permission_denied fallback=notification")
+                foreground = false
+            }
         }
+        if (!needsForeground && foreground) { stopForeground(STOP_FOREGROUND_DETACH); foreground = false }
+        runCatching { manager.notify(NOTIFICATION_ID, built) }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -254,7 +272,6 @@ class FerrexPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        retentionHandler.removeCallbacks(retentionTick)
         foreground=false
         delegated?.removeListener(notificationListener)
         delegated = null

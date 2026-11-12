@@ -269,6 +269,30 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
         let status = status_to_db(session.status());
         let failed_attempts: i16 = session.failed_attempts().into();
         let metadata = session.metadata().clone();
+        // Display name allocation serializes within this auth transaction by account. They
+        // never participate in hub decisions or per-frame traffic.
+        let mut connection = self.pool.acquire().await?;
+        let mut names = sqlx::Connection::begin(&mut *connection).await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        )
+        .bind(session.user_id().to_string())
+        .execute(&mut *names)
+        .await?;
+        let stored: Option<String> = sqlx::query_scalar("SELECT device_name FROM auth_device_sessions WHERE id=$1 AND user_id=$2")
+            .bind(session.id()).bind(session.user_id()).fetch_optional(&mut *names).await?;
+        let name = match stored {
+            Some(name) => name, // A later login or stale aggregate cannot undo a rename.
+            None => {
+                available_name(
+                    &mut names,
+                    session.user_id(),
+                    session.id(),
+                    session.device_name(),
+                )
+                .await?
+            }
+        };
 
         sqlx::query!(
             r#"
@@ -360,7 +384,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             session.id(),
             session.user_id(),
             session.device_fingerprint().as_str(),
-            session.device_name(),
+            name,
             session.platform(),
             session.app_version(),
             session.hardware_id(),
@@ -382,8 +406,10 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             session.revoked_at(),
             session.revoked_reason()
         )
-        .execute(&mut *self.pool.acquire().await?)
+        .execute(&mut *names)
         .await?;
+        names.commit().await?;
+        drop(connection);
 
         let mut persisted_session_id = None;
 
@@ -639,4 +665,71 @@ fn status_to_db(
         DeviceStatus::Trusted => "trusted",
         DeviceStatus::Revoked => "revoked",
     }
+}
+
+/// Allocate display-only names under the account lock used by save and rename.
+async fn available_name(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: Uuid,
+    device: Uuid,
+    proposed: &str,
+) -> Result<String> {
+    let base = proposed
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect::<String>();
+    let base = if base.is_empty() {
+        "Ferrex device".to_owned()
+    } else {
+        base
+    };
+    let existing: Vec<String> = sqlx::query_scalar("SELECT device_name FROM auth_device_sessions WHERE user_id=$1 AND id<>$2")
+        .bind(user).bind(device).fetch_all(&mut **tx).await?;
+    let mut name = base.clone();
+    for suffix in 2..=existing.len() + 2 {
+        if !existing
+            .iter()
+            .any(|old| old.to_lowercase() == name.to_lowercase())
+        {
+            return Ok(name);
+        }
+        name = format!("{base} ({suffix})");
+    }
+    Ok(name)
+}
+
+/// An account-scoped rename returns stable client identity for the shell's push.
+/// None means no such device in this account; it never renames another account.
+pub async fn rename_device(
+    pool: &PgPool,
+    user: Uuid,
+    device: Uuid,
+    proposed: &str,
+) -> Result<Option<(Option<Uuid>, String)>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(user.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let metadata: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM auth_device_sessions WHERE user_id=$1 AND id=$2",
+    )
+    .bind(user)
+    .bind(device)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let name = available_name(&mut tx, user, device, proposed).await?;
+    sqlx::query("UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2")
+        .bind(user).bind(device).bind(&name).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let client = metadata
+        .get("device_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    Ok(Some((client, name)))
 }

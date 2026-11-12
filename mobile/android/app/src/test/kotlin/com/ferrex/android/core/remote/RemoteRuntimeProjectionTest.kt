@@ -42,10 +42,10 @@ class RemoteRuntimeProjectionTest {
             // Keep the transport quiescent: submitting over an outage still replaces
             // the previous controller interaction before any server result arrives.
             val old=id()
-            runtime.select(DeviceKey(id(),id()))
+            val target=DeviceKey(id(),id())
             runtime.follow(old)
             assertEquals(old,runtime.followed.value)
-            assertTrue(runtime.play(Item(id(),Kind.Video)))
+            assertTrue(runtime.play(target,Item(id(),Kind.Video)))
             assertNull("the UI StateFlow cannot retain the old followed session after a new Play",runtime.followed.value)
         } finally {
             runtime.close()
@@ -72,8 +72,8 @@ class RemoteRuntimeProjectionTest {
     @Test fun currentPlayFollowUsesAssignedSessionAcrossRosterStatusOrders()=runTest(dispatcher) {
         for(rosterFirst in listOf(true,false)) fixture().use { f ->
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
-            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target);r.follow(id())
-            val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.follow(id())
+            val item=Item(id(),Kind.Video);assertTrue(r.play(target,item));val request=r.intents.view.value!!
             val rendered=session(item).copy(id=assignedPlaySession(you,request.id))
             val old=RosterPayload(boot,1u,listOf(device(target,session(item))))
             r.frame(ServerFrame.Roster(old));assertNull(r.followed.value)
@@ -96,7 +96,7 @@ class RemoteRuntimeProjectionTest {
             val before=RosterPayload(boot,1u,listOf(device(a,source,300_000u),device(b,busy,900_000u)))
             r.frame(ServerFrame.Roster(before));r.follow(source.id)
             r.control(source.id,Action.Pause);val oldControl=r.intents.view.value!!.id
-            assertTrue(r.move(source.id,b));r.select(b);val move=r.intents.view.value!!.id
+            assertTrue(r.move(source.id,b));val move=r.intents.view.value!!.id
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(move,Status.Confirm(Confirm(busy.id)))))
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(oldControl,Status.Done)))
             assertEquals(source.id,r.followed.value);assertTrue(r.intents.view.value!!.status is Status.Confirm)
@@ -116,10 +116,10 @@ class RemoteRuntimeProjectionTest {
     @Test fun olderMoveDoneCannotRestoreUiFollowDuringNewPlay()=runTest(dispatcher) {
         fixture().use { f ->
             val r=f.runtime;val you=DeviceKey(id(),id());val b=DeviceKey(you.account_id,id());val boot=id();val old=id()
-            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(b)
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)))
             assertTrue(r.move(old,b));val move=r.intents.view.value!!.id
             assertEquals(old,r.followed.value)
-            assertTrue(r.play(Item(id(),Kind.Video)));val play=r.intents.view.value!!.id
+            assertTrue(r.play(b,Item(id(),Kind.Video)));val play=r.intents.view.value!!.id
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(move,Status.Done)))
             assertNull(r.followed.value);assertEquals(play,r.intents.view.value!!.id)
         }
@@ -129,8 +129,8 @@ class RemoteRuntimeProjectionTest {
         fixture().use { f ->
             val r=f.runtime
             val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
-            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target)
-            val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)))
+            val item=Item(id(),Kind.Video);assertTrue(r.play(target,item));val request=r.intents.view.value!!
             // Remote Play completed, then a local start of the same item created a
             // different continuous session. The latest-value roster coalesced the
             // intermediate renderer report, while device command history remains.
@@ -146,8 +146,8 @@ class RemoteRuntimeProjectionTest {
     @Test fun assignedSessionSurvivesCoalescedSameItemLocalReplacement()=runTest(dispatcher) {
         fixture().use { f ->
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id()
-            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target)
-            val item=Item(id(),Kind.Video);assertTrue(r.play(item));val request=r.intents.view.value!!
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)))
+            val item=Item(id(),Kind.Video);assertTrue(r.play(target,item));val request=r.intents.view.value!!
             val assigned=assignedPlaySession(you,request.id);val unrelated=session(item)
             val latest=RosterPayload(boot,3u,listOf(device(target,unrelated,
                 receipts=listOf(Remembered(IntentKey(you,request.id),IntentOutcome.Done)))))
@@ -156,7 +156,7 @@ class RemoteRuntimeProjectionTest {
             assertEquals(assigned,r.followed.value)
             assertNull(r.roster.roster.value!!.followedLeader(r.followed.value))
             assertNotEquals(unrelated.id,r.followed.value)
-            assertTrue(r.play(item));val next=r.intents.view.value!!.id
+            assertTrue(r.play(target,item));val next=r.intents.view.value!!.id
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request.id,Status.Done)))
             assertNull(r.followed.value);assertEquals(next,r.intents.view.value!!.id)
         }
@@ -165,7 +165,7 @@ class RemoteRuntimeProjectionTest {
     @Test fun queueNextPreservesFollowAndDoesNotInventANewSession()=runTest(dispatcher) {
         fixture().use { f ->
             val r=f.runtime;val you=DeviceKey(id(),id());val target=DeviceKey(you.account_id,id());val boot=id();val followed=id()
-            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.select(target);r.follow(followed)
+            r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)));r.follow(followed)
             val request=r.intents.submit(Intent.Play(PlayIntent(target,Item(id(),Kind.Video),From.Start,Mode.Next,false)))!!
             assertEquals(followed,r.followed.value)
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(request,Status.Done)))
@@ -184,7 +184,7 @@ class RemoteRuntimeProjectionTest {
             r.frame(ServerFrame.Welcome(WelcomePayload(you,boot,0u)))
             r.frame(ServerFrame.Roster(roster));assertNull("a hidden controller does not adopt sessions",r.followed.value)
             r.visible=true
-            assertTrue(r.play(Item(id(),Kind.Video)))
+            assertTrue(r.play(b,Item(id(),Kind.Video)))
             r.frame(ServerFrame.Roster(roster.copy(rev=2u)));assertNull("a pending Play decides what is followed",r.followed.value)
             r.frame(ServerFrame.IntentStatus(IntentStatusPayload(r.intents.view.value!!.id,Status.Failed(Failed(FailedReason.Timeout)))))
             assertEquals(newer.id,r.followed.value)

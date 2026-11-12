@@ -1297,7 +1297,11 @@ async fn remote_pin_upgrade_rejects_stream_ticket_survives_refresh_and_observes_
     .await?;
     socket
         .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Ping { c0: 123 })?.into(),
+            serde_json::to_string(&ClientFrame::Ping {
+                c0: 123,
+                rtt_us: None,
+            })?
+            .into(),
         ))
         .await?;
     let Message::Text(text) = socket.next().await.unwrap()? else {

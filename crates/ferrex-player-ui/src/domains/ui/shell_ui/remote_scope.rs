@@ -36,6 +36,62 @@ pub fn scope<'a>(
 ) -> Element<'a, DomainMessage> {
     Element::new(scope_widget(state, content, scene, preferred, search))
 }
+/// The remote controller has no content-admission dependency; its actions are
+/// resolved solely by the live hub. Reuse measured native focus without domain reads.
+pub fn controller_scope<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let mut scope = scope_widget(
+        state,
+        content,
+        "remote-controller".into(),
+        Some(Id::from("remote-close")),
+        false,
+    );
+    scope.modal = true;
+    scope.allow_header = false;
+    scope.header = false;
+    scope.reveal_on_layout = true;
+    scope.back = DomainMessage::Remote(crate::remote::Message::CloseController);
+    Element::new(scope)
+}
+pub fn controller_input(
+    state: &State,
+    action: crate::common::focus::SpatialAction,
+) -> crate::common::messages::DomainUpdateResult {
+    use crate::common::{focus::SpatialAction, messages::DomainUpdateResult};
+    if action == SpatialAction::Back {
+        return DomainUpdateResult::task(iced::Task::done(
+            DomainMessage::Remote(crate::remote::Message::CloseController),
+        ));
+    }
+    if !matches!(action, SpatialAction::Move(_) | SpatialAction::Activate) {
+        return DomainUpdateResult::task(iced::Task::none());
+    }
+    let Some(window) = state.windows.focused.or_else(|| {
+        state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+    }) else {
+        return DomainUpdateResult::task(iced::Task::none());
+    };
+    let task = iced::advanced::widget::operate(operation::scope(
+        crate::common::input_focus::scope_id(
+            window,
+            state.focus.input_generation(),
+        ),
+        NativeOperation {
+            id: Id::from("native-input:remote-controller"),
+            action,
+            result: None,
+        },
+    ))
+    .then(|outcome| {
+        iced::Task::batch(outcome.messages.into_iter().map(iced::Task::done))
+    });
+    DomainUpdateResult::task(task)
+}
 fn scope_widget<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
@@ -1308,8 +1364,8 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         // Directory refresh completion can remove a Loading row above the
         // same retained opener. Compare document geometry, not scroll
         // translation, so an unchanged layout preserves manual scrolling.
-        let reflowed = self.reveal_on_reflow
-            && local.last_reveal_bounds != bounds;
+        let reflowed =
+            self.reveal_on_reflow && local.last_reveal_bounds != bounds;
         local.last_reveal_bounds = bounds;
         if let Some(id) = selected.clone() {
             self.focus(tree, Layout::new(&node), renderer, id.clone());
@@ -1643,7 +1699,9 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             {
                 shell.capture_event();
                 return;
-            } else if matches!(key, Key::Named(Named::Escape)) && self.search {
+            } else if matches!(key, Key::Named(Named::Escape))
+                && (self.search || self.modal)
+            {
                 shell.publish(self.back.clone());
                 shell.capture_event();
             } else if matches!(key, Key::Named(Named::Escape)) {

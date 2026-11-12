@@ -4,19 +4,27 @@
   "kind": "next_episode",
   "rows": [
     {
+      "episode_number": 1,
       "media": "00000000-0000-4000-8000-000000000064",
+      "season_number": 1,
       "watch": "completed"
     },
     {
+      "episode_number": 2,
       "media": "00000000-0000-4000-8000-000000000065",
+      "season_number": 1,
       "watch": "completed"
     },
     {
+      "episode_number": 3,
       "media": "00000000-0000-4000-8000-000000000066",
+      "season_number": 1,
       "watch": "unwatched"
     },
     {
+      "episode_number": 4,
       "media": "00000000-0000-4000-8000-000000000067",
+      "season_number": 1,
       "watch": "unwatched"
     }
   ],

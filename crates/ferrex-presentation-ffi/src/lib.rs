@@ -442,3 +442,123 @@ pub fn shell_envelope_bounded(envelope: ShellEnvelope) -> ShellEnvelope {
 }
 
 uniffi::setup_scaffolding!();
+
+/// Shared multi-select owner; hosts keep this at shell scope.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct SelectionHandle(
+    Mutex<ferrex_presentation::selection::MultiSelection>,
+);
+#[uniffi::export]
+impl SelectionHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set_context(
+        &self,
+        context: String,
+    ) -> ferrex_presentation::selection::SelectionView {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_context(context)
+    }
+    pub fn clear(&self) -> ferrex_presentation::selection::SelectionView {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clear()
+    }
+    pub fn activate(
+        &self,
+        key: String,
+        ordered: Vec<String>,
+        toggle: bool,
+        range: bool,
+    ) -> ferrex_presentation::selection::SelectionView {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .activate(key, ordered, toggle, range)
+    }
+}
+#[uniffi::export]
+pub fn bulk_watch_confirmation(
+    scope: ferrex_presentation::watch_actions::WatchScopeKind,
+    watched: bool,
+    resolved: u32,
+    changed: u32,
+) -> ferrex_presentation::watch_actions::WatchConfirmation {
+    ferrex_presentation::watch_actions::confirmation(
+        scope, watched, resolved, changed,
+    )
+}
+#[uniffi::export]
+pub fn bulk_watch_action_label(
+    scope: ferrex_presentation::watch_actions::WatchScopeKind,
+    watched: bool,
+) -> String {
+    ferrex_presentation::watch_actions::action_label(scope, watched)
+}
+#[uniffi::export]
+pub fn bulk_watch_result_copy(
+    watched: bool,
+    changed: u32,
+    unchanged: u32,
+) -> String {
+    ferrex_presentation::watch_actions::result_copy(watched, changed, unchanged)
+}
+#[uniffi::export]
+pub fn watch_badge(
+    watched: u32,
+    total: u32,
+    in_progress: u32,
+) -> Option<String> {
+    ferrex_presentation::watch_actions::watch_badge(watched, total, in_progress)
+}
+
+/// Typed selected-season context from the existing navigation envelope.
+#[uniffi::export]
+pub fn series_selection(
+    frame: navigation::NavFrame,
+) -> Option<navigation::SeriesSelection> {
+    navigation::series_selection(&frame)
+}
+/// Regular seasons sort first; Specials sort last.
+#[uniffi::export]
+pub fn season_order(number: u32) -> u32 {
+    detail_page::season_order(number)
+}
+/// Shared selector label.
+#[uniffi::export]
+pub fn season_label(number: u32) -> String {
+    detail_page::season_label(number)
+}
+/// Shared episode action copy.
+#[uniffi::export]
+pub fn episode_play_label(
+    resume: bool,
+    season: u32,
+    episode: u32,
+    position_ms: Option<u64>,
+) -> String {
+    detail_page::episode_play_label(resume, season, episode, position_ms)
+}
+/// Canonical ordinary series key, or none for Specials / unavailable files.
+#[uniffi::export]
+pub fn series_episode_order_key(
+    season_number: u32,
+    episode_number: u32,
+    playable: bool,
+) -> Option<u64> {
+    play_intent::series_episode_order_key(
+        season_number,
+        episode_number,
+        playable,
+    )
+}
+
+/// Shared episode parent controls; both use caller-fenced Parent navigation.
+#[uniffi::export]
+pub fn detail_parent_actions(
+    facts: detail_page::DetailParents,
+) -> Vec<detail_page::DetailParentAction> {
+    detail_page::parent_actions(&facts)
+}

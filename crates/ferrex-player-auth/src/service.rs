@@ -168,6 +168,17 @@ pub trait AuthService: Send + Sync {
         remember_device: bool,
     ) -> RepositoryResult<PlayerAuthResult>;
 
+    /// Proposed display name for this password sign-in; existing server names win.
+    async fn authenticate_device_named(
+        &self,
+        username: String,
+        password: String,
+        remember: bool,
+        _name: String,
+    ) -> RepositoryResult<PlayerAuthResult> {
+        self.authenticate_device(username, password, remember).await
+    }
+
     /// Authenticate with PIN
     async fn authenticate_pin(
         &self,

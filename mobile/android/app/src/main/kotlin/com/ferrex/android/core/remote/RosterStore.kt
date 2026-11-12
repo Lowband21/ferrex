@@ -12,3 +12,12 @@ internal class RosterStore {
 internal fun RosterPayload.followedLeader(followed: Id?): Device? = devices
     .filter { it.state.session?.let { session -> session.id==followed && session.role==Role.Leader }==true }
     .maxByOrNull { it.state.session!!.owner_rev.value }
+
+internal fun List<Device>.sortedForChooser(you: DeviceKey?): List<Device> = sortedWith(
+    compareBy<Device> { when {
+        it.key==you -> 0
+        it.presence==Presence.Online && it.state.accepts_remote_start && it.caps.video -> 1
+        it.presence==Presence.Online -> 2
+        it.presence==Presence.Reconnecting -> 3
+        else -> 4
+    } }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })

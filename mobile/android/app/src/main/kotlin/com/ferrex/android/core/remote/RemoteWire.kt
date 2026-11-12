@@ -29,7 +29,8 @@ object RemoteWire {
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable data class Session(val id: Id, val owner_rev: OwnerRev, val item: Item, val rendering: Rendering,
     val timeline: Timeline, val role: Role = Role.Leader, val queue: List<Item> = emptyList(), val outputs: List<Output> = emptyList(), val members: List<Member> = emptyList(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val duration_us: ULong? = null) {
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val duration_us: ULong? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val channel: ChannelSession? = null) {
     init { require(queue.size <= 64 && outputs.size <= 2 && members.size <= 1) }
 }
 @Serializable data class IntentKey(val controller: DeviceKey, val id: Id)
@@ -51,9 +52,19 @@ object RemoteWire {
 @Serializable data class At(val us: ULong)
 @Serializable data class ResultPayload(val command: Id, val result: CommandResult)
 @Serializable data class Detail(val detail: String) { init { require(detail.toByteArray().size <= 1024) } }
-@Serializable data class PingPayload(val c0: ULong)
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class PingPayload(val c0: ULong, @EncodeDefault(EncodeDefault.Mode.NEVER) val rtt_us: ULong? = null)
 @Serializable data class WelcomePayload(val you: DeviceKey, val boot_id: Id, val server_us: ULong)
-@Serializable data class Device(val key: DeviceKey, val presence: Presence, val caps: Caps, val state: DeviceState)
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class Device(val key: DeviceKey, val presence: Presence, val caps: Caps, val state: DeviceState,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val display_name: String? = null, val platform: String = "desktop",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val last_seen_unix_ms: ULong? = null) {
+    val displayName get() = display_name ?: state.name
+}
+@Serializable enum class ChannelKind { Finite, Personal }
+@Serializable data class ChannelSession(val channel_id: Id, val kind: ChannelKind, val title: String)
+@Serializable data class ExitChannel(val session: Id, val channel: ChannelSession)
+@Serializable data class LoadChannel(val session: Id, val owner_rev: OwnerRev, val channel: ChannelSession, val start: Start)
 @Serializable data class RosterPayload(val boot_id: Id, val rev: ULong, val devices: List<Device>) { init { require(devices.size <= 64) } }
 @Serializable data class CommandPayload(val id: Id, val intent: IntentKey?, val body: CommandBody)
 @Serializable data class Load(val session: Id, val owner_rev: OwnerRev, val item: Item, val from: From,
@@ -257,6 +268,8 @@ sealed interface CommandBody {
     data class Adopt(val value: com.ferrex.android.core.remote.Adopt) : CommandBody
     data class Follow(val value: com.ferrex.android.core.remote.Follow) : CommandBody
     data class Discard(val value: com.ferrex.android.core.remote.Discard) : CommandBody
+    data class ExitChannel(val value: com.ferrex.android.core.remote.ExitChannel) : CommandBody
+    data class LoadChannel(val value: com.ferrex.android.core.remote.LoadChannel) : CommandBody
 }
 object CommandBodySerializer : External<CommandBody>("CommandBody") {
     override fun readTag(name: String, payload: JsonElement): CommandBody = when (name) {
@@ -268,6 +281,8 @@ object CommandBodySerializer : External<CommandBody>("CommandBody") {
         "Adopt" -> CommandBody.Adopt(read(payload))
         "Follow" -> CommandBody.Follow(read(payload))
         "Discard" -> CommandBody.Discard(read(payload))
+        "ExitChannel" -> CommandBody.ExitChannel(read(payload))
+        "LoadChannel" -> CommandBody.LoadChannel(read(payload))
         else -> throw SerializationException("Unrecognized CommandBody: $name")
     }
     override fun writeTag(value: CommandBody): JsonElement = when (value) {
@@ -279,6 +294,8 @@ object CommandBodySerializer : External<CommandBody>("CommandBody") {
         is CommandBody.Adopt -> tagged("Adopt", body(value.value))
         is CommandBody.Follow -> tagged("Follow", body(value.value))
         is CommandBody.Discard -> tagged("Discard", body(value.value))
+        is CommandBody.ExitChannel -> tagged("ExitChannel", body(value.value))
+        is CommandBody.LoadChannel -> tagged("LoadChannel", body(value.value))
     }
 }
 

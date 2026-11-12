@@ -336,6 +336,8 @@ fun TvLoginScreen(
     /** Why the host ended the session this flow replaces, shown first. */
     notice: String?,
     onLogin: suspend (String, String) -> LoginResult,
+    proposedDeviceName: String = "Android TV",
+    onDeviceNameChanged: (String) -> Unit = {},
     onRefreshSetup: () -> Unit,
     onAction: (ConnectionActionKind) -> Unit,
     onPhoneSignIn: (() -> Unit)? = null,
@@ -345,6 +347,7 @@ fun TvLoginScreen(
     val firstFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+    var name by rememberSaveable(server) {mutableStateOf(proposedDeviceName)}
     var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember(reason, notice) { mutableStateOf(notice ?: signInNotice(view)) }
@@ -401,6 +404,8 @@ fun TvLoginScreen(
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         if (!isFatal) {
+            OutlinedTextField(name,{name=it.take(128)},label={Text("Name this device")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth().tvFormTraversal())
+            Spacer(Modifier.height(FerrexDesignTokens.Space.Lg))
             OutlinedTextField(
                 modifier = Modifier
                     .fillMaxWidth()

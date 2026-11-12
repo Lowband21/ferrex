@@ -62,7 +62,10 @@
               "role": "Leader"
             },
             "last_intents": []
-          }
+          },
+          "display_name": "Living room",
+          "platform": "android-tv",
+          "last_seen_unix_ms": 1794441600000
         }
       ]
     }
@@ -379,6 +382,40 @@
             "id": "00000000-0000-0000-0000-0000000001f4",
             "kind": "Video"
           }
+        }
+      }
+    }
+  },
+  {
+    "Command": {
+      "id": "00000000-0000-0000-0000-000000000384",
+      "intent": null,
+      "body": {
+        "ExitChannel": {
+          "session": "00000000-0000-0000-0000-0000000002bc",
+          "channel": {
+            "channel_id": "00000000-0000-0000-0000-000000000384",
+            "kind": "Personal",
+            "title": "Evening comedies"
+          }
+        }
+      }
+    }
+  },
+  {
+    "Command": {
+      "id": "00000000-0000-0000-0000-000000000385",
+      "intent": null,
+      "body": {
+        "LoadChannel": {
+          "session": "00000000-0000-0000-0000-0000000002bc",
+          "owner_rev": 10002,
+          "channel": {
+            "channel_id": "00000000-0000-0000-0000-000000000384",
+            "kind": "Personal",
+            "title": "Evening comedies"
+          },
+          "start": "Paused"
         }
       }
     }

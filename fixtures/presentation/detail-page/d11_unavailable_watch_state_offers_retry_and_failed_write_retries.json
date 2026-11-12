@@ -263,7 +263,7 @@
               "en": "Mark watched",
               "key": "detail.action.mark_watched"
             },
-            "role": "primary"
+            "role": "secondary"
           }
         ],
         "item_note": {
@@ -409,7 +409,7 @@
               "en": "Mark watched",
               "key": "detail.action.mark_watched"
             },
-            "role": "primary"
+            "role": "secondary"
           }
         ],
         "item_note": {

@@ -116,6 +116,9 @@ pub(super) fn view<'a>(
             c.action("Reload channel", Message::Refresh, true, false)
         });
     }
+    if state.playback_error.as_ref().is_some_and(|e| matches!(&e.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device")) {
+        contents = contents.push(c.action("Play this channel here", Message::TakeOver(id), idle, true));
+    }
     if let Some(current) = &board.current {
         let mut current_content = column![
             row![
@@ -187,12 +190,7 @@ pub(super) fn view<'a>(
                     if empty {
                         c.action("Add source", Message::Edit(id), true, true)
                     } else {
-                        c.action(
-                            "Play",
-                            Message::Play(id),
-                            idle && board.status != PlaybackStatus::Waiting,
-                            true,
-                        )
+                        c.action("Play", Message::Play(id), idle, true)
                     }
                 ]
                 .spacing(c.scale(16.0)),
@@ -200,6 +198,16 @@ pub(super) fn view<'a>(
             .padding(c.scale(24.0))
             .width(Length::Fill)
             .style(move |_| p.panel(p.panel)),
+        );
+    }
+    if board.status == PlaybackStatus::Waiting {
+        contents = contents.push(
+            row![
+                c.action("Refresh", Message::Refresh, true, false),
+                c.action("Next turn", Message::NextTurn(id), idle, true),
+                c.action("Exit channel", Message::Exit(id), idle, false),
+            ]
+            .spacing(c.scale(10.0)),
         );
     }
     contents = contents.push(forecast(state, c, &board.future));

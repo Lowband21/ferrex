@@ -80,12 +80,19 @@ enum class PlaybackFailureKind {
     Unauthorized,
     Forbidden,
     MissingFile,
+    InaccessibleFile,
     Unavailable,
     LibraryOffline,
     Network,
     Timeout,
     Server,
     UnsupportedFormat,
+    UnsupportedVideo,
+    UnsupportedAudio,
+    UnsupportedContainer,
+    VideoDecoder,
+    AudioDecoder,
+    Output,
     Decoder,
     Unknown,
 }
@@ -120,20 +127,24 @@ object PlaybackFailureMapper {
         )
     }
 
-    fun fromHttpStatus(statusCode: Int, message: String? = null): PlaybackFailure = when (statusCode) {
+    fun fromHttpStatus(statusCode: Int, message: String? = null, mediaError: String? = null): PlaybackFailure {
+        if (mediaError?.lowercase() == "file-inaccessible") return PlaybackFailure(
+            PlaybackFailureKind.InaccessibleFile, "The server cannot access this media file. Check the library storage and try again.",
+            httpStatusCode = statusCode, autoRetryable = false)
+        return when (statusCode) {
         401 -> PlaybackFailure(
             kind = PlaybackFailureKind.Unauthorized,
-            message = "Playback authorization expired. Ferrex will retry with a fresh playback ticket.",
+            message = "Sign-in expired. Retry playback with a fresh ticket, or sign in again.",
             httpStatusCode = statusCode,
             autoRetryable = true,
-            userRetryable = false,
+            userRetryable = true,
         )
         403 -> PlaybackFailure(
             kind = PlaybackFailureKind.Forbidden,
-            message = "This session is not allowed to stream the selected media.",
+            message = "Sign-in expired or access was refused. Retry playback, or sign in again.",
             httpStatusCode = statusCode,
             autoRetryable = true,
-            userRetryable = false,
+            userRetryable = true,
         )
         404 -> PlaybackFailure(
             kind = PlaybackFailureKind.MissingFile,
@@ -171,6 +182,8 @@ object PlaybackFailureMapper {
             httpStatusCode = statusCode,
             autoRetryable = false,
         )
+    }
+
     }
 
     fun network(message: String = "Network connection failed while streaming."): PlaybackFailure = PlaybackFailure(

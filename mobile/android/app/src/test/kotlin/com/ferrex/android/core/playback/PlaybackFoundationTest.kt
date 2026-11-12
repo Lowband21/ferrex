@@ -123,7 +123,7 @@ class PlaybackFoundationTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun ticketAuthFailuresRetryThenInvalidateSession() = runTest {
+    fun ticketAuthFailuresRetryOnceThenKeepVisibleRecovery() = runTest {
         listOf(
             401 to PlaybackFailureKind.Unauthorized,
             403 to PlaybackFailureKind.Forbidden,
@@ -141,9 +141,9 @@ class PlaybackFoundationTest {
             advanceUntilIdle()
 
             assertEquals(2, transport.fetchCount)
-            assertEquals(1, invalidations.size)
-            assertEquals(expectedKind, invalidations.single().kind)
-            assertTrue(controller.state.value is PlaybackPlayerState.SessionInvalidated)
+            assertTrue(invalidations.isEmpty())
+            assertEquals(expectedKind, (controller.state.value as PlaybackPlayerState.Error).failure.kind)
+            assertTrue((controller.state.value as PlaybackPlayerState.Error).actions.retry)
         }
     }
 
@@ -216,7 +216,7 @@ class PlaybackFoundationTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun streamAuthFailureRetriesWithFreshTicketsThenInvalidatesAtLimit() = runTest {
+    fun streamAuthFailureRetriesOnceAtTheSamePositionThenKeepsPlayerRecovery() = runTest {
         val transport = FakeTicketTransport { ApiResult.Success(PlaybackTicket("ticket-${it}", 60)) }
         val invalidations = mutableListOf<PlaybackFailure>()
         val controller = playbackController(
@@ -237,16 +237,12 @@ class PlaybackFoundationTest {
         assertTrue(controller.state.value is PlaybackPlayerState.Ready)
         assertEquals(2, transport.fetchCount)
 
+        assertEquals(12_000L, (controller.state.value as PlaybackPlayerState.Ready).prepared.startPositionMs)
         controller.onPlayerError(forbidden, positionMs = 13_000L)
         advanceUntilIdle()
-        assertTrue(controller.state.value is PlaybackPlayerState.Ready)
-        assertEquals(3, transport.fetchCount)
-
-        controller.onPlayerError(forbidden, positionMs = 14_000L)
-        advanceUntilIdle()
-        assertEquals(1, invalidations.size)
-        assertEquals(PlaybackFailureKind.Forbidden, invalidations.single().kind)
-        assertTrue(controller.state.value is PlaybackPlayerState.SessionInvalidated)
+        assertEquals(2, transport.fetchCount)
+        assertTrue(invalidations.isEmpty())
+        assertEquals(PlaybackFailureKind.Forbidden, (controller.state.value as PlaybackPlayerState.Error).failure.kind)
     }
 
     @Test
@@ -300,7 +296,7 @@ class PlaybackFoundationTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun resumeAuthFailureInvalidatesSessionBeforeFetchingTicket() = runTest {
+    fun resumeAuthFailureRetriesFreshTicketWithoutSilentlyClosingPlayer() = runTest {
         val transport = FakeTicketTransport { ApiResult.Success(PlaybackTicket("ticket", 60)) }
         val resumeProvider = FakeResumeProgressProvider(ApiResult.HttpError(401, "expired"))
         val invalidations = mutableListOf<PlaybackFailure>()
@@ -317,9 +313,9 @@ class PlaybackFoundationTest {
         advanceUntilIdle()
 
         assertEquals(listOf("logical-media-id"), resumeProvider.requests)
-        assertEquals(0, transport.fetchCount)
-        assertEquals(PlaybackFailureKind.Unauthorized, invalidations.single().kind)
-        assertTrue(controller.state.value is PlaybackPlayerState.SessionInvalidated)
+        assertEquals(1, transport.fetchCount)
+        assertTrue(invalidations.isEmpty())
+        assertTrue(controller.state.value is PlaybackPlayerState.Ready)
     }
 
     @Test
@@ -366,7 +362,7 @@ class PlaybackFoundationTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun progressAuthFailureInvalidatesPlaybackSession() = runTest {
+    fun progressAuthFailureShowsRecoveryWithoutInvalidatingSession() = runTest {
         val reporter = RecordingProgressReporter(ApiResult.HttpError(401, "expired"))
         val invalidations = mutableListOf<PlaybackFailure>()
         val controller = playbackController(
@@ -381,8 +377,8 @@ class PlaybackFoundationTest {
         advanceUntilIdle()
 
         assertEquals(1, reporter.calls.size)
-        assertEquals(PlaybackFailureKind.Unauthorized, invalidations.single().kind)
-        assertTrue(controller.state.value is PlaybackPlayerState.SessionInvalidated)
+        assertTrue(invalidations.isEmpty())
+        assertEquals(PlaybackFailureKind.Unauthorized, (controller.state.value as PlaybackPlayerState.Error).failure.kind)
     }
 
     @Test

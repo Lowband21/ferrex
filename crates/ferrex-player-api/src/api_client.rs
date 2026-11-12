@@ -463,6 +463,7 @@ impl ApiClient {
             code,
             delivery,
             status,
+            message: None,
         };
         let current = || {
             self.check_native_lineage(
@@ -1961,6 +1962,23 @@ impl ApiClient {
     /// List user devices
     pub async fn list_user_devices(&self) -> Result<Vec<AuthenticatedDevice>> {
         self.get(v1::auth::device::LIST).await
+    }
+
+    /// Rename display metadata on an account-owned device. Does not change identity.
+    pub async fn rename_device(
+        &self,
+        device_id: uuid::Uuid,
+        device_name: String,
+    ) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Renamed {
+            device_name: String,
+        }
+        let request = self.client.patch(self.build_url(v1::auth::device::LIST))
+            .json(&serde_json::json!({"device_id":device_id,"device_name":device_name}));
+        let request = self.build_request(request).await;
+        let response: Renamed = self.execute_request(request).await?;
+        Ok(response.device_name)
     }
 
     /// Revoke a device

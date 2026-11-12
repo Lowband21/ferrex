@@ -5,6 +5,8 @@ import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -26,9 +28,15 @@ import com.ferrex.android.tv.ui.foundation.TvFocusableButton
     LaunchedEffect(state.binding, state.connecting, state.failed) { runCatching { firstFocus.requestFocus() } }
     val binding = state.binding
     if (binding != null && !state.connecting && !state.failed) {
+        Column(Modifier.fillMaxSize()) {
+            if(state.feature.stage==com.ferrex.android.core.auth.tv.TvSignInStage.Idle) {
+                var name by remember(state.deviceName) {mutableStateOf(state.deviceName)}
+                OutlinedTextField(name,{name=it;owner.nameDevice(it)},label={Text("Name this device")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(horizontal=48.dp))
+            }
         TvPhoneSignInScreen(TvPhoneSignInIdentity(binding, state.serverName, state.deviceName), state.feature,
             onAction = { owner.tvAction(state, it) }, qrContent = { payload, modifier -> TvAuthorizationQr(payload, modifier) },
             actionsEnabled = !state.preparing)
+        }
     } else TvAuthorizationSurface { Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(48.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
         if (state.connecting) CircularProgressIndicator()

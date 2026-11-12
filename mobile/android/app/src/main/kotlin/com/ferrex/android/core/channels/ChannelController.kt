@@ -19,6 +19,9 @@ internal class ChannelController(
     private val now: () -> Long = System::currentTimeMillis,
 ) : ChannelRuntimeSourcePort {
     private val lock = Any()
+    internal data class Settlement(val operationId: String, val result: ChannelResult<Unit>)
+    private val mutableSettlement = MutableStateFlow<Settlement?>(null)
+    val settlement: StateFlow<Settlement?> = mutableSettlement.asStateFlow()
     private val mutableState = MutableStateFlow(ChannelFeatureState())
     val state: StateFlow<ChannelFeatureState> = mutableState.asStateFlow()
     private val sourceWrites = Mutex()
@@ -61,10 +64,41 @@ internal class ChannelController(
     }
     private var retainedMode: ChannelMode? = null
     private val retainedSessions = mutableMapOf<String, ChannelSessionDocument>()
+    suspend fun refreshRuntime(channelId: String): ChannelResult<Unit> {
+        val binding = admittedState().binding ?: return channelLocalFailure("channel_authority_changed")
+        val capabilities = when (val result = transport.capabilities(binding)) { is ChannelResult.Success -> result.value; is ChannelResult.Failure -> return result }
+        val negotiation = capabilities.negotiation()
+        val mode = when (val result = transport.mode(binding, negotiation)) { is ChannelResult.Success -> result.value; is ChannelResult.Failure -> return result }
+        val definition = when (val result = transport.definition(binding, channelId, negotiation)) { is ChannelResult.Success -> result.value; is ChannelResult.Failure -> return result }
+        val session = when (val result = transport.session(binding, channelId, negotiation)) { is ChannelResult.Success -> result.value; is ChannelResult.Failure -> return result }
+        if (!validMode(mode.mode) || !validDefinition(definition) || !validSession(session) || definition.id != channelId || session.channelId != channelId)
+            return ChannelResult.Failure(ChannelFailure("channel_response_invalid", null, ChannelDelivery.ReadOnly))
+        return synchronized(lock) {
+            if (!current(binding)) return@synchronized channelLocalFailure("channel_authority_changed")
+            if ((retainedMode?.revision ?: -1) <= mode.mode.revision) retainedMode = mode.mode
+            mode.sessions.forEach { if ((retainedSessions[it.channelId]?.revision ?: -1) <= it.revision) retainedSessions[it.channelId] = it }
+            if ((retainedSessions[channelId]?.revision ?: -1) <= session.revision) retainedSessions[channelId] = session
+            change { it.copy(capabilities = capabilities, mode = retainedMode,
+                definitions = it.definitions.filterNot { d -> d.id == channelId } + definition,
+                selected = if (it.scene.channelId == channelId) definition else it.selected,
+                session = if (it.scene.channelId == channelId) retainedSessions[channelId] else it.session) }
+            ChannelResult.Success(Unit)
+        }
+    }
+    fun retainedSession(channelId: String): ChannelSessionDocument? = synchronized(lock) { retainedSessions[channelId] }
+    fun retainedDefinition(channelId: String): ChannelDocument? = synchronized(lock) { mutableState.value.definitions.find { it.id == channelId } }
+
     private val delivered = linkedSetOf<String>()
+    private val cancelledRemote = linkedSetOf<String>()
+    fun cancelRemoteCommand(commandId: String) = synchronized(lock) {
+        if (cancelledRemote.size >= 64) cancelledRemote.remove(cancelledRemote.first())
+        cancelledRemote += commandId
+    }
+    fun remotePlaybackAllowed(commandId: String): Boolean = synchronized(lock) { commandId !in cancelledRemote }
+
     private data class Fence(val binding: ChannelBinding, val scene: ChannelScene, val read: Long)
     private data class Submission(val record: ChannelPendingRecord, val scene: ChannelScene, val admission: JournalAdmission,
-        val runtime: ChannelPlaybackContext? = null, val livePlaybackIntent: Boolean = true,
+        val runtime: ChannelPlaybackContext? = null, val livePlaybackIntent: Boolean = true, val startPaused: Boolean = false, val remoteOrigin: Boolean = false,
         val sourceContinuation: SourceContinuation? = null)
     private data class SourceContinuation(val original: ChannelSourceAction, val current: () -> Boolean)
 
@@ -481,6 +515,11 @@ internal class ChannelController(
                     publishJournal(admission)
                 }
             }
+            if (pending != null) {
+                // Restart recovery reads current state before any same-ID retry.
+                yield()
+                retryPending()
+            }
         }
     }
     fun bind(next: ChannelBinding?) = synchronized(lock) {
@@ -496,7 +535,10 @@ internal class ChannelController(
         mutableState.value = ChannelFeatureState(binding = admitted, scene = ChannelScene(sceneSerial, ChannelSurface.Directory),
             pending = journal?.pending, recoveryRestored = journal?.restored == true,
             status = if (admitted == null) ChannelFeatureStatus.Detached else ChannelFeatureStatus.Loading)
-        if (admitted != null) { restoreJournal(admitted); reload() }
+        if (admitted != null) {
+            restoreJournal(admitted); reload()
+            if (journal?.restored == true && journal?.pending != null) scope.launch { yield(); retryPending() }
+        }
     }
     fun showDirectory() = synchronized(lock) {
         val s = admittedState(); if (s.binding == null) return@synchronized
@@ -647,25 +689,25 @@ internal class ChannelController(
             else ChannelMutation.update(id, preview.id, expectedRevision!!, preview is ChannelAuthoringPreview.Personal, capabilities.negotiation())
         submit(binding, mutation)
     }
-    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null): Boolean = synchronized(lock) {
+    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.finiteSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Finite)?.session
         val checked = if (command is FiniteCommand.Switch) (retainedSessions[mode.active_channel_id] as? ChannelSessionDocument.Finite)?.session else session
-        if (!finiteCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || runtime.binding != binding || runtime.ticket != checked?.ticket))) return false
+        if (!finiteCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) || runtime.ticket != checked?.ticket))) return false
         val definition = s.selected?.takeIf { it.id == channelId }?.revision ?: session?.lineup?.definition_revision
-        val request = FiniteCommandRequest(UUID.randomUUID().toString(), mode.revision, checked?.revision, definition, binding.deviceId, command)
-        submit(binding, ChannelMutation.finite(channelId, request, capabilities.negotiation()), runtime)
+        val request = FiniteCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
+        submit(binding, ChannelMutation.finite(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin)
     }
-    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null): Boolean = synchronized(lock) {
+    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.personalSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Personal)?.session
         val checked = if (command is PersonalCommand.Switch) (retainedSessions[mode.active_channel_id] as? ChannelSessionDocument.Personal)?.session else session
-        if (!personalCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || runtime.binding != binding || runtime.ticket != checked?.ticket))) return false
+        if (!personalCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) || runtime.ticket != checked?.ticket))) return false
         val definition = s.selected?.takeIf { it.id == channelId }?.revision ?: session?.definition_revision
-        val request = PersonalCommandRequest(UUID.randomUUID().toString(), mode.revision, checked?.revision, definition, binding.deviceId, command)
-        submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime)
+        val request = PersonalCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
+        submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin)
     }
     fun archiveSelected(archived: Boolean): Boolean = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return false; val document = s.selected ?: return false
@@ -675,7 +717,7 @@ internal class ChannelController(
         if (target == ChannelArchiveTarget.Personal && !capabilities.personalSupported) return false
         submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))
     }
-    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null): Boolean {
+    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean {
         val s = mutableState.value
         if (!current(binding) || !s.recoveryRestored || s.pending != null || s.sending || mutationJob?.isActive == true) return false
         try { mutation.validate(binding.deviceId) } catch (_: Exception) { fail("channel_request_invalid"); return false }
@@ -684,7 +726,7 @@ internal class ChannelController(
         val admission = journal ?: return false
         admission.pending = record; admission.settled = null
         change { it.copy(pending = record, sending = true, failure = null) }
-        val submission = Submission(record, s.scene, admission, runtime); pendingOrigin = submission
+        val submission = Submission(record, s.scene, admission, runtime, startPaused = startPaused, remoteOrigin = remoteOrigin); pendingOrigin = submission
         launchMutation(binding, submission); return true
     }
     fun retryPending(): Boolean = synchronized(lock) {
@@ -699,13 +741,92 @@ internal class ChannelController(
             mutationJob = scope.launch { clearSettlement(admission, pending, settled) }; return true
         }
         if (pending.source?.phase in setOf(ChannelSourcePhase.Captured, ChannelSourcePhase.External)) return false
-        if (!pending.mutation.canRetryIdentically || pending.policyRevision != binding.policyRevision || pending.corpusRevision != binding.corpusRevision) return false
+        if (!pending.mutation.canRetryIdentically) return false
         if (pending.mutation.kind == ChannelMutationKind.Follow && (s.capabilities?.personalSupported != true || s.capabilities.personal_channels?.follow != true)) return false
         change { it.copy(sending = true, failure = null) }
         val origin = pendingOrigin?.takeIf { it.record.mutation.operationId == pending.mutation.operationId && it.admission === admission }
         val replay = origin?.copy(record = pending) ?: Submission(pending, s.scene, admission, livePlaybackIntent = false)
-        launchMutation(binding, if (pending.source != null) replay.copy(runtime = null, livePlaybackIntent = false, sourceContinuation = null) else replay); true
+        val original = if (pending.source != null) replay.copy(runtime = null, livePlaybackIntent = false, sourceContinuation = null) else replay
+        mutationJob = scope.launch {
+            val reconciled = if (pending.hadUncertainDelivery || pending.policyRevision != binding.policyRevision || pending.corpusRevision != binding.corpusRevision)
+                reconcileRecord(binding, admission, pending) else false
+            if (!reconciled && current(binding)) launchMutation(binding, original)
+        }
+        true
     }
+    /** Explicit Exit supersedes a failed observation after factual server readback. */
+    suspend fun prepareExit(channelId: String): ChannelResult<Unit> {
+        state.first { !it.sending }
+        yield()
+        val refreshed = refreshRuntime(channelId)
+        if (refreshed is ChannelResult.Failure) return refreshed
+        val pair = synchronized(lock) { journal?.let { admission -> admission.pending?.let { admission to it } } }
+        if (pair != null) {
+            val (admission, pending) = pair
+            try { pendingStore.clear(pending.scope, pending.mutation.operationId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { persistenceFailure(admission); return channelLocalFailure("channel_recovery_store_unavailable") }
+            synchronized(lock) {
+                if (admission.pending?.mutation?.operationId == pending.mutation.operationId) {
+                    admission.pending = null; admission.settled = null; pendingOrigin = null
+                    publishJournal(admission, sending = false); change { it.copy(failure = null) }
+                }
+            }
+        }
+        return ChannelResult.Success(Unit)
+    }
+
+    /** Explicit recovery releases only this journal record, then reloads server state. */
+    fun discardAndReload(): Boolean = synchronized(lock) {
+        val binding = mutableState.value.binding ?: return false
+        val admission = journal ?: return false
+        val pending = admission.pending ?: return false
+        if (mutableState.value.sending || mutationJob?.isActive == true) return false
+        mutationJob = scope.launch {
+            try { pendingStore.clear(pending.scope, pending.mutation.operationId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { persistenceFailure(admission); return@launch }
+            synchronized(lock) {
+                if (journal === admission && admission.pending?.mutation?.operationId == pending.mutation.operationId && current(binding)) {
+                    admission.pending = null; admission.settled = null; pendingOrigin = null
+                    publishJournal(admission, sending = false); change { it.copy(failure = null) }; reload()
+                }
+            }
+        }
+        true
+    }
+
+    /** A factual read may settle an uncertain record, but never launches a decoder. */
+    private suspend fun reconcileRecord(binding: ChannelBinding, admission: JournalAdmission, pending: ChannelPendingRecord): Boolean {
+        val mutation = pending.mutation
+        val expected = mutation.expectedModeRevision ?: return false
+        val mode = (transport.mode(binding, mutation.negotiation) as? ChannelResult.Success)?.value ?: return false
+        val session = mutation.channelId?.let { id ->
+            (transport.session(binding, id, mutation.negotiation) as? ChannelResult.Success)?.value
+        }
+        val changed = mode.mode.revision > expected || session != null && session.revision > (mutation.expectedSessionRevision ?: Long.MAX_VALUE) ||
+            pending.policyRevision != binding.policyRevision || pending.corpusRevision != binding.corpusRevision
+        if (!changed && !mutation.checkpoint) return false
+        try { pendingStore.clear(pending.scope, mutation.operationId) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { persistenceFailure(admission); return true }
+        synchronized(lock) {
+            if (journal !== admission || admission.pending?.mutation?.operationId != mutation.operationId || !current(binding)) return true
+            retainedMode = mode.mode
+            mode.sessions.forEach { retainedSessions[it.channelId] = it }
+            session?.let { retainedSessions[it.channelId] = it }
+            admission.pending = null; admission.settled = null; pendingOrigin = null
+            publishJournal(admission, sending = false)
+            change { state -> state.copy(mode = mode.mode, session = retainedSessions[state.scene.channelId] ?: state.session,
+                failure = null).let { it.copy(status = readyStatus(it)) } }
+            val exited = mutation.commandKind == "exit" && mode.mode.active_channel_id == null
+            mutableSettlement.value = Settlement(mutation.operationId, if (exited) ChannelResult.Success(Unit)
+                else ChannelResult.Failure(ChannelFailure("channel_reconciled", null, ChannelDelivery.Rejected, mutation.operationId,
+                    message = "The server state was reloaded. Resume, skip, or exit the channel.")))
+        }
+        return true
+    }
+
     private fun persistenceFailure(admission: JournalAdmission) = synchronized(lock) {
         publishJournal(admission, sending = false)
         if (journal === admission && mutableState.value.binding?.let(::current) == true) {
@@ -715,13 +836,15 @@ internal class ChannelController(
                 admission.settled is SettledOutcome.Rejected -> (admission.settled as SettledOutcome.Rejected).error.delivery
                 else -> ChannelDelivery.NotDispatched
             }
-            change { it.copy(failure = ChannelFailure("channel_recovery_store_unavailable", null, delivery, admission.pending?.mutation?.operationId), status = ChannelFeatureStatus.RecoveryRequired) }
+            val failure = ChannelFailure("channel_recovery_store_unavailable", null, delivery, admission.pending?.mutation?.operationId)
+            change { it.copy(failure = failure, status = ChannelFeatureStatus.RecoveryRequired) }
+            admission.pending?.mutation?.operationId?.let { mutableSettlement.value = Settlement(it, ChannelResult.Failure(failure)) }
         }
     }
     private suspend fun clearSettlement(admission: JournalAdmission, pending: ChannelPendingRecord, settled: SettledOutcome) {
         // A canonical external receipt must be forced before the Runtime owner may continue its native transaction.
         if (settled is SettledOutcome.SourceCanonical && !forceSourceRecord(admission, pending)) return
-        try { pendingStore.clear(pending.scope, pending.mutation.operationId) }
+        try { if (!pending.mutation.checkpoint) pendingStore.clear(pending.scope, pending.mutation.operationId) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { persistenceFailure(admission); return }
         synchronized(lock) {
@@ -730,8 +853,14 @@ internal class ChannelController(
             if (journal !== admission || mutableState.value.binding?.let(::current) != true) return
             publishJournal(admission, sending = false)
             when (settled) {
-                is SettledOutcome.Rejected -> change { it.copy(failure = settled.error, status = ChannelFeatureStatus.Failed) }
-                is SettledOutcome.Accepted -> applyAcknowledgement(settled)
+                is SettledOutcome.Rejected -> {
+                    change { it.copy(failure = settled.error, status = ChannelFeatureStatus.Failed) }
+                    mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Failure(settled.error))
+                }
+                is SettledOutcome.Accepted -> {
+                    applyAcknowledgement(settled)
+                    mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Success(Unit))
+                }
                 is SettledOutcome.SourceCanonical -> {
                     pendingOrigin = null; change { it.copy(failure = null) }; reload()
                     mutableSourceOutcomes.tryEmit(ChannelSourceOutcome.CanonicalCommitted(settled.original, requireNotNull(pending.source?.canonicalFactJson)))
@@ -745,20 +874,39 @@ internal class ChannelController(
             val original = submission.record; val mutation = original.mutation; val admission = submission.admission
             try {
                 // Durable crash conservatism does not turn a fresh definitive rejection into uncertainty.
-                pendingStore.write(original.copy(hadUncertainDelivery = true))
+                if (!mutation.checkpoint) pendingStore.write(original.copy(hadUncertainDelivery = true))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { persistenceFailure(admission); return@launch }
-            val result = try { transport.mutate(binding, mutation) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId)) }
+            suspend fun send(): ChannelResult<ChannelMutationValue> = try { transport.mutate(binding, mutation) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId)) }
+            var result = send()
+            if (mutation.critical) for (waitMs in listOf(1_000L, 2_000L, 4_000L)) {
+                val failure = (result as? ChannelResult.Failure)?.error ?: break
+                if (failure.httpStatus in setOf(401, 403) || !current(binding)) break
+                delay(waitMs)
+                result = send() // identical command ID and bytes, even after a lost ACK
+            }
             if (result is ChannelResult.Failure) {
+                val failure = result.error
+                if (mutation.checkpoint) {
+                    synchronized(lock) {
+                        if (admission.pending?.mutation?.operationId == mutation.operationId) {
+                            admission.pending = null; admission.settled = null; pendingOrigin = null
+                            publishJournal(admission, sending = false)
+                            if (current(binding)) { change { it.copy(failure = null) }; reload() }
+                        }
+                        mutableSettlement.value = Settlement(mutation.operationId, ChannelResult.Failure(failure))
+                    }
+                    return@launch
+                }
                 val learned = synchronized(lock) {
-                    val uncertain = original.hadUncertainDelivery || admission.pending?.hadUncertainDelivery == true || result.error.delivery == ChannelDelivery.Uncertain
+                    val uncertain = original.hadUncertainDelivery || admission.pending?.hadUncertainDelivery == true || failure.delivery == ChannelDelivery.Uncertain
                     original.copy(hadUncertainDelivery = uncertain).also {
                         admission.pending = it
-                        admission.settled = if (!uncertain && result.error.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(result.error) else null
+                        admission.settled = if (!uncertain && failure.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(failure) else null
                         publishJournal(admission)
-                        if (current(binding)) change { state -> state.copy(failure = result.error) }
+                        if (current(binding)) change { state -> state.copy(failure = failure) }
                     }
                 }
                 val settled = synchronized(lock) { admission.settled }
@@ -769,8 +917,9 @@ internal class ChannelController(
                     catch (_: Exception) { persistenceFailure(admission); return@launch }
                     synchronized(lock) {
                         publishJournal(admission, sending = false)
-                        if (current(binding)) change { it.copy(failure = result.error, status = ChannelFeatureStatus.RecoveryRequired) }
+                        if (current(binding)) change { it.copy(failure = failure, status = ChannelFeatureStatus.RecoveryRequired) }
                     }
+                    mutableSettlement.value = Settlement(mutation.operationId, ChannelResult.Failure(failure))
                 }; return@launch
             }
             val value = (result as ChannelResult.Success).value
@@ -788,7 +937,7 @@ internal class ChannelController(
     }
     private fun applyAcknowledgement(accepted: SettledOutcome.Accepted) {
         val binding = accepted.binding; val submission = accepted.submission; val value = accepted.value; val mutation = submission.record.mutation
-        if (!current(binding)) return
+        val currentBinding = mutableState.value.binding?.takeIf { ChannelJournalScope.from(it) == ChannelJournalScope.from(binding) && current(it) } ?: return
         readSerial++; pendingOrigin = null
         change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }
         var sourceContinuation: ChannelPlaybackContext? = null
@@ -815,16 +964,17 @@ internal class ChannelController(
                     val directive = response.directive
                     val originCurrent = if (submission.sourceContinuation != null) response.receipt?.replayed != true &&
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
-                        else if (submission.runtime == null) submission.livePlaybackIntent && mutableState.value.scene == submission.scene
+                        else if (submission.runtime == null) submission.livePlaybackIntent && (submission.remoteOrigin || mutableState.value.scene == submission.scene)
                         else playbackCurrent(submission.runtime)
-                    if (directive != null && response.receipt?.directive_current != false && originCurrent && directive.identity !in delivered) {
+                    if (directive != null && response.receipt?.directive_current != false && originCurrent &&
+                        (!submission.remoteOrigin || remotePlaybackAllowed(mutation.operationId)) && directive.identity !in delivered) {
                         delivered += directive.identity; if (delivered.size > 256) delivered.remove(delivered.first())
                         val sessionRevision = response.session!!.revision
                         val context = when (directive) {
-                            is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(binding, response.mode.revision, sessionRevision, directive.ticket)
-                            is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(binding, response.mode.revision, sessionRevision, directive.ticket)
+                            is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(currentBinding, response.mode.revision, sessionRevision, directive.ticket)
+                            is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(currentBinding, response.mode.revision, sessionRevision, directive.ticket)
                         }
-                        if (submission.sourceContinuation != null) sourceContinuation = context else effects.onPlayback(context)
+                        if (submission.sourceContinuation != null) sourceContinuation = context else effects.onPlaybackWithState(context, submission.startPaused, submission.remoteOrigin, mutation.operationId)
                     }
                 }
             }

@@ -69,6 +69,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                     }, style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val label = if (selectedRemote) "Play channel" else when (model.localPlay.action) {
+                            ChannelLocalPlayAction.TakeOver -> "Play this channel here"
                             ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
                             ChannelLocalPlayAction.Switch -> "Switch channel"
                             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"

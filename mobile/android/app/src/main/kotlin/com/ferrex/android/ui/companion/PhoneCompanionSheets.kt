@@ -186,29 +186,11 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
     }
 }
 
-/** Shares the existing destination sheet, with selection independent of followed playback. */
-@Composable internal fun PhoneRemoteDestinationChooser(devices: List<com.ferrex.android.core.remote.Device>,
-    selected: com.ferrex.android.core.remote.DeviceKey?,moving: Boolean,
-    eligible: (com.ferrex.android.core.remote.Device) -> Boolean,
-    onChoose: (com.ferrex.android.core.remote.DeviceKey) -> Unit,
-    onMove: (com.ferrex.android.core.remote.DeviceKey) -> Unit,
-    onFollow: (com.ferrex.android.core.remote.Id) -> Unit,onDismiss: () -> Unit) {
-    CompanionSheet("Devices",onDismiss) {
-        Text(if(moving) "Move playback to" else "Play next on",color=T.Muted)
-        if(devices.isEmpty()) Text("No running devices available",color=T.Muted)
-        devices.forEach { device ->
-            Column(Modifier.fillMaxWidth().padding(vertical=6.dp)) {
-                TextButton({onChoose(device.key)},modifier=Modifier.fillMaxWidth().testTag("remote-choose:${device.key.client_device_id.value}")) {
-                    Text(device.state.name+if(device.key==selected) " · Selected" else "")
-                }
-                if(device.presence!=com.ferrex.android.core.remote.Presence.Online) Text("Offline",color=T.Muted)
-                else if(!device.state.accepts_remote_start) Text("Open Ferrex to play here",color=T.Muted)
-                device.state.session?.takeIf { it.role==com.ferrex.android.core.remote.Role.Leader }?.let { session ->
-                    TextButton({onFollow(session.id)},modifier=Modifier.fillMaxWidth().testTag("remote-follow:${session.id.value}")) { Text("Show playback") }
-                }
-                if(moving && eligible(device)) OutlinedButton({onMove(device.key)},modifier=Modifier.fillMaxWidth().testTag("remote-move:${device.key.client_device_id.value}")) { Text("Move here") }
-            }
-        }
-        TextButton(onDismiss) { Text("Close") }
+/** Every destination uses the same row and per-press primary action. */
+@Composable internal fun PhoneRemoteDestinationChooser(devices: List<RemoteDeviceUi>, moving: Boolean,
+    onChoose: (RemoteDeviceUi) -> Unit, onDismiss: () -> Unit) {
+    CompanionSheet(if(moving) "Move playback" else "Play on…",onDismiss) {
+        RemoteDeviceList(devices,moving,onChoose)
+        if(devices.isEmpty()) Text("Open Ferrex on another device to play there.",color=T.Muted)
     }
 }

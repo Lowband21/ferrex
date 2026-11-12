@@ -4,7 +4,7 @@
 //! - List of trusted devices
 //! - Revoke device access
 
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 
 use crate::domains::ui::messages::UiMessage;
@@ -114,6 +114,33 @@ pub fn view_devices_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     ]
                     .spacing(4)
                     .width(Length::Fill),
+                    column![
+                        text_input(
+                            "Device name",
+                            state.remote.device_name_draft(
+                                &device.device_id,
+                                &device.device_name
+                            )
+                        )
+                        .on_input({
+                            let id = device.device_id.clone();
+                            move |name| {
+                                UiMessage::Remote(
+                                    crate::remote::Message::DeviceNameDraft {
+                                        id: id.clone(),
+                                        name,
+                                    },
+                                )
+                            }
+                        }),
+                        button("Save name").on_press(UiMessage::Remote(
+                            crate::remote::Message::SaveDeviceName(
+                                device.device_id.clone()
+                            )
+                        )),
+                    ]
+                    .spacing(8)
+                    .width(240),
                     // Revoke button (not for current device)
                     if !device.is_current_device {
                         button(text("Revoke").size(fonts.small))

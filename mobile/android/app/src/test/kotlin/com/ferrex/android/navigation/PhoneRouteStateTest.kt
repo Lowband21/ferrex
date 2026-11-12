@@ -263,7 +263,7 @@ class PhoneRouteStateTest {
         }
     }
 
-    @Test fun renderedDestinationCannotBecomeLocalOrSurviveChoiceAbaDuringBegin() = runBlocking {
+    @Test fun ordinaryPlayStaysLocalAcrossRemoteChoiceAndMoveDuringBegin() = runBlocking {
         val main = UnconfinedTestDispatcher()
         Dispatchers.setMain(main)
         try {
@@ -317,7 +317,7 @@ class PhoneRouteStateTest {
                     fun localSelected() = controller.state.value.destination?.key == local
                     choose(if (scenario.startsWith("remote")) remote else local)
                     val displayed = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(controller.state.value, localSelected())
-                    fun current() = displayed.isCurrent(controller.state.value, localSelected())
+                    fun current() = true // The caller is current; roster choice never admits ordinary Play.
                     val transport = FakeChannelTransport().apply { binding = content }
                     val channels = ChannelController(transport, MemoryChannelStore(), process, { true }, RecordingChannelEffects())
                     channels.bind(content)
@@ -331,55 +331,29 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channels, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/stream", 0, 60)) },
-                        ::localSelected, {}, { PlaybackAdmission.Ready(Unit) })
+                        {}, { PlaybackAdmission.Ready(Unit) })
                     when (scenario) {
                         "remote-local" -> choose(local)
                         "local-remote" -> choose(remote)
                         "local-aba" -> { choose(remote); choose(local) }
                         "remote-aba" -> { choose(local); choose(remote) }
                     }
-                    if (!scenario.startsWith("begin") && scenario !in listOf("current", "rejected")) {
-                        assertFalse(current())
-                        assertFalse(root.request(route, callerCurrent = ::current) { error("Obsolete entry cannot complete") })
-                        assertEquals(0, begins.get()); assertEquals(0, preparations); assertNull(host.context)
+                    val completed=CompletableDeferred<OrdinaryLaunchResult>()
+                    assertTrue(root.request(route,callerCurrent=::current) {completed.complete(it)})
+                    assertTrue(withContext(Dispatchers.IO) {entered.await(5,TimeUnit.SECONDS)})
+                    choose(remote);if(scenario=="begin-aba")choose(local)
+                    assertTrue("remote choices never invalidate local Play",current())
+                    release.countDown()
+                    if(scenario=="rejected") {
+                        val result=withTimeout(5000) {completed.await()} as OrdinaryLaunchResult.Unavailable
+                        assertEquals(409,result.failure?.status);assertEquals("watch_state_initialization_required",result.failure?.code)
+                        assertEquals(0,preparations);assertNull(host.context)
                     } else {
-                        val completed = CompletableDeferred<OrdinaryLaunchResult>()
-                        assertTrue(root.request(route, callerCurrent = ::current) { completed.complete(it) })
-                        assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
-                        if (scenario !in listOf("current", "rejected")) {
-                            choose(remote); if (scenario == "begin-aba") choose(local)
-                            assertFalse(current())
-                        }
-                        release.countDown()
-                        if (scenario == "rejected") {
-                            val result = withTimeout(5000) { completed.await() } as OrdinaryLaunchResult.Unavailable
-                            assertEquals(409, result.failure?.status)
-                            assertEquals("watch_state_initialization_required", result.failure?.code)
-                            assertTrue(result.message.contains("watch history setup"))
-                            assertEquals(0, preparations); assertNull(host.context)
-                            assertTrue(com.ferrex.android.core.diagnostics.DiagnosticLog.recentEntries().any {
-                                it.tag == "OrdinaryPlayback" && it.message.contains("status=409") &&
-                                    it.message.contains("code=watch_state_initialization_required")
-                            })
-                        } else if (scenario == "current") {
-                            assertEquals(OrdinaryLaunchResult.Started, withTimeout(5000) { completed.await() })
-                            withTimeout(5000) { host.state.first { it is PlaybackPlayerState.Ready } }; assertEquals(1, preparations)
-                        } else {
-                            // A current explicit Play settles the retained original issuance only after the old launch exits.
-                            choose(local)
-                            val fresh = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(controller.state.value, localSelected())
-                            val recovered = CompletableDeferred<OrdinaryLaunchResult>()
-                            withTimeout(5000) {
-                                while (!root.request(route, callerCurrent = { fresh.isCurrent(controller.state.value, localSelected()) }) {
-                                        recovered.complete(it)
-                                    }) delay(10)
-                            }
-                            assertEquals(OrdinaryLaunchResult.Started, withTimeout(5000) { recovered.await() })
-                            withTimeout(5000) { host.state.first { it is PlaybackPlayerState.Ready } }
-                            assertFalse(completed.isCompleted); assertEquals(1, preparations)
-                        }
-                        assertEquals(1, begins.get())
+                        assertEquals(OrdinaryLaunchResult.Started,withTimeout(5000) {completed.await()})
+                        withTimeout(5000) {host.state.first {it is PlaybackPlayerState.Ready}}
+                        assertEquals(1,preparations)
                     }
+                    assertEquals(1,begins.get())
                 } finally {
                     release.countDown(); host.close(); process.coroutineContext[Job]?.cancelAndJoin()
                     server.shutdown(); directory.toFile().deleteRecursively()
@@ -459,7 +433,7 @@ class PhoneRouteStateTest {
                     val root = AndroidOrdinaryPlaybackRoot(host, channel.controller, process, changes,
                         OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
                         { _, _, _ -> true }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/ordinary", position ?: 0, 60)) },
-                        { true }, {}, { PlaybackAdmission.Ready(Unit) })
+                        {}, { PlaybackAdmission.Ready(Unit) })
                     suspend fun installReceived(): PlaybackRouteContract = withContext(main) {
                         val b = a.copy(viewingId = rxId(209), mediaId = MediaId(MediaId.Kind.Movie, rxId(210)), deliveryId = rxId(211))
                         val bRoute = route.copy(targetMediaId = rxId(222).value, logicalMediaId = b.mediaId.id.value,

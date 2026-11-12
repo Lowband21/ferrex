@@ -19,8 +19,8 @@ This matrix is the final Android/TV gate for the ticketed Media3 playback, watch
 | Back/exit | Exit progress write plus TV reducer Back tests | Pending hardware QA | Pending hardware QA | Back returns to detail/home without requiring app-data wipe and saves progress when duration is known. |
 | Ended/completed | `onPlaybackEnded` progress test | Pending hardware QA | Pending hardware QA | End of media commits completion position and returns to a usable details/home state. |
 | Watched/unwatched refresh | Progress commit callback exercised in `PlaybackFoundationTest` | Pending hardware QA | Pending hardware QA | Detail/home watch badges refresh after progress/completion changes. |
-| Session expiry | Ticket/resume/progress 401/403 invalidation tests | Pending hardware QA | Pending hardware QA | Expired sessions leave playback and show sign-in/change-server recovery, not a stuck player. |
-| Ticket expiry/retry | Stream auth retry-with-fresh-ticket test | Pending hardware QA | Pending hardware QA | Expired playback ticket retries with a fresh ticket, then invalidates session after retry limit. |
+| Session expiry | Ticket/resume/progress 401/403 recovery tests | Pending hardware QA | Pending hardware QA | Show Sign-in expired with Retry, Sign out and Back; a stream refusal never silently closes the player. Definite account/server/sign-out or library permission loss ends the session. |
+| Ticket expiry/retry | Stream auth retry-with-fresh-ticket test | Pending hardware QA | Pending hardware QA | Expired playback ticket retries once with a fresh ticket at the same position, then keeps a visible recovery panel. |
 | Server unreachable | Ticket network retry-limit test | Pending hardware QA | Pending hardware QA | Shows retry/change-server/sign-out recovery after bounded retry attempts. |
 | Missing file/offline library | 404/503 recovery test | Pending hardware QA | Pending hardware QA | Shows retry/change-server/sign-out recovery copy without clearing app data. |
 | No tracks | Empty audio/text option tests | Pending hardware QA | Pending hardware QA | Playback stays usable; TV reports no audio/subtitle tracks and subtitles still offer Off. |
@@ -32,5 +32,42 @@ This matrix is the final Android/TV gate for the ticketed Media3 playback, watch
 ## Known gaps and follow-up recommendations
 
 - Physical/manual phone and Android TV playback were not executed in this workspace because no usable attached device or TV remote target was available. Recommended follow-up: run this matrix on a physical phone and Android TV against a seeded Ferrex server before promoting Android builds out of `dev`.
-- TV currently exposes a minimal "Play first cached item" entry point rather than the full phone detail route flow. Recommended follow-up: add TV browse/detail playback launch coverage once the TV product surface expands.
 - Unsupported-audio behavior is fake-covered through Media3 track support snapshots; hardware verification still needs media fixtures with unsupported and exceeds-capability codecs on representative devices.
+
+## E1 ordinary paused-session recovery — S25 / Android 15
+
+All rows below are **pending separately approved physical runtime acceptance**. No personal-device installation, process-kill command or service restart was run for this source pass. Use the ordinary local player; record the starting title, paused position and caller frame. Every return must reopen the same player paused at that position, with a visible frame and Back returning to the caller. A retained UI place is restored through fresh ordinary admission, never a saved stream ticket.
+
+| Exact scenario | Source/JVM evidence | S25 result | Expected resource/restore behavior |
+| --- | --- | --- | --- |
+| Pause → Home → return after 1 minute | Host lifecycle / restore tests | Pending approval | Same paused player and place. |
+| Pause → Home → return after 5 minutes | Host lifecycle / restore tests | Pending approval | Same paused player and place. |
+| Pause → Home → return after 15 minutes | Host lifecycle / restore tests | Pending approval | Same paused player and place. |
+| Pause → Home → return after 45 minutes | Invisible expiry + ordinary restoration tests | Pending approval | After 30 invisible paused minutes decoder/network/foreground service release; return restores paused at the saved place. |
+| Pause → keep the player visible for 45 minutes | Visible expiry exclusion test | Pending approval | No paused expiry while the player is visible. |
+| Pause → screen off → return after 15 minutes | Background checkpoint path | Pending approval | Same paused player and place, frame visible. |
+| Pause → swipe Ferrex from recents → reopen | Durable player-place slot + fresh ordinary admission | Pending approval | Same paused item/position and caller; no autoplay. |
+| Pause → Home → `adb shell am kill <package>` → reopen | Cold slot / admission fixture | Pending approval | Same paused item/position and caller; no autoplay. Kill command requires the later device-runtime approval. |
+| Temporary authority/grant lapse while paused → authority restored | Authority lapse/loss host test | Pending approval | Player/place retained throughout; no terminal write under an invalid identity. |
+| Sign out / switch account / switch server / affirmative library permission removal | Definite-loss reason dispatch | Pending approval | End once with an explicit diagnostic reason; saved player cleared. |
+| Lost heartbeat response → background checkpoint → network returns | Original-observation auto-retry test | Pending approval | Same command ID/body retries before subsequent writes; progress resumes. |
+
+For **any failure**, retain `adb shell dumpsys activity exit-info <package>` together with logcat and the diagnostics ZIP. Record actual package/build/revision, elapsed absence and observed position. Do not infer a process-death cause from navigation alone.
+
+## E2 / D4 feedback, streaming and output — Shield and S25
+
+| Exact scenario | Source/JVM evidence | Shield result | S25 result / pass criteria |
+| --- | --- | --- | --- |
+| UHD remux, wired LAN, 30 minutes | Transfer sampler + bounded memory-class buffer | Pending approval | Pending approval; any stall shows Buffering/Connection problem within 1 s, never a misleading Play glyph. |
+| Ordinary bitrate title, 30 minutes | Same production Media3 configuration | Pending approval | Pending approval; retain diagnostics ZIP. |
+| Pull network for 10 seconds mid-item, then restore | 400 ms buffering + 5 s no-bytes reducer; load retry policy | Pending approval | Connection problem appears, same playback recovers without a user action. |
+| No bytes for 30 seconds without a load error | One automatic fresh connection/ticket; bounded second wait | Pending approval | One auto-reconnect, then explicit network failure if still no data. |
+| Throughput under 1.2 × known file bitrate for 10 seconds | Reducer bandwidth trace | Pending approval | Shows measured required/delivered Mbps; no invented bitrate when metadata is absent. |
+| 401 / ordinary 403 / 403 + `X-Media-Error: file-inaccessible` / 404 / 410 | Typed HTTP fixture / fail-fast policy | Pending approval | Auth panel vs inaccessible/missing/unavailable file remain distinct; Back always exits. |
+| Unsupported video + supported audio: local Play and remote Play/Move (M13) | Media3 Tracks fixture + video-only render readiness | Pending approval | Pending approval; codec named; audio cannot report successful video rendering. |
+| Selected video, Ready and attached output, no first frame for 8 seconds (playing and Prepare-paused) | Video readiness deadline fixture | Pending approval | Typed No picture failure; remote Prepare rejects using the same local text. |
+| Back while Loading / Ready / Error, then remote Load resend (M13) | E unconditional Back; D owns adapter cached receipt tests | Pending approval | Pending approval; player leaves and never reopens from the cancelled Load. |
+| Hold/repeat TV seek presses | 300 ms coalesced native seek | Pending approval | Pending approval; one final seek, accurate target; buffering does not open controls. |
+| Diagnostics export during a stall | Separate 3600-entry playback ring + 1 s samples | Pending approval | ZIP `logs/playback-log.txt` contains position, buffered-ahead, loading/buffering, dropped frames, bytes, byte rate and available bitrate; debug logcat mirrors samples. |
+
+Source/JVM evidence is not physical device, decoder, foreground-service-demotion or long-play acceptance. Record exact device/build/stream and attach the samples before claiming a Shield stall cause.

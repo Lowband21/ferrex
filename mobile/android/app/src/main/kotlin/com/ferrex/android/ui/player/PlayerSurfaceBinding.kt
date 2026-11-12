@@ -37,7 +37,7 @@ internal class PlayerOutputDiagnostics {
     private var generation = 0L
     private var current: () -> Boolean = { false }
 
-    fun bind(view: PlayerView, player: Player, generation: Long, current: () -> Boolean) {
+    fun bind(view: PlayerView, player: Player, generation: Long, current: () -> Boolean, output: (Boolean) -> Unit = {}) {
         if (this.view === view && this.player === player) {
             this.generation = generation
             this.current = current
@@ -52,7 +52,9 @@ internal class PlayerOutputDiagnostics {
         var remaining = 24
         val surface = view.videoSurfaceView as? SurfaceView
         fun record(phase: String) {
-            if (binding != captured || this.view !== view || this.player !== player || remaining <= 0) return
+            if (binding != captured || this.view !== view || this.player !== player) return
+            output(phase != "surface_destroyed" && surface?.holder?.surface?.isValid == true)
+            if (remaining <= 0) return
             remaining--
             val shutter = view.findViewById<View>(Media3R.id.exo_shutter)
             Log.i("FerrexVideoOutput", "view_$phase generation=${this.generation} current=${this.current()}" +
@@ -82,6 +84,7 @@ internal class PlayerOutputDiagnostics {
         surface?.holder?.addCallback(holder)
         view.addOnLayoutChangeListener(layout)
         detach = {
+            output(false)
             player.removeListener(listener)
             surface?.holder?.removeCallback(holder)
             view.removeOnLayoutChangeListener(layout)

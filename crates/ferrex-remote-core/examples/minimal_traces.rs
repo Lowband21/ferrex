@@ -61,7 +61,10 @@ fn replacement() -> Value {
     let stale = s.step(Event::Lost { link: link(2) });
     let live = s.step(Event::Frame {
         link: link(22),
-        frame: ClientFrame::Ping { c0: 77 },
+        frame: ClientFrame::Ping {
+            c0: 77,
+            rtt_us: None,
+        },
     });
     assert!(live.iter().any(|e|matches!(e,Effect::Send{link:l,frame:ServerFrame::Pong{c0:77,..}} if *l==link(22))));
     json!({"trace":"same_device_link_replacement", "events":["Hello(key,A)","Hello(key,B)","Lost(A)","Ping(B)"],"replacement":visible(&replacing),"stale_close":visible(&stale),"new_link":visible(&live),"gate":"Native single-instance/audio remains Phase 1 M16; this trace makes no native impossibility claim"})

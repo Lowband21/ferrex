@@ -316,7 +316,8 @@ fn transition(
             "channel mode revision changed; reload before retrying",
         ));
     }
-    if mode.device_id.is_some_and(|d| d != r.device_id) {
+    let takeover = matches!(r.command, ChannelCommand::TakeOver { .. });
+    if !takeover && mode.device_id.is_some_and(|d| d != r.device_id) {
         return Err(conflict(
             "channels are active on another device; takeover is not supported",
         ));
@@ -326,10 +327,13 @@ fn transition(
     let response_index;
     match &r.command {
         ChannelCommand::Start { channel_id }
-        | ChannelCommand::Resume { channel_id } => {
+        | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::TakeOver { channel_id } => {
             let i = index(sessions, *channel_id)?;
             check_revision(&sessions[i], r)?;
-            if mode.active_channel_id.is_some_and(|id| id != *channel_id) {
+            if !takeover
+                && mode.active_channel_id.is_some_and(|id| id != *channel_id)
+            {
                 return Err(conflict(
                     "use switch to preserve the active channel cursor",
                 ));
@@ -354,6 +358,24 @@ fn transition(
                     .entries
                     .first()
                     .and_then(|e| e.duration_ms);
+            }
+            if takeover {
+                for (index, session) in sessions.iter_mut().enumerate() {
+                    if index != i
+                        && mode.active_channel_id == Some(session.channel_id)
+                    {
+                        session.ticket = None;
+                        if session.status == ChannelSessionStatus::Playing {
+                            session.status = ChannelSessionStatus::Paused;
+                        }
+                        session.revision = session
+                            .revision
+                            .checked_add(1)
+                            .ok_or_else(|| {
+                                conflict("channel session revision exhausted")
+                            })?;
+                    }
+                }
             }
             directive = Some(play(mode, &mut sessions[i], r.device_id)?);
             sessions[i].revision += 1;

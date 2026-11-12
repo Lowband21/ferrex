@@ -16,6 +16,8 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     val returnSurface get() = host.returnSurface
     val launchId get() = host.launchId
     val state get() = host.state
+    val feedback get() = host.feedback
+    val bufferedPositionMs get() = host.bufferedPositionMs
     val audioWarning get() = host.audioWarning
     val controlProblem get() = host.controlProblem
     val updates get() = host.updates
@@ -35,6 +37,12 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
             host.nativeGeneration == generation && host.localMutationSequence == intent && host.controlGeneration == controls }
     }
     fun finish(id: Long = launchId, authorized: Boolean = true) = host.finish(id, authorized)
+    internal fun exitToCaller(id: Long, onBack: () -> Unit) {
+        if (launchId != id || activeRoute == null) return
+        onBack()
+        // Cold restore can render before navigation admits its player layer.
+        if (activeRoute != null && launchId == id) finish(id)
+    }
     // onCleared deliberately does not dispose the service or its progress writer.
 }
 

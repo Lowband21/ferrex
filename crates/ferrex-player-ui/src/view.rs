@@ -60,12 +60,16 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
-    container(view_content(state, window_id))
-        .id(crate::common::input_focus::scope_id(
-            window_id,
-            state.focus.input_generation(),
-        ))
-        .into()
+    container(crate::remote::controller::wrap(
+        state,
+        view_content(state, window_id),
+        window_id,
+    ))
+    .id(crate::common::input_focus::scope_id(
+        window_id,
+        state.focus.input_generation(),
+    ))
+    .into()
 }
 
 fn view_content(

@@ -1421,12 +1421,16 @@ impl PostgresChannelRepository {
         if mode.revision != request.expected_mode_revision {
             return Err(conflict("channel_mode_revision_changed"));
         }
-        if mode.device_id.is_some_and(|id| id != request.device_id) {
+        let takeover =
+            matches!(request.command, PersonalChannelCommand::TakeOver { .. });
+        if !takeover && mode.device_id.is_some_and(|id| id != request.device_id)
+        {
             return Err(conflict("channel_playback_owned_by_another_device"));
         }
         let target = match request.command {
             PersonalChannelCommand::Start { channel_id }
             | PersonalChannelCommand::Resume { channel_id }
+            | PersonalChannelCommand::TakeOver { channel_id }
             | PersonalChannelCommand::Switch { channel_id, .. } => channel_id,
             _ => mode
                 .active_channel_id
@@ -1434,7 +1438,10 @@ impl PostgresChannelRepository {
         };
         let switching =
             matches!(request.command, PersonalChannelCommand::Switch { .. });
-        if mode.active_channel_id.is_some_and(|id| id != target) && !switching {
+        if mode.active_channel_id.is_some_and(|id| id != target)
+            && !switching
+            && !takeover
+        {
             return Err(conflict("channel_switch_required"));
         }
         let mut stored = self.load_personal_on(tx, owner, target).await?;
@@ -1457,6 +1464,24 @@ impl PostgresChannelRepository {
         let checked = old.as_ref().map_or(&stored.session, |s| &s.session);
         if request.expected_session_revision != Some(checked.revision) {
             return Err(conflict("channel_session_revision_changed"));
+        }
+        if takeover {
+            if let Some(previous) =
+                mode.active_channel_id.filter(|id| *id != target)
+            {
+                if Self::personal_kind_on(tx, owner, previous).await? {
+                    self.release_personal_on(tx, owner, previous).await?;
+                } else {
+                    let mut finite =
+                        self.connected_finite_on(tx, owner, previous).await?;
+                    finite.session.ticket = None;
+                    if finite.session.status == ChannelSessionStatus::Playing {
+                        finite.session.status = ChannelSessionStatus::Paused;
+                    }
+                    bump(&mut finite.session.revision)?;
+                    self.store(owner, &finite, tx).await?;
+                }
+            }
         }
         let observation_only = matches!(
             request.command,
@@ -1488,7 +1513,8 @@ impl PostgresChannelRepository {
         let mut deliver = false;
         match &request.command {
             PersonalChannelCommand::Start { .. }
-            | PersonalChannelCommand::Resume { .. } => {
+            | PersonalChannelCommand::Resume { .. }
+            | PersonalChannelCommand::TakeOver { .. } => {
                 if matches!(
                     request.command,
                     PersonalChannelCommand::Resume { .. }

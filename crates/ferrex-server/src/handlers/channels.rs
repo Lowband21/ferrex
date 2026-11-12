@@ -66,6 +66,7 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
             max_forecast_items: PERSONAL_MAX_FORECAST_ITEMS as u16,
             refresh_after_ms: PERSONAL_REFRESH_AFTER_MS,
         }),
+        takeover_supported: true,
         ..ChannelCapabilities::default()
     }))
 }

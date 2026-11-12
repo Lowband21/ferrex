@@ -32,6 +32,7 @@ internal object PlaybackServiceConnection {
                 Media3SessionPlayer(app, streaming.newBuilder().followRedirects(false).followSslRedirects(false).build())
             },
             serviceReady = false,
+            clock = android.os.SystemClock::elapsedRealtime,
             requestService = {
                 try {
                     app.startService(Intent(app, FerrexPlaybackService::class.java)) != null

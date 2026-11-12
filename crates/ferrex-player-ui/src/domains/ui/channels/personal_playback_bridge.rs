@@ -229,11 +229,28 @@ impl Capture {
     pub fn is_current(&self, state: &State) -> bool {
         self.fence.matches(state)
     }
+    pub fn channel_id(&self) -> Uuid {
+        match self.command {
+            Command::Intent(
+                PlaybackIntent::Play(id)
+                | PlaybackIntent::Resume(id)
+                | PlaybackIntent::TakeOver(id)
+                | PlaybackIntent::NextTurn(id)
+                | PlaybackIntent::Exit(id)
+                | PlaybackIntent::Retry(id),
+            ) => id,
+            _ => self
+                .ticket
+                .as_ref()
+                .map(|t| t.ticket.channel_id)
+                .unwrap_or_default(),
+        }
+    }
     pub fn is_user_intent(&self) -> bool {
         matches!(self.command, Command::Intent(_))
     }
     pub fn prepare(
-        self,
+        mut self,
         runtime: &mut Runtime,
         context: Context,
     ) -> PersonalResult<Pending> {
@@ -241,6 +258,19 @@ impl Capture {
         // would attach the old serialized body to a replacement player fence.
         if runtime.commands.pending.is_some() {
             return Err(invalid());
+        }
+        if self.ticket != context.active_ticket {
+            match self.command {
+                Command::Intent(PlaybackIntent::Exit(_)) => {
+                    self.observation = None
+                }
+                Command::Intent(PlaybackIntent::NextTurn(id)) => {
+                    // The prior advance already moved: recover that item rather than skipping twice.
+                    self.command = Command::Intent(PlaybackIntent::Resume(id));
+                    self.observation = None;
+                }
+                _ => {}
+            }
         }
         let ticket = if self.ticket != context.active_ticket {
             // Pause retires the server ticket. An unobserved Exit/Resume still
@@ -509,6 +539,10 @@ impl Acknowledged {
                     _ => None,
                 });
             if let Some(media) = media {
+                super::remote_playback::prepare_native(
+                    state,
+                    ticket.ticket.channel_id,
+                );
                 return (crate::domains::player::update::update_player(state, crate::domains::player::messages::PlayerMessage::PlayPersonalChannelDirective { ticket, media }), None);
             }
             // This accepted target replaces the outgoing decoder even when its

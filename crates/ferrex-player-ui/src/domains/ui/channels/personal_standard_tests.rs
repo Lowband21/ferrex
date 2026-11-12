@@ -438,6 +438,7 @@ fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncer
                 code: PersonalChannelCode::UpgradeRequired,
                 delivery: PersonalDelivery::Rejected,
                 status: Some(409),
+                message: None,
             }),
         },
     );

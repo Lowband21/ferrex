@@ -993,3 +993,54 @@ fn map_facade_error(err: AuthFacadeError) -> AppError {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct RenameDeviceRequest {
+    pub device_id: Uuid,
+    pub device_name: String,
+}
+#[derive(Debug, Serialize)]
+pub struct RenameDeviceResponse {
+    pub device_id: Uuid,
+    pub device_name: String,
+}
+
+pub async fn rename_device(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<RenameDeviceRequest>,
+) -> AppResult<Json<ApiResponse<RenameDeviceResponse>>> {
+    let proposed = request.device_name.trim();
+    if proposed.is_empty()
+        || proposed.chars().count() > 128
+        || proposed.chars().any(char::is_control)
+    {
+        return Err(AppError::bad_request(
+            "Device name must contain 1–128 characters.".to_owned(),
+        ));
+    }
+    let renamed = ferrex_core::domain::users::auth::infrastructure::repositories::device_session_repository::rename_device(
+        state.postgres().pool(), user.id, request.device_id, proposed,
+    ).await.map_err(|error| AppError::internal(format!("Could not save device name: {error}")))?;
+    let Some((client, name)) = renamed else {
+        return Err(AppError::forbidden("Device not owned by user".to_owned()));
+    };
+    if let Some(client_device_id) = client {
+        state
+            .context()
+            .remote()
+            .rename(
+                ferrex_remote_core::wire::DeviceKey {
+                    account_id: user.id,
+                    client_device_id,
+                },
+                ferrex_remote_core::wire::Text::new(name.clone())
+                    .expect("bounded device name"),
+            )
+            .await;
+    }
+    Ok(Json(ApiResponse::success(RenameDeviceResponse {
+        device_id: request.device_id,
+        device_name: name,
+    })))
+}

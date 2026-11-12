@@ -195,7 +195,8 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
 private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
     TvButtonRow(listOf(
         TvButtonAction("play", when (p.board?.localPlay?.action) {
-            ChannelLocalPlayAction.Start -> "Start"
+            ChannelLocalPlayAction.TakeOver -> "Play this channel here"
+                            ChannelLocalPlayAction.Start -> "Start"
             ChannelLocalPlayAction.Resume -> "Resume"
             ChannelLocalPlayAction.Switch -> "Switch here"
             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry"

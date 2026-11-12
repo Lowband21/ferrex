@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,22 +42,29 @@ internal data class RemotePlayingUi(val title: String, val subtitle: String?, va
     val playing: Boolean, val positionUs: Long?, val durationUs: Long?, val volume: Float?, val hasNext: Boolean)
 
 internal data class RemoteDeviceUi(val key: DeviceKey, val name: String, val icon: String, val status: String?,
-    val renderingHere: Boolean, val selected: Boolean, val enabled: Boolean)
+    val renderingHere: Boolean, val selected: Boolean, val enabled: Boolean,
+    val self: Boolean = false, val offline: Boolean = false, val primaryAction: String? = null)
 
 /**
  * What the persistent remote player shows. `playing` drives the mini-player and Now
  * Playing; without it, `target` names where Play goes (null: nothing to show).
  */
 internal data class RemotePlayerUi(val playing: RemotePlayingUi?, val target: String?, val targetIcon: String,
-    val devices: List<RemoteDeviceUi>, val notice: String?)
+    val devices: List<RemoteDeviceUi>, val notice: String?, val pending: Boolean = false)
 
 internal class RemotePlayerActions(val toggle: () -> Unit, val seekTo: (Long) -> Unit, val skip: (Long) -> Unit,
-    val next: () -> Unit, val volume: (Float) -> Unit, val chooseDevice: (RemoteDeviceUi) -> Unit, val openTargets: () -> Unit)
+    val next: () -> Unit, val volume: (Float) -> Unit, val chooseDevice: (RemoteDeviceUi) -> Unit, val openTargets: () -> Unit,
+    val cancel: () -> Unit = {})
 
-internal fun deviceIcon(name: String) = when {
-    name.contains("TV", ignoreCase = true) -> "tv"
-    name.contains("phone", ignoreCase = true) -> "phone"
+internal fun deviceIcon(platform: String) = when (platform) {
+    "android-tv" -> "tv"
+    "android-phone" -> "phone"
     else -> "desktop"
+}
+internal fun platformLabel(platform: String) = when (platform) {
+    "android-tv" -> "TV"
+    "android-phone" -> "Phone"
+    else -> "Desktop"
 }
 
 /**
@@ -113,6 +121,7 @@ internal fun deviceIcon(name: String) = when {
                         Text(ui.notice ?: "On ${playing.device}", color = if (ui.notice != null) T.Muted else T.Teal, fontSize = 12.sp,
                             lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    if (ui.pending) TextButton(onClick = actions.cancel) { Text("Cancel") }
                     CompanionIconButton(if (playing.playing) "pause" else "play",
                         if (playing.playing) "Pause on ${playing.device}" else "Play on ${playing.device}",
                         modifier = Modifier.size(48.dp).testTag("remote-bar-toggle"), onClick = actions.toggle)
@@ -124,9 +133,8 @@ internal fun deviceIcon(name: String) = when {
                     .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     CompanionIcon(ui.targetIcon, tint = T.Muted)
                     Spacer(Modifier.width(10.dp))
-                    Text("Play on ", color = T.Muted, fontSize = 13.sp)
                     Text(ui.target, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    ui.notice?.let { Text(it, color = T.Muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp)) }
+                    if (ui.pending) TextButton(onClick = actions.cancel) { Text("Cancel") }
                     CompanionIcon("down", tint = T.Muted)
                 }
             }
@@ -181,9 +189,10 @@ internal fun deviceIcon(name: String) = when {
                         playing.volume?.let { RemoteVolume(it, playing.device, actions) }
                     }
                     ui.notice?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
+                    if (ui.pending) TextButton(onClick = actions.cancel) { Text("Cancel") }
                     Text(if (playing != null) "Devices" else "Play on", color = T.Muted, fontSize = 12.sp)
                     Column(Modifier.testTag("remote-devices")) {
-                        ui.devices.forEach { device -> RemoteDeviceRow(device, moving = playing != null) { actions.chooseDevice(device) } }
+                        RemoteDeviceList(ui.devices, moving = playing != null, onChoose = actions.chooseDevice)
                         if (ui.devices.isEmpty()) Text("No other devices are running Ferrex.", color = T.Muted, fontSize = 14.sp)
                     }
                     Spacer(Modifier.height(12.dp))
@@ -222,24 +231,38 @@ internal fun deviceIcon(name: String) = when {
     }
 }
 
-@Composable private fun RemoteDeviceRow(device: RemoteDeviceUi, moving: Boolean, onClick: () -> Unit) {
-    val action = when {
-        device.renderingHere -> "Playing here"
-        moving -> "Move playback to ${device.name}"
-        else -> "Play on ${device.name}"
-    }
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = device.enabled && !device.renderingHere, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = action; device.status?.let { stateDescription = it } }
-        .testTag("remote-device:${device.key.client_device_id.value}").padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        CompanionIcon(device.icon, tint = if (device.renderingHere) T.Teal else if (device.enabled) T.Text else T.Muted.copy(alpha = .5f))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(device.name, fontSize = 15.sp, color = if (device.renderingHere) T.Teal else if (device.enabled) T.Text else T.Muted)
-            device.status?.let { Text(it, color = T.Muted, fontSize = 12.sp) }
+@Composable internal fun RemoteDeviceList(devices: List<RemoteDeviceUi>, moving: Boolean, onChoose: (RemoteDeviceUi) -> Unit) {
+    var offlineExpanded by remember { mutableStateOf(false) }
+    devices.filterNot { it.offline }.forEach { device -> RemoteDeviceRow(device,moving) { onChoose(device) } }
+    val offline=devices.filter { it.offline }
+    if(offline.isNotEmpty()) {
+        TextButton(onClick={offlineExpanded=!offlineExpanded},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+            Text("Offline (${offline.size})${if(offlineExpanded) " · Hide" else " · Show"}")
         }
-        if (device.renderingHere || (!moving && device.selected)) CompanionIcon("check", tint = T.Teal)
+        if(offlineExpanded) offline.forEach { device -> RemoteDeviceRow(device,moving) { onChoose(device) } }
     }
-    HorizontalDivider(color = T.Muted.copy(alpha = .12f))
+}
+
+@Composable internal fun RemoteDeviceRow(device: RemoteDeviceUi, moving: Boolean, onClick: () -> Unit) {
+    val enabled=device.enabled && !device.renderingHere
+    val action=device.primaryAction ?: if(moving) "Move here" else "Play here"
+    Row(Modifier.fillMaxWidth().padding(vertical=4.dp).clip(RoundedCornerShape(12.dp)).background(T.Drawer)
+        .clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        .semantics { contentDescription="$action on ${device.name}"; device.status?.let { stateDescription=it } }
+        .testTag("remote-device:${device.key.client_device_id.value}").padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+        CompanionIcon(device.icon,tint=if(device.renderingHere) T.Teal else T.Muted)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(device.name,fontSize=15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if(device.self) Text("This device",fontSize=12.sp,color=T.Teal)
+            device.status?.let { Text(it,color=T.Muted,fontSize=12.sp) }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.width(112.dp),contentAlignment=Alignment.CenterEnd) {
+            if(device.renderingHere) CompanionIcon("check",tint=T.Teal)
+            else TextButton(enabled=enabled,onClick=onClick,modifier=Modifier.heightIn(min=48.dp)) { Text(action) }
+        }
+    }
 }
 
 private fun Long?.remoteTime(): String {

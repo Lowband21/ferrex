@@ -397,10 +397,20 @@ pub fn episode_watch(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EpisodeRow {
+    /// Season number. Zero is an explicitly browsable Special, never ordinary next-up.
+    #[serde(default = "regular_season")]
+    pub season_number: u32,
+    /// Episode coordinate; hosts sort by (season, episode) before windowed scans.
+    #[serde(default)]
+    pub episode_number: u32,
     /// The episode.
     pub media: MediaKey,
     /// Its watch state, from [`episode_watch`] or the server's own status.
     pub watch: EpisodeWatch,
+}
+
+fn regular_season() -> u32 {
+    1
 }
 
 /// A next-episode scan carried across windows of rows (I3).
@@ -414,7 +424,7 @@ pub struct EpisodeRow {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EpisodeScan {
     /// The server's playable next-up; it wins over every row.
-    pub server: Option<MediaKey>,
+    pub server: Option<EpisodeRow>,
     /// The first resumable row so far.
     pub in_progress: Option<MediaKey>,
     /// The first unwatched row so far.
@@ -427,7 +437,7 @@ pub struct EpisodeScan {
 
 impl EpisodeScan {
     /// A scan that has read no rows yet.
-    pub fn new(server_playable: Option<MediaKey>) -> Self {
+    pub fn new(server_playable: Option<EpisodeRow>) -> Self {
         Self {
             server: server_playable,
             ..Self::default()
@@ -436,13 +446,16 @@ impl EpisodeScan {
 
     /// No later row can change the pick.
     pub fn settled(&self) -> bool {
-        self.server.is_some() || self.in_progress.is_some()
+        self.server.is_some_and(|row| row.season_number != 0)
+            || self.in_progress.is_some()
     }
 
     /// The episode the rows read so far pick: the server's next-up, else the
     /// first resumable row, else the first unwatched one (D7), else the first.
     pub fn pick(&self) -> Option<MediaKey> {
         self.server
+            .filter(|row| row.season_number != 0)
+            .map(|row| row.media)
             .or(self.in_progress)
             .or(self.unwatched)
             .or(self.first)
@@ -456,6 +469,9 @@ impl EpisodeScan {
                 break;
             }
             self.read = self.read.saturating_add(1);
+            if row.season_number == 0 {
+                continue;
+            }
             self.first.get_or_insert(row.media);
             match row.watch {
                 EpisodeWatch::InProgress => self.in_progress = Some(row.media),
@@ -471,16 +487,30 @@ impl EpisodeScan {
 
 /// The episode a series or season Play starts.
 ///
-/// The server's playable next-up wins. Otherwise, over `rows` in canonical
-/// order: the first resumable episode, else the first unwatched one (D7),
+/// A server UUID resolving to a known regular row wins. Unknown UUIDs fall
+/// back; callers with actual server coordinates use `next_episode_with_candidate`.
+/// Otherwise, over `rows` in canonical order: the first resumable episode, else the first unwatched one (D7),
 /// else the first. In-process hosts pass every row; a bridged host folds
 /// windows through [`EpisodeScan`].
 pub fn next_episode(
     rows: &[EpisodeRow],
     server_playable: Option<MediaKey>,
 ) -> Option<MediaKey> {
-    let mut scan = EpisodeScan::new(server_playable);
-    for window in rows.chunks(MAX_WINDOW) {
+    let candidate = server_playable
+        .and_then(|media| rows.iter().find(|row| row.media == media).copied());
+    next_episode_with_candidate(rows, candidate)
+}
+
+/// Coordinate-bearing server next-up, including a known regular candidate not
+/// present in the local rows. Unknown UUIDs must use `next_episode` and fall back.
+pub fn next_episode_with_candidate(
+    rows: &[EpisodeRow],
+    server: Option<EpisodeRow>,
+) -> Option<MediaKey> {
+    let mut scan = EpisodeScan::new(server);
+    let mut ordered = rows.to_vec();
+    ordered.sort_by_key(|row| (row.season_number, row.episode_number));
+    for window in ordered.chunks(MAX_WINDOW) {
         if scan.settled() {
             break;
         }
@@ -583,6 +613,12 @@ pub enum EffectResult {
     NextUp {
         /// The server's playable next episode, if it named one.
         playable: Option<MediaKey>,
+        /// Server candidate season. Specials never enter ordinary playback.
+        #[serde(default = "regular_season")]
+        season_number: u32,
+        /// Server candidate episode coordinate.
+        #[serde(default)]
+        episode_number: u32,
     },
     /// The series next-up read failed; the host's own pick plays.
     NextUpFailed,
@@ -971,9 +1007,19 @@ impl PlayIntent {
             ),
             (
                 Awaiting::NextUp { fallback },
-                EffectResult::NextUp { playable },
-            ) => self
-                .next_up(effects, authority, fallback, playable, start, policy),
+                EffectResult::NextUp {
+                    playable,
+                    season_number,
+                    ..
+                },
+            ) => self.next_up(
+                effects,
+                authority,
+                fallback,
+                playable.filter(|_| season_number != 0),
+                start,
+                policy,
+            ),
             (Awaiting::NextUp { fallback }, EffectResult::NextUpFailed) => {
                 self.next_up(effects, authority, fallback, None, start, policy)
             }
@@ -1063,4 +1109,16 @@ impl Controller for PlayIntent {
             wake_at_us: None,
         }
     }
+}
+
+/// Canonical ordinary series play-order key. Specials and missing files have no
+/// key; explicit Specials playback uses an item start, outside ordinary next-up.
+/// Hosts sort these scalar keys before windowing large series across FFI.
+pub fn series_episode_order_key(
+    season_number: u32,
+    episode_number: u32,
+    playable: bool,
+) -> Option<u64> {
+    (playable && season_number != 0)
+        .then_some((u64::from(season_number) << 32) | u64::from(episode_number))
 }

@@ -1314,6 +1314,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return super::update_shell_ui(state, target.message());
         }
         Message::Input(action) => {
+            if crate::remote::controller::is_open(state) {
+                return super::remote_scope::controller_input(state, action);
+            }
             if tenfoot::access::active(state) {
                 return tenfoot::access::update(
                     state,

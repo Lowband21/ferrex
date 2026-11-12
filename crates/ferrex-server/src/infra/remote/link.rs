@@ -47,7 +47,7 @@ pub async fn upgrade(
     };
     let hub = state.context().remote();
     let registration = hub.register(key);
-    let row = sqlx::query("SELECT d.metadata FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())")
+    let row = sqlx::query("SELECT d.metadata, d.device_name FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())")
         .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
     if row
         .try_get::<serde_json::Value, _>("metadata")
@@ -61,6 +61,19 @@ pub async fn upgrade(
     {
         return Err(StatusCode::FORBIDDEN);
     }
+    // Name decoding is best effort and cannot change link eligibility.
+    if let Some(name) = row
+        .try_get::<String, _>("device_name")
+        .ok()
+        .and_then(|name| Text::new(name).ok())
+    {
+        registration
+            .display_name
+            .lock()
+            .unwrap()
+            .get_or_insert(name);
+    }
+
     Ok(ws
         .max_message_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
         .max_frame_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
@@ -176,7 +189,7 @@ async fn serve_registered(
                                     let s1 = hub.now_us();
                                     match serde_json::from_str::<ClientFrame>(&text) {
                                         Ok(frame) => {
-                                            if let ClientFrame::Ping { c0 } = frame {
+                                            if let ClientFrame::Ping { c0, .. } = frame {
                                                 if !send(&hub, &mut socket, &ServerFrame::Pong { c0, s1, s2: hub.now_us() }).await { return ErrorCode::Overflow; }
                                             }
                                             if !hub.event(Event::Frame { link, frame }).await { return ErrorCode::ServerRestarting; }
@@ -536,7 +549,14 @@ mod tests {
         assert!(
             matches!(read(&mut first).await,ServerFrame::Roster(r) if r.devices.len()==1)
         );
-        write(&mut first, ClientFrame::Ping { c0: 123 }).await;
+        write(
+            &mut first,
+            ClientFrame::Ping {
+                c0: 123,
+                rtt_us: None,
+            },
+        )
+        .await;
         assert!(
             matches!(read(&mut first).await,ServerFrame::Pong { c0:123,s1,s2 } if s2>=s1)
         );
@@ -555,7 +575,14 @@ mod tests {
         );
         // Closing the old socket cannot disconnect the replacement.
         drop(first);
-        write(&mut second, ClientFrame::Ping { c0: 456 }).await;
+        write(
+            &mut second,
+            ClientFrame::Ping {
+                c0: 456,
+                rtt_us: None,
+            },
+        )
+        .await;
         assert!(matches!(
             read(&mut second).await,
             ServerFrame::Pong { c0: 456, .. }

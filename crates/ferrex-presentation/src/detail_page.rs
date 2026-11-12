@@ -91,6 +91,12 @@ pub enum WatchKnowledge {
     Loading,
     /// The read failed or found no record.
     Unavailable,
+    /// A season or series with a usable resolved count.
+    Partial {
+        watched: u32,
+        total: u32,
+        in_progress: u32,
+    },
     /// Read.
     Known {
         /// The page's item counts as watched.
@@ -1098,32 +1104,56 @@ fn watch_actions(facts: &DetailFacts) -> Vec<DetailAction> {
         )));
     }
     if watch.manual {
-        let watched = matches!(
-            watch.knowledge,
-            WatchKnowledge::Known { watched: true, .. }
-        );
-        let label = text(if watch.pending {
-            copy::UPDATING
-        } else if watched {
-            copy::MARK_UNWATCHED
-        } else {
-            copy::MARK_WATCHED
-        });
-        actions.push(gated(if watched {
-            watch_action(
-                K::MarkUnwatched,
+        let (can_watched, can_unwatched) = match watch.knowledge {
+            WatchKnowledge::Partial {
+                watched,
+                total,
+                in_progress,
+            } => (watched < total, watched > 0 || in_progress > 0),
+            WatchKnowledge::Known { watched, .. } => (!watched, watched),
+            _ => (true, false),
+        };
+        let scope = match facts.kind {
+            DetailKind::Series => {
+                Some(crate::watch_actions::WatchScopeKind::Series)
+            }
+            DetailKind::Season => {
+                Some(crate::watch_actions::WatchScopeKind::Season)
+            }
+            _ => None,
+        };
+        for (offered, watched) in [(can_watched, true), (can_unwatched, false)]
+        {
+            if !offered {
+                continue;
+            }
+            let mut label = text(if watch.pending {
+                copy::UPDATING
+            } else if watched {
+                copy::MARK_WATCHED
+            } else {
+                copy::MARK_UNWATCHED
+            });
+            if !watch.pending
+                && let Some(scope) = scope
+            {
+                label.en = crate::watch_actions::action_label(scope, watched);
+            }
+            actions.push(gated(watch_action(
+                if watched {
+                    K::MarkWatched
+                } else {
+                    K::MarkUnwatched
+                },
                 label,
                 ActionRole::Secondary,
-                WatchCommand::MarkUnwatched,
-            )
-        } else {
-            watch_action(
-                K::MarkWatched,
-                label,
-                ActionRole::Primary,
-                WatchCommand::MarkWatched,
-            )
-        }));
+                if watched {
+                    WatchCommand::MarkWatched
+                } else {
+                    WatchCommand::MarkUnwatched
+                },
+            )));
+        }
     }
     if watch.undo {
         actions.push(gated(watch_action(
@@ -1393,4 +1423,89 @@ impl Controller for DetailPage {
             wake_at_us: None,
         }
     }
+}
+
+/// Season ordering for selectors: Specials come last.
+pub fn season_order(number: u32) -> u32 {
+    if number == 0 { u32::MAX } else { number }
+}
+
+/// Shared season title.
+pub fn season_label(number: u32) -> String {
+    if number == 0 {
+        "Specials".into()
+    } else {
+        format!("Season {number}")
+    }
+}
+
+/// Playback action identifies the episode and exact saved position on every host.
+pub fn episode_play_label(
+    resume: bool,
+    season: u32,
+    episode: u32,
+    position_ms: Option<u64>,
+) -> String {
+    let verb = if resume { "Resume" } else { "Play" };
+    let base = format!("{verb} S{season} E{episode}");
+    match position_ms.filter(|_| resume) {
+        Some(ms) => {
+            let seconds = ms / 1000;
+            format!("{base} · {}:{:02}", seconds / 60, seconds % 60)
+        }
+        None => base,
+    }
+}
+
+/// Shared parent facts for an episode. Hosts supply titles and actual catalogue
+/// UUIDs; navigation owns the Parent pop/replace policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailParents {
+    /// Parent series UUID.
+    pub series: crate::play_intent::MediaKey,
+    /// Parent series title.
+    pub series_title: String,
+    /// Actual season UUID, including explicit Specials.
+    pub season: crate::play_intent::MediaKey,
+    /// Season number.
+    pub season_number: u32,
+    /// Episode to highlight on the parent.
+    pub episode: Option<crate::play_intent::MediaKey>,
+}
+/// A visible labelled parent control, carried out with SeriesNavigate Parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DetailParentAction {
+    /// Visible and accessible label.
+    pub label: CopyText,
+    /// Series destination.
+    pub series: crate::play_intent::MediaKey,
+    /// Selection on that series page.
+    pub selection: crate::navigation::SeriesSelection,
+}
+/// Two bounded parent actions, with shared identities, selection and copy.
+pub fn parent_actions(facts: &DetailParents) -> Vec<DetailParentAction> {
+    let selection = crate::navigation::SeriesSelection {
+        season: facts.season,
+        episode: facts.episode,
+    };
+    vec![
+        DetailParentAction {
+            label: CopyText::new(
+                "detail.parent.series",
+                format!("Series: {}", facts.series_title),
+            ),
+            series: facts.series,
+            selection,
+        },
+        DetailParentAction {
+            label: CopyText::new(
+                "detail.parent.season",
+                season_label(facts.season_number),
+            ),
+            series: facts.series,
+            selection,
+        },
+    ]
 }

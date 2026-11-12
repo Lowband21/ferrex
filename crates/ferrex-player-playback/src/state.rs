@@ -68,6 +68,8 @@ pub struct PlayerDomainState {
         Option<crate::channel_mode::ChannelPlaybackTicket>,
     pub channel_seek_after: Option<crate::contract::EventSequence>,
     pub last_channel_observation: Option<(SessionGeneration, u64)>,
+    pub last_channel_checkpoint: Option<Instant>,
+    pub last_channel_paused: bool,
     // Current media
     pub current_media: Option<MediaFile>,
     pub current_media_id: Option<MediaID>,
@@ -293,6 +295,8 @@ impl Default for PlayerDomainState {
             pending_channel_ticket: None,
             channel_seek_after: None,
             last_channel_observation: None,
+            last_channel_checkpoint: None,
+            last_channel_paused: false,
             current_media: None,
             current_media_id: None,
             presentation_title: None,
@@ -377,6 +381,8 @@ impl PlayerDomainState {
         self.pending_eof = None;
         self.delivered_eof = None;
         self.last_channel_observation = None;
+        self.last_channel_checkpoint = None;
+        self.last_channel_paused = false;
         Some(next)
     }
 

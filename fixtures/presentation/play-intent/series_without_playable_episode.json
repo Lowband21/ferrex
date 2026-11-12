@@ -43,7 +43,9 @@
           "op": 1,
           "result": {
             "next_up": {
-              "playable": null
+              "episode_number": 0,
+              "playable": null,
+              "season_number": 1
             }
           }
         }

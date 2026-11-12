@@ -26,7 +26,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     audioSummary: String, subtitleSummary: String, safeFocus: FocusRequester,
     onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit, onSeekForward: () -> Unit,
     onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier, bufferedPositionMs: Long = positionMs) {
     ModernBrowseTypography {
         Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
             listOf(Color.Transparent, Color(0xD60A1117), Color(0xED0A1117)))).padding(horizontal = 48.dp),
@@ -34,6 +34,8 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
             Spacer(Modifier.height(7.dp))
             val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = .33f))) {
+                val buffered = if (durationMs > 0) (bufferedPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                Box(Modifier.fillMaxWidth(buffered).fillMaxHeight().background(Color.White.copy(alpha = .48f)))
                 Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFF85C6C8)))
             }
             Row(Modifier.fillMaxWidth().height(17.dp), horizontalArrangement = Arrangement.SpaceBetween) {

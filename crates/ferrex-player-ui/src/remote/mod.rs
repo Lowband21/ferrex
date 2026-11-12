@@ -1,5 +1,7 @@
 //! Remote projection and adapter over the ordinary application player.
+pub mod controller;
 mod link;
+use crate::domains::ui::channels::remote_playback as channel_playback;
 use crate::{
     common::messages::DomainMessage,
     domains::{
@@ -46,6 +48,25 @@ pub enum Message {
         >,
     },
     Tick,
+    OpenController,
+    CloseController,
+    PlayOn {
+        item: Item,
+        from: From,
+    },
+    ChooseDevice(DeviceKey),
+    FollowSession(SessionId),
+    SubmitIntent(Intent),
+    CancelIntent,
+    ConfirmIntent,
+    ToggleOffline,
+    ProposedName(String),
+    DeviceNameDraft {
+        id: String,
+        name: String,
+    },
+    SaveDeviceName(String),
+    DeviceNameSaved(Result<String, String>),
 }
 /// mpv applies seeks and rate changes within tens of milliseconds; measurement
 /// replaces these seeds on the first move.
@@ -91,6 +112,8 @@ pub struct Owner {
     muted_output: bool,
     /// A finished acquisition stays with its follower so a re-sent Follow does not re-acquire.
     aligned: Option<(SessionId, Item, Acquisition)>,
+    controller: controller::Controller,
+    proposed_name: String,
 }
 impl std::fmt::Debug for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,7 +135,7 @@ impl Default for Owner {
             you: None,
             roster: None,
             state: DeviceState {
-                name: Text::new("Ferrex desktop").unwrap(),
+                name: Text::new(friendly_name()).unwrap(),
                 accepts_remote_start: true,
                 background: false,
                 volume_ppm: 1_000_000,
@@ -136,6 +159,8 @@ impl Default for Owner {
             fade: None,
             muted_output: false,
             aligned: None,
+            controller: controller::Controller::default(),
+            proposed_name: friendly_name(),
         }
     }
 }
@@ -190,6 +215,7 @@ impl Owner {
             command: command.id,
             result: result.clone(),
         });
+        self.completed.retain(|(old, _)| old.id != command.id);
         if self.completed.len() == 64 {
             self.completed.pop_front();
         }
@@ -212,7 +238,7 @@ pub fn revoke(state: &mut State) -> Task<DomainMessage> {
     state.remote.state.session = None;
     state.remote.state.last_intents = Limited::default();
     state.remote.template = None;
-    state.remote.completed.clear();
+    state.remote.controller = controller::Controller::default();
     task
 }
 
@@ -260,8 +286,8 @@ fn finish_follow(state: &mut State, mut p: Pending) {
     if let (CommandBody::Follow { session, item, .. }, Some(acquisition)) =
         (&p.command.body, p.acquisition.take())
     {
-        let measured =
-            server_now(state).and_then(|now| acquisition.measured_timeline(now));
+        let measured = server_now(state)
+            .and_then(|now| acquisition.measured_timeline(now));
         if let (Some(timeline), Some(native)) =
             (measured, state.remote.state.session.as_mut())
             && native.id == *session
@@ -276,7 +302,10 @@ fn finish_follow(state: &mut State, mut p: Pending) {
     state.remote.finish(p.command, CommandResult::Ok);
 }
 fn server_now(state: &State) -> Option<u64> {
-    state.remote.clock.server_us(state.remote.us(Instant::now()))
+    state
+        .remote
+        .clock
+        .server_us(state.remote.us(Instant::now()))
 }
 /// Executes acquisition actions through ordinary player inputs; true when done.
 fn apply_acts(
@@ -308,9 +337,29 @@ fn apply_acts(
     }
     done
 }
+fn cancel_loads(state: &mut State) {
+    let pending = state.remote.pending.take().map(|p| p.command);
+    let queued = state.remote.queue.drain(..).collect::<Vec<_>>();
+    for command in pending.into_iter().chain(queued) {
+        if matches!(
+            command.body,
+            CommandBody::Load { .. }
+                | CommandBody::LoadChannel { .. }
+                | CommandBody::ExitChannel { .. }
+        ) {
+            state.remote.finish(
+                command,
+                CommandResult::Err {
+                    detail: Text::new("Playback was closed on this device.")
+                        .unwrap(),
+                },
+            );
+        }
+    }
+}
 fn stop(state: &mut State) -> Task<DomainMessage> {
+    cancel_loads(state);
     ordinary::cancel_pending(state);
-    state.remote.pending = None;
     state.remote.aligned = None;
     restore_output(state);
     state.remote.template = None;
@@ -318,19 +367,23 @@ fn stop(state: &mut State) -> Task<DomainMessage> {
     player(state, PlayerMessage::Stop)
 }
 fn cancel_unpromoted(state: &mut State) -> Task<DomainMessage> {
-    state.remote.queue.clear();
     if state
         .remote
         .template
         .as_ref()
         .is_some_and(|s| s.role == Role::Follower)
         || state.remote.pending.as_ref().is_some_and(|p| {
-            p.prepared && matches!(p.command.body, CommandBody::Load { .. })
+            matches!(
+                p.command.body,
+                CommandBody::Load { .. }
+                    | CommandBody::LoadChannel { .. }
+                    | CommandBody::ExitChannel { .. }
+            )
         })
     {
         stop(state)
     } else {
-        state.remote.pending = None;
+        cancel_loads(state);
         Task::none()
     }
 }
@@ -342,6 +395,19 @@ pub fn local_start(state: &mut State) -> Task<DomainMessage> {
 }
 pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     match message {
+        message @ (Message::OpenController
+        | Message::CloseController
+        | Message::PlayOn { .. }
+        | Message::ChooseDevice(_)
+        | Message::FollowSession(_)
+        | Message::SubmitIntent(_)
+        | Message::CancelIntent
+        | Message::ConfirmIntent
+        | Message::ToggleOffline
+        | Message::ProposedName(_)
+        | Message::DeviceNameDraft { .. }
+        | Message::SaveDeviceName(_)
+        | Message::DeviceNameSaved(_)) => controller::update(state, message),
         Message::Transport { run, message } => {
             if run == state.remote.run && state.is_authenticated {
                 update(state, *message)
@@ -358,7 +424,11 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             let hello = Hello {
                 protocol: PROTOCOL,
                 run: state.remote.run,
-                roles: Limited::new(vec![LinkRole::Output]).unwrap(),
+                roles: Limited::new(vec![
+                    LinkRole::Output,
+                    LinkRole::Controller,
+                ])
+                .unwrap(),
                 platform: Text::new("desktop").unwrap(),
                 caps: Caps {
                     video: true,
@@ -389,10 +459,13 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 state.remote.boot = boot_id;
                 state.remote.clock.reset(boot_id);
                 state.remote.roster = None;
-                state.remote.completed.clear();
+
                 state.remote.last_ping = Some(Instant::now());
                 let c0 = state.remote.us(Instant::now());
-                state.remote.send(ClientFrame::Ping { c0 });
+                state.remote.send(ClientFrame::Ping {
+                    c0,
+                    rtt_us: self::rtt(&state.remote),
+                });
                 task
             }
             ServerFrame::Pong { c0, s1, s2 } => {
@@ -450,18 +523,6 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                         ),
                     );
                 }
-                if state.remote.expired(&command, Instant::now())
-                    && !matches!(command.body, CommandBody::Adopt { .. })
-                {
-                    state.remote.finish(
-                        command,
-                        CommandResult::Err {
-                            detail: Text::new("Playback request timed out.")
-                                .unwrap(),
-                        },
-                    );
-                    return Task::none();
-                }
                 if let Some((_, result)) =
                     state.remote.completed.iter().find(|(old, _)| {
                         old.id == command.id
@@ -479,6 +540,18 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     });
                     return Task::none();
                 }
+                if state.remote.expired(&command, Instant::now())
+                    && !matches!(command.body, CommandBody::Adopt { .. })
+                {
+                    state.remote.finish(
+                        command,
+                        CommandResult::Err {
+                            detail: Text::new("Playback request timed out.")
+                                .unwrap(),
+                        },
+                    );
+                    return Task::none();
+                }
                 if state.remote.pending.as_ref().is_some_and(|p| {
                     p.command.id == command.id
                         && (!matches!(command.body, CommandBody::Follow { .. })
@@ -493,7 +566,11 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                         | CommandBody::Follow { .. }
                         | CommandBody::Adopt { .. }
                         | CommandBody::Release { .. }
-                ) {
+                ) || (matches!(command.body, CommandBody::Control { .. })
+                    && state.remote.pending.as_ref().is_some_and(|p| {
+                        matches!(p.command.body, CommandBody::Follow { .. })
+                    }))
+                {
                     return execute(state, command);
                 }
                 if state.remote.pending.is_none() {
@@ -510,7 +587,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 state.remote.linked = false;
                 cancel_unpromoted(state)
             }
-            ServerFrame::IntentStatus { .. } => Task::none(),
+            ServerFrame::IntentStatus { id, status } => {
+                controller::status(state, id, status);
+                Task::none()
+            }
         },
         Message::Hydrated { command, response } => {
             if !state
@@ -597,7 +677,8 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         queue: queue.clone(),
         outputs: Limited::default(),
         members: Limited::default(),
-                duration_us: None,
+        duration_us: None,
+        channel: None,
     })
 }
 fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
@@ -634,6 +715,62 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
 }
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
     match &command.body {
+        CommandBody::ExitChannel { session, channel } => {
+            if !state.remote.template.as_ref().is_some_and(|s| {
+                s.id == *session
+                    && s.channel
+                        .as_ref()
+                        .is_some_and(|c| c.channel_id == channel.channel_id)
+            }) {
+                state.remote.finish(
+                    command,
+                    CommandResult::Err {
+                        detail: Text::new("Channel playback changed.").unwrap(),
+                    },
+                );
+                return Task::none();
+            }
+            let channel_id = channel.channel_id;
+            let command_id = command.id;
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                acquisition: None,
+                prepared: false,
+                previous_native: None,
+            });
+            channel_playback::exit(state, channel_id, command_id)
+        }
+        CommandBody::LoadChannel { channel, start, .. } => {
+            if *start == Start::Prepare {
+                state.remote.finish(command,CommandResult::Err{detail:Text::new("Channel handoff cannot prepare an ordinary follower.").unwrap()});
+                return Task::none();
+            }
+            let channel_id = channel.channel_id;
+            let personal = channel.kind == ChannelKind::Personal;
+            let start_paused = *start == Start::Paused;
+            let command_id = command.id;
+            let previous_native = state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .map(|s| s.generation);
+            state.remote.pending = Some(Pending {
+                command,
+                applied: Instant::now(),
+                acquisition: None,
+                prepared: false,
+                previous_native,
+            });
+            channel_playback::resume(
+                state,
+                channel_id,
+                personal,
+                start_paused,
+                command_id,
+            )
+        }
         CommandBody::Load {
             session,
             owner_rev,
@@ -765,6 +902,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 );
                 return Task::none();
             }
+            restore_output(state);
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
@@ -818,7 +956,8 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 _ => None,
             };
             if let Some(done) = acquisition.as_ref().filter(|a| a.is_done()) {
-                state.remote.aligned = Some((*session, item.clone(), done.clone()));
+                state.remote.aligned =
+                    Some((*session, item.clone(), done.clone()));
                 state.remote.finish(command, CommandResult::Ok);
                 return Task::none();
             }
@@ -849,6 +988,16 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 );
                 return Task::none();
             };
+            if current.channel.is_some() {
+                state.remote.pending = Some(Pending {
+                    command,
+                    applied: Instant::now(),
+                    acquisition: None,
+                    prepared: false,
+                    previous_native: None,
+                });
+                return player(state, PlayerMessage::NextEpisode);
+            }
             let Some(item) = current.queue.first().cloned() else {
                 state.remote.finish(
                     command,
@@ -936,6 +1085,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
 }
 fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
+    controller::tick(state);
     let mut tasks = Vec::new();
     if state
         .remote
@@ -955,9 +1105,10 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         tasks.push(cancel_unpromoted(state));
     }
     // A Follow pings quickly so the clock mapping is tight while it acquires.
-    let following = state.remote.pending.as_ref().is_some_and(|p| {
-        matches!(p.command.body, CommandBody::Follow { .. })
-    });
+    let following =
+        state.remote.pending.as_ref().is_some_and(|p| {
+            matches!(p.command.body, CommandBody::Follow { .. })
+        });
     let ping_every = if following {
         Duration::from_millis(250)
     } else {
@@ -972,7 +1123,34 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     {
         state.remote.last_ping = Some(now);
         let c0 = state.remote.us(now);
-        state.remote.send(ClientFrame::Ping { c0 });
+        state.remote.send(ClientFrame::Ping {
+            c0,
+            rtt_us: self::rtt(&state.remote),
+        });
+    }
+    if let Some(p) = state.remote.pending.as_ref() {
+        let descriptor = match &p.command.body {
+            CommandBody::ExitChannel { channel, .. }
+            | CommandBody::LoadChannel { channel, .. } => Some(channel.clone()),
+            _ => None,
+        };
+        if let Some(channel) = descriptor {
+            match channel_playback::status(state, channel.channel_id) {
+                Err(error) => tasks.push(fail(state, &error)),
+                Ok(channel_playback::ChannelRemoteStatus::Exited)
+                    if matches!(
+                        p.command.body,
+                        CommandBody::ExitChannel { .. }
+                    ) =>
+                {
+                    let p = state.remote.pending.take().unwrap();
+                    state.remote.template = None;
+                    state.remote.state.session = None;
+                    state.remote.finish(p.command, CommandResult::Ok);
+                }
+                _ => {}
+            }
+        }
     }
     // Acquisition timers (bursts, draining, fade) advance without samples too.
     if let Some(now_us) = server_now(state)
@@ -1075,6 +1253,45 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             }
         }
     }
+    if let Some(p) = state.remote.pending.as_ref() {
+        if let CommandBody::LoadChannel {
+            session,
+            owner_rev,
+            channel,
+            ..
+        } = &p.command.body
+        {
+            if channel_playback::descriptor(state)
+                .is_some_and(|(id, _, _)| id == channel.channel_id)
+                && snapshot
+                    .as_ref()
+                    .is_some_and(|s| Some(s.generation) != p.previous_native)
+                && let Some(id) = state.domains.player.state.current_media_id
+            {
+                state.remote.template = Some(Session {
+                    id: *session,
+                    owner_rev: *owner_rev,
+                    item: Item {
+                        id: *id.as_uuid(),
+                        kind: Kind::Video,
+                    },
+                    rendering: Rendering::Loading,
+                    role: Role::Leader,
+                    timeline: PlaybackTimeline {
+                        clock_id: state.remote.boot,
+                        anchor_us: 0,
+                        position_us: 0,
+                        rate_ppm: 0,
+                    },
+                    queue: Limited::default(),
+                    outputs: Limited::default(),
+                    members: Limited::default(),
+                    duration_us: None,
+                    channel: Some(channel.clone()),
+                });
+            }
+        }
+    }
     let current_id = state
         .domains
         .player
@@ -1082,20 +1299,48 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         .current_media_id
         .map(|id| *id.as_uuid());
     if let (Some(snapshot), Some(id)) = (snapshot, current_id) {
-        if !state
+        if !state.remote.pending.as_ref().is_some_and(|p| {
+            matches!(
+                p.command.body,
+                CommandBody::Load { .. } | CommandBody::LoadChannel { .. }
+            )
+        }) && state
             .remote
-            .pending
+            .template
             .as_ref()
-            .is_some_and(|p| matches!(p.command.body, CommandBody::Load { .. }))
-            && state
+            .is_none_or(|s| s.item.id != id)
+        {
+            let channel = channel_playback::descriptor(state).map(
+                |(channel_id, personal, title)| ChannelSession {
+                    channel_id,
+                    kind: if personal {
+                        ChannelKind::Personal
+                    } else {
+                        ChannelKind::Finite
+                    },
+                    title: Text::new(title)
+                        .unwrap_or_else(|_| Text::new("Channel").unwrap()),
+                },
+            );
+            let continuing = state
                 .remote
                 .template
                 .as_ref()
-                .is_none_or(|s| s.item.id != id)
-        {
+                .filter(|s| {
+                    s.channel.is_some()
+                        && s.channel.as_ref().map(|c| c.channel_id)
+                            == channel.as_ref().map(|c| c.channel_id)
+                })
+                .cloned();
             state.remote.template = Some(Session {
-                id: SessionId(Uuid::new_v4()),
-                owner_rev: OwnerRev::LOCAL,
+                id: continuing
+                    .as_ref()
+                    .map(|s| s.id)
+                    .unwrap_or(SessionId(Uuid::new_v4())),
+                owner_rev: continuing
+                    .as_ref()
+                    .map(|s| s.owner_rev)
+                    .unwrap_or(OwnerRev::LOCAL),
                 item: Item {
                     id,
                     kind: Kind::Video,
@@ -1112,6 +1357,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 outputs: Limited::default(),
                 members: Limited::default(),
                 duration_us: None,
+                channel,
             });
         }
         if let Some(sample) = snapshot.native_sample.as_ref().filter(|s| {
@@ -1239,7 +1485,9 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                         .remote
                                         .clock
                                         .server_us(
-                                            state.remote.us(sample.requested_at),
+                                            state
+                                                .remote
+                                                .us(sample.requested_at),
                                         )
                                         .unwrap_or(0),
                                     server_us,
@@ -1262,7 +1510,10 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                 let acts = p
                                     .acquisition
                                     .get_or_insert_with(|| {
-                                        Acquisition::new(leader_timeline, now_us)
+                                        Acquisition::new(
+                                            leader_timeline,
+                                            now_us,
+                                        )
                                     })
                                     .step(
                                         now_us,
@@ -1288,6 +1539,11 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                 } else {
                                     native.rendering == Rendering::Paused
                                 };
+                        }
+                        CommandBody::LoadChannel { channel, start, .. } => {
+                            complete=fresh && Some(snapshot.generation)!=p.previous_native && native.channel.as_ref().is_some_and(|c|c.channel_id==channel.channel_id)
+                                && matches!(channel_playback::status(state,channel.channel_id),Ok(channel_playback::ChannelRemoteStatus::Playing|channel_playback::ChannelRemoteStatus::Paused))
+                                && (if *start==Start::Paused {native.rendering==Rendering::Paused}else{native.rendering==Rendering::Playing});
                         }
                         CommandBody::Adopt { .. } => {
                             complete = fresh
@@ -1419,15 +1675,17 @@ mod tests {
         let mut app = State::new("http://127.0.0.1:9/remote-regression".into());
         let now = chrono::Utc::now();
         app.content_access =
-            Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id: Uuid::new_v4(),
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![],
-                verified_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-            }));
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id: Uuid::new_v4(),
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         let s = session();
         let load = command(CommandBody::Load {
             session: s.id,
@@ -1660,15 +1918,17 @@ mod tests {
         // Replacement Load must have ordinary metadata-read authority; without
         // it the request correctly fails before the observation wait can start.
         app.content_access =
-            Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id: Uuid::new_v4(),
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![],
-                verified_at: chrono::Utc::now(),
-                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            }));
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id: Uuid::new_v4(),
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![],
+                    verified_at: chrono::Utc::now(),
+                    expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                },
+            ));
         app.remote.linked = true;
         let mut current = session();
         current.rendering = Rendering::Buffering;
@@ -1712,3 +1972,28 @@ mod tests {
 #[cfg(test)]
 #[path = "load_lifecycle_tests.rs"]
 mod load_lifecycle_tests;
+
+fn rtt(owner: &Owner) -> Option<u64> {
+    owner.clock.uncertainty_us().map(|us| us.saturating_mul(2))
+}
+fn friendly_name() -> String {
+    let os = if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "macos") {
+        "Mac"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "Desktop"
+    };
+    let host = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_default();
+    let host = host.trim();
+    if host.is_empty() {
+        format!("{os} desktop")
+    } else {
+        format!("{os} desktop · {host}")
+    }
+}

@@ -1593,11 +1593,32 @@ impl AuthManager {
         password: String,
         remember_device: bool,
     ) -> AuthResult<PlayerAuthResult> {
+        self.authenticate_device_named(
+            username,
+            password,
+            remember_device,
+            None,
+        )
+        .await
+    }
+    pub async fn authenticate_device_named(
+        &self,
+        username: String,
+        password: String,
+        remember_device: bool,
+        name: Option<String>,
+    ) -> AuthResult<PlayerAuthResult> {
         let epoch = self.begin_session().await;
         let setup = self.device_setup.lock().await;
         self.check_epoch(epoch)?;
         let identity = self.get_or_create_device_identity().await?;
-        let device_info = Self::device_info_for_identity(&identity);
+        let mut device_info = Self::device_info_for_identity(&identity);
+        if let Some(name) = name
+            .map(|n| n.trim().chars().take(128).collect::<String>())
+            .filter(|n| !n.is_empty())
+        {
+            device_info.device_name = name;
+        }
         let signing_key = if remember_device {
             Some(self.ensure_device_signing_key().await?)
         } else {
@@ -2316,7 +2337,7 @@ fn get_device_name() -> String {
             if let Ok(name) = String::from_utf8(output.stdout) {
                 let name = name.trim();
                 if !name.is_empty() {
-                    return name.to_string();
+                    return format!("Mac · {name}");
                 }
             }
         }
@@ -2328,7 +2349,7 @@ fn get_device_name() -> String {
         if let Ok(hostname) = std::fs::read_to_string("/etc/hostname") {
             let hostname = hostname.trim();
             if !hostname.is_empty() {
-                return hostname.to_string();
+                return format!("Linux desktop · {hostname}");
             }
         }
     }
@@ -2340,7 +2361,7 @@ fn get_device_name() -> String {
             if let Ok(name) = String::from_utf8(output.stdout) {
                 let name = name.trim();
                 if !name.is_empty() {
-                    return name.to_string();
+                    return format!("Windows desktop · {name}");
                 }
             }
         }

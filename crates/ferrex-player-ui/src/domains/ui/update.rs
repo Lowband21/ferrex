@@ -91,6 +91,9 @@ fn update_ui_inner(
         }
     }
     match message {
+        UiMessage::Remote(message) => {
+            DomainUpdateResult::task(crate::remote::update(state, message))
+        }
         UiMessage::FrameTick(now) => update_frame_tick(state, now),
         UiMessage::Shell(shell_msg) => update_shell_ui(state, shell_msg),
         UiMessage::Interaction(interaction_msg) => {

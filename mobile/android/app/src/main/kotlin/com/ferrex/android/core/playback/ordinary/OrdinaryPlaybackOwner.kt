@@ -79,9 +79,23 @@ internal class OrdinaryPlaybackOwner(
         var serviceEof: OrdinaryServiceEofPort? = null
         var capturedServiceEof: OrdinaryServiceEofPort? = null
         var canonicalEofContinuationPending = false
-        fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase != OrdinaryJournalPhase.Rejected &&
+        init {
+            // Uncertain observations retain their original ID/body. Later heartbeats cannot
+            // overtake them, but a transient network error must not stop progress forever.
+            processScope.launch {
+                var failures = 0
+                while (isActive && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)) {
+                    delay(if (failures == 0) 1_000 else (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000))
+                    if ((record.pending != null || staged != null || record.terminalIntent != null) && current()) {
+                        val result = retryObservation(issued.operationId)
+                        failures = if (result is ApiResult.Success) 0 else failures + 1
+                    }
+                }
+            }
+        }
+        fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) &&
             (record.phase != OrdinaryJournalPhase.Closed || canonicalEofContinuationPending)
-        fun current() = nativeCurrent() && writer.current() && authorized(issued.route)
+        fun current() = nativeCurrent() && record.phase != OrdinaryJournalPhase.Rejected && writer.current() && authorized(issued.route)
     }
     fun hasInstalledContext(context: WirePlaybackContext?): Boolean {
         val ordinary = context as? WirePlaybackContext.Ordinary ?: return false
@@ -216,14 +230,16 @@ internal class OrdinaryPlaybackOwner(
         }
     }
 
-    fun launch(issued: IssuedOrdinaryPlayback): Boolean = launchOwned(issued, null, { true })
+    fun launch(issued: IssuedOrdinaryPlayback, startPaused: Boolean = false, caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null): Boolean = launchOwned(issued, null, { true },
+        PlaybackStartState(!startPaused, PlaybackTrackPreferences()), caller)
     fun launchAllocated(issued: IssuedOrdinaryPlayback, generation: Long, isAuthorized: () -> Boolean): Boolean =
         launchOwned(issued, generation, isAuthorized)
     fun launchAllocatedTransfer(issued: IssuedOrdinaryPlayback, generation: Long,
         startState: com.ferrex.android.core.playback.PlaybackStartState, isAuthorized: () -> Boolean): Boolean =
         launchOwned(issued, generation, isAuthorized, startState)
     private fun launchOwned(issued: IssuedOrdinaryPlayback, allocatedGeneration: Long?, isAuthorized: () -> Boolean,
-        startState: com.ferrex.android.core.playback.PlaybackStartState? = null): Boolean {
+        startState: com.ferrex.android.core.playback.PlaybackStartState? = null,
+        caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null): Boolean {
         val session = sessions[issued.operationId] ?: return false
         if (issued.owner !== this || session.issued !== issued || issued.installed || !session.current()) return false
         val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null,
@@ -250,7 +266,7 @@ internal class OrdinaryPlaybackOwner(
                 request(issued.route.copy(startOver = true, startPositionSeconds = 0.0), current, complete)
             } })
         val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }), startState)
-        val admitted = if (allocatedGeneration == null) host.launchExecution(execution)
+        val admitted = if (allocatedGeneration == null) host.launchExecution(execution, caller)
             else host.launchAllocatedExecution(execution, allocatedGeneration, isAuthorized)
         if (!admitted) return false
         issued.installed = true
@@ -304,6 +320,7 @@ internal class OrdinaryPlaybackOwner(
             if (session.record.pending == null) return@withLock when {
                 session.record.phase == OrdinaryJournalPhase.Closed -> ApiResult.Success(Unit)
                 session.record.terminalIntent != null -> sendTerminal(session)
+                session.record.phase == OrdinaryJournalPhase.Installed && session.record.lastReceipt != null -> ApiResult.Success(Unit)
                 else -> stale()
             }
             val result = sendPending(session)
@@ -349,7 +366,7 @@ internal class OrdinaryPlaybackOwner(
         persist(session, session.record.copy(lastDispatchEndpoint = sender.scope))
         val result = withContext(NonCancellable) { sender.observe(request.binding.viewingId, pending.body) }
         if (result is OrdinaryHttpResult.Failure) {
-            persist(session, if (result.delivery == CompanionDelivery.Rejected) session.record.copy(phase = OrdinaryJournalPhase.Rejected)
+            persist(session, if (result.delivery == CompanionDelivery.Rejected && result.code != "watch_retry" && result.status !in listOf(401, 403)) session.record.copy(phase = OrdinaryJournalPhase.Rejected)
                 else session.record.copy(pending = pending.copy(uncertain = true)))
             return if (result.delivery == CompanionDelivery.Rejected) ApiResult.HttpError(result.status ?: 409, result.code ?: "Ordinary observation rejected")
                 else ApiResult.NetworkError("Ordinary result is unconfirmed; retry the original observation")

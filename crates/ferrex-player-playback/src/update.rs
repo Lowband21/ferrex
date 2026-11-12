@@ -1010,7 +1010,9 @@ where
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            if state.companion_eof_broker && P::supports_companion_eof_broker()
+            if !matches!(state.playback_context, PlaybackContext::Channel(_))
+                && state.companion_eof_broker
+                && P::supports_companion_eof_broker()
             {
                 let eof = match state.capture_companion_eof() {
                     Ok(eof)
@@ -3193,7 +3195,20 @@ fn channel_snapshot_task<P: PlaybackUpdatePort + 'static>(
         {
             return Task::none();
         }
+        let seek_completed = state.channel_seek_after.is_some();
+        let paused = snapshot.state == PlaybackState::Paused;
+        let pause_changed = paused && !state.last_channel_paused;
+        state.last_channel_paused = paused;
+        if !seek_completed
+            && !pause_changed
+            && state
+                .last_channel_checkpoint
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(10))
+        {
+            return Task::none();
+        }
         state.channel_seek_after = None;
+        state.last_channel_checkpoint = Some(std::time::Instant::now());
         observation
     } else {
         let PlaybackContext::Channel(ticket) = state.playback_context.clone()
@@ -5236,6 +5251,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sixty_hz_channel_positions_emit_one_checkpoint_per_ten_seconds() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        RECORDS.lock().unwrap().clear();
+        let mut state = PlayerDomainState::default();
+        state.playback_generation = crate::contract::SessionGeneration::new(7);
+        state.playback_context = PlaybackContext::Channel(channel_ticket(
+            MediaID::Movie(MovieID::new_uuid()),
+        ));
+        let mut snapshot = PlaybackSnapshot::new(
+            state.playback_generation,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            Default::default(),
+        );
+        snapshot.state = PlaybackState::Playing;
+        for sequence in 1..=600 {
+            snapshot.last_position_sequence =
+                Some(crate::contract::EventSequence::new(sequence));
+            snapshot.position = Duration::from_millis(sequence * 17);
+            drop(channel_snapshot_task::<RecordingPort>(
+                &mut state,
+                &snapshot,
+                ChannelObservationKind::ConfirmedPosition,
+            ));
+        }
+        assert_eq!(RECORDS.lock().unwrap().len(), 1);
+        state.last_channel_checkpoint =
+            Some(std::time::Instant::now() - Duration::from_secs(10));
+        snapshot.last_position_sequence =
+            Some(crate::contract::EventSequence::new(601));
+        drop(channel_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            ChannelObservationKind::ConfirmedPosition,
+        ));
+        assert_eq!(RECORDS.lock().unwrap().len(), 2);
+    }
     #[test]
     fn channel_seek_checkpoints_only_new_confirmed_engine_positions() {
         use crate::contract::{

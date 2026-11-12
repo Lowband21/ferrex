@@ -58,6 +58,10 @@ internal class TvAuthorizationCoordinator(
     private var tvEntry = 0L
     private var tvLocation: TvServerLocation? = null
     private var tvExit: TvServerBinding? = null
+    fun nameDevice(name: String) {
+        auth.proposedDeviceName=name.take(128)
+        if(!tvPreparing) tvMutable.value=tvMutable.value.copy(deviceName=auth.proposedDeviceName)
+    }
     private var tvPreparing = false
     private val phoneMutable = MutableStateFlow(PhoneTvAuthorizationRootState())
     private val tvMutable = MutableStateFlow(TvAuthorizationRootState())
@@ -331,14 +335,14 @@ internal class TvAuthorizationCoordinator(
         }
         if (tvLocation == location && tvMutable.value.visible && tvMutable.value.connecting) return@launch
         val entry = ++tvEntry; tvLocation = location; tvExit = null; tvController.bind(null)
-        tvMutable.value = TvAuthorizationRootState(generation = entry, visible = true, connecting = true, serverName = location.origin, deviceName = deviceName)
+        tvMutable.value = TvAuthorizationRootState(generation = entry, visible = true, connecting = true, serverName = location.origin, deviceName = auth.proposedDeviceName)
         val result = transport.discoverCapabilities(location)
         if (closed.get() || entry != tvEntry || auth.tvAuthorizationLocation() != location) return@launch
         val binding = (result as? TvResult.Ok)?.value?.let { auth.bindTvAuthorizationServer(location, it) }
         if (binding == null) { tvMutable.value = tvMutable.value.copy(connecting = false, failed = true); return@launch }
         tvController.bind(binding)
         tvMutable.value = TvAuthorizationRootState(generation = entry, visible = true, binding = binding, serverName = location.origin,
-            deviceName = deviceName, feature = tvController.state.value)
+            deviceName = auth.proposedDeviceName, feature = tvController.state.value)
     } }
     fun tvAction(frame: TvAuthorizationRootState, action: TvSignInAction) { scope.launch {
         if (closed.get()) return@launch
@@ -361,7 +365,7 @@ internal class TvAuthorizationCoordinator(
                     if (!auth.isCurrentTvAuthorization(binding) || !tvMutable.value.visible ||
                         tvMutable.value.generation != frame.generation || tvMutable.value.passwordSelected) return@launch
                     val device = TvDevice(proof.deviceId, "ed25519", proof.signer.publicKeyBase64, "android", appVersion,
-                        deviceName, null, "FerrexAndroid/$appVersion", true)
+                        auth.proposedDeviceName, null, "FerrexAndroid/$appVersion", true)
                     tvController.start(device, proof.signer)
                 } finally { tvPreparing = false; tvMutable.value = tvMutable.value.copy(preparing = false) }
             }

@@ -155,6 +155,8 @@ internal fun TvFerrexNavGraph(
             setup = setup,
             notice = notice,
             onLogin = authManager::loginWithPassword,
+            proposedDeviceName = authManager.proposedDeviceName,
+            onDeviceNameChanged = {authManager.proposedDeviceName=it},
             onRefreshSetup = connection::refreshSetup,
             onAction = ::act,
             onPhoneSignIn = tvAuthorization?.let { owner -> owner::openTv },

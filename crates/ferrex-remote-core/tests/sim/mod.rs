@@ -53,6 +53,7 @@ pub fn session(n: u128, rendering: Rendering) -> Session {
         outputs: Limited::default(),
         members: Limited::default(),
         duration_us: None,
+        channel: None,
     }
 }
 pub fn hello(state: DeviceState) -> Hello {
@@ -537,7 +538,10 @@ impl Sim {
         for l in links {
             self.step(Event::Frame {
                 link: l,
-                frame: ClientFrame::Ping { c0: 0 },
+                frame: ClientFrame::Ping {
+                    c0: 0,
+                    rtt_us: None,
+                },
             });
         }
     }
@@ -662,8 +666,36 @@ impl Sim {
                                 Limited::default()
                             },
                             members: Limited::default(),
-        duration_us: None,
+                            duration_us: None,
+                            channel: None,
                         });
+                    }
+                    CommandBody::ExitChannel { session, channel } => {
+                        if p.state.session.as_ref().is_some_and(|s| {
+                            s.id == *session
+                                && s.channel.as_ref() == Some(channel)
+                        }) {
+                            p.state.session = None;
+                        }
+                    }
+                    CommandBody::LoadChannel {
+                        session,
+                        owner_rev,
+                        channel,
+                        start,
+                    } => {
+                        let mut current = self::session(
+                            700,
+                            if *start == Start::Paused {
+                                Rendering::Paused
+                            } else {
+                                Rendering::Playing
+                            },
+                        );
+                        current.id = *session;
+                        current.owner_rev = *owner_rev;
+                        current.channel = Some(channel.clone());
+                        p.state.session = Some(current);
                     }
                     CommandBody::Release { session, below_rev } => {
                         if p.state.session.as_ref().is_some_and(|s| {

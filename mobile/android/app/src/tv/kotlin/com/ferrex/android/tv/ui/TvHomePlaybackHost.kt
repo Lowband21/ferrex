@@ -41,11 +41,11 @@ internal fun TvHomePlaybackHost(
         onChangeServer = onChangeServer,
         onSignOut = onSignOut,
         onOpenDiagnostics = onOpenDiagnostics,
-        tvControlsContent = { position, duration, playing, audio, subtitle, safeFocus,
+        tvControlsContent = { position, duration, buffered, playing, audio, subtitle, safeFocus,
             back, seekBack, toggle, seekForward, openAudio, openSubtitle, guarded ->
             TvCompactPlayerControls(position, duration, playing, audio, subtitle, safeFocus,
                 back, seekBack, toggle, seekForward, openAudio, openSubtitle,
-                channelNext = channelNext?.let { next -> next.copy(next = { guarded(next.next) }) })
+                channelNext = channelNext?.let { next -> next.copy(next = { guarded(next.next) }) }, bufferedPositionMs = buffered)
         },
     )
     return true

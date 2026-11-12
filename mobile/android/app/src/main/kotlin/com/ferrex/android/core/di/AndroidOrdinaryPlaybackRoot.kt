@@ -14,6 +14,7 @@ import com.ferrex.android.ui.player.PlaybackReturnSurface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 
 internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentity, val content: ChannelBinding,
@@ -44,7 +45,6 @@ internal sealed interface OrdinaryLaunchResult {
 
 /** Local admission is distinct from a server rejection; log only fixed reason codes. */
 internal enum class AdmissionFailure(val message: String) {
-    DestinationChanged("The playback destination changed. Select this device and try Play again."),
     CallerChanged("The selected screen changed. Reopen the title and try Play again."),
     AuthorityChanged("Your session changed. Reopen the title and try Play again."),
     NativeChanged("Playback changed on this device. Try Play again to use the current player."),
@@ -71,9 +71,9 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val authorized: (PlaybackRouteContract) -> Boolean,
     private val nativeCurrent: (OrdinaryRootAuthority, ReceiverEndpointIdentity, PlaybackRouteContract) -> Boolean,
     private val prepare: suspend (OrdinaryRootAuthority, IssuedOrdinaryPlayback, Long?) -> ApiResult<PreparedPlayback>,
-    private val localSelected: () -> Boolean,
     private val progressCommitted: () -> Unit,
     private val prepareAuthorized: suspend (PlaybackRouteContract) -> PlaybackAdmission<Unit>,
+    private val placeStore: PlaybackPlaceStore? = null,
     private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
@@ -88,6 +88,94 @@ internal class AndroidOrdinaryPlaybackRoot(
     private var callerRoute: PlaybackRouteContract? = null
     private var callerContext: PlaybackContext? = null
     private var callerSurface: PlaybackReturnSurface? = null
+    private var savedPlace: PlaybackPlace? = null
+    private var callerFrame: String? = null
+    private var lastSavePosition = -1L
+    private var lastSavePaused: Boolean? = null
+    private var restoreInFlight = false
+    private var restoreVisible = true
+    private var placeLoaded = placeStore == null
+    private val startupGeneration = host.nativeGeneration
+    private val writes = kotlinx.coroutines.channels.Channel<PlaybackPlace?>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val restoredMutable = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, PlaybackPlace>?>(null)
+    val restored = restoredMutable.asStateFlow()
+    init {
+        scope.launch {
+            for (place in writes) try { withContext(Dispatchers.IO) { placeStore?.write(place) } }
+            catch (error: Exception) { PlaybackDiagnosticLog.error("PlaybackRestore", "Could not save playback place", error) }
+        }
+        if (placeStore != null) scope.launch {
+            val stored = withContext(Dispatchers.IO) { placeStore.read() }
+            placeLoaded = true
+            if (host.nativeGeneration == startupGeneration && host.activeRoute == null) savedPlace = stored
+            restorePlace()
+        }
+    }
+
+    fun retainPlace(route: PlaybackRouteContract?, positionMs: Long, paused: Boolean, reason: PlaybackEndReason?) {
+        if (route == null) {
+            if (reason in setOf(PlaybackEndReason.ServiceDestroyed, PlaybackEndReason.PausedResourceRelease)) return
+            savedPlace = null; restoredMutable.value = null; writes.trySend(null)
+            lastSavePosition = -1; lastSavePaused = null
+            return
+        }
+        val previous = savedPlace?.takeIf { stored -> stored.playbackRoute()?.let {
+            it.targetMediaId == route.targetMediaId && it.logicalMediaId == route.logicalMediaId && it.mediaType == route.mediaType
+        } == true }
+        // A late pause/background callback cannot relabel the old player's place as a newly
+        // signed-in account. Prefer the installed viewing's original identity, then its slot.
+        val original = nativeAuthorityFor(route)?.device
+        val current = if (original == null && previous == null) capture()?.device else null
+        val server = original?.serverUrl ?: previous?.serverUrl ?: current?.serverUrl ?: return
+        val account = original?.accountId ?: previous?.accountId ?: current?.accountId ?: return
+        val login = original?.loginGeneration ?: previous?.loginGeneration ?: current?.loginGeneration ?: return
+        val place = PlaybackPlace(serverUrl = server, accountId = account, route = PlaybackRoutePersistence.encode(route),
+            positionMs = positionMs.coerceAtLeast(0), paused = paused, caller = callerSurface?.name,
+            callerFrame = callerFrame ?: route.sourceDetailRoute, loginGeneration = login)
+        savedPlace = place
+        if (lastSavePaused != paused || paused && positionMs != lastSavePosition || kotlin.math.abs(positionMs - lastSavePosition) >= 10_000) {
+            lastSavePaused = paused; lastSavePosition = positionMs; writes.trySend(place)
+        }
+    }
+
+    fun visibilityChanged(visible: Boolean) {
+        restoreVisible = visible
+        if (visible) restorePlace() else backgroundCheckpoint()
+    }
+    fun backgroundCheckpoint() {
+        host.checkpointBackground()
+        savedPlace?.let { writes.trySend(it) }
+    }
+
+    /** Cold UI rehydration and paused resource re-entry both use the ordinary Begin/admission path. */
+    fun restorePlace() {
+        if (!restoreVisible || !placeLoaded || restoreInFlight || request?.isActive == true || host.activeRoute != null && !host.hasRetainedPlace) return
+        val place = savedPlace ?: return
+        val authority = capture() ?: return // A transient access lapse waits; it never deletes the place.
+        if (place.serverUrl != authority.device.serverUrl || place.accountId != authority.device.accountId ||
+            place.loginGeneration != authority.device.loginGeneration) {
+            savedPlace = null; writes.trySend(null); return
+        }
+        val route = place.playbackRoute() ?: return
+        val library = ordinaryPlaybackTarget(route)?.libraryId ?: return
+        if (library !in authority.content.route.permittedLibraries) {
+            savedPlace = null; writes.trySend(null); return
+        }
+        restoreInFlight = true
+        val generation = host.nativeGeneration
+        val admitted = request(route, caller = place.caller?.let { runCatching { PlaybackReturnSurface.valueOf(it) }.getOrNull() },
+            startPaused = true, frame = place.callerFrame,
+            callerCurrent = { capture()?.key == authority.key && (host.nativeGeneration == generation || restoreInFlight && host.activeRoute == route) }) { result ->
+            restoreInFlight = false
+            if (result == OrdinaryLaunchResult.Started) {
+                restoredMutable.value = host.launchId to place
+                PlaybackDiagnosticLog.info("PlaybackRestore", "Player restored paused positionMs=${place.positionMs}")
+            }
+        }
+        if (!admitted) restoreInFlight = false else request?.invokeOnCompletion { restoreInFlight = false }
+    }
+
+    fun placeIdentity(): Triple<String, String, String>? = savedPlace?.let { Triple(it.serverUrl, it.accountId, it.loginGeneration) }
     fun returnSurface(route: PlaybackRouteContract?): PlaybackReturnSurface? =
         callerSurface.takeIf { route != null && route == callerRoute && host.context == callerContext }
 
@@ -165,9 +253,10 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
+                startPaused: Boolean = false, frame: String? = null,
                 callerCurrent: () -> Boolean, complete: (OrdinaryLaunchResult) -> Unit): Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        if (request?.isActive == true || !localSelected() || !callerCurrent() ||
+        if (request?.isActive == true || !callerCurrent() ||
             route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
             runCatching { WireUuid(route.logicalMediaId); WireUuid(route.targetMediaId) }.isFailure) return false
         host.onOrdinarySourceSelection()
@@ -188,7 +277,6 @@ internal class AndroidOrdinaryPlaybackRoot(
                 if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(admission = reason))
             }
             fun currentAdmission(): AdmissionFailure? = when {
-                !localSelected() -> AdmissionFailure.DestinationChanged
                 !callerCurrent() -> AdmissionFailure.CallerChanged
                 !authority.http.current() -> AdmissionFailure.AuthorityChanged
                 !originating.current() -> AdmissionFailure.NativeChanged
@@ -247,16 +335,17 @@ internal class AndroidOrdinaryPlaybackRoot(
                 is OrdinaryStartResult.Issued -> {
                     val issued = result.playback
                     pending = Pending(owner, route, issued.operationId, issued)
-                    if (!localSelected() || !callerCurrent() || !authorized(route)) return@launch
+                    if (!callerCurrent() || !authorized(route)) return@launch
                     if (!originating.current()) {
                         // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
                         if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                         return@launch
                     }
-                    val launched = owner.owner.launch(issued)
+                    val launched = owner.owner.launch(issued, startPaused, caller)
                     if (launched) {
                         pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
-                        callerRoute = route; callerContext = issued.context; callerSurface = caller
+                        callerRoute = route; callerContext = issued.context; callerSurface = caller; callerFrame = frame ?: route.sourceDetailRoute
+                        retainPlace(route, route.initialStartPositionMs, startPaused, null)
                     }
                     if (callerCurrent()) complete(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())
                 }

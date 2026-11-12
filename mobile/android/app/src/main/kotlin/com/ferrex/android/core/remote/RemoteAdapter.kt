@@ -1,6 +1,7 @@
 package com.ferrex.android.core.remote
 
 import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.api.ApiResult
 import kotlinx.coroutines.*
 import kotlin.math.abs
 import java.util.UUID
@@ -13,9 +14,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val sampleFacts: suspend () -> OrdinaryPlaybackFacts? = { host.sampleOrdinaryPlayback() },
     private val overflow: () -> Unit = {},
     /** How uncertain the current audio route's own latency reporting is (e.g. Bluetooth). */
-    private val outputUncertaintyUs: () -> Long = { 0 }) {
+    private val outputUncertaintyUs: () -> Long = { 0 },
+    private val channels: ChannelRemotePlaybackPort? = null) {
     /** Follow only: muted acquisition against the leader's timeline. */
-    private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null)
+    private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null,var channelSettled: Boolean=false)
     /** Native latency learned on this output across moves. Seeded from a current phone,
      *  where a Media3 start lands 446-478 ms after the request; measurement replaces it. */
     private val lead=Lead(460_000,460_000)
@@ -43,27 +45,37 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(accepts_remote_start=accepting,background=background); if(next!=state) { state=next; publish() } }
     private fun publish() { lastPublished=state; output(state) }
     private fun restoreOutput() { fadeStart=null; host.setOutputGain(1f) }
-    private fun stop() { restoreOutput(); aligned=null; load?.cancel(); load=null; pending=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    /** A cancelled native load is terminal on this process, including across link reconnects. */
+    private fun cancelLoads() {
+        val cancelled=listOfNotNull(pending?.command).plus(queue).filter { it.body is CommandBody.Load || it.body is CommandBody.LoadChannel || it.body is CommandBody.ExitChannel }.distinctBy { it.id }
+        load?.cancel(); load=null; pending=null; queue.clear()
+        cancelled.forEach {
+            // Receipt first, then cancellation of the same retained channel operation.
+            reject(it,"Playback was closed on this device.")
+            if(it.body is CommandBody.LoadChannel || it.body is CommandBody.ExitChannel) channels?.cancelRemoteCommand(it.id.value)
+        }
+    }
+    private fun stop() { cancelLoads(); restoreOutput(); aligned=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
     fun cancelUnpromoted() {
-        queue.clear(); receipts.clear()
-        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop() else pending=null
+        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop() else cancelLoads()
     }
     fun localSelection() {
-        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load) stop()
-        else { load?.cancel(); pending=null; queue.clear() }
+        if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop()
+        else cancelLoads()
     }
     fun identityChanged() { cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
-    fun reset() { cancelUnpromoted(); receipts.clear() }
+    fun reset() { cancelUnpromoted() }
     private fun complete(command: CommandPayload,value: CommandResult) {
         if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","result command=${command.id.value} ok=${value==CommandResult.Ok} local_us=${nowUs()}")
         val body=command.body
-        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
+        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && body !is CommandBody.ExitChannel && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
             (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
         command.intent?.takeIf { final && state.last_intents.none { old -> old.intent==it } }?.let {
             val outcome=if(value==CommandResult.Ok) IntentOutcome.Done else IntentOutcome.Failed(Failed(FailedReason.LoadFailed((value as CommandResult.Err).value)))
             state=state.copy(last_intents=(state.last_intents+Remembered(it,outcome)).takeLast(64))
         }
         publish(); result(command,value)
+        receipts.removeAll { it.first.id==command.id }
         if(receipts.size==64) receipts.removeFirst()
         if(body !is CommandBody.Release && body !is CommandBody.Discard && body !is CommandBody.Adopt) receipts.addLast(command to value)
     }
@@ -82,16 +94,41 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     }
     fun command(command: CommandPayload) {
         if(command.id !in arrivals) { if(arrivals.size>=256) { val oldest=arrivals.keys.first { id -> id!=pending?.command?.id && queue.none { it.id==id } };arrivals.remove(oldest);loading.remove(oldest) }; arrivals[command.id]=nowUs() to (command.body is CommandBody.Control || command.body is CommandBody.Volume) }
-        if(expired(command) && command.body !is CommandBody.Adopt) { reject(command,"Playback request timed out."); return }
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
+        if(expired(command) && command.body !is CommandBody.Adopt) { reject(command,"Playback request timed out."); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
-        val immediate=command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
+        val immediate=command.body is CommandBody.ExitChannel || (command.body is CommandBody.Control && pending?.command?.body is CommandBody.Follow) || command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
         if(pending!=null && !immediate) {
             if(queue.size<64) queue.addLast(command)
             else { cancelUnpromoted(); overflow() }
             return
         }
         when(val body=command.body) {
+            is CommandBody.ExitChannel -> {
+                val loadingChannel=(pending?.command?.body as? CommandBody.LoadChannel)?.value
+                if(loadingChannel?.channel?.channel_id==body.value.channel.channel_id) cancelLoads()
+                val port=channels ?: return reject(command,"Channel playback is unavailable.")
+                val current=port.currentChannel()
+                if(current?.channelId!=body.value.channel.channel_id.value) { if(loadingChannel!=null) complete(command,CommandResult.Ok) else reject(command,"Channel playback changed.");return }
+                pending=Pending(command,nowUs())
+                load=scope.launch {
+                    val outcome=port.exitChannel(current.channelId,command.id.value)
+                    ensureActive();if(pending?.command!=command)return@launch
+                    pending=null
+                    if(outcome is ApiResult.Success) {template=null;launched=null;state=state.copy(session=null);complete(command,CommandResult.Ok)}
+                    else reject(command,channelFailure(outcome))
+                }
+            }
+            is CommandBody.LoadChannel -> {
+                val port=channels ?: return reject(command,"Channel playback is unavailable.")
+                if(body.value.start==Start.Prepare) {reject(command,"Channel handoff cannot prepare an ordinary follower.");return}
+                cancelLoads();pending=Pending(command,nowUs())
+                load=scope.launch {
+                    val outcome=port.resumeChannel(body.value.channel.channel_id.value,body.value.channel.kind==ChannelKind.Personal,body.value.start==Start.Paused,command.id.value)
+                    ensureActive();if(pending?.command!=command)return@launch
+                    if(outcome is ApiResult.Success) pending?.channelSettled=true else {pending=null;reject(command,channelFailure(outcome))}
+                }
+            }
             is CommandBody.Load -> {
                 val value=body.value
                 if(template?.let { it.id==value.session && it.role==Role.Leader && (it.owner_rev.value>value.owner_rev.value || (value.start==Start.Prepare && it.owner_rev.value>=value.owner_rev.value)) }==true) { reject(command,"Playback changed"); return }
@@ -118,6 +155,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 if(state.session?.let { it.id==value.session && it.item==value.item }!=true ||
                     (pending?.command?.body is CommandBody.Load && state.session?.rendering !in setOf(Rendering.Playing,Rendering.Paused)) ||
                     template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value }!=true) { reject(command,"Playback changed"); return }
+                restoreOutput();host.setOrdinaryRate(1f)
                 template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
                 pending=Pending(command,nowUs())
             }
@@ -137,6 +175,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.Control -> {
                 val value=body.value
                 if(template?.id!=value.session) { reject(command,"Playback changed"); return }
+                if(value.action is Action.Next && template?.channel!=null) {
+                    if(template?.item?.id!=value.action.value.from_item) {reject(command,"Channel item changed.");return}
+                    pending=Pending(command,nowUs());host.skipChannel();return
+                }
                 if(value.action is Action.Next) {
                     val current=template!!
                     val next=current.queue.firstOrNull()
@@ -178,11 +220,20 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         tick()
         val native=sampleFacts()
         val active=host.activeRoute
-        if(active!=null && launched!=host.launchId) {
-            load?.cancel(); pending=null; queue.clear(); launched=host.launchId
-            template=Session(Id(UUID.randomUUID().toString()),OwnerRev(1u),Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0))
+        val channelLoad=(pending?.command?.body as? CommandBody.LoadChannel)?.value
+        val channel=channels?.currentChannel()?.let {ChannelSession(Id(it.channelId),if(it.personal) ChannelKind.Personal else ChannelKind.Finite,it.title)}
+        if(channelLoad!=null && pending?.channelSettled==true && active!=null && channel?.channel_id==channelLoad.channel.channel_id) {
+            launched=host.launchId
+            template=Session(channelLoad.session,channelLoad.owner_rev,Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),channel=channelLoad.channel)
         }
-        val template=template
+        if(active!=null && launched!=host.launchId && channelLoad==null) {
+            val continuing=template?.takeIf {it.channel!=null && it.channel.channel_id==channel?.channel_id}
+            if(continuing==null) cancelLoads()
+            launched=host.launchId
+            template=if(continuing!=null) continuing.copy(item=Item(Id(active.logicalMediaId),Kind.Video),channel=channel)
+                else Session(Id(UUID.randomUUID().toString()),OwnerRev(1u),Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),channel=channel)
+        }
+        val template=template?.takeIf {channelLoad==null || pending?.channelSettled==true && channel?.channel_id==channelLoad.channel.channel_id}
         if(native!=null && template!=null && native.logicalId==template.item.id.value && native.sampledUs!=lastSample) {
             lastSample=native.sampledUs
             val server=clock.server(native.sampledUs) ?: return
@@ -207,8 +258,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             if(p!=null && native.requestedUs>p.applied) {
                 val done=when(val body=p.command.body) {
                     is CommandBody.Load -> if(body.value.start==Start.Playing) rendering==Rendering.Playing else rendering==Rendering.Paused
+                    is CommandBody.LoadChannel -> p.channelSettled && actual.channel?.channel_id==body.value.channel.channel_id &&
+                        (if(body.value.start==Start.Paused) rendering==Rendering.Paused else rendering==Rendering.Playing)
+                    is CommandBody.ExitChannel -> false
                     is CommandBody.Adopt -> actual.role==Role.Leader && rendering in setOf(Rendering.Playing,Rendering.Paused)
-                    is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> false }
+                    is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> actual.channel!=null && actual.item.id!=action.value.from_item }
                     is CommandBody.Follow -> follow(p,body.value.timeline,rendering,native,server)
                     is CommandBody.Volume -> abs(native.volume-body.value.ppm.toFloat()/1_000_000)<0.001f
                     else -> false
@@ -216,7 +270,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 if(done) { p.acquisition?.let { finishFollow(p,it) } ?: run { pending=null; complete(p.command,CommandResult.Ok) } }
                 else if(native.failure!=null) { pending=null; reject(p.command,native.failure) }
             }
-        } else if(active==null && load?.isActive!=true) { this.template=null; launched=null; if(state.session!=null) { state=state.copy(session=null); publish() } }
+        } else if(active==null && load?.isActive!=true && channelLoad==null && pending?.command?.body !is CommandBody.ExitChannel) { cancelLoads(); this.template=null; launched=null; if(state.session!=null) { state=state.copy(session=null); publish() } }
         val failure=(host.state.value as? PlaybackPlayerState.Error)?.failure?.message
         if(failure!=null) pending?.let { pending=null; reject(it.command,failure) }
         tick()
@@ -258,4 +312,12 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         }
         return done
     }
+}
+
+private fun channelFailure(value: ApiResult<*>): String = when(value) {
+    is ApiResult.HttpError -> value.message
+    is ApiResult.NetworkError -> value.message
+    is ApiResult.ServerError -> value.message
+    is ApiResult.ParseError -> value.message
+    else -> "Channel playback could not be confirmed."
 }

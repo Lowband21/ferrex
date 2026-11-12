@@ -4,7 +4,9 @@ pub(crate) mod ordinary_transition;
 pub(crate) mod personal_playback;
 pub(crate) mod personal_root;
 pub(crate) mod playback_bridge;
+mod playback_metadata;
 mod presentation;
+pub(crate) mod remote_playback;
 pub(crate) use presentation::{
     finite_review_tab_active, finite_tenfoot_preferred_focus,
     finite_tenfoot_view,
@@ -39,6 +41,8 @@ pub struct ChannelsState {
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
+    pub(crate) command_failure:
+        Option<ferrex_player_api::channels::PersonalChannelError>,
     /// Initial qualified Home caller, associated with this operation's request.
     pub(crate) home_playback: Option<(
         Option<Uuid>,
@@ -89,6 +93,7 @@ pub struct ChannelsState {
     /// A tagged finite definition continues through its existing authoring path.
     pub(crate) personal_finite: bool,
     pub(crate) personal_playback: personal_playback::Controller,
+    pub(crate) remote_operation: Option<remote_playback::Operation>,
     pub preview_request: Option<Uuid>,
     pub refresh_request: Option<Uuid>,
     pub archive_request: Option<Uuid>,
@@ -194,6 +199,7 @@ pub enum FiniteReviewMenuMessage {
 pub enum ChannelsMessage {
     FiniteReviewMenu(FiniteReviewMenuMessage),
     PersonalPlayback(personal_playback::Message),
+    RemotePlayback(remote_playback::Message),
     Personal(authoring::personal::Message),
     WatchRecordEscape {
         window: iced::window::Id,
@@ -202,6 +208,13 @@ pub enum ChannelsMessage {
     PersonalDirectory,
     Engine(ferrex_player_playback::channel_mode::ChannelCommand),
     PlayAcknowledged(ChannelPlaybackTicket),
+    MetadataReady(
+        ChannelPlaybackTicket,
+        Result<
+            ferrex_player_api::media_references::ReferenceHydrationResponse,
+            String,
+        >,
+    ),
     OrdinaryReconciled(Result<(ChannelModeResponse, Uuid), String>),
     Scoped(Uuid, Box<ChannelsMessage>),
     Open,
@@ -252,8 +265,12 @@ pub enum ChannelsMessage {
     Next,
     Command(ChannelCommand),
     RetryCommand,
+    RecoverControl {
+        skip: bool,
+    },
     Recover,
     CommandCompleted(Uuid, Result<ChannelCommandResponse, String>),
+    CommandFailed(Uuid, ferrex_player_api::channels::PersonalChannelError),
     TailRemove(usize),
     BeginTailEdit,
     TailMove(usize, bool),
@@ -462,6 +479,13 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
+    send_command_with_id(state, command, None)
+}
+fn send_command_with_id(
+    state: &mut State,
+    command: ChannelCommand,
+    command_id: Option<Uuid>,
+) -> Task<DomainMessage> {
     if matches!(
         &command,
         ChannelCommand::Start { .. }
@@ -556,6 +580,7 @@ fn send_command(
     let channel_id = match &command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::ApplyUpcoming { channel_id, .. } => Some(*channel_id),
         ChannelCommand::Checkpoint { observation }
         | ChannelCommand::Pause { observation } => {
@@ -576,7 +601,7 @@ fn send_command(
             s.upcoming.as_ref().map(|draft| draft.base.revision);
     }
     let request = ChannelCommandRequest {
-        command_id: Uuid::new_v4(),
+        command_id: command_id.unwrap_or_else(Uuid::new_v4),
         expected_mode_revision: s.mode.mode.revision,
         expected_session_revision,
         expected_definition_revision: match &command {
@@ -642,18 +667,42 @@ fn retry_command(state: &mut State) -> Task<DomainMessage> {
     Task::perform(
         async move {
             let id = request.command_id;
-            (
-                id,
-                api.channel_command(request)
-                    .await
-                    .map_err(|e| e.to_string()),
-            )
+            (id, {
+                let critical = matches!(
+                    request.command,
+                    ChannelCommand::Advance { .. }
+                        | ChannelCommand::Exit { .. }
+                );
+                let mut result = api.channel_command(request.clone()).await;
+                if critical {
+                    for seconds in [1, 2, 4] {
+                        if result.is_ok() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(
+                            seconds,
+                        ))
+                        .await;
+                        result = api.channel_command(request.clone()).await;
+                    }
+                }
+                result.map_err(|e| {
+                        let error = ferrex_player_api::channels::PersonalChannelError::from_http(e, true);
+                        log::warn!("Finite channel command failed: code={:?} status={:?}", error.code, error.status);
+                        error
+                    })
+            })
         },
         move |(id, result)| {
             DomainMessage::Ui(
                 ChannelsMessage::Scoped(
                     epoch,
-                    Box::new(ChannelsMessage::CommandCompleted(id, result)),
+                    Box::new(match result {
+                        Ok(response) => {
+                            ChannelsMessage::CommandCompleted(id, Ok(response))
+                        }
+                        Err(error) => ChannelsMessage::CommandFailed(id, error),
+                    }),
                 )
                 .into(),
             )
@@ -802,7 +851,47 @@ pub fn update(
                 command.clone(),
             ));
         }
+        ChannelsMessage::CommandFailed(id, error) => {
+            state.domains.ui.state.channels.command_failure =
+                Some(error.clone());
+            return update(
+                state,
+                ChannelsMessage::CommandCompleted(*id, Err(error.to_string())),
+            );
+        }
+        ChannelsMessage::RemotePlayback(message) => {
+            return DomainUpdateResult::task(remote_playback::update(
+                state,
+                message.clone(),
+            ));
+        }
         ChannelsMessage::PlayAcknowledged(ticket) => {
+            if !playback_metadata::cached(state, &ticket.media_id) {
+                let ticket = ticket.clone();
+                let epoch = state.domains.ui.state.channels.epoch;
+                return DomainUpdateResult::task(
+                    playback_metadata::fetch(state, ticket.media_id).map(
+                        move |result| {
+                            DomainMessage::Ui(
+                                ChannelsMessage::Scoped(
+                                    epoch,
+                                    Box::new(ChannelsMessage::MetadataReady(
+                                        ticket.clone(),
+                                        result,
+                                    )),
+                                )
+                                .into(),
+                            )
+                        },
+                    ),
+                );
+            }
+            remote_playback::prepare_native(state, ticket.channel_id);
+            return playback_bridge::play_acknowledged(state, ticket.clone());
+        }
+        ChannelsMessage::MetadataReady(ticket, response) => {
+            playback_metadata::install(state, response.clone());
+            remote_playback::prepare_native(state, ticket.channel_id);
             return playback_bridge::play_acknowledged(state, ticket.clone());
         }
         ChannelsMessage::OrdinaryReconciled(result) => {
@@ -858,6 +947,9 @@ pub fn update(
         | ChannelsMessage::Personal(_)
         | ChannelsMessage::WatchRecordEscape { .. }
         | ChannelsMessage::PersonalPlayback(_)
+        | ChannelsMessage::RemotePlayback(_)
+        | ChannelsMessage::CommandFailed(..)
+        | ChannelsMessage::MetadataReady(..)
         | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
@@ -1492,6 +1584,33 @@ pub fn update(
             work = send_command(state, command)
         }
         ChannelsMessage::RetryCommand => work = retry_command(state),
+        ChannelsMessage::RecoverControl { skip } => {
+            if s.busy {
+                return DomainUpdateResult::task(Task::none());
+            }
+            s.commands.pending = None;
+            s.queued_commands.clear();
+            s.error = None;
+            if skip {
+                if let Some(ticket) =
+                    playback_bridge::outgoing_observation(state)
+                        .map(|o| o.ticket)
+                {
+                    work = send_command(
+                        state,
+                        ChannelCommand::Advance {
+                            ticket,
+                            reason: ChannelAdvanceReason::UserSkip,
+                            observation: None,
+                        },
+                    );
+                }
+            } else if let Some((channel, _, _)) =
+                remote_playback::descriptor(state)
+            {
+                work = remote_playback::exit(state, channel, Uuid::new_v4());
+            }
+        }
         ChannelsMessage::Recover => {
             if s.personal_playback.waiting_finite_exit() {
                 return DomainUpdateResult::task(retry_command(state));
@@ -1521,6 +1640,8 @@ pub fn update(
             s.busy = false;
             match result {
                 Ok(mut response) => {
+                    remote_playback::settled(s, id);
+                    s.command_failure = None;
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
                         if s.commands.acknowledge(id, &response) {
@@ -1571,6 +1692,15 @@ pub fn update(
                     }
                 }
                 Err(e) => {
+                    if s.commands.pending.as_ref().is_some_and(|r| {
+                        matches!(r.command, ChannelCommand::Checkpoint { .. })
+                    }) {
+                        s.commands.pending = None;
+                        s.reconcile_pending = true;
+                        s.error = Some(e);
+                        work = refresh(state);
+                        return DomainUpdateResult::task(work);
+                    }
                     if s.personal_playback.waiting_finite_exit() {
                         s.personal_playback.error = Some(ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::Uncertain));
                     }
@@ -1795,89 +1925,92 @@ pub(crate) fn with_playback_recovery<'a>(
 /// player. Keep the video geometry and original request intact, and isolate
 /// transport input until that request can be reconciled.
 pub(crate) fn player_recovery_visible(state: &State) -> bool {
-    let controller = &state.domains.ui.state.channels.personal_playback;
-    state.domains.player.state.channel_suspended
-        && (controller.retry_available() || controller.can_return(state))
+    matches!(
+        state.domains.player.state.playback_context,
+        engine::PlaybackContext::Channel(_)
+    ) && (state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .error
+        .is_some()
+        || state.domains.ui.state.channels.error.is_some())
 }
 
 pub(crate) fn with_player_recovery<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
-    let controller = &state.domains.ui.state.channels.personal_playback;
-    let return_ready = controller.can_return(state);
-    let retry_ready = controller.retry_available()
-        && controller.error.is_some()
-        && !controller.is_sending();
-    let action: DomainMessage =
-        UiMessage::from(ChannelsMessage::PersonalPlayback(if return_ready {
-            personal_playback::Message::ReturnToChannel
+    let Some((_, personal, title)) = remote_playback::descriptor(state) else {
+        return content;
+    };
+    let channels = &state.domains.ui.state.channels;
+    let controller = &channels.personal_playback;
+    let problem = controller
+        .error
+        .as_ref()
+        .map(ToString::to_string)
+        .or_else(|| channels.error.clone());
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let mut status =
+        column![text(title).size(sizes.scale_font(20.0))].spacing(10.0 * scale);
+    if let Some(problem) = problem {
+        let message = |kind| -> DomainMessage { UiMessage::from(kind).into() };
+        let retry = message(if personal {
+            ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry)
         } else {
-            personal_playback::Message::Retry
-        }))
-        .into();
-    let recovery = player_recovery_visible(state).then(|| {
-        let sizes = &state.domains.ui.state.size_provider;
-        let scale = sizes.scale;
-        let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes);
-        let label = if return_ready { "Back to channel" } else { "Retry original action" };
-        let panel = container(
-            column![
-                text("Channel playback is paused").size(sizes.scale_font(22.0)),
-                text(if return_ready {
-                    "The action was not applied. Return to the channel and reload before choosing another action."
-                } else if retry_ready {
-                    "The last action could not be confirmed. Retry checks the same request before continuing."
-                } else {
-                    "Checking the original channel action before continuing…"
-                })
-                    .size(sizes.scale_font(16.0)),
-                if retry_ready || return_ready {
-                    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                        button(text(label).size(sizes.scale_font(16.0)))
-                            .padding(12.0 * scale).on_press(action.clone()),
-                        action.clone(), scale, playback_recovery_id(),
-                    )
-                } else {
-                    button(text(label).size(sizes.scale_font(16.0)))
-                        .padding(12.0 * scale).into()
-                },
-            ].spacing(12.0 * scale),
-        )
-        .padding(24.0 * scale)
-        .max_width(560.0 * scale)
-        .style(super::theme::resolved_modal_style(surfaces));
-        container(scrollable(panel))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .padding(24.0 * scale)
-            .style(super::theme::resolved_modal_backdrop(surfaces))
-            .into()
-    });
-    super::widgets::optional_modal_scope(
+            ChannelsMessage::RetryCommand
+        });
+        let skip = message(if personal {
+            ChannelsMessage::PersonalPlayback(
+                personal_playback::Message::RecoverControl { skip: true },
+            )
+        } else {
+            ChannelsMessage::RecoverControl { skip: true }
+        });
+        let exit = message(if personal {
+            ChannelsMessage::PersonalPlayback(
+                personal_playback::Message::RecoverControl { skip: false },
+            )
+        } else {
+            ChannelsMessage::RecoverControl { skip: false }
+        });
+        let busy = if personal {
+            controller.is_sending()
+        } else {
+            channels.busy
+        };
+        let action = |label, event| {
+            button(text(label).size(sizes.scale_font(16.0)))
+                .padding(12.0 * scale)
+                .on_press_maybe((!busy).then_some(event))
+        };
+        status = status
+            .push(text(problem).size(sizes.scale_font(16.0)))
+            .push(
+                row![
+                    action("Retry", retry),
+                    action("Skip", skip),
+                    action("Exit channel", exit),
+                ]
+                .spacing(10.0 * scale),
+            );
+    }
+    iced::widget::stack![
         content,
-        recovery,
-        move |key, modifiers, repeat, composing| {
-            ((retry_ready || return_ready)
-                && !repeat
-                && !composing
-                && modifiers.is_empty()
-                && (matches!(
-                    key,
-                    iced::keyboard::Key::Named(
-                        iced::keyboard::key::Named::Enter
-                    )
-                ) || (return_ready
-                    && matches!(
-                        key,
-                        iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape
-                        )
-                    ))))
-            .then(|| action.clone())
-        },
-    )
+        container(status)
+            .padding(16.0 * scale)
+            .max_width(680.0 * scale)
+            .style(super::theme::resolved_modal_style(
+                crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes)
+            ))
+    ]
+    .into()
 }
+use ferrex_player_playback::channel_mode as engine;
 
 /// Bounds belong to the actual channel pane beneath shell/editor chrome.
 /// SizeProvider applies the user's scale once; system DPI stays with Iced.
@@ -2080,6 +2213,9 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     }
     if let Some(error) = &s.error {
         body = body.push(text(error));
+    }
+    if s.command_failure.as_ref().is_some_and(|error| matches!(&error.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device")) {
+        if let Some(channel_id) = s.selected { body = body.push(action("Play this channel here", ChannelsMessage::Command(ChannelCommand::TakeOver { channel_id }))); }
     }
     if s.commands.pending.is_some() && !s.busy {
         body = body.push(
@@ -3856,6 +3992,7 @@ pub(crate) fn retire_home_transition(
     let target = match command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
         _ => None,
     };
@@ -3876,6 +4013,7 @@ pub(super) fn install_home_transition(
     let target = match command {
         ChannelCommand::Start { channel_id }
         | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::TakeOver { channel_id }
         | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
         _ => None,
     };

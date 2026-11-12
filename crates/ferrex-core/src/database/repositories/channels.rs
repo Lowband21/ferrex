@@ -843,10 +843,32 @@ impl PostgresChannelRepository {
         let target = match request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
+            | ChannelCommand::TakeOver { channel_id }
             | ChannelCommand::Switch { channel_id, .. } => Some(channel_id),
             _ => mode.active_channel_id,
         };
-        for id in [target, mode.active_channel_id].into_iter().flatten() {
+        let takeover =
+            matches!(request.command, ChannelCommand::TakeOver { .. });
+        // Cross-kind ownership is released inside this same transaction; target
+        // decoding remains kind-specific and no old observation is invented.
+        if takeover && mode.revision == request.expected_mode_revision {
+            if let Some(previous) =
+                mode.active_channel_id.filter(|id| Some(*id) != target)
+            {
+                self.release_personal_on(tx, owner, previous).await?;
+            }
+        }
+        for id in [
+            target,
+            if takeover {
+                None
+            } else {
+                mode.active_channel_id
+            },
+        ]
+        .into_iter()
+        .flatten()
+        {
             if Self::personal_kind_on(tx, owner, id).await? {
                 return Err(conflict("channel_personal_upgrade_required"));
             }
@@ -911,6 +933,7 @@ impl PostgresChannelRepository {
         let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
+            | ChannelCommand::TakeOver { channel_id }
             | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
             _ => None,
         };

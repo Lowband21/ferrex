@@ -693,6 +693,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                         let mut card =
                             column![device_identity(state, id, false)]
                                 .spacing(12);
+                        let key = id.to_string();
+                        let name = state
+                            .remote
+                            .device_name_draft(&key, device_name(device));
+                        card=card.push(text_input("Device name",name).on_input({let id=key.clone();move |name|UiMessage::Remote(crate::remote::Message::DeviceNameDraft{id:id.clone(),name})}))
+                            .push(button("Save name").on_press(UiMessage::Remote(crate::remote::Message::SaveDeviceName(key))));
                         if device["status"].as_str() != Some("revoked") {
                             let mut actions = row![action(
                                 state,

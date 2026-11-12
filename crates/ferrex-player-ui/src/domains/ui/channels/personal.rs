@@ -173,6 +173,7 @@ pub enum WriteResponse {
 pub enum PlaybackIntent {
     Play(Uuid),
     Resume(Uuid),
+    TakeOver(Uuid),
     NextTurn(Uuid),
     Exit(Uuid),
     Retry(Uuid),
@@ -262,6 +263,7 @@ pub enum Message {
     },
     Play(Uuid),
     Resume(Uuid),
+    TakeOver(Uuid),
     NextTurn(Uuid),
     Exit(Uuid),
     RetryCurrent(Uuid),
@@ -1322,6 +1324,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         } => write_completed(state, authority, command_id, result),
         Message::Play(id) => state.playback(PlaybackIntent::Play(id)),
         Message::Resume(id) => state.playback(PlaybackIntent::Resume(id)),
+        Message::TakeOver(id) => state.playback(PlaybackIntent::TakeOver(id)),
         Message::NextTurn(id) => state.playback(PlaybackIntent::NextTurn(id)),
         Message::Exit(id) => state.playback(PlaybackIntent::Exit(id)),
         Message::RetryCurrent(id) => state.playback(PlaybackIntent::Retry(id)),
@@ -2215,6 +2218,7 @@ mod tests {
                     code: PersonalChannelCode::UpgradeRequired,
                     delivery: PersonalDelivery::Rejected,
                     status: Some(409),
+                    message: None,
                 }),
             },
         );

@@ -68,6 +68,9 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de>
 #[serde(transparent)]
 pub struct Text(String);
 impl Text {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
     pub fn new(value: impl Into<String>) -> Result<Self, &'static str> {
         let value = value.into();
         if value.len() > 1024 {
@@ -192,6 +195,19 @@ pub struct Session {
     /// Native media duration when known (remote scrubbers); additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelSession>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelKind {
+    Finite,
+    Personal,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSession {
+    pub channel_id: Uuid,
+    pub kind: ChannelKind,
+    pub title: Text,
 }
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
@@ -376,6 +392,16 @@ pub enum CommandBody {
         session: SessionId,
         item: Item,
     },
+    ExitChannel {
+        session: SessionId,
+        channel: ChannelSession,
+    },
+    LoadChannel {
+        session: SessionId,
+        owner_rev: OwnerRev,
+        channel: ChannelSession,
+        start: Start,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
@@ -404,6 +430,9 @@ pub enum ClientFrame {
     },
     Ping {
         c0: u64,
+        /// Measured clock-exchange round trip, never an availability or ordering fact.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rtt_us: Option<u64>,
     },
     Bye,
 }
@@ -419,6 +448,15 @@ pub struct Device {
     pub presence: Presence,
     pub caps: Caps,
     pub state: DeviceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<Text>,
+    #[serde(default = "default_platform")]
+    pub platform: Text,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_unix_ms: Option<u64>,
+}
+fn default_platform() -> Text {
+    Text::new("desktop").unwrap()
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Roster {

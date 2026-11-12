@@ -99,7 +99,7 @@ internal fun <T> ChannelChoices(label: String, choices: List<T>, selected: T?, e
     }
 }
 @Composable
-internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean, onReload: () -> Unit, onRetry: () -> Unit) {
+internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean, onReload: () -> Unit, onRetry: () -> Unit, onDiscard: (() -> Unit)? = null) {
     val pending = model.recovery; val failure = model.failure
     if (pending == null && failure == null && !sending) return
     val saving = pending?.mutation?.kind in setOf(ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal)
@@ -112,13 +112,14 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
         failure?.delivery == ChannelDelivery.ReadOnly && model.fence?.scene?.surface == ChannelSurface.Directory && model.authoring == null ->
             if (model.directory?.items?.isNotEmpty() == true) "Couldn’t refresh channels." else "Couldn’t load channels."
         failure?.code == "channel_access_denied" -> "This channel is unavailable."
-        else -> "Channel unavailable."
+        else -> failure?.displayMessage ?: "Channel unavailable."
     }
     Row(Modifier.fillMaxWidth().background(ChannelPhoneColors.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         else if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) TextButton(onClick = onRetry) { Text("Retry") }
         else TextButton(onClick = onReload) { Text("Reload") }
+        if (!sending && pending != null && onDiscard != null) TextButton(onClick = onDiscard) { Text("Discard and reload") }
     }
 }
 internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Normal viewing progress" else "Keep channel progress"

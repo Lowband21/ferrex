@@ -270,6 +270,9 @@ internal fun PhoneAccountWorkspace(
                                     val device = row.device
                                     val presentation = accountDevicePresentation(row)
                                     Text(presentation.title, style = MaterialTheme.typography.titleMedium)
+                                    var deviceName by remember(device.id,device.name) { mutableStateOf(device.name) }
+                                    OutlinedTextField(deviceName,{deviceName=it.take(128)},label={Text("Device name")},singleLine=true,enabled=!model.busy,modifier=Modifier.fillMaxWidth())
+                                    TextButton(enabled=!model.busy && deviceName.isNotBlank() && deviceName!=device.name,onClick={model.renameDevice(device.id,deviceName)}) {Text("Save name")}
                                     if (presentation.isCurrent) Text("This device", style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.primary)
                                     Text(presentation.detail, style = MaterialTheme.typography.bodyMedium)

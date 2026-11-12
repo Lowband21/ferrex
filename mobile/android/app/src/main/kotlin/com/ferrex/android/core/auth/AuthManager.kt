@@ -57,6 +57,8 @@ class AuthManager(
     /** The stored credentials are being cleared outside a lifecycle action (D6 `CredentialsCleared`), and why. */
     private val credentialsCleared: (notice: String) -> Unit = {},
 ) {
+    var proposedDeviceName: String = deviceName
+
     private val _serverAuthSessionId = MutableStateFlow<String?>(null)
     /** Full-session refresh may replace this identity without changing the logical app login. */
     internal val serverAuthSessionId: StateFlow<String?> = _serverAuthSessionId.asStateFlow()
@@ -437,7 +439,7 @@ class AuthManager(
         val binding = binding(a) ?: return LoginResult.Error("Sign-in request is no longer current.")
         val device = synchronized(lock) {
             if (!current(a)) return LoginResult.Error("Sign-in request is no longer current.")
-            DeviceInfo(deviceId = record!!.localDeviceId!!, deviceName = deviceName, appVersion = appVersion)
+            DeviceInfo(deviceId = record!!.localDeviceId!!, deviceName = proposedDeviceName.trim().take(128).ifEmpty { deviceName }, appVersion = appVersion)
         }
         val proof = if (rememberExpected != null) {
             try { withContext(Dispatchers.IO) { tvProofStore?.open(device.deviceId) } }

@@ -121,7 +121,7 @@ async fn observe(args: &Args) -> Result<()> {
     loop {
         tokio::select! {
             _ = ping.tick() => {
-                let frame = ClientFrame::Ping { c0: started.elapsed().as_micros() as u64 };
+                let frame = ClientFrame::Ping { c0: started.elapsed().as_micros() as u64, rtt_us: None };
                 socket.send(Message::Text(serde_json::to_string(&frame)?.into())).await?;
             }
             message = socket.next() => {

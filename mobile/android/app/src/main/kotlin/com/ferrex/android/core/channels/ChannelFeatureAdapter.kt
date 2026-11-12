@@ -346,12 +346,14 @@ internal class ChannelFeatureAdapter(
             if (!accepts(fence)) false else when (model) {
                 is ChannelBoardReadModel.Finite -> when (model.localPlay.action) {
                     ChannelLocalPlayAction.Start -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Start(model.definition.id))
+                    ChannelLocalPlayAction.TakeOver -> controller.finite(fence.binding, model.definition.id, FiniteCommand.TakeOver(model.definition.id))
                     ChannelLocalPlayAction.Resume -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Resume(model.definition.id))
                     ChannelLocalPlayAction.Switch -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Switch(model.definition.id))
                     else -> false
                 }
                 is ChannelBoardReadModel.Personal -> when (model.localPlay.action) {
                     ChannelLocalPlayAction.Start -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Start(model.definition.id))
+                    ChannelLocalPlayAction.TakeOver -> controller.personal(fence.binding, model.definition.id, PersonalCommand.TakeOver(model.definition.id))
                     ChannelLocalPlayAction.Resume -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
                     ChannelLocalPlayAction.Switch -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Switch(model.definition.id))
                     ChannelLocalPlayAction.RetryCurrent -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.RetryCurrent(it)) } ?: false
@@ -362,13 +364,15 @@ internal class ChannelFeatureAdapter(
         return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not admitted")
     }
     suspend fun nextTurn(fence: ChannelFeatureFence): ApiResult<Unit> {
-        val context = synchronized(lock) {
-            val owned = runtime.readState()
-            val state = controller.admittedState()
-            val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now())
-            if (!accepts(fence) || model.board?.canNextTurn != true) null else owned.ownedContext
-        } ?: return ApiResult.HttpError(409, "Current channel playback is unavailable")
-        return runtime.nextTurn(context)
+        val model = synchronized(lock) { if (!accepts(fence)) null else snapshot().board } ?: return ApiResult.HttpError(409, "Current channel is unavailable")
+        if (!model.canNextTurn) return ApiResult.HttpError(409, "Current channel action is unavailable")
+        runtime.readState().ownedContext?.let { return runtime.nextTurn(it) }
+        val accepted = when (model) {
+            is ChannelBoardReadModel.Finite -> model.session?.ticket?.let { controller.finite(fence.binding, model.definition.id, FiniteCommand.Advance(it, FiniteAdvanceReason.UserSkip)) } ?: false
+            is ChannelBoardReadModel.Personal -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.SkipTurn(it)) }
+                ?: controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
+        }
+        return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not sent. Reload and try again.")
     }
     fun directoryReadVisit() = ChannelDirectoryReadVisit { expected ->
         // Resolve the live scene: a paused composition can still hold an older frame.

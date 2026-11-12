@@ -72,10 +72,16 @@ internal class PlaybackSessionDependencies(
         fun current() = !closed && target.isCurrent() && RouteRestoreBinding.current(sessions.value, authorities.value) == binding
         if (!current()) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.AuthorityChanged)
         if (!target.matches(route)) return PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetChanged)
-        return PlaybackAdmission.Ready(BoundPlaybackTarget(route, bindSession(route, binding, ::current)))
+        var installed = false
+        fun sessionCurrent(): Boolean {
+            if (!installed) return current() // Every new load still consumes its exact fresh proof.
+            val next = RouteRestoreBinding.current(sessions.value, authorities.value) ?: return false
+            return !closed && next.identity == binding.identity && target.identity.libraryId in next.permittedLibraries
+        }
+        return PlaybackAdmission.Ready(BoundPlaybackTarget(route, bindSession(route, binding, ::sessionCurrent) { installed = true }))
     }
 
-    private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean): BoundPlaybackSession {
+    private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean, onInstalled: () -> Unit): BoundPlaybackSession {
         val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
@@ -149,7 +155,7 @@ internal class PlaybackSessionDependencies(
                     ?: return@synchronized CompletableDeferred(rejected)
                 progressQueue.submit(
                     key = progressKey,
-                    binding = binding,
+                    binding = RouteRestoreBinding.current(sessions.value, authorities.value) ?: binding,
                     writer = writerId,
                     segment = segment,
                     terminal = terminal,
@@ -187,6 +193,7 @@ internal class PlaybackSessionDependencies(
             onInvalidated = {},
             onProgress = { if (current()) onProgress(route) },
             sessionKey = binding.sessionKey,
+            onInstalled = onInstalled,
             flush = { position, duration ->
                 if (duration > 0) {
                     submitProgress(position / 1000.0, duration / 1000.0, terminal = true)
@@ -219,6 +226,7 @@ internal class BoundPlaybackSession(
     val preparationSource: PlaybackPreparationSource? = null,
     val ended: (Long, Long) -> Unit = flush,
     val replay: ((stillCurrent: () -> Boolean, complete: (String?) -> Unit) -> Boolean)? = null,
+    val onInstalled: () -> Unit = {},
 )
 
 

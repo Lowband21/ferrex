@@ -44,7 +44,7 @@ internal data class ChannelDirectoryItem(val id: String, val revision: Long, val
     val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean)
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
     val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean)
-internal enum class ChannelLocalPlayAction { Start, Resume, Switch, RetryCurrent, RetryRefusedLaunch }
+internal enum class ChannelLocalPlayAction { Start, Resume, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
 internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, val reason: String? = null)
 /** Actual service ownership is injected. A server ticket in a read response does not establish it. */
 internal data class ChannelRuntimeReadState(val localDestinationSelected: Boolean, val ownedContext: ChannelPlaybackContext? = null,
@@ -111,7 +111,7 @@ internal data class ChannelFeatureReadModel(val fence: ChannelFeatureFence?, val
     val failure: ChannelFailure?, val forecastFailure: ChannelFailure?)
 
 private fun ChannelFeatureState.actionsReady() = binding != null && recoveryRestored && pending == null && !sending &&
-    failure == null && status == ChannelFeatureStatus.Ready
+    capabilities != null && status !in setOf(ChannelFeatureStatus.Detached, ChannelFeatureStatus.Unsupported)
 internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAuthoringForm?, sourceNames: List<ChannelSourceOption>,
     runtime: ChannelRuntimeReadState, resolver: ChannelMediaIdentityResolver, now: Long): ChannelFeatureReadModel {
     val binding = state.binding ?: return ChannelFeatureReadModel(null, null, null, null, null, null, null)
@@ -132,8 +132,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
             null -> false
         }
         when (val definition = state.selected) {
-            is ChannelDocument.Finite -> ChannelBoardReadModel.Finite(definition.definition, (state.session as? ChannelSessionDocument.Finite)?.session, presentation, play, ready && runtime.localDestinationSelected && owns)
-            is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, ready && runtime.localDestinationSelected && owns)
+            is ChannelDocument.Finite -> ChannelBoardReadModel.Finite(definition.definition, (state.session as? ChannelSessionDocument.Finite)?.session, presentation, play, ready && runtime.localDestinationSelected && (owns || (state.session as? ChannelSessionDocument.Finite)?.session?.ticket != null))
+            is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, ready && runtime.localDestinationSelected && (owns || (state.session as? ChannelSessionDocument.Personal)?.session?.let { it.ticket != null || it.status == PersonalSessionStatus.Waiting } == true))
             null -> null
         }
     }
@@ -180,7 +180,7 @@ private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeRea
     if (!state.actionsReady()) return ChannelLocalPlayPlan(null, "channel_recovery_required")
     val document = state.selected ?: return ChannelLocalPlayPlan(null, "channel_target_unavailable")
     val mode = state.mode ?: return ChannelLocalPlayPlan(null, "channel_mode_unavailable")
-    if (mode.active_channel_id != null && mode.device_id != binding.deviceId) return ChannelLocalPlayPlan(null, "channel_playback_owned_by_another_device")
+    if (mode.active_channel_id != null && mode.device_id != binding.deviceId) return ChannelLocalPlayPlan(ChannelLocalPlayAction.TakeOver, "channel_playback_owned_by_another_device")
     // Only a real launchRejected callback can supply this context; a GET cannot create retry.
     val refused = runtime.refusedLaunchContext
     val refusedTicket = when (refused) {

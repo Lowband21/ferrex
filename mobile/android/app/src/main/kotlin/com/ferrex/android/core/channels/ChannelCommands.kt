@@ -1,11 +1,13 @@
 package com.ferrex.android.core.channels
 
 import kotlinx.serialization.*
+import kotlinx.serialization.json.*
 import java.util.UUID
 
 @Serializable internal sealed class FiniteCommand {
     @Serializable @SerialName("start") data class Start(val channel_id: String) : FiniteCommand()
     @Serializable @SerialName("resume") data class Resume(val channel_id: String) : FiniteCommand()
+    @Serializable @SerialName("take_over") data class TakeOver(val channel_id: String) : FiniteCommand()
     @Serializable @SerialName("switch") data class Switch(val channel_id: String, val observation: FiniteObservation? = null) : FiniteCommand()
     @Serializable @SerialName("checkpoint") data class Checkpoint(val observation: FiniteObservation) : FiniteCommand()
     @Serializable @SerialName("pause") data class Pause(val observation: FiniteObservation) : FiniteCommand()
@@ -18,6 +20,7 @@ import java.util.UUID
 @Serializable internal sealed class PersonalCommand {
     @Serializable @SerialName("start") data class Start(val channel_id: String) : PersonalCommand()
     @Serializable @SerialName("resume") data class Resume(val channel_id: String) : PersonalCommand()
+    @Serializable @SerialName("take_over") data class TakeOver(val channel_id: String) : PersonalCommand()
     @Serializable @SerialName("switch") data class Switch(val channel_id: String, val observation: PersonalObservation? = null) : PersonalCommand()
     @Serializable @SerialName("checkpoint") data class Checkpoint(val observation: PersonalObservation) : PersonalCommand()
     @Serializable @SerialName("pause") data class Pause(val observation: PersonalObservation) : PersonalCommand()
@@ -44,6 +47,7 @@ internal fun FiniteCommand.validate() {
     when (this) {
         is FiniteCommand.Start -> channelUuid(channel_id)
         is FiniteCommand.Resume -> channelUuid(channel_id)
+        is FiniteCommand.TakeOver -> channelUuid(channel_id)
         is FiniteCommand.Switch -> { channelUuid(channel_id); observation?.validate() }
         is FiniteCommand.Checkpoint -> observation.validate()
         is FiniteCommand.Pause -> observation.validate()
@@ -57,6 +61,7 @@ internal fun PersonalCommand.validate() {
     when (this) {
         is PersonalCommand.Start -> channelUuid(channel_id)
         is PersonalCommand.Resume -> channelUuid(channel_id)
+        is PersonalCommand.TakeOver -> channelUuid(channel_id)
         is PersonalCommand.Switch -> { channelUuid(channel_id); observation?.validate() }
         is PersonalCommand.Checkpoint -> observation.validate()
         is PersonalCommand.Pause -> observation.validate()
@@ -67,8 +72,8 @@ internal fun PersonalCommand.validate() {
         is PersonalCommand.LoadFailed -> ticket.validate()
     }
 }
-internal val FiniteCommand.mayLoad get() = this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.Switch || this is FiniteCommand.Advance
-internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
+internal val FiniteCommand.mayLoad get() = this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.TakeOver || this is FiniteCommand.Switch || this is FiniteCommand.Advance
+internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.TakeOver || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
 
 @Serializable internal enum class ChannelArchiveTarget { Finite, Personal }
 @Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive, Follow }
@@ -139,3 +144,16 @@ internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || th
             UUID.randomUUID().toString(), channelId, channelRequestJson.encodeToString(request), negotiation.personal, negotiation.collection, target)
     }
 }
+
+/** The existing immutable body supplies command kind/revisions; no second journal. */
+internal val ChannelMutation.commandKind: String? get() = runCatching {
+    channelRequestJson.parseToJsonElement(body).jsonObject["command"]?.jsonObject?.get("kind")?.jsonPrimitive?.content
+}.getOrNull()
+internal val ChannelMutation.checkpoint get() = commandKind == "checkpoint"
+internal val ChannelMutation.critical get() = commandKind in setOf("complete_item", "skip_turn", "advance", "exit")
+internal val ChannelMutation.expectedModeRevision: Long? get() = runCatching {
+    channelRequestJson.parseToJsonElement(body).jsonObject["expected_mode_revision"]?.jsonPrimitive?.long
+}.getOrNull()
+internal val ChannelMutation.expectedSessionRevision: Long? get() = runCatching {
+    channelRequestJson.parseToJsonElement(body).jsonObject["expected_session_revision"]?.jsonPrimitive?.longOrNull
+}.getOrNull()

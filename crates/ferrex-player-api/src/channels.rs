@@ -73,6 +73,7 @@ pub struct PersonalChannelError {
     pub code: PersonalChannelCode,
     pub delivery: PersonalDelivery,
     pub status: Option<u16>,
+    pub message: Option<String>,
 }
 
 pub type PersonalResult<T> = Result<T, PersonalChannelError>;
@@ -529,6 +530,7 @@ impl PersonalChannelError {
             code: PersonalChannelCode::Unsupported,
             delivery: PersonalDelivery::NotDispatched,
             status: None,
+            message: None,
         }
     }
 
@@ -537,12 +539,22 @@ impl PersonalChannelError {
             code: PersonalChannelCode::Protocol,
             delivery,
             status: None,
+            message: None,
         }
     }
 
     /// Existing HTTP helpers erase structured server codes. Until the owner
     /// supplies a preserving helper, post-dispatch mutations stay uncertain.
     pub fn from_http(error: anyhow::Error, mutation: bool) -> Self {
+        if let Some(http) =
+            error.downcast_ref::<crate::api_client::HttpStatusError>()
+        {
+            return Self::from_server_response(
+                http.status.as_u16(),
+                mutation,
+                http.detail.as_bytes(),
+            );
+        }
         let status = error
             .downcast_ref::<crate::api_client::HttpStatusError>()
             .map(|e| e.status.as_u16());
@@ -562,6 +574,7 @@ impl PersonalChannelError {
                 PersonalDelivery::ReadOnly
             },
             status,
+            message: None,
         }
     }
 
@@ -591,17 +604,37 @@ impl PersonalChannelError {
                 .or_else(|| v.get("error").and_then(|v| v.as_str()))
         });
         if let Some(code) = code {
-            let rejected = (matches!(
-                code,
-                "channel_preview_stale"
-                    | "channel_turn_limit_exceeded"
-                    | "channel_source_identity_unavailable"
-                    | "channel_personal_upgrade_required"
-                    | "command_id_reused"
-            ) && matches!(status, 400 | 404 | 409 | 410 | 422))
+            let rejected = envelope
+                .as_ref()
+                .and_then(|v| v.pointer("/error/delivery"))
+                .and_then(|v| v.as_str())
+                == Some("rejected")
+                || (matches!(
+                    code,
+                    "channel_preview_stale"
+                        | "channel_turn_limit_exceeded"
+                        | "channel_source_identity_unavailable"
+                        | "channel_personal_upgrade_required"
+                        | "command_id_reused"
+                ) && matches!(status, 400 | 404 | 409 | 410 | 422))
                 || (code == "watch_state_initialization_required"
                     && status == 409);
-            return Self::from_server_code(code, status, mutation, rejected);
+            let mut error =
+                Self::from_server_code(code, status, mutation, rejected);
+            error.message = envelope
+                .as_ref()
+                .and_then(|v| {
+                    v.pointer("/error/message").or_else(|| v.get("message"))
+                })
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(1024).collect());
+            log::warn!(
+                "Channel request failed: code={code}, status={status}, delivery={:?}, message={:?}",
+                error.delivery,
+                error.message
+            );
+            return error;
         }
         Self {
             code: match status {
@@ -616,6 +649,7 @@ impl PersonalChannelError {
                 PersonalDelivery::ReadOnly
             },
             status: Some(status),
+            message: None,
         }
     }
 
@@ -636,7 +670,9 @@ impl PersonalChannelError {
             "channel_personal_upgrade_required" => {
                 PersonalChannelCode::UpgradeRequired
             }
-            "command_id_reused" => PersonalChannelCode::CommandIdReused,
+            "command_id_reused" | "channel_command_id_reused" => {
+                PersonalChannelCode::CommandIdReused
+            }
             value
                 if !value.is_empty()
                     && value.len() <= 96
@@ -660,6 +696,7 @@ impl PersonalChannelError {
                 PersonalDelivery::Uncertain
             },
             status: Some(status),
+            message: None,
         }
     }
 }
@@ -678,9 +715,18 @@ impl std::fmt::Display for PersonalChannelError {
             Transport => "Couldn’t reach the server. Retry when connected.",
             OtherServer(ref code) if code == "watch_state_initialization_required" =>
                 "Channel playback needs watch-history setup for this account. Ask your server administrator to initialize it, then choose Play or Resume.",
+            OtherServer(ref code) if code == "channel_playback_owned_by_another_device" => "This channel is playing on another device. Choose Play this channel here to move it.",
+            OtherServer(ref code) if code == "channel_stale_ticket" => "This channel moved or advanced. Refresh to continue.",
+            OtherServer(ref code) if matches!(code.as_str(), "channel_mode_revision_changed" | "channel_session_revision_changed" | "channel_definition_changed") => "The channel changed. Refresh and try again.",
+            OtherServer(ref code) if matches!(code.as_str(), "channel_retry" | "watch_retry") => "The server is busy. Retry this action.",
+            OtherServer(ref code) if code == "channel_duplicate_observation" => "This playback position was already saved. Refresh to continue.",
+            OtherServer(ref code) if code == "channel_load_not_confirmed" => "Playback did not start. Retry, skip, or exit the channel.",
+            OtherServer(ref code) if code == "channel_exhausted" => "This channel has finished. Start it again to replay.",
+            Protocol if self.delivery == PersonalDelivery::NotDispatched => "This action could not be sent. Refresh the channel and try again.",
             Protocol | OtherServer(_) if self.delivery == PersonalDelivery::Rejected =>
                 "The server rejected this action. Reload the channel before trying again.",
-            Protocol | OtherServer(_) => "Couldn’t confirm the server response. Reload or retry the same action.",
+            OtherServer(_) if self.message.is_some() => self.message.as_deref().unwrap(),
+            Protocol | OtherServer(_) => "Couldn’t confirm the server response. Retry the same action or reload.",
         })
     }
 }
@@ -1251,6 +1297,8 @@ fn personal_lineage_error(
         code,
         delivery,
         status: error.status,
+        memessage: None,
+        ssage: None,
     }
 }
 impl PersonalChannelApi {
@@ -1486,6 +1534,7 @@ impl PersonalChannelApi {
                 code: PersonalChannelCode::Authentication,
                 delivery: PersonalDelivery::NotDispatched,
                 status: None,
+                message: None,
             });
         }
         self.client
@@ -1983,6 +2032,13 @@ impl PersonalChannelCommandPort {
     }
     /// True means the original request still needs exact retry/readback.
     pub fn observe_failure(&mut self, error: &PersonalChannelError) -> bool {
+        if self.pending.as_ref().is_some_and(|request| {
+            matches!(request.command, PersonalChannelCommand::Checkpoint { .. })
+        }) {
+            self.pending = None;
+            self.was_uncertain = false;
+            return false;
+        }
         self.was_uncertain |= error.delivery == PersonalDelivery::Uncertain;
         if !self.was_uncertain
             && matches!(
@@ -2009,6 +2065,7 @@ impl PersonalChannelCommandPort {
             request.command,
             PersonalChannelCommand::Start { .. }
                 | PersonalChannelCommand::Resume { .. }
+                | PersonalChannelCommand::TakeOver { .. }
                 | PersonalChannelCommand::Switch { .. }
                 | PersonalChannelCommand::CompleteItem { .. }
                 | PersonalChannelCommand::SkipTurn { .. }
@@ -2346,6 +2403,48 @@ mod personal_command_tests {
             serde_json::from_slice::<PersonalChannelPlaybackTicket>(&bytes)
                 .is_err()
         );
+    }
+    #[test]
+    fn uncertain_checkpoint_does_not_block_skip_or_eof() {
+        let ticket = runtime_wire_ticket();
+        let observation = PersonalChannelPlaybackObservation {
+            ticket: ticket.clone(),
+            local_engine_generation: 1,
+            event_sequence: 2,
+            position_ms: 42,
+            duration_ms: Some(100),
+        };
+        let request = |command| PersonalChannelCommandRequest {
+            command_id: Uuid::new_v4(),
+            expected_mode_revision: 1,
+            expected_session_revision: Some(1),
+            expected_definition_revision: Some(1),
+            device_id: Uuid::new_v4(),
+            command,
+        };
+        for next in [
+            PersonalChannelCommand::SkipTurn {
+                ticket: ticket.clone(),
+                observation: Some(observation.clone()),
+            },
+            PersonalChannelCommand::CompleteItem {
+                ticket: ticket.clone(),
+                observation: observation.clone(),
+                reason: PersonalCompletionReason::Eof,
+            },
+        ] {
+            let mut port = PersonalChannelCommandPort::default();
+            port.begin(request(PersonalChannelCommand::Checkpoint {
+                observation: observation.clone(),
+            }))
+            .unwrap();
+            assert!(!port.observe_failure(&PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain
+            )));
+            assert!(port.pending.is_none());
+            port.begin(request(next)).unwrap();
+            assert!(port.pending.is_some());
+        }
     }
     #[test]
     fn rejected_retry_cannot_discard_an_uncertain_personal_command() {
@@ -3223,4 +3322,46 @@ pub fn normalize_finite_command_response(
         },
         receipt: response.receipt,
     })
+}
+
+#[cfg(test)]
+mod recovery_regressions {
+    use super::*;
+    #[test]
+    fn stable_error_envelopes_preserve_cause_and_rejected_503() {
+        for code in [
+            "channel_stale_ticket",
+            "channel_mode_revision_changed",
+            "channel_session_revision_changed",
+            "channel_playback_owned_by_another_device",
+            "channel_duplicate_observation",
+            "channel_load_not_confirmed",
+            "channel_exhausted",
+            "channel_retry",
+            "watch_retry",
+            "command_id_reused",
+        ] {
+            let status = if code.ends_with("_retry") { 503 } else { 409 };
+            let bytes = serde_json::to_vec(&serde_json::json!({"error":{"code":code,"message":"Fixture cause","status":status,"delivery":"rejected"}})).unwrap();
+            let error = PersonalChannelError::from_server_response(
+                status, true, &bytes,
+            );
+            assert_eq!(error.status, Some(status));
+            assert_eq!(error.delivery, PersonalDelivery::Rejected);
+            assert_eq!(error.message.as_deref(), Some("Fixture cause"));
+            assert!(!error.to_string().contains("Couldn’t confirm"));
+        }
+        let unknown = PersonalChannelError::from_server_response(
+            503,
+            true,
+            br#"{"error":{"code":"channel_internal","message":"No receipt"}}"#,
+        );
+        assert_eq!(unknown.delivery, PersonalDelivery::Uncertain);
+        assert_ne!(
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+                .to_string(),
+            PersonalChannelError::protocol(PersonalDelivery::Uncertain)
+                .to_string()
+        );
+    }
 }

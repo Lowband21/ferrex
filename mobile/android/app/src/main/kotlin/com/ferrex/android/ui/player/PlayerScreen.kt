@@ -73,6 +73,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -121,6 +122,10 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.ferrex.android.core.playback.PlaybackFeedback
+import com.ferrex.android.core.playback.PlaybackFeedbackKind
+import com.ferrex.android.core.playback.mediaFailure
 
 private const val PLAYER_TAG = "PlayerScreen"
 private const val TV_PLAYER_TAG = "TvPlayerOverlay"
@@ -298,7 +303,7 @@ internal object PhonePlaybackRecoveryPresenter {
 
 /** TV supplies rendering only; this overlay retains attachment, input, pickers and effects. */
 typealias TvPlayerControlsContent = @Composable (
-    positionMs: Long, durationMs: Long, isPlaying: Boolean, audioSummary: String, subtitleSummary: String,
+    positionMs: Long, durationMs: Long, bufferedPositionMs: Long, isPlaying: Boolean, audioSummary: String, subtitleSummary: String,
     safeFocus: FocusRequester, onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit,
     onSeekForward: () -> Unit, onAudio: () -> Unit, onSubtitle: () -> Unit,
     guardedAction: (() -> Unit) -> Unit,
@@ -318,9 +323,11 @@ fun PlayerScreen(
     val route = session.activeRoute ?: return
     val launchId = session.launchId
     val playerState by session.state.collectAsState()
+    val feedback by session.feedback.collectAsState()
     val attachment = remember(session, launchId) { session.attach(launchId) }
     DisposableEffect(session, attachment) { onDispose { attachment?.let(session::detach) } }
     fun attachedAction(action: () -> Unit) { if (attachment?.let(session::attached) == true) action() }
+    fun exitPlayback() = session.exitToCaller(launchId, onBack)
     var phoneOrientationLocked by rememberSaveable(route) { mutableStateOf(true) }
     val windowPolicy = PlaybackWindowPolicy.forPlayback(
         surface = chrome.surfaceKind(),
@@ -330,7 +337,7 @@ fun PlayerScreen(
     PlaybackWindowPolicyEffect(windowPolicy, chrome)
 
     BackHandler(enabled = chrome == PlayerChrome.Phone || playerState !is PlaybackPlayerState.Ready) {
-        attachedAction(onBack)
+        exitPlayback()
     }
 
     Box(
@@ -340,25 +347,11 @@ fun PlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         when (val state = playerState) {
-            PlaybackPlayerState.Idle -> PlaybackLoading(
-                message = "Preparing playback…",
-                chrome = chrome,
-                onBack = { attachedAction(onBack) },
-                onChangeServer = { attachedAction(onChangeServer) },
-                onSignOut = { attachedAction(onSignOut) },
-                onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
-            )
-            is PlaybackPlayerState.Loading -> PlaybackLoading(
-                message = if (state.retryAttempt > 0) {
-                    "${state.message} (${state.retryAttempt}/${state.maxRetryAttempts})"
-                } else {
-                    state.message
-                },
-                chrome = chrome,
-                onBack = { attachedAction(onBack) },
-                onChangeServer = { attachedAction(onChangeServer) },
-                onSignOut = { attachedAction(onSignOut) },
-                onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
+            PlaybackPlayerState.Idle, is PlaybackPlayerState.Loading -> PlaybackStatus(
+                feedback = feedback.takeUnless { it.kind == PlaybackFeedbackKind.None }
+                    ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
+                chrome = chrome, fullScreen = true, onBack = ::exitPlayback,
+                onRetry = { session.retry(launchId) }, onSignOut = onSignOut,
             )
             is PlaybackPlayerState.Ready -> PlayerContent(
                 session = session,
@@ -367,7 +360,7 @@ fun PlayerScreen(
                 windowPolicy = windowPolicy,
                 phoneOrientationLocked = phoneOrientationLocked,
                 onPhoneOrientationLockChange = { phoneOrientationLocked = it },
-                onBack = { attachedAction(onBack) },
+                onBack = ::exitPlayback,
                 tvControlsContent = tvControlsContent,
                 onOpenNowPlaying = onOpenNowPlaying?.let { action -> { attachedAction(action) } },
             )
@@ -376,9 +369,9 @@ fun PlayerScreen(
                 actions = state.actions,
                 chrome = chrome,
                 onRetry = { attachedAction { session.retry(launchId) } },
-                onBack = { attachedAction(onBack) },
-                onChangeServer = { attachedAction(onChangeServer) },
-                onSignOut = { attachedAction(onSignOut) },
+                onBack = ::exitPlayback,
+                onChangeServer = onChangeServer,
+                onSignOut = onSignOut,
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
             is PlaybackPlayerState.SessionInvalidated -> PlaybackErrorPanel(
@@ -386,11 +379,43 @@ fun PlayerScreen(
                 actions = PlaybackRecoveryActions.sessionInvalidated(),
                 chrome = chrome,
                 onRetry = { attachedAction { session.retry(launchId) } },
-                onBack = { attachedAction(onBack) },
-                onChangeServer = { attachedAction(onChangeServer) },
-                onSignOut = { attachedAction(onSignOut) },
+                onBack = ::exitPlayback,
+                onChangeServer = onChangeServer,
+                onSignOut = onSignOut,
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
+        }
+        ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart))
+        if (playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
+            PlaybackStatus(feedback, chrome, onBack = ::exitPlayback, onRetry = { session.retry(launchId) }, onSignOut = onSignOut)
+        }
+    }
+}
+
+/** The same reducer state is rendered over the phone and TV picture without opening controls. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackStatus(feedback: PlaybackFeedback, chrome: PlayerChrome, fullScreen: Boolean = false,
+    onBack: () -> Unit, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = if (fullScreen) Alignment.Center else Alignment.TopCenter) {
+        Surface(Modifier.padding(horizontal = 24.dp, vertical = 48.dp).widthIn(max = 640.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = .96f), contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = FerrexDesignTokens.Shapes.Button) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (feedback.spinner && (chrome == PlayerChrome.Tv || feedback.kind != PlaybackFeedbackKind.Buffering))
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Text(feedback.text, style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+                }
+                if (fullScreen || feedback.panel || feedback.retry || feedback.signOut) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (feedback.retry) Button(onClick = onRetry) { Text("Retry") }
+                        Button(onClick = onBack) { Text("Back") }
+                        if (feedback.signOut) Button(onClick = onSignOut) { Text("Sign out") }
+                    }
+                }
+            }
         }
     }
 }
@@ -800,11 +825,15 @@ private fun TvPlaybackActionPanel(
     }
 }
 
-private fun PlaybackFailure.accountRecoveryRelevant() =
-    kind != PlaybackFailureKind.Decoder && kind != PlaybackFailureKind.UnsupportedFormat
+private fun PlaybackFailure.accountRecoveryRelevant() = kind in setOf(
+    PlaybackFailureKind.Unauthorized, PlaybackFailureKind.Forbidden, PlaybackFailureKind.Network,
+    PlaybackFailureKind.Timeout, PlaybackFailureKind.Server, PlaybackFailureKind.LibraryOffline)
 
 private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
-    PlaybackFailureKind.UnsupportedFormat,
+    PlaybackFailureKind.UnsupportedVideo, PlaybackFailureKind.VideoDecoder -> "No picture"
+    PlaybackFailureKind.UnsupportedAudio, PlaybackFailureKind.AudioDecoder -> "No audio"
+    PlaybackFailureKind.Output -> "Playback output unavailable"
+    PlaybackFailureKind.UnsupportedContainer, PlaybackFailureKind.UnsupportedFormat,
     PlaybackFailureKind.Decoder -> "Unsupported media"
     PlaybackFailureKind.Network,
     PlaybackFailureKind.Timeout,
@@ -812,7 +841,7 @@ private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
     PlaybackFailureKind.LibraryOffline -> "Playback interrupted"
     PlaybackFailureKind.Unauthorized,
     PlaybackFailureKind.Forbidden -> "Playback authorization required"
-    PlaybackFailureKind.MissingFile,
+    PlaybackFailureKind.MissingFile, PlaybackFailureKind.InaccessibleFile,
     PlaybackFailureKind.Unavailable -> "Media unavailable"
     PlaybackFailureKind.Unknown -> "Playback unavailable"
 }
@@ -836,6 +865,7 @@ private fun PlayerContent(
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
     val audioTrackWarning by session.audioWarning.collectAsState()
     val controlProblem by session.controlProblem.collectAsState()
+    val feedback by session.feedback.collectAsState()
     val nativeUpdate by session.updates.collectAsState()
     val attached = remember(session, attachment, nativeUpdate) { attachment?.let(session::attached) == true }
     val context = LocalContext.current
@@ -875,9 +905,13 @@ private fun PlayerContent(
             update = { view ->
                 if (attached) {
                     val current = session.surfaceCurrent(attachment, exoPlayer)
-                    outputDiagnostics.bind(view, exoPlayer, session.host.nativeGeneration, current)
+                    outputDiagnostics.bind(view, exoPlayer, session.host.nativeGeneration, current) { ready ->
+                        session.host.surfaceAttached(session.launchId, ready)
+                    }
                     view.bindPlaybackPlayer(exoPlayer, current)
                 }
+                view.setShowBuffering(if (chrome == PlayerChrome.Phone && feedback.kind == PlaybackFeedbackKind.Buffering && feedback.spinner)
+                    PlayerView.SHOW_BUFFERING_WHEN_PLAYING else PlayerView.SHOW_BUFFERING_NEVER)
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
@@ -951,12 +985,13 @@ private fun TvPlayerOverlay(
             TvPlaybackOverlayUiState(
                 controlsVisible = true,
                 picker = null,
-                isPlaying = player.isPlaying,
+                isPlaying = player.playWhenReady,
             ),
         )
     }
     var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
     var duration by remember(player) { mutableLongStateOf(player.duration.safeDurationMs()) }
+    var buffered by remember(player) { mutableLongStateOf(player.bufferedPosition.coerceAtLeast(0)) }
     var currentTracks by remember(player) { mutableStateOf(player.currentTracks) }
     var trackSelectionParameters by remember(player) { mutableStateOf(player.trackSelectionParameters) }
     var interactionTick by remember(player) { mutableIntStateOf(0) }
@@ -973,16 +1008,30 @@ private fun TvPlayerOverlay(
     val selectedAudioSummary = audioOptions.firstOrNull { it.option.selected }?.option?.title ?: "Default"
     val selectedSubtitleSummary = subtitleOptions.firstOrNull { it.option.selected }?.option?.title ?: "Off"
 
+    val seekScope = androidx.compose.runtime.rememberCoroutineScope()
+    var pendingSeek by remember(player) { mutableStateOf<Long?>(null) }
+    var seekJob by remember(player) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun queueSeek(delta: Long) {
+        pendingSeek = ((pendingSeek ?: player.currentPosition) + delta).coerceIn(0, player.duration.safeDurationMs())
+        seekJob?.cancel()
+        seekJob = seekScope.launch {
+            delay(300)
+            val target = pendingSeek; pendingSeek = null
+            if (target != null && attached()) player.seekTo(target)
+        }
+    }
+    DisposableEffect(player) { onDispose { seekJob?.cancel() } }
     fun applyEffect(effect: TvPlaybackOverlayEffect) {
+        if (effect == TvPlaybackOverlayEffect.ExitPlayback) { onBack(); return }
         if (!attached()) return
         when (effect) {
             TvPlaybackOverlayEffect.None -> Unit
             TvPlaybackOverlayEffect.ExitPlayback -> onBack()
             TvPlaybackOverlayEffect.TogglePlayPause -> {
-                if (player.isPlaying) player.pause() else player.play()
+                if (player.playWhenReady) player.pause() else player.play()
             }
-            TvPlaybackOverlayEffect.SeekBackward -> player.seekTo((player.currentPosition - SEEK_BACK_MS).coerceAtLeast(0L))
-            TvPlaybackOverlayEffect.SeekForward -> player.seekTo((player.currentPosition + SEEK_FORWARD_MS).coerceAtMost(player.duration.safeDurationMs()))
+            TvPlaybackOverlayEffect.SeekBackward -> queueSeek(-SEEK_BACK_MS)
+            TvPlaybackOverlayEffect.SeekForward -> queueSeek(SEEK_FORWARD_MS)
             TvPlaybackOverlayEffect.RestoreSafeFocus -> Unit
         }
     }
@@ -1027,10 +1076,10 @@ private fun TvPlayerOverlay(
             trackSelectionParameters = player.trackSelectionParameters
             duration = player.duration.safeDurationMs()
             position = player.currentPosition.coerceAtLeast(0L)
-            if (overlayState.isPlaying != player.isPlaying) {
-                currentDispatch(if (player.isPlaying) TvPlaybackOverlayEvent.PlaybackStarted else TvPlaybackOverlayEvent.PlaybackStopped)
+            if (overlayState.isPlaying != player.playWhenReady) {
+                currentDispatch(if (player.playWhenReady) TvPlaybackOverlayEvent.PlaybackStarted else TvPlaybackOverlayEvent.PlaybackStopped)
             }
-            logTrackAvailability(currentTracks)
+
         }
     }
 
@@ -1039,6 +1088,7 @@ private fun TvPlayerOverlay(
             delay(500)
             try {
                 position = player.currentPosition.coerceAtLeast(0L)
+                buffered = player.bufferedPosition.coerceAtLeast(0)
                 duration = player.duration.safeDurationMs()
             } catch (_: IllegalStateException) {
                 break
@@ -1137,7 +1187,7 @@ private fun TvPlayerOverlay(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             if (tvControlsContent != null) {
-                tvControlsContent(position, duration, overlayState.isPlaying, selectedAudioSummary, selectedSubtitleSummary,
+                tvControlsContent(position, duration, buffered, overlayState.isPlaying, selectedAudioSummary, selectedSubtitleSummary,
                     safeControlFocusRequester,
                     { dispatch(TvPlaybackOverlayEvent.Back) },
                     { applyEffect(TvPlaybackOverlayEffect.SeekBackward); interactionTick += 1 },
@@ -1172,7 +1222,7 @@ private fun TvPlayerOverlay(
                     }
                     TvControlButton(
                         onClick = {
-                            if (attached()) { if (player.isPlaying) player.pause() else player.play() }
+                            if (attached()) { if (player.playWhenReady) player.pause() else player.play() }
                             interactionTick += 1
                         },
                         role = FerrexActionRole.Primary,
@@ -1182,9 +1232,9 @@ private fun TvPlayerOverlay(
                                 height = FerrexDesignTokens.Focus.TvButtonMinHeight,
                             )
                             .focusRequester(safeControlFocusRequester)
-                            .semantics { contentDescription = if (player.isPlaying) "Pause playback" else "Play playback" },
+                            .semantics { contentDescription = if (player.playWhenReady) "Pause playback" else "Play playback" },
                     ) {
-                        Text(if (player.isPlaying) "Pause" else "Play")
+                        Text(if (player.playWhenReady) "Pause" else "Play")
                     }
                     TvControlButton(
                         onClick = {
@@ -1663,34 +1713,7 @@ private fun Modifier.tvRemoteActivation(
 
 private fun Key.isTvActivationKey(): Boolean = this == Key.DirectionCenter || this == Key.Enter || this == Key.NumPadEnter
 
-internal fun PlaybackException.toPlaybackFailure(): PlaybackFailure {
-    val httpError = findCause<HttpDataSource.InvalidResponseCodeException>()
-    if (httpError != null) {
-        return PlaybackFailureMapper.fromHttpStatus(httpError.responseCode, httpError.responseMessage)
-    }
-
-    return when (errorCode) {
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> PlaybackFailureMapper.network("Network connection failed while streaming.")
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackFailureMapper.timeout("The stream connection timed out.")
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> PlaybackFailureMapper.unknown("The server rejected the stream request.")
-        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackFailureMapper.fromHttpStatus(404)
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> PlaybackFailureMapper.unsupported()
-        PlaybackException.ERROR_CODE_DECODING_FAILED -> PlaybackFailureMapper.decoder("This device could not decode this media. Go back and choose another title.")
-        PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> PlaybackFailure(
-            kind = PlaybackFailureKind.Decoder,
-            message = "The device's media decoder stopped. Try playback again.",
-            autoRetryable = false,
-            userRetryable = true,
-        )
-        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> PlaybackFailureMapper.decoder()
-        else -> PlaybackFailure(
-            kind = PlaybackFailureKind.Unknown,
-            message = PlaybackDiagnosticLog.redact(message ?: "Playback failed unexpectedly."),
-            autoRetryable = false,
-        )
-    }
-}
+internal fun PlaybackException.toPlaybackFailure(): PlaybackFailure = mediaFailure()
 
 private inline fun <reified T : Throwable> Throwable.findCause(): T? {
     var current: Throwable? = this

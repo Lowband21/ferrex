@@ -216,6 +216,7 @@ internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: F
     when (command) {
         is FiniteCommand.Start -> require(command.channel_id == id)
         is FiniteCommand.Resume -> require(command.channel_id == id)
+        is FiniteCommand.TakeOver -> require(command.channel_id == id)
         is FiniteCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
             command.observation?.let { require(it.ticket == session.ticket) }
@@ -234,6 +235,7 @@ internal fun personalCommandCurrent(id: String, command: PersonalCommand, sessio
     when (command) {
         is PersonalCommand.Start -> require(command.channel_id == id)
         is PersonalCommand.Resume -> require(command.channel_id == id)
+        is PersonalCommand.TakeOver -> require(command.channel_id == id)
         is PersonalCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
             command.observation?.let { require(it.ticket == session.ticket) }

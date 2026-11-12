@@ -41,6 +41,22 @@ class RemoteAdapterCancellationTest {
         },{}, {_,_->},DeviceState("fixture",true,false,1_000_000u,null))
     private fun load(session: Id,item: Item,role: Role)=CommandPayload(id(),null,
         CommandBody.Load(Load(session,OwnerRev(1u),item,From.Start,if(role==Role.Follower) Start.Prepare else Start.Playing,emptyList(),role)))
+    @Test fun backAndLocalSelectionCacheClosedPrepareBeforeAnyResend()=runTest(dispatcher) {
+        for(kind in listOf("back","local","lost","identity")) {
+            val host=host(backgroundScope);val results=mutableListOf<CommandResult>()
+            val adapter=RemoteAdapter(host,backgroundScope,RemoteClock(),{boot},{1L},{admitted(host,route(it))},{},{_,r->results+=r},DeviceState("fixture",true,false,1_000_000u,null))
+            host.onOrdinarySourceSelection=adapter::localSelection
+            val command=load(id(),Item(id(),Kind.Video),Role.Follower)
+            adapter.command(command);runCurrent();val players=made.size
+            when(kind) {"back"->host.finish();"local"->adapter.localSelection();"lost"->adapter.cancelUnpromoted();else->adapter.identityChanged()}
+            assertTrue(results.single() is CommandResult.Err)
+            assertEquals("Playback was closed on this device.",(results.single() as CommandResult.Err).value.detail)
+            adapter.reset();adapter.command(command);runCurrent()
+            assertEquals("resend cannot reopen after $kind",players,made.size);assertNull(host.activeRoute)
+            assertEquals(results.first(),results.last())
+        }
+    }
+
     @Test fun fifoDiscardThenReplacementRejectsOldUncancellableMetadataCompletion()=runTest(dispatcher) {
         val old=Item(id(),Kind.Video);val next=Item(id(),Kind.Video);val session=id()
         val gate=CompletableDeferred<Unit>();val host=host(backgroundScope)

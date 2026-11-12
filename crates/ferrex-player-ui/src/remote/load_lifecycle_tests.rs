@@ -22,15 +22,17 @@ fn fixture() -> (Box<State>, Session) {
     native(&mut app, 7);
     let now = chrono::Utc::now();
     app.content_access =
-        Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: Uuid::new_v4(),
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        }));
+        Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: Uuid::new_v4(),
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        ));
     (app, s)
 }
 fn native(app: &mut State, generation: u64) {
@@ -146,7 +148,7 @@ fn follower(app: &mut State, mut s: Session) -> Session {
 
 #[tokio::test]
 async fn playing_follow_acquires_muted_and_an_equivalent_refresh_keeps_progress()
-{
+ {
     let (mut app, s) = fixture();
     let s = follower(&mut app, s);
     follow(&mut app, &s, 1_000_000);
@@ -175,7 +177,10 @@ async fn paused_follow_is_not_muted_and_discard_restores_output() {
     let (mut app, s) = fixture();
     let s = follower(&mut app, s);
     follow(&mut app, &s, 0);
-    assert!(!app.remote.muted_output, "paused acquisition is silent anyway");
+    assert!(
+        !app.remote.muted_output,
+        "paused acquisition is silent anyway"
+    );
     follow(&mut app, &s, 1_000_000);
     assert!(app.remote.muted_output);
     let discard = tests::command(CommandBody::Discard {
@@ -183,5 +188,8 @@ async fn paused_follow_is_not_muted_and_discard_restores_output() {
         item: s.item.clone(),
     });
     drop(execute(&mut app, discard));
-    assert!(!app.remote.muted_output, "a discarded follower is never left muted");
+    assert!(
+        !app.remote.muted_output,
+        "a discarded follower is never left muted"
+    );
 }

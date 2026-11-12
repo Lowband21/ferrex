@@ -115,6 +115,20 @@ pub fn view_credential_entry<'a>(
         Length::Shrink
     }));
 
+    if matches!(input_type, CredentialType::Password) {
+        content = content
+            .push(text("Name this device"))
+            .push(
+                text_input("Device name", state.remote.proposed_name())
+                    .on_input(|name| {
+                        DomainMessage::Remote(
+                            crate::remote::Message::ProposedName(name),
+                        )
+                    })
+                    .padding(12),
+            )
+            .push(spacing());
+    }
     // Input field
     match input_type {
         CredentialType::Password => {
@@ -334,6 +348,19 @@ pub fn view_pre_auth_login<'a>(
     );
 
     content = content.push(Space::new().height(Length::Fixed(8.0)));
+
+    content = content
+        .push(text("Name this device"))
+        .push(
+            text_input("Device name", state.remote.proposed_name())
+                .on_input(|name| {
+                    DomainMessage::Remote(crate::remote::Message::ProposedName(
+                        name,
+                    ))
+                })
+                .padding(12),
+        )
+        .push(spacing());
 
     // Toggles
     content = content.push(

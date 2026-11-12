@@ -657,3 +657,70 @@ fn collection_source_capability_absence_and_unknown_versions_disable_authoring()
     let old: ChannelCapabilities = serde_json::from_value(legacy).unwrap();
     assert!(old.collection_source.is_none());
 }
+
+#[test]
+fn explicit_takeover_preserves_cursor_and_fences_previous_owner() {
+    let definition = definition(&[MediaID::Movie(MovieID::new_uuid())]);
+    let mut sessions = vec![new_channel_session(&definition)];
+    let mut mode = ChannelMode::default();
+    let first = Uuid::now_v7();
+    let next = Uuid::now_v7();
+    let start = request(
+        &mode,
+        &sessions[0],
+        first,
+        ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    );
+    let old = apply_channel_command(&mut mode, &mut sessions, &start)
+        .unwrap()
+        .response
+        .directive
+        .unwrap();
+    let checkpoint = request(
+        &mode,
+        &sessions[0],
+        first,
+        ChannelCommand::Checkpoint {
+            observation: observation(old.clone(), 1, 123_000),
+        },
+    );
+    apply_channel_command(&mut mode, &mut sessions, &checkpoint).unwrap();
+    let resume = request(
+        &mode,
+        &sessions[0],
+        next,
+        ChannelCommand::Resume {
+            channel_id: definition.id,
+        },
+    );
+    assert!(apply_channel_command(&mut mode, &mut sessions, &resume).is_err());
+    let takeover = request(
+        &mode,
+        &sessions[0],
+        next,
+        ChannelCommand::TakeOver {
+            channel_id: definition.id,
+        },
+    );
+    let response = apply_channel_command(&mut mode, &mut sessions, &takeover)
+        .unwrap()
+        .response;
+    let ticket = response.directive.unwrap();
+    assert_eq!(ticket.resume_position_ms, 123_000);
+    assert_eq!(ticket.occurrence_id, old.occurrence_id);
+    assert_ne!(ticket.directive_id, old.directive_id);
+    assert!(ticket.server_generation > old.server_generation);
+    assert_eq!(mode.device_id, Some(next));
+    let stale = request(
+        &mode,
+        &sessions[0],
+        first,
+        ChannelCommand::Checkpoint {
+            observation: observation(old, 2, 124_000),
+        },
+    );
+    assert!(apply_channel_command(&mut mode, &mut sessions, &stale).is_err());
+    assert_eq!(sessions[0].position_ms, 123_000);
+}

@@ -5,8 +5,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
-type SecurityLinks =
-    Arc<Mutex<BTreeMap<LinkId, (DeviceKey, watch::Sender<Option<ErrorCode>>)>>>;
+type NameSlot = Arc<Mutex<Option<Text>>>;
+type SecurityLinks = Arc<
+    Mutex<
+        BTreeMap<
+            LinkId,
+            (DeviceKey, watch::Sender<Option<ErrorCode>>, NameSlot),
+        >,
+    >,
+>;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -15,6 +22,7 @@ pub struct RemoteHub {
     tx: mpsc::Sender<Input>,
     security: SecurityLinks,
     revoked: Arc<Notify>,
+    cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
     shutdown: CancellationToken,
     clock: Instant,
     pub(super) serialization: Arc<Semaphore>,
@@ -27,6 +35,7 @@ enum Input {
         link: LinkId,
         key: DeviceKey,
         hello: Hello,
+        display_name: NameSlot,
         output: Output,
     },
     Event(Event),
@@ -44,6 +53,7 @@ pub(super) struct Registration {
     pub key: DeviceKey,
     pub terminal: watch::Sender<Option<ErrorCode>>,
     pub observed: watch::Receiver<Option<ErrorCode>>,
+    pub display_name: NameSlot,
     security: SecurityLinks,
 }
 impl Drop for Registration {
@@ -63,10 +73,12 @@ impl RemoteHub {
         let clock = Instant::now();
         let security = SecurityLinks::default();
         let revoked = Arc::new(Notify::new());
+        let cached_revocations = Arc::new(Mutex::new(BTreeMap::new()));
         tokio::spawn(run(
             rx,
             security.clone(),
             revoked.clone(),
+            cached_revocations.clone(),
             shutdown.clone(),
             clock,
         ));
@@ -74,6 +86,7 @@ impl RemoteHub {
             tx,
             security,
             revoked,
+            cached_revocations,
             shutdown,
             clock,
             serialization: Arc::new(Semaphore::new(64)),
@@ -91,6 +104,7 @@ impl RemoteHub {
                 tx,
                 security: SecurityLinks::default(),
                 revoked: Arc::new(Notify::new()),
+                cached_revocations: Arc::new(Mutex::new(BTreeMap::new())),
                 shutdown: CancellationToken::new(),
                 clock: Instant::now(),
                 serialization: Arc::new(Semaphore::new(64)),
@@ -106,6 +120,7 @@ impl RemoteHub {
     ) {
         let security = Arc::downgrade(&self.security);
         let revoked = Arc::downgrade(&self.revoked);
+        let cached_revocations = Arc::downgrade(&self.cached_revocations);
         // A committed event synchronously marks each matching link's existing
         // terminal watch. Notify coalesces wakeups; the marks cannot be dropped
         // or overwritten by a saturated ordinary queue, and storage is link-bounded.
@@ -115,7 +130,16 @@ impl RemoteHub {
             else {
                 return;
             };
-            for (key, terminal) in security.lock().unwrap().values() {
+            if let Some(cached) = cached_revocations.upgrade() {
+                let key = DeviceKey {
+                    account_id: event.account,
+                    client_device_id: event.client,
+                };
+                if let Some(pending) = cached.lock().unwrap().get_mut(&key) {
+                    *pending = true;
+                }
+            }
+            for (key, terminal, _) in security.lock().unwrap().values() {
                 if key.account_id == event.account
                     && key.client_device_id == event.client
                 {
@@ -138,8 +162,22 @@ impl RemoteHub {
     pub async fn event(&self, event: Event) -> bool {
         self.tx.send(Input::Event(event)).await.is_ok()
     }
+    pub async fn rename(&self, key: DeviceKey, name: Text) -> bool {
+        for (registered, _, slot) in self.security.lock().unwrap().values() {
+            if *registered == key {
+                *slot.lock().unwrap() = Some(name.clone());
+            }
+        }
+        self.event(Event::Rename { key, name }).await
+    }
     pub async fn revoke_account(&self, user: Uuid) {
-        for (key, terminal) in self.security.lock().unwrap().values() {
+        for (key, pending) in self.cached_revocations.lock().unwrap().iter_mut()
+        {
+            if key.account_id == user {
+                *pending = true;
+            }
+        }
+        for (key, terminal, _) in self.security.lock().unwrap().values() {
             if key.account_id == user {
                 terminal.send_replace(Some(ErrorCode::Revoked));
             }
@@ -149,17 +187,19 @@ impl RemoteHub {
     pub(super) fn register(&self, key: DeviceKey) -> Registration {
         let link = LinkId(Uuid::new_v4());
         let (terminal, observed) = watch::channel(None);
+        let display_name = NameSlot::default();
         let mut links = self.security.lock().unwrap();
         if links.len() >= 65 {
             terminal.send_replace(Some(ErrorCode::Overflow));
         } else {
-            links.insert(link, (key, terminal.clone()));
+            links.insert(link, (key, terminal.clone(), display_name.clone()));
         }
         Registration {
             link,
             key,
             terminal,
             observed,
+            display_name,
             security: self.security.clone(),
         }
     }
@@ -190,6 +230,7 @@ impl RemoteHub {
                 link,
                 key,
                 hello,
+                display_name: registration.display_name.clone(),
                 output: Output {
                     key,
                     commands,
@@ -210,6 +251,7 @@ async fn run(
     mut rx: mpsc::Receiver<Input>,
     security: SecurityLinks,
     revoked: Arc<Notify>,
+    cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
     shutdown: CancellationToken,
     clock: Instant,
 ) {
@@ -223,12 +265,14 @@ async fn run(
             _ = shutdown.cancelled() => { stopping = true; vec![Event::Shutdown] }
             _ = revoked.notified() => {
                 stopping=false;
-                outputs.values().filter(|out| *out.terminal.borrow()==Some(ErrorCode::Revoked)).map(|out| Event::Revoke {key:out.key}).collect()
+                let mut keys=outputs.values().filter(|out| *out.terminal.borrow()==Some(ErrorCode::Revoked)).map(|out|out.key).collect::<Vec<_>>();
+                keys.extend(cached_revocations.lock().unwrap().iter().filter_map(|(key,pending)|pending.then_some(*key)));
+                keys.sort_unstable();keys.dedup();keys.into_iter().map(|key|Event::Revoke{key}).collect()
             }
             input = rx.recv() => {
                 stopping = false;
                 match input {
-                    Some(Input::Attach { link, key, hello, output }) => {
+                    Some(Input::Attach { link, key, hello, display_name, output }) => {
                         if *output.terminal.borrow()==Some(ErrorCode::Revoked) { security.lock().unwrap().remove(&link); continue; }
                         // A link consumes a core device slot. Reject excess sockets without retaining them.
                         if outputs.len() >= 64 && !outputs.values().any(|old| old.key == key) {
@@ -237,7 +281,9 @@ async fn run(
                             continue;
                         }
                         outputs.insert(link, output);
-                        vec![Event::Connect { key, link, hello }]
+                        let mut events = vec![Event::Connect { key, link, hello }];
+                        if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
+                        events
                     }
                     Some(Input::Event(event)) => {
                         if let Event::Lost { link } = &event { outputs.remove(link); security.lock().unwrap().remove(link); }
@@ -258,7 +304,18 @@ async fn run(
                     .unwrap_or_default()
                     .as_millis() as u64,
             };
-            for effect in core.step(event, now) {
+            let effects = core.step(event, now);
+            // Only keys already admitted by the bounded pure core are retained;
+            // offline revocations coalesce without depending on socket presence.
+            {
+                let keys = core.device_keys();
+                let mut cached = cached_revocations.lock().unwrap();
+                cached.retain(|key, _| keys.contains(key));
+                for key in keys {
+                    cached.entry(key).or_insert(false);
+                }
+            }
+            for effect in effects {
                 match effect {
                     Effect::Send {
                         link,

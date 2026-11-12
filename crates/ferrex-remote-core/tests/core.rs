@@ -46,7 +46,10 @@ fn presence_push_exact_major_and_stale_teardown() {
     s.step(Event::Lost { link: link(2) });
     let e = s.step(Event::Frame {
         link: link(22),
-        frame: ClientFrame::Ping { c0: 17 },
+        frame: ClientFrame::Ping {
+            c0: 17,
+            rtt_us: None,
+        },
     });
     assert!(e.iter().any(|e| matches!(
         e,
@@ -675,7 +678,10 @@ fn second_process_replaces_one_link_and_stale_close_does_not_offline_it() {
     s.step(Event::Lost { link: link(2) });
     let e = s.step(Event::Frame {
         link: link(22),
-        frame: ClientFrame::Ping { c0: 99 },
+        frame: ClientFrame::Ping {
+            c0: 99,
+            rtt_us: None,
+        },
     });
     assert!(e.iter().any(|e| matches!(e, Effect::Send { link: l, frame: ServerFrame::Pong { c0: 99, .. } } if *l == link(22))));
     // This tests hub identity/link replacement; native single-instance/audio is M16 in Phase 1.

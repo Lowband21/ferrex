@@ -9,7 +9,7 @@ import com.ferrex.android.core.diagnostics.DiagnosticsRedactor
  * stream tickets, session tokens, bearer values, and URLs are never retained raw.
  */
 object PlaybackDiagnosticLog {
-    private const val MAX_ENTRIES = 200
+    private const val MAX_ENTRIES = DiagnosticLog.MAX_PLAYBACK_ENTRIES
 
     data class Entry(
         val timestampMs: Long,
@@ -45,6 +45,15 @@ object PlaybackDiagnosticLog {
     fun redact(value: String): String = DiagnosticsRedactor.redactText(value)
 
     private fun record(level: Level, tag: String, message: String, throwable: Throwable?) {
+        if (com.ferrex.android.BuildConfig.DEBUG || message.startsWith("session_end ")) {
+            val safe = redact(message)
+            runCatching { android.util.Log.println(when (level) {
+                Level.Debug -> android.util.Log.DEBUG
+                Level.Info -> android.util.Log.INFO
+                Level.Warn -> android.util.Log.WARN
+                Level.Error -> android.util.Log.ERROR
+            }, tag.take(23), safe) }
+        }
         DiagnosticLog.record(
             level = level.toDiagnosticLevel(),
             tag = tag,

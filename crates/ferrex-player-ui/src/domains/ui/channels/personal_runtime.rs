@@ -156,7 +156,34 @@ impl Runtime {
     > + Send
     + 'static {
         let api = self.api.clone();
-        async move { api.execute_personal_command(&prepared).await }
+        let critical = self.commands.pending.as_ref().is_some_and(|request| {
+            matches!(
+                request.command,
+                PersonalChannelCommand::CompleteItem { .. }
+                    | PersonalChannelCommand::SkipTurn { .. }
+                    | PersonalChannelCommand::Exit { .. }
+            )
+        });
+        async move {
+            let mut result = api.execute_personal_command(&prepared).await;
+            if critical {
+                for seconds in [1, 2, 4] {
+                    if result.is_ok() {
+                        break;
+                    }
+                    if result.as_ref().err().is_some_and(|e| matches!(e.code,
+                        ferrex_player_api::channels::PersonalChannelCode::Authentication | ferrex_player_api::channels::PersonalChannelCode::AccessDenied)) { break; }
+                    tokio::time::sleep(std::time::Duration::from_secs(seconds))
+                        .await;
+                    result = api.execute_personal_command(&prepared).await;
+                }
+            }
+            result
+        }
+    }
+    pub fn discard_pending(&mut self) {
+        self.pending = None;
+        self.commands.pending = None;
     }
     pub fn failed(&mut self, error: &PersonalChannelError) {
         if !self.commands.observe_failure(error) {
@@ -227,11 +254,17 @@ fn control_command(
                 observation: input.observation.clone(),
             }
         }
+        PlaybackIntent::TakeOver(channel_id) => {
+            PersonalChannelCommand::TakeOver { channel_id }
+        }
         PlaybackIntent::Play(channel_id) => {
             PersonalChannelCommand::Start { channel_id }
         }
         PlaybackIntent::Resume(channel_id) => {
             PersonalChannelCommand::Resume { channel_id }
+        }
+        PlaybackIntent::NextTurn(id) if input.ticket.is_none() => {
+            PersonalChannelCommand::Resume { channel_id: id }
         }
         PlaybackIntent::NextTurn(id) => PersonalChannelCommand::SkipTurn {
             ticket: ticket(id)?,

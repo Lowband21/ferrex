@@ -81,7 +81,8 @@ internal class AndroidAuthDependencies(
 
     val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -194,7 +195,7 @@ internal class AndroidAuthDependencies(
         serverConfig = serverConfig,
         authInterceptor = authInterceptor,
         tokenRefreshAuthenticator = tokenRefreshAuthenticator,
-        deviceName = deviceName,
+        deviceName = com.ferrex.android.core.remote.friendlyDeviceName(context),
         appVersion = BuildConfig.VERSION_NAME,
         onResetConnectionCacheClear = ::clearScopedCaches,
         commandScope = authScope,
@@ -257,7 +258,7 @@ internal class AndroidAuthDependencies(
         check(!closed) { "Android dependencies are closed" }
         return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, connection, authInterceptor,
             libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver, playbackTargets)
-            .also { connectedPlaybackRoot = it; it.remote.visible = playbackVisibility.visible }
+            .also { connectedPlaybackRoot = it; it.visibilityChanged(playbackVisibility.visible) }
     }
 
     private fun collectionAuthority(): CollectionAuthority? =
@@ -389,7 +390,7 @@ internal class AndroidAuthDependencies(
     }
 
     private val playbackVisibility = com.ferrex.android.core.playback.PlaybackActivityVisibility { visible ->
-        connectedPlaybackRoot?.remote?.visible = visible
+        connectedPlaybackRoot?.visibilityChanged(visible)
     }
 
     private var started = false

@@ -187,7 +187,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         }
         val recovery: @Composable () -> Unit = {
             Column {
-                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery)
+                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery, { feature.controller.discardAndReload() })
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (picked != null && !pickedCurrent) Text("Source changed. Go back to select it again.", color = MaterialTheme.colorScheme.error)
                 if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)

@@ -165,11 +165,14 @@ fun PhoneLoginScreen(
     /** Why the host ended the session this flow replaces, shown first. */
     notice: String?,
     onLogin: suspend (String, String) -> LoginResult,
+    proposedDeviceName: String = "Android phone",
+    onDeviceNameChanged: (String) -> Unit = {},
     onRefreshSetup: () -> Unit,
     onAction: (ConnectionActionKind) -> Unit,
 ) {
     val isFatal = setup?.canUsePasswordLogin == false
     val scope = rememberCoroutineScope()
+    var name by rememberSaveable(server) { mutableStateOf(proposedDeviceName) }
     var username by rememberSaveable(server) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember(view.status, notice) { mutableStateOf(notice ?: signInNotice(view)) }
@@ -180,6 +183,7 @@ fun PhoneLoginScreen(
         scope.launch {
             busy = true
             message = null
+            onDeviceNameChanged(name.trim().ifEmpty { proposedDeviceName })
             val submittedPassword = password
             password = ""
             when (val result = onLogin(username, submittedPassword)) {
@@ -213,6 +217,7 @@ fun PhoneLoginScreen(
             style = MaterialTheme.typography.bodyLarge,
         )
         if (!isFatal) {
+            OutlinedTextField(value=name,onValueChange={name=it.take(128)},label={Text("Name this device")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth().padding(top=16.dp))
             OutlinedTextField(
                 modifier = Modifier
                     .fillMaxWidth()

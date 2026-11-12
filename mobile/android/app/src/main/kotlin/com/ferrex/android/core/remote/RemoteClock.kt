@@ -29,6 +29,7 @@ internal class RemoteClock {
         (client.big()+it.offset.big()+(client.big()-it.client.big())*drift/1_000_000L.big())
             .coerceIn(BigInteger.ZERO,Long.MAX_VALUE.big()).toLong()
     }
+    fun rttUs(): ULong? = best()?.rtt?.toULong()
     fun uncertainty(): Long = best()?.rtt?.let { it/2+it%2 } ?: Long.MAX_VALUE
 }
 internal fun Timeline.positionAt(now: Long): Long = (position_us.toDouble()+(now-anchor_us.toLong())*rate_ppm.toDouble()/1_000_000).toLong().coerceAtLeast(0)

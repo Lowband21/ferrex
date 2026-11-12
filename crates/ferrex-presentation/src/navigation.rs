@@ -209,6 +209,59 @@ pub struct NavFrame {
     pub focus: Option<String>,
 }
 
+/// A series page's selected season and highlighted episode. Kept in the existing
+/// viewport envelope, so restore and Back carry the same selection on every host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SeriesSelection {
+    /// Selected season UUID (including season zero when explicitly selected).
+    pub season: MediaKey,
+    /// Episode highlighted and scrolled into view.
+    pub episode: Option<MediaKey>,
+}
+
+/// Movement within a series. Parent and sibling movement never push child loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SeriesNavigation {
+    /// Open a series, or change the season of the series already on top.
+    Open,
+    /// Go up: pop to the series if present, otherwise replace the child.
+    Parent,
+    /// Replace the episode, preserving its series-at-season caller.
+    Sibling,
+}
+
+/// Read the series selection without exposing its storage encoding to hosts.
+pub fn series_selection(frame: &NavFrame) -> Option<SeriesSelection> {
+    let key = frame.anchor.as_ref()?.item.as_ref()?;
+    let mut parts = key.strip_prefix("series-season:")?.split(':');
+    let season = MediaKey(uuid::Uuid::parse_str(parts.next()?).ok()?);
+    let episode = parts
+        .next()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .map(MediaKey);
+    Some(SeriesSelection { season, episode })
+}
+
+fn select_series(frame: &mut NavFrame, selection: SeriesSelection) {
+    let mut anchor = frame.anchor.clone().unwrap_or(ViewportAnchor {
+        item: None,
+        index: 0,
+        offset: 0,
+    });
+    anchor.item = Some(format!(
+        "series-season:{}:{}",
+        selection.season.0,
+        selection
+            .episode
+            .map(|id| id.0.to_string())
+            .unwrap_or_default()
+    ));
+    frame.anchor = Some(anchor);
+}
+
 /// Names the frame an action was taken on. An event carrying a token whose
 /// frame, visit or epoch is no longer current is dropped (I2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +495,17 @@ pub enum NavEvent {
         anchor: Option<ViewportAnchor>,
         /// The caller's focused item.
         focus: Option<String>,
+    },
+    /// Navigate a series, its parent or a sibling episode under one shared policy.
+    SeriesNavigate {
+        /// The current frame's token; late movements are dropped.
+        caller: CallerToken,
+        /// The series (must have kind Series).
+        series: ItemKey,
+        /// Selected season and episode.
+        selection: SeriesSelection,
+        /// Open, go up, or replace a sibling.
+        action: SeriesNavigation,
     },
     /// A state save: the viewport and focus of the frame named by `caller`.
     Observe {
@@ -721,7 +785,11 @@ impl Navigation {
         focus: Option<String>,
     ) {
         let top = self.frames.last_mut().expect("a root frame");
+        let selection = series_selection(top);
         top.anchor = bounded_anchor(anchor);
+        if let Some(selection) = selection {
+            select_series(top, selection);
+        }
         top.focus = bounded_key(focus);
     }
 
@@ -1090,6 +1158,89 @@ impl Controller for Navigation {
                     self.frames.push(frame);
                     if self.frames.len() > MAX_FRAMES {
                         // Keep the root; drop the oldest frame above it.
+                        self.frames.remove(1);
+                    }
+                    self.restore_top(&mut effects);
+                }
+            }
+            NavEvent::SeriesNavigate {
+                caller,
+                series,
+                selection,
+                action,
+            } => {
+                if self.current(&caller) && series.kind == ItemKind::Series {
+                    self.abandon_candidate();
+                    self.stop_playback(&mut effects);
+                    let surface = Surface::Detail { item: series };
+                    let existing = self.frames.iter().rposition(|frame| {
+                        matches!(frame.surface, Surface::Detail { item } if item.kind == ItemKind::Series && item.media == series.media)
+                    });
+                    match action {
+                        SeriesNavigation::Open => {
+                            if existing == Some(self.frames.len() - 1) {
+                                select_series(
+                                    self.frames.last_mut().unwrap(),
+                                    selection,
+                                );
+                            } else {
+                                let mut frame =
+                                    self.frame(self.top().destination, surface);
+                                select_series(&mut frame, selection);
+                                self.frames.push(frame);
+                            }
+                        }
+                        SeriesNavigation::Parent => {
+                            if let Some(index) = existing {
+                                self.frames.truncate(index + 1);
+                            } else {
+                                let frame =
+                                    self.frame(self.top().destination, surface);
+                                if self.frames.len() > 1
+                                    && matches!(self.top().surface, Surface::Detail { item } if matches!(item.kind, ItemKind::Episode | ItemKind::Season))
+                                {
+                                    self.frames.pop();
+                                }
+                                self.frames.push(frame);
+                            }
+                            select_series(
+                                self.frames.last_mut().unwrap(),
+                                selection,
+                            );
+                        }
+                        SeriesNavigation::Sibling => {
+                            if let Some(episode) = selection.episode {
+                                if let Some(index) = existing {
+                                    self.frames.truncate(index + 1);
+                                } else {
+                                    let frame = self
+                                        .frame(self.top().destination, surface);
+                                    if self.frames.len() > 1
+                                        && matches!(self.top().surface, Surface::Detail { item } if matches!(item.kind, ItemKind::Episode | ItemKind::Season))
+                                    {
+                                        self.frames.pop();
+                                    }
+                                    self.frames.push(frame);
+                                }
+                                select_series(
+                                    self.frames.last_mut().unwrap(),
+                                    selection,
+                                );
+                                let episode = ItemKey {
+                                    kind: ItemKind::Episode,
+                                    media: episode,
+                                    series: Some(series.media),
+                                    library: series.library,
+                                };
+                                let frame = self.frame(
+                                    self.top().destination,
+                                    Surface::Detail { item: episode },
+                                );
+                                self.frames.push(frame);
+                            }
+                        }
+                    }
+                    if self.frames.len() > MAX_FRAMES {
                         self.frames.remove(1);
                     }
                     self.restore_top(&mut effects);

@@ -181,6 +181,10 @@ pub enum ChannelCommand {
     Resume {
         channel_id: Uuid,
     },
+    /// Explicitly move channel ownership at its last acknowledged cursor.
+    TakeOver {
+        channel_id: Uuid,
+    },
     Switch {
         channel_id: Uuid,
         observation: Option<ChannelPlaybackObservation>,
