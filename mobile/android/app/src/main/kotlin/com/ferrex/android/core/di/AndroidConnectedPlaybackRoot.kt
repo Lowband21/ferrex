@@ -183,9 +183,7 @@ internal class AndroidConnectedPlaybackRoot(
         if (!currentRecovery() || channelDispatchJob?.isActive == true) return false
         channelDispatchJob = scope.launch {
             if (!currentRecovery()) return@launch
-            if (original != null) {
-                channelRuntime.retryReceiverSource(original)
-            }
+            if (original != null) channels.discardAndReload()
             else channelFeature.retryRecovery(fence)
         }
         return true

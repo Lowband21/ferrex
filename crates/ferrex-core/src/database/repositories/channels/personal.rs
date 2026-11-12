@@ -1518,6 +1518,7 @@ impl PostgresChannelRepository {
                 if matches!(
                     request.command,
                     PersonalChannelCommand::Resume { .. }
+                        | PersonalChannelCommand::TakeOver { .. }
                 ) {
                     while stored.session.current_turn.is_some()
                         && near_end(

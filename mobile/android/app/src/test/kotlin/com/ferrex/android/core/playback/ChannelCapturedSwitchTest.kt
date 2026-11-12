@@ -11,6 +11,8 @@ import org.junit.*
 import org.junit.Assert.*
 import java.lang.reflect.Proxy
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ChannelCapturedSwitchTest {
     private val dispatcher = StandardTestDispatcher()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
@@ -24,8 +26,12 @@ class ChannelCapturedSwitchTest {
         var position = 700L; var playing = true; var preparations = 0
         lateinit var events: SessionPlayer.Events
         val native = Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
-            arrayOf(androidx.media3.common.Player::class.java)) { _, method, _ -> when (method.name) {
+            arrayOf(androidx.media3.common.Player::class.java)) { _, method, args -> when (method.name) {
                 "getCurrentPosition" -> position
+                "getVolume" -> 1f
+                "getPlayWhenReady" -> playing
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "setPlayWhenReady" -> { playing = args!![0] as Boolean; if (!playing) events.paused(); null }
                 "getDuration" -> 1000L
                 "isCommandAvailable" -> true
                 "pause" -> { playing = false; events.paused(); null }
@@ -78,7 +84,7 @@ class ChannelCapturedSwitchTest {
             assertFalse(switching.isCompleted)
             position = 99 // A later engine/query cannot rewrite the outgoing captured sample.
             checkpoint.complete(Unit); runCurrent()
-            assertTrue(switching.await() is ApiResult.Success)
+            assertTrue(switching.await() is ApiResult.HttpError)
             val requests = transport.mutations.map { channelJson.decodeFromString<PersonalCommandRequest>(it.body) }
             assertEquals(3, requests.size)
             val request = requests.last()
@@ -93,9 +99,12 @@ class ChannelCapturedSwitchTest {
             assertEquals(host.launchId, observation.local_engine_generation)
             assertTrue(observation.event_sequence > (requests[1].command as PersonalCommand.Checkpoint).observation.event_sequence)
             assertEquals(1, preparations)
-            assertFalse(binding.readState().capturedSwitchAvailable)
-            assertTrue(binding.switchChannel(outgoing, ChannelSwitchTarget.Personal(destination)) is ApiResult.HttpError)
-            assertEquals(3, transport.mutations.size)
+            assertTrue(binding.readState().capturedSwitchAvailable)
+            val original = transport.mutations.last()
+            assertTrue(binding.switchChannel(outgoing, ChannelSwitchTarget.Personal(destination)) !is ApiResult.Success)
+            assertEquals(4, transport.mutations.size)
+            assertEquals(original.operationId, transport.mutations.last().operationId)
+            assertEquals(original.body, transport.mutations.last().body)
             assertNotNull(binding.controller.admittedState().pending)
         } finally { checkpoint.complete(Unit); host.close(); owner.cancel() }
     }

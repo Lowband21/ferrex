@@ -124,6 +124,26 @@ impl Controller {
     pub(super) fn waiting_finite_exit(&self) -> bool {
         self.finite_exit_id.is_some()
     }
+    pub(super) fn retain_queue(
+        &mut self,
+        definition: PersonalChannelDefinitionV2,
+        session: PersonalChannelSessionV2,
+    ) {
+        if self
+            .sessions
+            .get(&session.channel_id)
+            .is_none_or(|old| old.revision <= session.revision)
+        {
+            self.sessions.insert(session.channel_id, session);
+        }
+        if self
+            .definitions
+            .get(&definition.id)
+            .is_none_or(|old| old.revision <= definition.revision)
+        {
+            self.definitions.insert(definition.id, definition);
+        }
+    }
     pub(super) fn session(&self, id: Uuid) -> Option<PersonalChannelSessionV2> {
         self.sessions.get(&id).cloned()
     }
@@ -913,12 +933,18 @@ pub(crate) fn update(
                     _ => None,
                 })
                 .collect();
-            let session_revision = c
-                .mode
-                .active_channel_id
-                .and_then(|id| c.sessions.get(&id))
-                .or_else(|| c.sessions.get(&queued.target))
-                .map(|s| s.revision);
+            let session_revision = if matches!(
+                queued.intent,
+                Some(personal::PlaybackIntent::TakeOver(_))
+            ) {
+                c.sessions.get(&queued.target).map(|s| s.revision)
+            } else {
+                c.mode
+                    .active_channel_id
+                    .and_then(|id| c.sessions.get(&id))
+                    .or_else(|| c.sessions.get(&queued.target))
+                    .map(|s| s.revision)
+            };
             let active_ticket = c
                 .mode
                 .active_channel_id
@@ -1052,6 +1078,23 @@ pub(crate) fn update(
                         ticket: None,
                         intent: None,
                     },
+                );
+            }
+            if c.pending.is_none() && c.error.is_some() {
+                c.context_valid = false;
+                let Some(authority) = channels.personal.authority.clone()
+                else {
+                    return Task::none();
+                };
+                let Some(ticket) = bridge::retained_ticket(state).cloned()
+                else {
+                    return drain(state);
+                };
+                return control(
+                    state,
+                    authority,
+                    Uuid::new_v4(),
+                    personal::PlaybackIntent::Resume(ticket.ticket.channel_id),
                 );
             }
             let (Some(pending), Some(runtime)) =
@@ -1233,11 +1276,19 @@ fn complete(
                 c.pending_target = None;
             }
             let done = if pending.is_user_intent() {
-                result(state, completion.command_id, Err(error))
+                result(state, completion.command_id, Err(error.clone()))
             } else {
                 Task::none()
             };
-            Task::batch([done, drain(state)])
+            let displaced = matches!(&error.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device");
+            Task::batch([
+                done,
+                if displaced {
+                    super::remote_playback::displaced(state)
+                } else {
+                    drain(state)
+                },
+            ])
         }
         Ok(None) => {
             log::warn!(
@@ -1256,7 +1307,7 @@ fn complete(
             log::info!(
                 "Channel control {}: acknowledged, applicable={}",
                 completion.command_id,
-                ack.may_apply(state)
+                ack.response.receipt.directive_current
             );
             // Even a receipt which cannot affect this player settles the server revisions.
             if ack.response.mode.revision >= c.mode.revision {
@@ -1266,8 +1317,37 @@ fn complete(
                 }
                 c.context_valid = true;
             }
-            state.domains.ui.state.channels.mode.mode =
-                ack.response.mode.clone();
+            let latest_mode = c.mode.clone();
+            if latest_mode.revision
+                >= state.domains.ui.state.channels.mode.mode.revision
+            {
+                state.domains.ui.state.channels.mode.mode = latest_mode;
+            }
+            if let Some(session) =
+                ack.response.session.as_ref().filter(|s| {
+                    s.status == PersonalSessionStatus::NeedsAttention
+                })
+            {
+                let notice = session
+                    .future
+                    .notices
+                    .iter()
+                    .find(|n| n.code == "channel_next_selection_failed")
+                    .or_else(|| session.future.notices.first());
+                state.domains.ui.state.channels.personal_playback.error = Some(PersonalChannelError {
+                    code: ferrex_player_api::channels::PersonalChannelCode::OtherServer(notice.map(|n| n.code.clone()).unwrap_or_else(|| "channel_load_not_confirmed".into())),
+                    delivery: PersonalDelivery::ReadOnly, status: Some(200),
+                    message: notice.map(|n| n.message.clone()).or_else(|| Some("The next item could not start. Retry, skip, or exit the channel.".into())),
+                });
+            }
+
+            if super::remote_playback::cancelled(state, completion.command_id)
+                && ack.response.mode.active_channel_id == target
+            {
+                return target.map_or_else(Task::none, |channel| {
+                    cancelled_cleanup(state, channel)
+                });
+            }
             if !ack.may_apply(state) {
                 let done = if pending.is_user_intent() {
                     target
@@ -2188,4 +2268,29 @@ pub(crate) fn retire_home_operation(state: &mut State, id: Uuid) {
         .channels
         .personal_playback
         .retire_home(id);
+}
+
+/// Server-only cleanup of a cancelled committed Resume. No native suspension/reset.
+pub(super) fn cancelled_cleanup(
+    state: &mut State,
+    channel: Uuid,
+) -> Task<DomainMessage> {
+    let capture = bridge::Capture::quiet_exit(state, channel);
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .context_valid = false;
+    enqueue(
+        state,
+        Queued {
+            capture,
+            target: channel,
+            checkpoint: false,
+            ticket: None,
+            intent: None,
+        },
+    )
 }

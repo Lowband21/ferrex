@@ -22,7 +22,8 @@ internal typealias PhoneChannelArtwork = @Composable (ImageRequestKey?, String?,
 internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListState, onBack: () -> Unit,
     onManage: () -> Unit, onPlay: () -> Unit, onNext: () -> Unit, onForecast: () -> Unit,
     artwork: PhoneChannelArtwork, recovery: @Composable () -> Unit, modifier: Modifier = Modifier,
-    currentFence: ChannelFeatureFence? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
+    currentFence: ChannelFeatureFence? = null,
+    onApplyUpcoming: ((String, List<String>) -> Unit)? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
     val publishVisible by rememberUpdatedState(onVisibleProgramme)
@@ -99,6 +100,9 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
         val remainder = board.current?.items.orEmpty().drop(1)
         if (remainder.isNotEmpty()) item("remainder-title") { Text("This turn", style = MaterialTheme.typography.titleMedium) }
         items(remainder, key = { "current:${it.key}" }) { ChannelTurnItem(it, artwork); HorizontalDivider(color = ChannelPhoneColors.Raised) }
+        if (model is ChannelBoardReadModel.Finite && model.session != null && onApplyUpcoming != null) item("edit-upcoming") {
+            FiniteUpcomingEditor(model.session, onApplyUpcoming)
+        }
         item("future-title") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (next != null) "Later turns" else "Upcoming turns", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -138,6 +142,32 @@ internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChanne
             }
             if (current) Text(channelTime(item.positionMs) + (item.durationMs?.let { " / ${channelTime(it)}" } ?: ""), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             Text(item.progressPolicy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun FiniteUpcomingEditor(session: FiniteChannelSession, onApply: (String, List<String>) -> Unit) {
+    var draft by remember(session.id) { mutableStateOf<List<FiniteEntry>?>(null) }
+    LaunchedEffect(session.lineup.id) { draft = null }
+    val current = draft
+    if (current == null) {
+        if (session.lineup.entries.size > session.cursor + 1) TextButton(onClick = { draft = session.lineup.entries.drop(session.cursor + 1) }) { Text("Edit upcoming") }
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Upcoming lineup", style = MaterialTheme.typography.titleMedium)
+        current.forEachIndexed { index, entry ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(entry.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(enabled = index > 0, onClick = { draft = current.toMutableList().also { it.add(index - 1, it.removeAt(index)) } }) { Text("Up") }
+                TextButton(enabled = index < current.lastIndex, onClick = { draft = current.toMutableList().also { it.add(index + 1, it.removeAt(index)) } }) { Text("Down") }
+                TextButton(enabled = !entry.locked, onClick = { draft = current.filterIndexed { at, _ -> at != index } }) { Text("Remove") }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { onApply(session.lineup.id, current.map { it.occurrence_id }) }) { Text("Apply upcoming") }
+            TextButton(onClick = { draft = null }) { Text("Cancel") }
         }
     }
 }

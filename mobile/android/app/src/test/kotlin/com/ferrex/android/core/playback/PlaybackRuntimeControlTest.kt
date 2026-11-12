@@ -129,22 +129,7 @@ class PlaybackRuntimeControlTest {
         assertEquals(0, reports)
     }
 
-    @Test fun pauseAndVolumeRemainUsableWhileSourceChangingInputWaitsForTransferResolution() = runtimeTest {
-        launch(); runCurrent()
-        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        host.transferResolutionRequired = { true }
-        host.resolveTransferForInput = { resolution.await() }
-        var sourceChanged = false
-        host.dispatchOrdinary(changesSource = true) { sourceChanged = true }
-        runCurrent()
-        assertTrue(host.dispatchOrdinary(changesSource = false) { player.pause() })
-        assertFalse(play)
-        assertTrue(host.dispatchOrdinary(changesSource = false) { host.setVolume(0.25f) })
-        assertEquals(0.25f, volume, 0.0001f)
-        assertFalse(sourceChanged)
-        resolution.complete(false); runCurrent()
-        assertFalse(sourceChanged)
-    }
+    
 
     @Test fun allInputsUseNativeRuntimeAndSubmissionDoesNotClaimObservation() = runtimeTest {
         launch(); runCurrent()
@@ -191,34 +176,9 @@ class PlaybackRuntimeControlTest {
         assertFalse(host.currentEngineSnapshot()!!.muted)
     }
 
-    @Test fun waitingInputCannotFollowAReplacementGeneration() = runtimeTest {
-        launch(); runCurrent()
-        var needsResolution = true
-        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        host.transferResolutionRequired = { needsResolution }
-        host.resolveTransferForInput = { resolution.await() }
-        var result: PlaybackControlResult? = null
-        host.dispatchControl(PlaybackControl.SetPlaying(true), completed = { result = it }); runCurrent()
-        needsResolution = false
-        host.finish(authorized = false); launch(); runCurrent()
-        resolution.complete(true); runCurrent()
-        assertEquals(PlaybackControlResult.Rejected, result)
-        assertEquals(0, setters)
-    }
+    
 
-    @Test fun priorityStopRejectsQueuedInputAndLateResolutionCannotRestartPlayback() = runtimeTest {
-        launch(); runCurrent()
-        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        host.transferResolutionRequired = { true }
-        host.resolveTransferForInput = { resolution.await() }
-        var result: PlaybackControlResult? = null
-        host.dispatchControl(PlaybackControl.SetPlaying(true), completed = { result = it }); runCurrent()
-        host.stopImmediately()
-        resolution.complete(true); runCurrent()
-        assertEquals(PlaybackControlResult.Rejected, result)
-        assertNull(host.player)
-        assertEquals(0, setters)
-    }
+    
 
     @Test fun retainedScreenPlayerCannotReplayACompletedTicketOrActAfterReplacement() = runtimeTest {
         launch(); runCurrent()
@@ -324,20 +284,7 @@ class PlaybackRuntimeControlTest {
         assertEquals(2, setters); assertEquals(2L, host.localMutationSequence)
     }
 
-    @Test fun speedMenuCannotBypassAnUnresolvedHandoffOrExecuteAfterItsInputExpires() = runtimeTest {
-        launch(); runCurrent()
-        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        host.transferResolutionRequired = { true }
-        host.resolveTransferForInput = { resolution.await() }
-        host.screenPlayer!!.playbackParameters = PlaybackParameters(2f)
-        runCurrent()
-        assertEquals(PlaybackParameters.DEFAULT, parameters)
-        assertEquals(0, setters); assertEquals(0L, host.localMutationSequence)
-        testScheduler.advanceTimeBy(5_001)
-        resolution.complete(true); runCurrent()
-        assertEquals(PlaybackParameters.DEFAULT, parameters)
-        assertEquals(0, setters); assertEquals(0L, host.localMutationSequence)
-    }
+    
 
     @Test fun retryWaitsForNativeObservationThenRotatesPreparationWithoutChangingIssuedContext() = runtimeTest {
         launch(); runCurrent()

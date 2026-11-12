@@ -182,9 +182,9 @@ internal class ChannelPlaybackExecutionAdapter(
         } ?: return
         val ticket = when (next) { is ChannelPlaybackContext.Finite -> next.ticket; is ChannelPlaybackContext.Personal -> next.ticket.ticket }
         if (mode.active_channel_id != ticket.channel_id || mode.device_id != binding.deviceId || mode.generation != ticket.server_generation) return
-        if (attempt.context.acknowledgeSource(next)) refreshReceiverSource()
+        if (attempt.context.acknowledgeSource(next)) refreshSource()
     }
-    fun refreshReceiverSource() { active?.let { attempt -> attempt.generation?.let { host.refreshReceiverContext(it, attempt.context) } } }
+    fun refreshSource() { active?.let { attempt -> attempt.generation?.let { host.refreshReceiverContext(it, attempt.context) } } }
 
     fun releaseCancelledCheckpoint(executionId: WireUuid) {
         active?.takeIf { it.serviceCheckpoint?.executionId == executionId }?.serviceCheckpoint = null

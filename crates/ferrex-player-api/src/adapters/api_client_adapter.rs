@@ -506,12 +506,20 @@ impl ApiService for ApiClientAdapter {
         account_id: Uuid,
         server_id: Uuid,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<
-            crate::collection_authoring::CollectionAuthoringSession,
-            crate::collection_authoring::AuthoringError,
-        >> + Send + 'static>,
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::collection_authoring::CollectionAuthoringSession,
+                        crate::collection_authoring::AuthoringError,
+                    >,
+                > + Send
+                + 'static,
+        >,
     > {
-        Box::pin(self.client.collection_authoring_session(account_id, server_id))
+        Box::pin(
+            self.client
+                .collection_authoring_session(account_id, server_id),
+        )
     }
 
     fn history_session(
@@ -532,11 +540,11 @@ impl ApiService for ApiClientAdapter {
         Box::pin(self.client.history_session(account_id, server_id))
     }
 
-    fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>> {
+    fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>>{
         Box::pin(self.client.catalog_index(request))
     }
     fn all_library_indices(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
-        -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>> {
+    -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>>{
         Box::pin(self.client.all_library_indices(request))
     }
 
@@ -645,18 +653,54 @@ impl ApiService for ApiClientAdapter {
 
     fn connection_signals(
         &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>>
-    {
+    ) -> Option<
+        tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>,
+    > {
         Some(self.client.connection_signals())
     }
 
-    fn hydrate_media_references(&self, request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
+    fn hydrate_media_references(
+        &self,
+        request: crate::media_references::ReferenceHydrationRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_references::ReferenceHydrationResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
         Box::pin(self.client.hydrate_media_references(request))
     }
-    fn card_capabilities(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardCapabilities>> + Send + 'static>> {
+    fn card_capabilities(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardCapabilities,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
         Box::pin(self.client.card_capabilities())
     }
-    fn resolve_media_cards(&self, request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
+    fn resolve_media_cards(
+        &self,
+        request: crate::media_cards::CardSummaryRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardSummaryResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
         Box::pin(self.client.resolve_media_cards(request))
     }
     fn read_home_layout(
@@ -716,7 +760,19 @@ impl ApiService for ApiClientAdapter {
         client.submit_home_layout_v2(prepared)
     }
 
-    fn read_home_rows(&self, request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
+    fn read_home_rows(
+        &self,
+        request: crate::home_rows::HomeRowsRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::home_rows::HomeRowsResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
         Box::pin(self.client.read_home_rows(request))
     }
 
@@ -1238,7 +1294,8 @@ impl ApiService for ApiClientAdapter {
 
     fn personal_channel_api(
         &self,
-    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi>
+    {
         self.client.personal_channel_api()
     }
 
@@ -1307,7 +1364,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .channel_command(&request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn list_collections(
@@ -1949,15 +2006,17 @@ mod home_layout_service_tests {
         };
         client.set_token(Some(token("original"))).await;
         let now = chrono::Utc::now();
-        let request = HomeLayoutReadRequest::new(crate::testing::stubs::api::access_receipt(ContentAccessSnapshot {
-            account_id: owner,
-            server_id: Uuid::new_v4(),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        }));
+        let request = HomeLayoutReadRequest::new(
+            crate::testing::stubs::api::access_receipt(ContentAccessSnapshot {
+                account_id: owner,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            }),
+        );
         let service: Arc<dyn ApiService> =
             Arc::new(ApiClientAdapter::new(client.clone()));
         let queued = service.read_home_layout(request.clone());

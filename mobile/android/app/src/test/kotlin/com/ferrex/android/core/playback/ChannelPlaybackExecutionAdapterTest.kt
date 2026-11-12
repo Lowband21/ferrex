@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.Assert.*
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ChannelPlaybackExecutionAdapterTest {
     private val dispatcher = StandardTestDispatcher()
     private val changes = MutableStateFlow(0)
@@ -69,8 +71,9 @@ class ChannelPlaybackExecutionAdapterTest {
         position = 100000L
         events.ended(); events.ended(); runCurrent()
         host.finish(); runCurrent()
-        assertEquals(2, commands.size)
-        val completed = (commands.last().second as ChannelRuntimeCommand.Personal).command as PersonalCommand.CompleteItem
+        assertEquals(3, commands.size)
+        assertTrue((commands.last().second as ChannelRuntimeCommand.Personal).command is PersonalCommand.Exit)
+        val completed = (commands[1].second as ChannelRuntimeCommand.Personal).command as PersonalCommand.CompleteItem
         assertEquals(PersonalCompletionReason.Eof, completed.reason)
         assertEquals(personal.ticket, completed.ticket)
         assertTrue(completed.observation.event_sequence > checkpoint.observation.event_sequence)
@@ -88,7 +91,8 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(finite.ticket, advance.ticket)
         assertEquals(finite, commands.single().first)
         host.finish(); runCurrent()
-        assertEquals(1, commands.size)
+        assertEquals(2, commands.size)
+        assertTrue((commands.last().second as ChannelRuntimeCommand.Finite).command is FiniteCommand.Exit)
         assertTrue(adapter.launch(finite)); runCurrent()
         position = 33000
         host.finish(); runCurrent()
@@ -98,17 +102,18 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(0, ordinaryBindings)
     }
 
-    @Test fun personalNextCapturesOutgoingObservationOnceWithoutCheckpointAndKeepsUnknownSuspended() = runtimeTest {
+    @Test fun personalNextCapturesOutgoingObservationAndFailedSkipReleasesSteering() = runtimeTest {
         host.close()
         var playing = true
         val native = java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
-            arrayOf(androidx.media3.common.Player::class.java)) { _, method, _ ->
+            arrayOf(androidx.media3.common.Player::class.java)) { _, method, args ->
             when (method.name) {
                 "getCurrentPosition" -> position
                 "getDuration" -> 100000L
                 "getVolume" -> 1f
                 "isCommandAvailable" -> true
                 "pause" -> { playing = false; events.paused(); null }
+                "setPlayWhenReady" -> { playing = args!![0] as Boolean; if (!playing) events.paused(); null }
                 else -> null
             }
         } as androidx.media3.common.Player
@@ -142,10 +147,12 @@ class ChannelPlaybackExecutionAdapterTest {
         val skip = (commands.single().second as ChannelRuntimeCommand.Personal).command as PersonalCommand.SkipTurn
         assertEquals(34567, skip.observation!!.position_ms)
         assertEquals(personal.ticket, skip.ticket)
-        assertTrue(adapter.skipCurrent() is ApiResult.HttpError)
+        assertTrue(adapter.skipCurrent() is ApiResult.NetworkError)
+        assertEquals(2, commands.size)
         events.ended(); advanceTimeBy(10000); runCurrent()
-        assertEquals(1, commands.size) // No pause checkpoint, EOF completion, implicit exit or duplicate Skip.
-        assertFalse(host.notificationControlsCurrent)
+        assertEquals(3, commands.size)
+        assertTrue((commands.last().second as ChannelRuntimeCommand.Personal).command is PersonalCommand.CompleteItem)
+        assertTrue(host.notificationControlsCurrent)
         assertEquals(0, ordinaryBindings)
     }
 

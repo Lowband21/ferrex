@@ -90,6 +90,7 @@ internal class PlaybackSessionHost(
     }
     internal var channelControl: (PlaybackControl) -> Boolean? = { null }
     internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
+    internal var channelDeviceName: (String) -> String? = { null }
     internal var retryChannel: () -> Unit = {}
     internal var skipChannel: () -> Unit = {}
     internal var discardChannel: () -> Unit = {}
@@ -121,12 +122,6 @@ internal class PlaybackSessionHost(
     internal var receiverAudioRecoveryAllowed: () -> Boolean = { true }
     private var audioRecoveryOwner: Any? = null
     private var transferSuspended = false
-    var transferResolutionRequired: () -> Boolean = { false }
-    var resolveTransferForInput: suspend () -> Boolean = { false }
-    private data class OrdinaryInput(val generation: Long?, val deadline: Long, val current: () -> Boolean,
-        val effect: () -> Unit, val completed: (Boolean) -> Unit)
-    private val ordinaryInputs = ArrayDeque<OrdinaryInput>()
-    private var ordinaryDrain: Job? = null
     private var transferAfterEvent = 0L
     var muted = false
         private set
@@ -172,7 +167,7 @@ internal class PlaybackSessionHost(
     val notificationPlayer: Player? get() = if (remoteSelected) remote?.takeIf { it.isCurrent() }?.player else player
     val notificationControlsCurrent get() = if (remoteSelected) remote?.isCurrent() == true
         else live?.let { !nativeObservationPending && !audioDecoderRecoveryPending && accepts(it.id) &&
-            (!transferSuspended || transferResolutionRequired()) &&
+            !transferSuspended &&
             (!it.terminalReported || it.context is ChannelExecutionContext || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
     val remoteControlSelected get() = remoteSelected
 
@@ -255,7 +250,6 @@ internal class PlaybackSessionHost(
         // continuing straight into another native source.
         val refused = when {
             cleared -> PlaybackAdmissionFailure.HostClosed
-            transferResolutionRequired() -> PlaybackAdmissionFailure.TransferUnresolved
             !dependencies.isCurrent() -> PlaybackAdmissionFailure.AuthorityChanged
             allocatedGeneration == null && !requestService() -> PlaybackAdmissionFailure.ServiceUnavailable
             else -> null
@@ -266,7 +260,7 @@ internal class PlaybackSessionHost(
                 return PlaybackAdmission.Refused(PlaybackAdmissionFailure.NativeChanged)
             allocated.also { allocated = null }
         } else null
-        finish(priorityStop = true, reason = PlaybackEndReason.Replaced)
+        finish(priorityStop = true, reason = PlaybackEndReason.Replaced, flushChannel = context !is ChannelExecutionContext)
         retainedPausedRoute = null
         pausedHiddenSince = null
         feedbackMemory = PlaybackFeedbackMemory(clock())
@@ -476,19 +470,24 @@ internal class PlaybackSessionHost(
     }
     internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
 
+    internal fun channelMoved(message: String) {
+        val session = live?.takeIf { it.context is ChannelExecutionContext } ?: return
+        if (state.value is PlaybackPlayerState.Error && session.player == null) return
+        session.controller.close(); session.scope.cancel()
+        session.player?.release(); session.player = null
+        onLocalPlayerChanged(null); rotateNativeOwnership()
+        _controlProblem.value = message
+        _state.value = PlaybackPlayerState.Error(PlaybackFailure(PlaybackFailureKind.Unavailable, message, userRetryable = false))
+        onPlaybackChanged()
+    }
+
     fun stopImmediately() {
-        ordinaryDrain?.cancel(); ordinaryDrain = null
-        while (ordinaryInputs.isNotEmpty()) ordinaryInputs.removeFirst().completed(false)
         transferSuspended = false
         finish(authorized = true, priorityStop = true)
     }
     fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false,
-        reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost, keepPlace: Boolean = false) {
+        reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost, keepPlace: Boolean = false, flushChannel: Boolean = true) {
         if(!priorityStop && authorized) onOrdinarySourceSelection()
-        if (!priorityStop && authorized && !cleared && live?.id == id && transferResolutionRequired()) {
-            dispatchOrdinary(stillCurrent = { live?.id == id }) { finish(id, authorized) }
-            return
-        }
         val session = live?.takeIf { it.id == id }
         if (session == null) {
             if (!keepPlace && id == launchId && live == null && retainedPausedRoute != null) {
@@ -526,7 +525,7 @@ internal class PlaybackSessionHost(
         onLocalPlayerChanged(null)
         session.player?.release()
         onPlaybackChanged()
-        if (authorized && !transferSuspended && (session.context is ChannelExecutionContext || !session.terminalReported && duration > 0 && session.dependencies.isCurrent())) {
+        if (authorized && !transferSuspended && (session.context is ChannelExecutionContext && flushChannel || session.context !is ChannelExecutionContext && !session.terminalReported && duration > 0 && session.dependencies.isCurrent())) {
             session.terminalReported = true
             session.dependencies.flush(position, duration)
         }
@@ -550,12 +549,8 @@ internal class PlaybackSessionHost(
         onLocalMutation(nativeGeneration, localMutationSequence)
     }
 
-    /** Consequential local owners join the same original transfer before issuing
-     * a new title/cursor operation. No new operation is issued on uncertainty. */
-    suspend fun resolveSourceChange(): Boolean {
-        if (!transferResolutionRequired()) return true
-        return kotlinx.coroutines.withTimeoutOrNull(5000) { resolveTransferForInput() } == true && !transferSuspended
-    }
+    /** The active live-link adapter owns transfer coordination; local controls never join a retired receiver journal. */
+    suspend fun resolveSourceChange(): Boolean = !cleared
 
     /** An ended service viewing cannot be revived by a native seek: Replay needs its own fresh Begin. */
     internal fun requestReplay(id: Long = launchId, expectedPlayer: Player? = player): Boolean {
@@ -619,26 +614,11 @@ internal class PlaybackSessionHost(
     fun dispatchOrdinary(expectedGeneration: Long? = null, changesSource: Boolean = true,
         stillCurrent: () -> Boolean = { true }, completed: (Boolean) -> Unit = {}, effect: () -> Unit): Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        val input = OrdinaryInput(expectedGeneration, android.os.SystemClock.elapsedRealtime() + 5000, stillCurrent, effect, completed)
-        if (!ordinaryCurrent(input)) { completed(false); return false }
-        if (changesSource && (ordinaryDrain?.isActive == true || transferSuspended || transferResolutionRequired())) {
-            if (ordinaryInputs.size >= 64) { completed(false); return false }
-            ordinaryInputs.addLast(input)
-            if (ordinaryDrain?.isActive != true) ordinaryDrain = ownerScope.launch {
-                val resolved = kotlinx.coroutines.withTimeoutOrNull(5000) { resolveTransferForInput() } == true
-                while (ordinaryInputs.isNotEmpty()) {
-                    val next = ordinaryInputs.removeFirst()
-                    if (resolved && !transferSuspended && ordinaryCurrent(next)) { next.effect(); next.completed(true) }
-                    else next.completed(false)
-                }
-            }
-            return true
-        }
+        val accepted = !cleared && stillCurrent() && (expectedGeneration == null || expectedGeneration == nativeGeneration) &&
+            !nativeObservationPending && !audioDecoderRecoveryPending && live?.dependencies?.isCurrent() == true && player != null
+        if (!accepted) { completed(false); return false }
         effect(); completed(true); return true
     }
-    private fun ordinaryCurrent(input: OrdinaryInput): Boolean = !cleared && input.current() &&
-        android.os.SystemClock.elapsedRealtime() < input.deadline && (input.generation == null || input.generation == nativeGeneration) &&
-        !nativeObservationPending && !audioDecoderRecoveryPending && live?.dependencies?.isCurrent() == true && player != null
 
     private fun rotateNativeOwnership() {
         check(nativeGeneration < Long.MAX_VALUE)
@@ -722,14 +702,6 @@ internal class PlaybackSessionHost(
             witness.eventSequence <= transferAfterEvent || witness.playing || witness.playWhenReady) return false
         transferSuspended = false // The original owner was positively retired; do not quarantine the following idle output.
         finish(id, authorized = false) // Completion/continuation remains with the authoritative handoff transaction.
-        return true
-    }
-
-    fun cancelTransferSuspension(id: Long, expectedContext: PlaybackContext): Boolean {
-        if (!accepts(id) || context != expectedContext) return false
-        if (!transferSuspended) return true // Rejoin a confirmed cancellation after a later settlement step failed.
-        transferSuspended = false // Explicit reconciliation only; never autoplay on an uncertain transfer.
-        onPlaybackChanged()
         return true
     }
 

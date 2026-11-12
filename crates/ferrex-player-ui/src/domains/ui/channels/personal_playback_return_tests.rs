@@ -761,3 +761,75 @@ async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_
         }
     }
 }
+
+#[tokio::test]
+async fn cancelled_remote_advance_receipt_cannot_install_after_back_or_new_local_play()
+ {
+    for replace in [false, true] {
+        let (mut state, completion, channel) =
+            pending(Case::Continuation).await;
+        let operation = completion.command_id;
+        let before = state.domains.player.state.playback_attempt;
+        state.domains.ui.state.channels.remote_operation =
+            Some(super::super::remote_playback::Operation {
+                id: operation,
+                channel,
+                exiting: false,
+                start_paused: false,
+                settled: false,
+                cancelled: false,
+            });
+        drop(super::super::remote_playback::cancel(&mut state, operation));
+        if replace {
+            state.domains.player.state.begin_playback_attempt();
+            state.domains.player.state.playback_context =
+                PlaybackContext::Ordinary;
+            state.domains.player.state.identified_playback = None;
+            state.domains.player.state.current_media_id =
+                Some(MediaID::Movie(ferrex_model::MovieID::new_uuid()));
+            state.domains.player.state.channel_suspended = false;
+        }
+        let expected = (
+            state.domains.player.state.playback_attempt,
+            state.domains.player.state.current_media_id,
+        );
+        drop(complete(&mut state, completion));
+        assert_eq!(
+            (
+                state.domains.player.state.playback_attempt,
+                state.domains.player.state.current_media_id
+            ),
+            expected
+        );
+        assert_eq!(
+            state.domains.player.state.playback_attempt,
+            before + u64::from(replace)
+        );
+    }
+}
+
+#[tokio::test]
+async fn nonapplicable_acknowledgement_updates_the_next_control_revisions() {
+    let (mut state, completion, channel) = pending(Case::StaleAttempt).await;
+    let response = completion.result.as_ref().unwrap().clone();
+    drop(complete(&mut state, completion));
+    let controller = &state.domains.ui.state.channels.personal_playback;
+    assert_eq!(controller.mode.revision, response.mode.revision);
+    assert_eq!(
+        controller.sessions.get(&channel).map(|s| s.revision),
+        response.session.as_ref().map(|s| s.revision)
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_runtime
+            .as_ref()
+            .unwrap()
+            .commands
+            .pending
+            .is_none()
+    );
+}

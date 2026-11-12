@@ -240,7 +240,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
                         { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery,
-                        currentFence = fence, displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
+                        currentFence = fence,
+                        onApplyUpcoming = { lineup, ids -> if (fence?.let { feature.applyUpcoming(it, lineup, ids) } != true) notice = "The upcoming lineup changed. Reload before applying this order." },
+                        displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
                         onVisibleProgramme = { keys -> fence?.let { feature.showProgrammeViewport(it, keys) } })
                 }
                 else -> {

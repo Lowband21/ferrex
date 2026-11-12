@@ -374,6 +374,16 @@ internal class ChannelFeatureAdapter(
         }
         return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not sent. Reload and try again.")
     }
+    fun applyUpcoming(fence: ChannelFeatureFence, lineupId: String, occurrenceIds: List<String>): Boolean = synchronized(lock) {
+        if (!accepts(fence)) return false
+        val session = (controller.admittedState().session as? ChannelSessionDocument.Finite)?.session ?: return false
+        if (session.lineup.id != lineupId || occurrenceIds.size > 50 || occurrenceIds.distinct().size != occurrenceIds.size) return false
+        val future = session.lineup.entries.drop(session.cursor + 1)
+        val ids = future.map { it.occurrence_id }.toSet()
+        if (occurrenceIds.any { it !in ids } || future.any { it.locked && it.occurrence_id !in occurrenceIds }) return false
+        controller.finite(fence.binding, session.channel_id, FiniteCommand.ApplyUpcoming(session.channel_id, occurrenceIds))
+    }
+
     fun directoryReadVisit() = ChannelDirectoryReadVisit { expected ->
         // Resolve the live scene: a paused composition can still hold an older frame.
         snapshot().fence?.takeIf { it.binding == expected }?.let(::refreshDirectory)

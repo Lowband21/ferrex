@@ -54,7 +54,12 @@ internal class FakeChannelTransport : ChannelTransport {
     }
     fun acknowledge(mutation: ChannelMutation, directive: Boolean = false, receiptId: String = mutation.operationId): ChannelResult<ChannelMutationValue> {
         val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
-        val session = personalSession(binding, revision = (request.expected_session_revision ?: 0) + 1)
+        val initial = personalSession(binding, revision = (request.expected_session_revision ?: 0) + 1)
+        val session = when (request.command) {
+            is PersonalCommand.LoadFailed -> initial.copy(status = PersonalSessionStatus.NeedsAttention)
+            is PersonalCommand.RetryCurrent -> initial.copy(ticket = initial.ticket!!.copy(ticket = initial.ticket!!.ticket.copy(directive_id = mutation.operationId)))
+            else -> initial
+        }
         return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(request.expected_mode_revision + 1, CH_CHANNEL, CH_DEVICE, 3),
             ChannelSessionDocument.Personal(session), if (directive) ChannelDirective.Personal(session.ticket!!) else null,
             ChannelCommandReceipt(receiptId, request.expected_mode_revision + 1, session.revision, false, true))))

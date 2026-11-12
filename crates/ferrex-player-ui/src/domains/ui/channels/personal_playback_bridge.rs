@@ -134,6 +134,15 @@ impl Capture {
                     | Command::Engine(PersonalChannelCommand::Exit { .. })
             )
     }
+    pub(crate) fn quiet_exit(state: &State, channel: Uuid) -> Self {
+        Self {
+            command_id: Uuid::new_v4(),
+            command: Command::Intent(PlaybackIntent::Exit(channel)),
+            ticket: None,
+            observation: None,
+            fence: PlayerFence::capture(state),
+        }
+    }
     pub fn intent(
         state: &mut State,
         command_id: Uuid,
@@ -282,6 +291,7 @@ impl Capture {
                     Command::Intent(
                         PlaybackIntent::Play(_)
                             | PlaybackIntent::Resume(_)
+                            | PlaybackIntent::TakeOver(_)
                             | PlaybackIntent::Exit(_)
                     ) | Command::Engine(
                         PersonalChannelCommand::Resume { .. }
@@ -458,11 +468,13 @@ impl Pending {
                         && session.status == PersonalSessionStatus::Paused
                 })
         });
-        let current = self.capture.fence.scope
-            == authoring::Scope::capture(state)
-            && (ack.response.receipt.directive_current || settled_exit)
-            && ack.response.receipt.mode_revision == ack.response.mode.revision
-            && ack.response.mode.revision >= current_mode_revision;
+        let current =
+            !super::remote_playback::cancelled(state, self.command_id())
+                && self.capture.fence.scope == authoring::Scope::capture(state)
+                && (ack.response.receipt.directive_current || settled_exit)
+                && ack.response.receipt.mode_revision
+                    == ack.response.mode.revision
+                && ack.response.mode.revision >= current_mode_revision;
         Ok(Some(Acknowledged {
             response: ack.response,
             directive: ack.directive,
@@ -580,6 +592,8 @@ impl Acknowledged {
                         && session.channel_id == ticket.ticket.channel_id
                         && session.ticket.is_none()
                         && session.status != PersonalSessionStatus::Playing
+                        && session.status
+                            != PersonalSessionStatus::NeedsAttention
                 })
             })
         {

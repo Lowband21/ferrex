@@ -56,16 +56,17 @@ internal fun TvChannelsScreen(
             p.state.failure?.let { TvCompactText(it.displayMessage) }
             if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")
             if (p.state.pending != null) TvCompactText(if (p.state.sending) "Updating channel…" else "Action needs recovery")
-            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || p.board == null)
-            TvButtonRow((listOf(
-                TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack),
-            ) + if (p.state.failure != null || (p.board == null && p.state.status == ChannelFeatureStatus.Ready)) listOf(
-                TvButtonAction("reload", "Reload", TvActionRole.Retry, enabled = p.state.binding != null) { p.actions.reload() },
-            ) else emptyList()) + if (p.state.pending?.mutation?.canRetryIdentically == true) listOf(
-                TvButtonAction("retry-original", "Retry original action", TvActionRole.Retry) { p.actions.retryPending() },
-            ) else emptyList(), focusRestorer = focus, surfaceKey = "channel-recovery",
-                autoFocus = (p.board == null && p.state.scene.surface != ChannelSurface.Directory) ||
-                    (!p.playBound && focus.state.lastTarget(focus.screen)?.surface == "channel-playback"), compact = true)
+            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || p.board == null) {
+                TvButtonRow((listOf(
+                    TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack),
+                ) + if (p.state.failure != null || (p.board == null && p.state.status == ChannelFeatureStatus.Ready)) listOf(
+                    TvButtonAction("reload", "Reload", TvActionRole.Retry, enabled = p.state.binding != null) { p.actions.reload() },
+                ) else emptyList()) + if (p.state.pending?.mutation?.canRetryIdentically == true) listOf(
+                    TvButtonAction("retry-original", "Retry original action", TvActionRole.Retry) { p.actions.retryPending() },
+                ) else emptyList(), focusRestorer = focus, surfaceKey = "channel-recovery",
+                    autoFocus = (p.board == null && p.state.scene.surface != ChannelSurface.Directory) ||
+                        (!p.playBound && focus.state.lastTarget(focus.screen)?.surface == "channel-playback"), compact = true)
+            }
             when (val board = p.board) {
                 is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
                     currentLabel = "Current item", futureLabel = "Up next", nextLabel = "Next item", forecastList, currentScroll,

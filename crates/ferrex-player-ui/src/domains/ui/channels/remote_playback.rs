@@ -7,6 +7,7 @@ pub(crate) struct Operation {
     pub exiting: bool,
     pub start_paused: bool,
     pub settled: bool,
+    pub cancelled: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelRemoteStatus {
@@ -17,6 +18,13 @@ pub(crate) enum ChannelRemoteStatus {
 }
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
+    QueueContext {
+        channel: Uuid,
+        response: ferrex_player_api::channels::PersonalResult<(
+            ChannelDocument,
+            ChannelSessionDocument,
+        )>,
+    },
     Context {
         id: Uuid,
         response:
@@ -114,6 +122,7 @@ fn begin(
         exiting,
         start_paused,
         settled: false,
+        cancelled: false,
     });
     if personal {
         let Some(authority) =
@@ -173,7 +182,56 @@ pub(crate) fn update(
     state: &mut State,
     message: Message,
 ) -> Task<DomainMessage> {
-    let Message::Context { id, response } = message;
+    let (id, response) = match message {
+        Message::QueueContext { channel, response } => {
+            let channels = &mut state.domains.ui.state.channels;
+            channels.queue_reads.remove(&channel);
+            match response {
+                Ok((
+                    ChannelDocument::Personal(definition),
+                    ChannelSessionDocument::Personal(session),
+                )) if definition.id == channel
+                    && session.channel_id == channel =>
+                {
+                    channels.personal_playback.retain_queue(definition, session)
+                }
+                Ok((
+                    ChannelDocument::Finite(definition),
+                    ChannelSessionDocument::Finite(session),
+                )) if definition.id == channel
+                    && session.channel_id == channel =>
+                {
+                    channels.definitions.retain(|old| {
+                        old.id != channel || old.revision > definition.revision
+                    });
+                    if !channels.definitions.iter().any(|old| old.id == channel)
+                    {
+                        channels.definitions.push(definition);
+                    }
+                    if channels.mode.sessions.iter().all(|old| {
+                        old.channel_id != channel
+                            || old.revision <= session.revision
+                    }) {
+                        channels
+                            .mode
+                            .sessions
+                            .retain(|old| old.channel_id != channel);
+                        channels.mode.sessions.push(session);
+                    }
+                }
+                Err(error) => log::warn!(
+                    "Channel queue read failed: code={:?} status={:?}",
+                    error.code,
+                    error.status
+                ),
+                _ => {
+                    log::warn!("Channel queue response has mismatched identity")
+                }
+            }
+            return Task::none();
+        }
+        Message::Context { id, response } => (id, response),
+    };
     let Some(op) = state
         .domains
         .ui
@@ -281,4 +339,134 @@ pub(crate) fn queue_next(state: &mut State) -> Task<DomainMessage> {
         );
     }
     super::update(state, ChannelsMessage::RecoverControl { skip: true }).task
+}
+
+/// Cancellation revokes the exact remote continuation before any delayed metadata/native effect.
+pub(crate) fn cancel(
+    state: &mut State,
+    command_id: Uuid,
+) -> Task<DomainMessage> {
+    let Some(op) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .remote_operation
+        .as_mut()
+        .filter(|op| op.id == command_id)
+    else {
+        return Task::none();
+    };
+    op.cancelled = true;
+    let channel = op.channel;
+    let settled = op.settled;
+    if settled
+        && state.domains.ui.state.channels.mode.mode.active_channel_id
+            == Some(channel)
+    {
+        if playback_bridge::personal::retained_ticket(state).is_some() {
+            return personal_playback::cancelled_cleanup(state, channel);
+        }
+        return send_command(state, ChannelCommand::Exit { observation: None });
+    }
+    Task::none()
+}
+pub(super) fn cancelled(state: &State, id: Uuid) -> bool {
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .remote_operation
+        .as_ref()
+        .is_some_and(|op| op.id == id && op.cancelled)
+}
+pub(super) fn cancelled_channel(state: &State, channel: Uuid) -> bool {
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .remote_operation
+        .as_ref()
+        .is_some_and(|op| op.channel == channel && op.cancelled)
+}
+
+/// Read-only queue context for a followed channel; no board or local ticket required.
+pub(crate) fn retained_queue_session(
+    state: &State,
+    channel_id: Uuid,
+) -> Option<ChannelSessionDocument> {
+    let channels = &state.domains.ui.state.channels;
+    channels
+        .personal_playback
+        .session(channel_id)
+        .map(ChannelSessionDocument::Personal)
+        .or_else(|| {
+            channels
+                .mode
+                .sessions
+                .iter()
+                .find(|session| session.channel_id == channel_id)
+                .cloned()
+                .map(ChannelSessionDocument::Finite)
+        })
+}
+pub(crate) fn refresh_queue(
+    state: &mut State,
+    channel_id: Uuid,
+) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    if channel_id.is_nil()
+        || channels.queue_reads.contains(&channel_id)
+        || channels.queue_reads.len() >= 64
+    {
+        return Task::none();
+    }
+    let Some(api) = channels.personal_playback.api() else {
+        return Task::none();
+    };
+    channels.queue_reads.insert(channel_id);
+    task(
+        channels.epoch,
+        async move {
+            let (definition, session) = futures::try_join!(
+                api.definition(channel_id),
+                api.session(channel_id)
+            )?;
+            api.check_current()?;
+            Ok((definition, session))
+        },
+        move |response| {
+            ChannelsMessage::RemotePlayback(Message::QueueContext {
+                channel: channel_id,
+                response,
+            })
+        },
+    )
+}
+
+/// D feeds roster display names; they are display-only and gate no action.
+pub(crate) fn set_device_names(
+    state: &mut State,
+    names: impl IntoIterator<Item = (Uuid, String)>,
+) {
+    state.domains.ui.state.channels.device_names =
+        names.into_iter().take(64).collect();
+}
+pub(super) fn displaced(state: &mut State) -> Task<DomainMessage> {
+    state.domains.player.state.stop_native_playback();
+    state.domains.ui.state.view = ViewState::VideoError {
+        message: "This channel is now playing on another device.".into(),
+    };
+    let attempt = state.domains.player.state.playback_attempt;
+    let Some(api) = state.domains.ui.state.channels.personal_playback.api()
+    else {
+        return Task::none();
+    };
+    task(
+        state.domains.ui.state.channels.epoch,
+        async move { api.mode().await },
+        move |response| ChannelsMessage::OwnershipRead { attempt, response },
+    )
 }

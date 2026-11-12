@@ -453,9 +453,9 @@ internal class ChannelController(
         }
         val mode = retainedMode ?: return false
         val session = retainedSessions[ticket.channel_id] ?: return false
-        current(context.binding) && mode.revision == context.modeRevision &&
+        current(context.binding) && mode.revision >= context.modeRevision &&
             mode.active_channel_id == ticket.channel_id && mode.device_id == context.binding.deviceId &&
-            mode.generation == ticket.server_generation && session.revision == context.sessionRevision &&
+            mode.generation == ticket.server_generation && session.revision >= context.sessionRevision &&
             when (context) {
                 is ChannelPlaybackContext.Finite -> (session as? ChannelSessionDocument.Finite)?.session?.ticket == context.ticket
                 is ChannelPlaybackContext.Personal -> (session as? ChannelSessionDocument.Personal)?.session?.ticket == context.ticket

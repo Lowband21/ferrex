@@ -161,7 +161,7 @@ internal class OkHttpChannelTransport(
                                                 ?.takeIf { it.matches(Regex("[a-z0-9_]{1,96}")) }
                                             val rejection = code != null && error?.get("delivery")?.jsonPrimitive?.contentOrNull == "rejected"
                                             val message = error?.get("message")?.jsonPrimitive?.contentOrNull?.take(1024)
-                                            android.util.Log.w("FerrexChannel", "request_failed code=$code status=${r.code} delivery=${if (rejection) "rejected" else "uncertain"} message=$message")
+                                            com.ferrex.android.core.diagnostics.DiagnosticLog.warn("FerrexChannel", "request_failed code=$code status=${r.code} delivery=${if (rejection) "rejected" else "uncertain"} message=$message")
                                             channelFailure(mutation, dispatched, code, r.code, rejection, message = message)
                                         } else {
                                             require(envelope["status"]?.jsonPrimitive?.content == "success")

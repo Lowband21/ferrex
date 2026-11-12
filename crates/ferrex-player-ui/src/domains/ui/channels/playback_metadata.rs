@@ -1,5 +1,6 @@
 //! Metadata hydration is read-only and cannot turn a forecast into a playback permit.
 use super::*;
+use ferrex_model::Media;
 use ferrex_player_api::media_references::{
     ReferenceHydrationRequest, ReferenceHydrationResponse, same_authority,
 };

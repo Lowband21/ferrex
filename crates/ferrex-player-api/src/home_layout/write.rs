@@ -127,8 +127,7 @@ fn authentication(delivery: PersonalDelivery) -> PersonalChannelError {
         code: PersonalChannelCode::Authentication,
         delivery,
         status: None,
-        memessage: None,
-        ssage: None,
+        message: None,
     }
 }
 fn origin(client: &ApiClient) -> HomeLayoutWriteResult<String> {

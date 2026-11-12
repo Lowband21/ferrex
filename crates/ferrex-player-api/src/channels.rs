@@ -546,6 +546,9 @@ impl PersonalChannelError {
     /// Existing HTTP helpers erase structured server codes. Until the owner
     /// supplies a preserving helper, post-dispatch mutations stay uncertain.
     pub fn from_http(error: anyhow::Error, mutation: bool) -> Self {
+        if let Some(ferrex_player_foundation::repository::RepositoryError::HttpStatus { status, detail }) = error.downcast_ref::<ferrex_player_foundation::repository::RepositoryError>() {
+            return Self::from_server_response(*status, mutation, detail.as_bytes());
+        }
         if let Some(http) =
             error.downcast_ref::<crate::api_client::HttpStatusError>()
         {
@@ -1297,8 +1300,7 @@ fn personal_lineage_error(
         code,
         delivery,
         status: error.status,
-        memessage: None,
-        ssage: None,
+        message: None,
     }
 }
 impl PersonalChannelApi {
@@ -3363,5 +3365,62 @@ mod recovery_regressions {
             PersonalChannelError::protocol(PersonalDelivery::Uncertain)
                 .to_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod server_contract_fixtures {
+    use super::*;
+    #[test]
+    fn finite_personal_and_error_envelopes_decode_exact_server_fixtures() {
+        for (bytes, personal) in [
+            (
+                include_str!(
+                    "../../ferrex-server/tests/fixtures/channels/finite-current.json"
+                ),
+                false,
+            ),
+            (
+                include_str!(
+                    "../../ferrex-server/tests/fixtures/channels/personal-needs-attention.json"
+                ),
+                true,
+            ),
+        ] {
+            let envelope: serde_json::Value =
+                serde_json::from_str(bytes).unwrap();
+            let response: NegotiatedChannelCommandResponse =
+                serde_json::from_value(envelope["data"].clone()).unwrap();
+            assert_eq!(
+                matches!(
+                    response.session,
+                    Some(ChannelSessionDocument::Personal(_))
+                ),
+                personal
+            );
+            if personal {
+                assert!(normalize_personal_command_response(response).is_ok());
+            } else {
+                assert!(normalize_finite_command_response(response).is_ok());
+            }
+        }
+        let fixtures: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../ferrex-server/tests/fixtures/channels/command-errors.json")).unwrap();
+        for envelope in fixtures {
+            let status = envelope["error"]["status"].as_u64().unwrap() as u16;
+            let result = PersonalChannelError::from_server_response(
+                status,
+                true,
+                &serde_json::to_vec(&envelope).unwrap(),
+            );
+            assert_eq!(result.status, Some(status));
+            assert_eq!(
+                result.message.as_deref(),
+                envelope["error"]["message"].as_str()
+            );
+            assert_eq!(
+                result.delivery == PersonalDelivery::Rejected,
+                envelope["error"]["delivery"] == "rejected"
+            );
+        }
     }
 }

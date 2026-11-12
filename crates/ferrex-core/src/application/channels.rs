@@ -318,9 +318,7 @@ fn transition(
     }
     let takeover = matches!(r.command, ChannelCommand::TakeOver { .. });
     if !takeover && mode.device_id.is_some_and(|d| d != r.device_id) {
-        return Err(conflict(
-            "channels are active on another device; takeover is not supported",
-        ));
+        return Err(conflict("channel_playback_owned_by_another_device"));
     }
     let mut watch = None;
     let mut directive = None;

@@ -1852,3 +1852,102 @@ async fn m2_edit_preview_and_save_share_unvisited_round_and_cannot_rewind_interv
     assert_eq!(channel_state(&pool, user).await?, before);
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn explicit_personal_takeover_preserves_viewing_and_cursor_and_is_receipted(
+    pool: PgPool,
+) -> Result<()> {
+    let (owner, corpus) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let definition = create(
+        &repo,
+        owner,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let first = Uuid::now_v7();
+    let next = Uuid::now_v7();
+    let started = cmd(
+        &repo,
+        owner,
+        first,
+        &definition,
+        PersonalChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    )
+    .await?;
+    let old = started.directive.unwrap();
+    let saved = cmd(
+        &repo,
+        owner,
+        first,
+        &definition,
+        PersonalChannelCommand::Checkpoint {
+            observation: observation(old.clone(), 123_000, 1),
+        },
+    )
+    .await?;
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: saved.mode.revision,
+        expected_session_revision: saved.session.as_ref().map(|s| s.revision),
+        expected_definition_revision: Some(definition.revision),
+        device_id: next,
+        command: PersonalChannelCommand::TakeOver {
+            channel_id: definition.id,
+        },
+    };
+    let moved = repo
+        .personal_command(owner, request.clone(), negotiation())
+        .await?;
+    let ticket = moved.directive.as_ref().unwrap();
+    assert_eq!(ticket.viewing_binding, old.viewing_binding);
+    assert_eq!(ticket.ticket.occurrence_id, old.ticket.occurrence_id);
+    assert_eq!(ticket.ticket.resume_position_ms, 123_000);
+    assert_ne!(ticket.ticket.directive_id, old.ticket.directive_id);
+    assert_eq!(moved.mode.device_id, Some(next));
+    let replay = repo.personal_command(owner, request, negotiation()).await?;
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.directive, moved.directive);
+    let stale = cmd(
+        &repo,
+        owner,
+        first,
+        &definition,
+        PersonalChannelCommand::Checkpoint {
+            observation: observation(old, 124_000, 2),
+        },
+    )
+    .await;
+    assert!(stale.is_err());
+    let ordinary = PostgresWatchStatusRepository::new(pool.clone())
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            first,
+            &BeginOrdinaryViewingRequest {
+                command_id: Uuid::now_v7(),
+                media_id: show.episodes[1],
+                intent: OrdinaryViewingStartIntent::Resume,
+                resume_viewing_id: None,
+            },
+        )
+        .await?;
+    assert_eq!(ordinary.device_id, first);
+    assert_eq!(
+        repo.personal_session(owner, definition.id, negotiation())
+            .await?
+            .position_ms,
+        123_000
+    );
+    Ok(())
+}

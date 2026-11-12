@@ -26,6 +26,7 @@ class ChannelRuntimeControllerBindingTest {
         var routeRequests = 0
         var resolveColdRoute: suspend () -> Boolean = { routeReady = true; true }
         var preparations = 0
+        val preparedStates = mutableListOf<PreparedPlayback>()
         var ordinary = 0
         var position = 700L
         lateinit var events: SessionPlayer.Events
@@ -37,7 +38,7 @@ class ChannelRuntimeControllerBindingTest {
                 override val positionMs get() = position
                 override val durationMs = 1000L
                 override val playing = true
-                override fun prepare(playback: PreparedPlayback) { preparations++ }
+                override fun prepare(playback: PreparedPlayback) { preparations++; preparedStates += playback }
                 override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
                 override fun release() {}
             }
@@ -54,7 +55,7 @@ class ChannelRuntimeControllerBindingTest {
             transport.answer = { mutation ->
                 val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
                 when (request.command) {
-                    is PersonalCommand.Resume -> transport.acknowledge(mutation, directive = true)
+                    is PersonalCommand.Resume, is PersonalCommand.RetryCurrent -> transport.acknowledge(mutation, directive = true)
                     is PersonalCommand.Checkpoint -> { checkpointGate.await(); transport.acknowledge(mutation) }
                     is PersonalCommand.CompleteItem -> next(mutation, request)
                     else -> transport.acknowledge(mutation)
@@ -79,6 +80,45 @@ class ChannelRuntimeControllerBindingTest {
         fun kinds() = transport.mutations.map { channelJson.parseToJsonElement(it.body).jsonObject.getValue("command").jsonObject.getValue("kind").jsonPrimitive.content }
     }
 
+    @Test fun remoteChannelResumePreservesOriginAndPausedIntentButLocalSelectionStillCancels() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            var localSelections = 0
+            f.host.onOrdinarySourceSelection = { localSelections++ }
+            val resumed = backgroundScope.async { f.binding.resumeChannel(CH_CHANNEL, true, true, CH_OPERATION) }
+            runCurrent()
+            assertTrue(resumed.await() is ApiResult.Success)
+            assertEquals(1, f.preparations); assertFalse(f.preparedStates.single().playWhenReady)
+            assertEquals(0, localSelections)
+            f.host.launch(PlaybackRouteContract("local", CH_MEDIA, BrowseMediaType.Episode, 0.0, false, "source"))
+            assertEquals(1, localSelections)
+        } finally { f.close() }
+    }
+
+    @Test fun backCancelsPendingRemoteChannelAndLateSuccessNeverReopensOrReplays() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            val reply = CompletableDeferred<Unit>()
+            f.transport.answer = { mutation ->
+                if (mutation.commandKind == "resume") { reply.await(); f.transport.acknowledge(mutation, directive = true) }
+                else f.transport.acknowledge(mutation)
+            }
+            val resumed = backgroundScope.async { f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) }
+            runCurrent()
+            f.binding.cancelRemoteCommand(CH_OPERATION)
+            f.host.finish()
+            reply.complete(Unit); runCurrent()
+            assertTrue(resumed.await() is ApiResult.HttpError)
+            assertEquals(0, f.preparations); assertNull(f.host.activeRoute)
+            val count = f.transport.mutations.size
+            assertTrue(f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) is ApiResult.HttpError)
+            assertEquals(count, f.transport.mutations.size)
+            assertEquals(1, f.transport.mutations.count { it.commandKind == "resume" })
+        } finally { f.close() }
+    }
+
     @Test fun queuedEofSettlesAfterCheckpointButCannotAutoplayAfterExplicitBack() = runTest(dispatcher) {
         val f = Fixture(this)
         try {
@@ -90,11 +130,11 @@ class ChannelRuntimeControllerBindingTest {
             assertEquals(2, f.transport.mutations.size)
             f.host.finish()
             f.checkpointGate.complete(Unit); runCurrent()
-            assertEquals(listOf("resume", "checkpoint", "complete_item"), f.kinds())
+            assertEquals(listOf("resume", "checkpoint", "complete_item", "exit"), f.kinds())
             assertEquals(1, f.preparations)
             assertNull(f.host.activeRoute)
             assertNull(f.binding.controller.admittedState().pending)
-            assertEquals(3, f.acknowledgements.size)
+            assertEquals(4, f.acknowledgements.size)
             assertEquals(0, f.ordinary)
         } finally { f.close() }
     }
@@ -124,14 +164,17 @@ class ChannelRuntimeControllerBindingTest {
             f.serviceAccepted = false
             f.start(); runCurrent()
             val issued = f.rejectedLoads.single()
-            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(1, f.kinds().count { it == "resume" })
+            assertTrue("Refused launch reports LoadFailed", "load_failed" in f.kinds())
             assertEquals(0, f.preparations)
-            assertFalse(f.binding.retryRefusedLaunch(issued))
-            f.serviceAccepted = true
             assertTrue(f.binding.retryRefusedLaunch(issued)); runCurrent()
+            assertEquals(0, f.preparations)
+            f.serviceAccepted = true
+            assertTrue(f.binding.retryRefusedLaunch(f.rejectedLoads.last())); runCurrent()
             assertEquals(1, f.preparations)
             assertFalse(f.binding.retryRefusedLaunch(issued))
-            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(1, f.kinds().count { it == "resume" })
+            assertTrue("Refused launch reports LoadFailed", "load_failed" in f.kinds())
             assertEquals(0, f.ordinary)
         } finally { f.close() }
     }
@@ -153,7 +196,8 @@ class ChannelRuntimeControllerBindingTest {
             assertTrue(f.host.launchExecution(PlaybackExecution(ChannelExecutionContext(issued), route, binding, f.changes)))
             runCurrent()
             assertFalse(f.binding.retryRefusedLaunch(issued))
-            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(1, f.kinds().count { it == "resume" })
+            assertTrue("Refused launch reports LoadFailed", "load_failed" in f.kinds())
         } finally { f.close() }
     }
 
@@ -166,11 +210,10 @@ class ChannelRuntimeControllerBindingTest {
             f.store.records[scope] = ChannelPendingRecord(scope, 1, 2, mutation, true)
             f.binding.controller.bind(channelBinding())
             f.binding.controller.open(CH_CHANNEL); runCurrent()
-            assertNotNull(f.binding.controller.admittedState().pending)
+            assertNull(f.binding.controller.admittedState().pending)
             assertEquals(0, f.preparations)
-            assertTrue(f.transport.mutations.isEmpty())
-            assertTrue(f.binding.controller.retryPending()); runCurrent()
             assertEquals(1, f.transport.mutations.size)
+            assertFalse(f.binding.controller.retryPending())
             assertNull(f.binding.controller.admittedState().pending)
             assertNull(f.host.activeRoute)
             assertEquals(0, f.preparations)
@@ -185,15 +228,16 @@ class ChannelRuntimeControllerBindingTest {
             f.resolveColdRoute = { false }
             f.start(); runCurrent()
             val issued = f.rejectedLoads.single()
-            assertFalse(f.binding.retryRefusedLaunch(issued))
+            assertTrue(f.binding.retryRefusedLaunch(issued)); runCurrent()
             val gate = CompletableDeferred<Unit>()
             f.resolveColdRoute = { gate.await(); f.routeReady = true; true }
-            assertTrue(f.binding.retryRefusedLaunch(issued)); runCurrent()
+            assertTrue(f.binding.retryRefusedLaunch(f.rejectedLoads.last())); runCurrent()
             assertEquals(0, f.preparations)
             gate.complete(Unit); runCurrent()
             assertEquals(1, f.preparations)
             assertEquals(3, f.routeRequests)
-            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(1, f.kinds().count { it == "resume" })
+            assertTrue("Refused launch reports LoadFailed", "load_failed" in f.kinds())
             assertEquals(0, f.ordinary)
         } finally { f.close() }
     }

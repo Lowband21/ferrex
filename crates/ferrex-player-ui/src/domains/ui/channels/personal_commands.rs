@@ -1134,7 +1134,11 @@ pub fn board(
                 .map(|(index, i)| ItemView {
                     media_id: i.media_id,
                     title: i.title.clone(),
-                    subtitle: subtitle(i.canonical_media_key),
+                    subtitle: i
+                        .notice
+                        .as_ref()
+                        .map(|notice| notice.message.clone())
+                        .or_else(|| subtitle(i.canonical_media_key)),
                     duration_ms: if index == usize::from(s.item_index) {
                         s.duration_ms.or(i.duration_ms)
                     } else {
