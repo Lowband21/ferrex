@@ -106,6 +106,13 @@ pub const HEADER_TARGETS: [HeaderTarget; 7] = [
     HeaderTarget::Account,
 ];
 
+pub fn header_row_split() -> usize {
+    HEADER_TARGETS
+        .iter()
+        .position(|target| *target == HeaderTarget::Channels)
+        .expect("Channels starts the second wrapped header row")
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRemoteController,
@@ -1434,22 +1441,30 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     .iter()
                     .position(|item| *item == target)
                     .unwrap_or(0);
+                let row_split = header_row_split();
                 match action {
                     SpatialAction::Move(SpatialDirection::Right) if target==HeaderTarget::Account && super::super::bulk_watch::recovery_footer_visible(state) => {
                         state.domains.ui.state.tenfoot_shell.header_focus=Some(HeaderTarget::WatchRecovery);
                     }
                     SpatialAction::Move(SpatialDirection::Down)
-                        if tenfoot::header_wraps(state) && header_index < 3 =>
+                        if tenfoot::header_wraps(state)
+                            && header_index < row_split =>
                     {
                         state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(HEADER_TARGETS[header_index + 3]);
+                            Some(
+                                HEADER_TARGETS[(header_index + row_split)
+                                    .min(HEADER_TARGETS.len() - 1)],
+                            );
                     }
                     SpatialAction::Move(SpatialDirection::Up)
                         if tenfoot::header_wraps(state)
-                            && header_index >= 3 =>
+                            && header_index >= row_split =>
                     {
                         state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(HEADER_TARGETS[header_index - 3]);
+                            Some(
+                                HEADER_TARGETS[(header_index - row_split)
+                                    .min(row_split - 1)],
+                            );
                     }
                     SpatialAction::Move(
                         SpatialDirection::Left | SpatialDirection::Right,

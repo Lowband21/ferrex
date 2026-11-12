@@ -614,7 +614,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
 fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
-        HEADER_TARGETS, HeaderTarget, Message,
+        HEADER_TARGETS, HeaderTarget, Message, header_row_split,
     };
     use crate::domains::ui::views::tenfoot::Route;
     let sizes = &state.domains.ui.state.size_provider;
@@ -733,8 +733,8 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         let mut first_row = None;
         let mut navigation =
             row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
-        for target in HEADER_TARGETS {
-            if wraps && target == HeaderTarget::Channels {
+        for (index, target) in HEADER_TARGETS.into_iter().enumerate() {
+            if wraps && index == header_row_split() {
                 first_row = Some(navigation);
                 navigation = row![]
                     .spacing(8.0 * scale)

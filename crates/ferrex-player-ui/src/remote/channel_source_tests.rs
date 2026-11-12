@@ -179,10 +179,14 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                     };
                     first.gate = Some(gate);
                     let mut exchanges = vec![first];
-                    if failure == "uncertain" {
-                        exchanges
-                            .push(rejected("channel_session_revision_changed"));
-                    }
+                    // Critical Exit retries keep the original request even
+                    // after rejection. Every submission needs its own rejection;
+                    // a mode-read response must never be consumed by a POST.
+                    exchanges.extend(
+                        (1..4).map(|_| {
+                            rejected("channel_session_revision_changed")
+                        }),
+                    );
                     if replacement == "none"
                         || replacement == "expired"
                         || replacement.starts_with("remote-")
@@ -382,11 +386,14 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                 } else {
                     Task::none()
                 };
+                let mut submissions = Vec::new();
                 let response = if dispatched {
                     let response = tokio::spawn(first_output(task));
-                    let (_, body) = observed.recv().await.unwrap();
+                    let (route, body) = observed.recv().await.unwrap();
+                    assert!(route.starts_with("POST "));
                     assert_eq!(body["command_id"], exit_id.to_string());
                     assert_eq!(body["command"]["kind"], "exit");
+                    submissions.push(body);
                     Some(response)
                 } else {
                     None
@@ -462,10 +469,66 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                 let task = remote::update(&mut state, RemoteMessage::Tick);
                 drain_actual(&mut state, task).await;
                 server.await.unwrap();
+                let mut ownership_reads = 0;
+                while let Ok((route, body)) = observed.try_recv() {
+                    if route.starts_with("POST ") {
+                        assert_eq!(
+                            body, submissions[0],
+                            "immutable Exit retry"
+                        );
+                        submissions.push(body);
+                    } else {
+                        assert!(route.starts_with("GET "));
+                        assert!(body.is_null());
+                        ownership_reads += 1;
+                    }
+                }
+                assert_eq!(submissions.len(), if dispatched { 4 } else { 0 });
+                assert_eq!(
+                    ownership_reads,
+                    usize::from(
+                        dispatched
+                            && (replacement == "none"
+                                || replacement == "expired"
+                                || replacement.starts_with("remote-"))
+                    )
+                );
                 if replacement == "none" && failure != "uncertain" {
+                    let early = results(&frames, exit_id).await;
                     assert!(
-                        results(&frames, exit_id).await.is_empty(),
-                        "old Paused/Playing facts cannot finish the retained Exit error"
+                        early.is_empty(),
+                        "old Paused/Playing facts cannot finish the retained Exit error: failure={failure}, replacement={replacement}, paused={paused}; receipts={early:?}; setters={controls:?}; source={:?}; mode={:?}; current_player={:?}; snapshot={:?}",
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .remote_operation
+                            .as_ref()
+                            .and_then(|op| op.source_continuation.as_ref()),
+                        personal_playback::authoritative_mode(
+                            &state.domains.ui.state.channels
+                        ),
+                        (
+                            state.domains.player.state.playback_attempt,
+                            state.domains.player.state.playback_generation,
+                            state.domains.player.state.playback_context.clone(),
+                            state.domains.player.state.current_media_id,
+                            state
+                                .domains
+                                .player
+                                .state
+                                .identified_playback
+                                .clone(),
+                            state
+                                .domains
+                                .player
+                                .state
+                                .pending_identified_playback
+                                .clone(),
+                            state.focus.input_generation()
+                        ),
+                        state.domains.player.state.playback_snapshot()
                     );
                     assert_eq!(
                         controls.lock().unwrap().0.len(),
