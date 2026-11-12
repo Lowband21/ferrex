@@ -133,6 +133,9 @@ fn reduce(state: &mut State, message: DomainMessage) -> Task<DomainMessage> {
         DomainMessage::Ui(UiMessage::Channels(message)) => {
             update(state, message).task
         }
+        DomainMessage::Player(message) => {
+            crate::domains::player::update::update_player(state, message).task
+        }
         _ => Task::none(),
     }
 }
@@ -947,20 +950,38 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
     let old_id = Uuid::new_v4();
     let old = ticket(channel, 1);
     let device = Uuid::new_v4();
-    let responses: Vec<_> = (0..81)
-        .map(|i| {
-            ok(ChannelCommandResponse {
-                mode: ChannelMode {
-                    revision: i + 2,
-                    active_channel_id: None,
-                    device_id: Some(device),
-                    generation: i + 2,
-                },
-                session: None,
-                directive: None,
+    let cleanup_id = Uuid::new_v4();
+    let acquired = ChannelMode {
+        revision: 1,
+        active_channel_id: Some(channel),
+        device_id: Some(device),
+        generation: 1,
+    };
+    let mut responses: Vec<_> = vec![ok(ChannelCommandResponse {
+        mode: ChannelMode {
+            revision: 2,
+            generation: 2,
+            ..Default::default()
+        },
+        session: None,
+        directive: None,
+    })];
+    responses.extend(
+        (0..82)
+            .map(|i| {
+                ok(ChannelCommandResponse {
+                    mode: ChannelMode {
+                        revision: i + 3,
+                        active_channel_id: None,
+                        device_id: Some(device),
+                        generation: i + 3,
+                    },
+                    session: None,
+                    directive: None,
+                })
             })
-        })
-        .collect();
+            .collect::<Vec<_>>(),
+    );
     let (client, mut observed, server) = fixture(responses).await;
     let mut state = channel_state(client);
     state.domains.ui.state.channels.remote_operation =
@@ -985,6 +1006,22 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
         old.directive_id,
         true,
     );
+    state.domains.ui.state.channels.mode.mode = acquired.clone();
+    remote_playback::accepted(
+        &mut state.domains.ui.state.channels,
+        old_id,
+        &acquired,
+        Some(1),
+        Some(old.directive_id),
+    );
+    let cleanup = remote_playback::cancel_and_exit(
+        &mut state, channel, old_id, cleanup_id,
+    );
+    drain_http(&mut state, cleanup).await;
+    assert_eq!(
+        remote_playback::cancellation_status(&state, channel, old_id),
+        remote_playback::CancellationStatus::Released
+    );
     for i in 0..81 {
         let id = Uuid::new_v4();
         let target = Uuid::from_u128(1000 + i);
@@ -1003,12 +1040,10 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
             Ok(remote_playback::ChannelRemoteStatus::Exited)
         );
     }
-    server.await.unwrap();
-    let mut completed = 0;
-    while observed.try_recv().is_ok() {
-        completed += 1;
-    }
-    assert_eq!(completed, 81);
+    assert_eq!(
+        remote_playback::cancellation_status(&state, channel, old_id),
+        remote_playback::CancellationStatus::Released
+    );
     assert!(remote_playback::cancelled(&state, old_id));
     assert!(remote_playback::cancelled_ticket(&state, &old));
     assert_eq!(
@@ -1027,10 +1062,38 @@ async fn cancellation_marker_survives_completed_history_pressure_and_late_metada
     assert!(
         !matches!(&state.domains.player.state.playback_context, PlaybackContext::Channel(t) if t.directive_id == old.directive_id)
     );
-    assert_eq!(
-        remote_playback::cancellation_status(&state, channel, old_id),
-        remote_playback::CancellationStatus::Pending
+    let final_id = Uuid::new_v4();
+    let final_channel = Uuid::new_v4();
+    drop(remote_playback::exit(&mut state, final_channel, final_id));
+    let mode = state.domains.ui.state.channels.mode.clone();
+    let task = remote_playback::update(
+        &mut state,
+        remote_playback::Message::Context {
+            id: final_id,
+            response: Ok((mode, vec![], device)),
+        },
     );
+    drain_http(&mut state, task).await;
+    server.await.unwrap();
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .channels
+            .retained_remote_operations
+            .contains_key(&old_id),
+        "terminal observed metadata record retires only after its callback ends"
+    );
+    assert!(!remote_playback::receiver_allowed(
+        &state.domains.ui.state.channels,
+        old_id
+    ));
+    let mut completed = 0;
+    while observed.try_recv().is_ok() {
+        completed += 1;
+    }
+    assert_eq!(completed, 83);
 }
 
 #[tokio::test]
@@ -1069,9 +1132,9 @@ async fn cleanup_rebases_only_after_definite_rejection_and_same_generation_readb
                     sessions: vec![ChannelSessionDocument::Personal(session)],
                 })
             } else {
-                ok(ChannelModeResponse {
+                ok(NegotiatedChannelModeResponse {
                     mode: checkpoint.clone(),
-                    sessions: vec![session],
+                    sessions: vec![ChannelSessionDocument::Finite(session)],
                 })
             };
             let release_mode = ChannelMode {
@@ -1297,6 +1360,287 @@ async fn finite_automatic_critical_retry_keeps_the_original_request_after_later_
         assert!(attempts.iter().all(|request| request == &attempts[0]));
         assert_eq!(attempts[0]["command_id"], id.to_string());
     }
+}
+
+#[tokio::test]
+async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_receipt_stays_unknown()
+ {
+    for case in ["same", "different", "inactive", "wrong"] {
+        let channel = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let cleanup = Uuid::new_v4();
+        let device = Uuid::new_v4();
+        let acquired = ChannelMode {
+            revision: 10,
+            active_channel_id: Some(channel),
+            device_id: Some(device),
+            generation: 2,
+        };
+        let newer_channel = if case == "different" {
+            Uuid::new_v4()
+        } else {
+            channel
+        };
+        let current = if case == "inactive" {
+            ChannelMode {
+                revision: 12,
+                generation: 4,
+                ..Default::default()
+            }
+        } else {
+            ChannelMode {
+                revision: 12,
+                active_channel_id: Some(newer_channel),
+                device_id: Some(device),
+                generation: 4,
+            }
+        };
+        let receipt = || {
+            ok(NegotiatedChannelCommandResponse {
+                mode: if case == "wrong" {
+                    ChannelMode {
+                        revision: 11,
+                        generation: 3,
+                        ..Default::default()
+                    }
+                } else {
+                    current.clone()
+                },
+                session: None,
+                directive: None,
+                receipt: ChannelCommandReceipt {
+                    command_id: if case == "wrong" {
+                        Uuid::new_v4()
+                    } else {
+                        cleanup
+                    },
+                    mode_revision: 11,
+                    session_revision: None,
+                    replayed: true,
+                    directive_current: false,
+                },
+            })
+        };
+        let uncertain = Exchange {
+            status: 500,
+            response: json!({"error":{"code":"unknown_failure","status":500,"delivery":"uncertain"}}),
+            gate: None,
+        };
+        let (release, held) = oneshot::channel();
+        let mut replay = receipt();
+        replay.gate = Some(held);
+        let exchanges = if case == "wrong" {
+            vec![
+                uncertain,
+                replay,
+                receipt(),
+                receipt(),
+                ok(NegotiatedChannelModeResponse {
+                    mode: acquired.clone(),
+                    sessions: vec![],
+                }),
+            ]
+        } else {
+            vec![uncertain, replay]
+        };
+        let (client, mut observed, server) = fixture(exchanges).await;
+        let mut state = channel_state(client);
+        state.domains.ui.state.channels.mode.mode = acquired.clone();
+        state.domains.ui.state.channels.remote_operation =
+            Some(remote_playback::Operation {
+                id,
+                channel,
+                personal: true,
+                submitted: true,
+                ..Default::default()
+            });
+        remote_playback::accepted(
+            &mut state.domains.ui.state.channels,
+            id,
+            &acquired,
+            Some(5),
+            None,
+        );
+        let task =
+            remote_playback::cancel_and_exit(&mut state, channel, id, cleanup);
+        let completion = tokio::spawn(first_output(task));
+        let (_, first) = observed.recv().await.unwrap();
+        let (_, second) = observed.recv().await.unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first["command_id"], cleanup.to_string());
+        let newer_ticket = ticket(newer_channel, 4);
+        native(&mut state, &newer_ticket);
+        let before = state.domains.player.state.playback_attempt;
+        release.send(()).unwrap();
+        let task = reduce(&mut state, completion.await.unwrap());
+        drain_http(&mut state, task).await;
+        server.await.unwrap();
+        let outcome = remote_playback::cancellation_status(&state, channel, id);
+        assert_eq!(
+            outcome,
+            match case {
+                "inactive" => remote_playback::CancellationStatus::Released,
+                "wrong" => remote_playback::CancellationStatus::Pending,
+                _ => remote_playback::CancellationStatus::Superseded,
+            }
+        );
+        assert_eq!(state.domains.player.state.playback_attempt, before);
+        assert_eq!(
+            state.domains.player.state.playback_context,
+            PlaybackContext::Channel(newer_ticket.into())
+        );
+        if case != "wrong" {
+            assert_eq!(state.domains.ui.state.channels.mode.mode, current);
+        }
+        if case == "same" || case == "different" {
+            assert_eq!(
+                remote_playback::cancel_and_exit(
+                    &mut state, channel, id, cleanup
+                )
+                .units(),
+                0
+            );
+            assert_eq!(
+                remote_playback::restore_no_effect(&mut state, id),
+                playback_bridge::personal::SourceRestoreStatus::NotApplicable
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminal_observed_record_waits_for_actual_native_source_callback_before_retirement()
+ {
+    let channel = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let cleanup = Uuid::new_v4();
+    let device = Uuid::new_v4();
+    let acquired = ChannelMode {
+        revision: 1,
+        active_channel_id: Some(channel),
+        device_id: Some(device),
+        generation: 1,
+    };
+    let mut exchanges = vec![ok(ChannelCommandResponse {
+        mode: ChannelMode {
+            revision: 2,
+            generation: 2,
+            ..Default::default()
+        },
+        session: None,
+        directive: None,
+    })];
+    exchanges.extend((0..82).map(|i| {
+        ok(ChannelCommandResponse {
+            mode: ChannelMode {
+                revision: i + 3,
+                generation: i + 3,
+                ..Default::default()
+            },
+            session: None,
+            directive: None,
+        })
+    }));
+    let (client, mut observed, server) = fixture(exchanges).await;
+    let mut state = channel_state(client);
+    let mut old = ticket(channel, 1);
+    cached_movie(&mut state, &mut old);
+    state.domains.ui.state.channels.mode.mode = acquired.clone();
+    state.domains.ui.state.channels.mode.sessions =
+        vec![session(old.clone(), 1)];
+    state.domains.ui.state.channels.remote_operation =
+        Some(remote_playback::Operation {
+            id,
+            channel,
+            submitted: true,
+            ..Default::default()
+        });
+    remote_playback::accepted(
+        &mut state.domains.ui.state.channels,
+        id,
+        &acquired,
+        Some(1),
+        Some(old.directive_id),
+    );
+    let held_native =
+        update(&mut state, ChannelsMessage::PlayAcknowledged(old.clone())).task;
+    let old_attempt =
+        state.domains.player.state.pending_source_attempt.unwrap();
+    let task =
+        remote_playback::cancel_and_exit(&mut state, channel, id, cleanup);
+    drain_http(&mut state, task).await;
+    assert_eq!(
+        remote_playback::cancellation_status(&state, channel, id),
+        remote_playback::CancellationStatus::Released
+    );
+    for _ in 0..81 {
+        let next = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        drop(remote_playback::exit(&mut state, target, next));
+        let mode = state.domains.ui.state.channels.mode.clone();
+        let task = remote_playback::update(
+            &mut state,
+            remote_playback::Message::Context {
+                id: next,
+                response: Ok((mode, vec![], device)),
+            },
+        );
+        drain_http(&mut state, task).await;
+        assert_eq!(
+            remote_playback::status_for_command(&state, target, next),
+            Ok(remote_playback::ChannelRemoteStatus::Exited)
+        );
+    }
+    assert_eq!(
+        remote_playback::cancellation_status(&state, channel, id),
+        remote_playback::CancellationStatus::Released
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .retained_remote_operations
+            .get(&id)
+            .unwrap()
+            .native_pending
+            .get()
+    );
+    let before = state.domains.player.state.playback_attempt;
+    drain_http(&mut state, held_native).await;
+    assert_eq!(state.domains.player.state.playback_attempt, before);
+    assert_ne!(
+        state.domains.player.state.pending_source_attempt,
+        Some(old_attempt)
+    );
+    let next = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    drop(remote_playback::exit(&mut state, target, next));
+    let mode = state.domains.ui.state.channels.mode.clone();
+    let task = remote_playback::update(
+        &mut state,
+        remote_playback::Message::Context {
+            id: next,
+            response: Ok((mode, vec![], device)),
+        },
+    );
+    drain_http(&mut state, task).await;
+    server.await.unwrap();
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .channels
+            .retained_remote_operations
+            .contains_key(&id)
+    );
+    let mut count = 0;
+    while observed.try_recv().is_ok() {
+        count += 1;
+    }
+    assert_eq!(count, 83);
 }
 
 // D owns this regression; nesting keeps existing transport fixtures test-private.

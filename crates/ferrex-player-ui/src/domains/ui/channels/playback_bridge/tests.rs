@@ -70,6 +70,8 @@ pub(super) fn playing() -> (State, ChannelPlaybackTicket) {
     .unwrap();
     let ticket = started.response.directive.unwrap();
     let mut state = State::new("http://127.0.0.1:9".into());
+    state.domains.ui.state.channels.epoch = Uuid::new_v4();
+    state.domains.ui.state.channels.server_url = Some(state.server_url.clone());
     state.domains.ui.state.channels.device_id = device;
     state.domains.ui.state.channels.mode.mode = mode;
     state.domains.ui.state.channels.mode.sessions = sessions;

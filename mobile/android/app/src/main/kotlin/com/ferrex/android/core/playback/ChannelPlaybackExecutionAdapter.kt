@@ -73,8 +73,10 @@ internal class ChannelPlaybackExecutionAdapter(
     private data class ServiceCheckpoint(val executionId: WireUuid, val source: ReceiverSnapshot, val command: ChannelRuntimeCommand)
     private var active: Attempt? = null
 
-    fun launch(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean = launch(context, null, null,
-        startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()), origin = origin) { true }
+    fun launch(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
+        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean = launch(context, null, null,
+        startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()), origin = origin,
+        continuationCurrent = allowed, onNativeAttempt = onNativeAttempt, beforeEffectCurrent = allowed)
 
     /** Existing receiver dispatcher owns freshness; retain the SAME admitted seed/hint in this one reporter. */
     fun launchPreparedAllocated(issued: ChannelPreparedPlayback, nativeGeneration: Long, beforeEffectCurrent: () -> Boolean): Boolean {
@@ -88,8 +90,9 @@ internal class ChannelPlaybackExecutionAdapter(
         return launch(issued.context, issued, nativeGeneration, startState, beforeEffectCurrent = beforeEffectCurrent)
     }
     private fun launch(context: ChannelPlaybackContext, issued: ChannelPreparedPlayback?, nativeGeneration: Long?,
-        startState: PlaybackStartState? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, beforeEffectCurrent: () -> Boolean): Boolean {
-        if (!port.isCurrent(context)) return false
+        startState: PlaybackStartState? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
+        continuationCurrent: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}, beforeEffectCurrent: () -> Boolean): Boolean {
+        if (!port.isCurrent(context) || !continuationCurrent() || !beforeEffectCurrent()) return false
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket.also { it.validate() }
             is ChannelPlaybackContext.Personal -> context.ticket.also { it.validate() }.ticket
@@ -99,7 +102,7 @@ internal class ChannelPlaybackExecutionAdapter(
         val route = port.resolveRoute(context) ?: return false
         if (route.logicalMediaId != ticket.media_id.id || route.mediaType.routeValue != ticket.media_id.kind) return false
         val attempt = Attempt(ChannelExecutionContext(context, issued), route)
-        fun current() = port.isCurrent(context)
+        fun current() = port.isCurrent(context) && continuationCurrent()
         fun sample(position: Long, duration: Long?): ChannelRuntimeCommand? {
             val generation = attempt.generation ?: return null
             if (!current()) return null
@@ -157,6 +160,8 @@ internal class ChannelPlaybackExecutionAdapter(
             },
         )
         val execution = PlaybackExecution(attempt.context, route, binding, port.changes, startState)
+        // Retain this actual execution object before the host can begin asynchronous preparation.
+        onNativeAttempt(attempt.context)
         val admitted = if (nativeGeneration == null) host.launchExecution(execution, origin = origin)
             else host.launchAllocatedExecution(execution, nativeGeneration, beforeEffectCurrent)
         if (!admitted) return false

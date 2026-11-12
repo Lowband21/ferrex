@@ -378,3 +378,71 @@ async fn tenfoot_unknown_footer_focus_can_return_to_content_and_retry_the_origin
         1
     );
 }
+
+#[tokio::test]
+async fn root_authority_retirement_clears_unknown_bulk_state_before_another_ui_message()
+ {
+    let server = Http::new(move |request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        if request.target == "/api/v1/watch/bulk/preview" {
+            return Reply::data(response());
+        }
+        assert_eq!(request.target, "/api/v1/watch/bulk");
+        Reply::hang_up()
+    });
+    let mut state = signed_in(&server).await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    open(&mut state).await;
+    let task = update(&mut state, Message::Confirm).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Unknown
+    ));
+    drop(update(&mut state, Message::Close));
+    drop(update(
+        &mut state,
+        Message::Select(ferrex_model::MediaID::Episode(
+            ferrex_model::EpisodeID(Uuid::from_u128(44)),
+        )),
+    ));
+    assert!(state.domains.ui.state.bulk_watch.request.is_some());
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .bulk_watch
+            .selection
+            .view()
+            .keys
+            .is_empty()
+    );
+    // This production root event has no UiMessage and does not call H's reducer.
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(
+            crate::common::messages::CrossDomainEvent::UserLoggedOut,
+        ),
+    ));
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Idle
+    ));
+    assert!(state.domains.ui.state.bulk_watch.request.is_none());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .bulk_watch
+            .selection
+            .view()
+            .keys
+            .is_empty()
+    );
+    assert!(!recovery_footer_visible(&state));
+    assert_eq!(state.domains.ui.state.tenfoot_shell.header_focus, None);
+}

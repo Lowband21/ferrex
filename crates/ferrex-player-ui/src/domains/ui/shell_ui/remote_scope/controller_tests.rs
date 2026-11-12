@@ -3360,15 +3360,18 @@ async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
     frame.controller(SpatialAction::Activate).await;
     frame.controller(SpatialAction::Back).await;
     let actions = frame.captured_channel_actions.unwrap();
-    assert!(matches!(
-        actions.as_slice(),
-        [
-            ChannelsMessage::RetryCommand,
-            ChannelsMessage::RecoverControl { skip: true },
-            ChannelsMessage::RecoverControl { skip: false },
-            ChannelsMessage::RecoverControl { skip: false }
-        ]
-    ));
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [
+                ChannelsMessage::RetryCommand,
+                ChannelsMessage::RecoverControl { skip: true },
+                ChannelsMessage::RecoverControl { skip: false },
+                ChannelsMessage::RecoverControl { skip: false }
+            ]
+        ),
+        "actual controller actions: {actions:?}"
+    );
     assert!(matches!(
         frame.state.domains.ui.state.view,
         ViewState::Player

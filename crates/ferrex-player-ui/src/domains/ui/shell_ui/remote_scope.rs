@@ -714,7 +714,9 @@ pub fn input(
         action,
         crate::common::focus::SpatialAction::Move(_)
             | crate::common::focus::SpatialAction::Activate
-    ) {
+    ) && !(crate::domains::ui::channels::player_recovery_visible(state)
+        && action == crate::common::focus::SpatialAction::Back)
+    {
         return None;
     }
     let scene = current_scene(state)?;

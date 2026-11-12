@@ -26,9 +26,12 @@ pub(crate) struct Operation {
     pub(super) superseded: bool,
     pub(super) metadata_pending: std::cell::Cell<bool>,
     pub(super) native_pending: std::cell::Cell<bool>,
+    pub(super) native_attempt: Option<u64>,
     pub(super) receipt_observed: std::cell::Cell<bool>,
     pub(super) cleanup_history: Vec<Cleanup>,
     pub(super) cleanup_context: Option<Ownership>,
+    pub(super) source_continuation:
+        Option<playback_bridge::personal::SourceContinuation>,
 }
 #[derive(Debug, Clone)]
 pub(super) struct Ownership {
@@ -306,6 +309,16 @@ fn begin(
     if operation(&state.domains.ui.state.channels, id).is_some() {
         return Task::none();
     }
+    // A different explicit remote action also supersedes an older source's native intent.
+    independent_input(state);
+    let source = if exiting
+        && matches!(&state.domains.player.state.playback_context,
+        engine::PlaybackContext::Channel(ticket) if ticket.channel_id == channel)
+    {
+        playback_bridge::personal::SourceContinuation::capture(state)
+    } else {
+        None
+    };
     let channels = &mut state.domains.ui.state.channels;
     // Never evict a cancellation while HTTP or metadata callbacks may still exist.
     // Overflow refuses a new remote action; independent local playback remains available.
@@ -328,6 +341,7 @@ fn begin(
         start_paused,
         settled: false,
         cancelled: false,
+        source_continuation: source,
         ..Default::default()
     });
     if personal {
@@ -338,7 +352,7 @@ fn begin(
                 Some("Channel authority is unavailable.".into());
             return Task::none();
         };
-        return personal_playback::control_with_origin(
+        let work = personal_playback::control_with_origin(
             state,
             authority,
             id,
@@ -349,7 +363,10 @@ fn begin(
             },
             true,
         );
+        arm_source(state, id);
+        return work;
     }
+    arm_source(state, id);
     let api = state.api_service.clone();
     let auth = state.domains.auth.state.auth_service.clone();
     task(
@@ -417,6 +434,11 @@ pub(crate) fn update(
                 {
                     let mode = receipt.mode;
                     op.cleanup_settled = true;
+                    // The receipt proves the historical release. A current active
+                    // owner is a separate fact and never grants source restoration.
+                    if mode.active_channel_id.is_some() {
+                        op.superseded = true;
+                    }
                     op.failure = None;
                     if mode.revision >= channels.mode.mode.revision {
                         channels.mode.mode = mode;
@@ -642,6 +664,10 @@ pub(crate) fn cancellation_status(
         op.receipt_observed.set(true);
         return CancellationStatus::NoEffect;
     }
+    if op.superseded {
+        op.receipt_observed.set(true);
+        return CancellationStatus::Superseded;
+    }
     if op.cleanup_settled
         || op.exiting
             && op
@@ -651,10 +677,6 @@ pub(crate) fn cancellation_status(
     {
         op.receipt_observed.set(true);
         return CancellationStatus::Released;
-    }
-    if op.superseded {
-        op.receipt_observed.set(true);
-        return CancellationStatus::Superseded;
     }
     if !op.settled || op.cleanup_sending || op.cleanup_uncertain {
         return CancellationStatus::Pending;
@@ -804,7 +826,9 @@ pub(crate) fn cancel(
     if let Some(op) =
         operation_mut(&mut state.domains.ui.state.channels, command_id)
     {
-        op.native_pending.set(false);
+        if op.native_attempt.is_none() {
+            op.native_pending.set(false);
+        }
     }
     cleanup(state)
 }
@@ -1012,8 +1036,84 @@ fn cleanup_one(state: &mut State, original_id: Uuid) -> Task<DomainMessage> {
         },
     )
 }
+fn arm_source(state: &mut State, id: Uuid) {
+    let source = operation_mut(&mut state.domains.ui.state.channels, id)
+        .and_then(|op| op.source_continuation.take());
+    if let Some(mut source) = source {
+        source.arm(state);
+        if let Some(op) =
+            operation_mut(&mut state.domains.ui.state.channels, id)
+        {
+            op.source_continuation = Some(source);
+        }
+    }
+}
+/// Called only by D while its original source continuation/deadline remains applicable.
+/// A true result is native command admission, not a fabricated Playing report.
+pub(crate) fn restore_no_effect(
+    state: &mut State,
+    id: Uuid,
+) -> playback_bridge::personal::SourceRestoreStatus {
+    use playback_bridge::personal::SourceRestoreStatus;
+    let Some(op) = operation_mut(&mut state.domains.ui.state.channels, id)
+    else {
+        return SourceRestoreStatus::NotApplicable;
+    };
+    if !op.exiting
+        || op.original_uncertain
+        || !(op.no_effect || !op.submitted && op.cancelled)
+    {
+        return SourceRestoreStatus::NotApplicable;
+    }
+    let Some(mut source) = op.source_continuation.take() else {
+        return SourceRestoreStatus::NotApplicable;
+    };
+    let outcome = source.restore(state);
+    if let Some(op) = operation_mut(&mut state.domains.ui.state.channels, id) {
+        op.source_continuation = Some(source);
+    }
+    outcome
+}
+
+/// New local/receiver input retires only native restoration intent, never HTTP settlement.
+pub(super) fn independent_input(state: &mut State) {
+    let channels = &mut state.domains.ui.state.channels;
+    for op in channels
+        .remote_operation
+        .iter_mut()
+        .chain(channels.retained_remote_operations.values_mut())
+    {
+        op.source_continuation = None;
+    }
+}
 pub(super) fn receiver_allowed(channels: &ChannelsState, id: Uuid) -> bool {
     operation(channels, id).is_some_and(|op| !op.cancelled)
+}
+pub(super) fn native_started(state: &mut State, directive: Uuid) {
+    let attempt = state.domains.player.state.pending_source_attempt;
+    let channels = &mut state.domains.ui.state.channels;
+    for op in channels
+        .remote_operation
+        .iter_mut()
+        .chain(channels.retained_remote_operations.values_mut())
+    {
+        if op.directive_id == Some(directive) && attempt.is_some() {
+            op.native_attempt = attempt;
+            op.native_pending.set(true);
+        }
+    }
+}
+pub(crate) fn native_completed(channels: &mut ChannelsState, attempt: u64) {
+    for op in channels
+        .remote_operation
+        .iter_mut()
+        .chain(channels.retained_remote_operations.values_mut())
+    {
+        if op.native_attempt == Some(attempt) {
+            op.native_pending.set(false);
+            op.native_attempt = None;
+        }
+    }
 }
 pub(super) fn metadata(
     channels: &mut ChannelsState,

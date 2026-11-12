@@ -77,6 +77,190 @@ impl PlayerFence {
     }
 }
 
+/// The existing native identities before and after this Exit's own suspension.
+/// D owns the original recovery bound and explicitly requests restoration.
+#[derive(Debug, Clone)]
+pub(crate) struct SourceContinuation {
+    before: PlayerFence,
+    after: Option<PlayerFence>,
+    input: u64,
+    authority: Option<crate::common::messages::ContentTaskAuthority>,
+    paused: bool,
+    restore_requested: Option<SourceRestoreExpected>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceRestoreExpected {
+    pub attempt: u64,
+    pub generation: u64,
+    pub directive: Uuid,
+    pub paused: bool,
+    pub after_sequence: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SourceRestoreStatus {
+    NotApplicable,
+    Pending(SourceRestoreExpected),
+    Restored(SourceRestoreExpected),
+}
+#[cfg(test)]
+pub(crate) struct NativeRestoreTestPort(
+    pub  Box<
+        dyn FnMut(&mut ferrex_player_playback::PlayerDomainState, bool) -> bool,
+    >,
+);
+#[cfg(test)]
+impl std::fmt::Debug for NativeRestoreTestPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeRestoreTestPort")
+    }
+}
+#[cfg(test)]
+pub(crate) fn source_restore_test_port(
+    state: &mut State,
+    port: impl FnMut(&mut ferrex_player_playback::PlayerDomainState, bool) -> bool
+    + 'static,
+) {
+    state.domains.ui.state.channels.source_restore_test_port =
+        Some(NativeRestoreTestPort(Box::new(port)));
+}
+impl SourceContinuation {
+    pub(crate) fn capture(state: &State) -> Option<Self> {
+        use ferrex_player_playback::contract::PlaybackState;
+        if state.domains.player.state.channel_suspended {
+            return None;
+        }
+        let snapshot = state.domains.player.state.playback_snapshot()?;
+        let paused = match snapshot.state {
+            PlaybackState::Playing => false,
+            PlaybackState::Paused => true,
+            _ => return None,
+        };
+        Some(Self {
+            before: PlayerFence::capture(state),
+            after: None,
+            input: state.focus.input_generation(),
+            authority: crate::common::messages::ContentTaskAuthority::capture(
+                state,
+            ),
+            paused,
+            restore_requested: None,
+        })
+    }
+    pub(crate) fn arm(&mut self, state: &State) {
+        let after = PlayerFence::capture(state);
+        if self.before.scope == after.scope
+            && self.before.context == after.context
+            && self.before.generation == after.generation
+            && self.before.binding == after.binding
+            && self.before.pending_binding == after.pending_binding
+            && self.before.media_id == after.media_id
+            && self.input == state.focus.input_generation()
+        {
+            self.after = Some(after);
+        }
+    }
+    pub(crate) fn restore(&mut self, state: &mut State) -> SourceRestoreStatus {
+        use ferrex_player_playback::contract::{
+            PlaybackCommand, PlaybackState,
+        };
+        if !self
+            .after
+            .as_ref()
+            .is_some_and(|after| after.matches(state))
+            || self.input != state.focus.input_generation()
+            || self
+                .authority
+                .as_ref()
+                .is_some_and(|authority| !authority.is_current(state))
+            || !state.domains.player.state.playback_snapshot().is_some_and(
+                |snapshot| {
+                    matches!(
+                        snapshot.state,
+                        PlaybackState::Playing | PlaybackState::Paused
+                    )
+                },
+            )
+        {
+            return SourceRestoreStatus::NotApplicable;
+        }
+        if self.restore_requested.is_none() {
+            let engine::PlaybackContext::Channel(ticket) = &self.before.context
+            else {
+                return SourceRestoreStatus::NotApplicable;
+            };
+            let expected = SourceRestoreExpected {
+                attempt: state.domains.player.state.playback_attempt,
+                generation: state
+                    .domains
+                    .player
+                    .state
+                    .playback_generation
+                    .get(),
+                directive: ticket.directive_id,
+                paused: self.paused,
+                after_sequence: state
+                    .domains
+                    .player
+                    .state
+                    .playback_snapshot()
+                    .and_then(|s| s.last_sequence)
+                    .map(|s| s.get()),
+            };
+            let player = &mut state.domains.player.state;
+            let admitted = if let Some(video) = player.video_opt.as_mut() {
+                video
+                    .apply_command(PlaybackCommand::SetPaused(self.paused))
+                    .is_ok()
+            } else {
+                #[cfg(test)]
+                {
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .source_restore_test_port
+                        .as_mut()
+                        .is_some_and(|port| (port.0)(player, self.paused))
+                }
+                #[cfg(not(test))]
+                {
+                    false
+                }
+            };
+            if !admitted {
+                return SourceRestoreStatus::NotApplicable;
+            }
+            player.channel_suspended = false;
+            self.restore_requested = Some(expected);
+        }
+        let expected = self.restore_requested.clone().unwrap();
+        let observed =
+            state.domains.player.state.playback_snapshot().is_some_and(
+                |snapshot| {
+                    snapshot.generation.get() == expected.generation
+                        && snapshot.state
+                            == if expected.paused {
+                                PlaybackState::Paused
+                            } else {
+                                PlaybackState::Playing
+                            }
+                        && (expected.paused
+                            || snapshot.last_sequence.is_some_and(|sequence| {
+                                expected.after_sequence.is_none_or(|before| {
+                                    sequence.get() > before
+                                })
+                            }))
+                },
+            );
+        if observed {
+            SourceRestoreStatus::Restored(expected)
+        } else {
+            SourceRestoreStatus::Pending(expected)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Command {
     Intent(PlaybackIntent),
@@ -557,7 +741,10 @@ impl Acknowledged {
                 });
             if let Some(media) = media {
                 super::remote_playback::prepare_native(state, &ticket.ticket);
-                return (crate::domains::player::update::update_player(state, crate::domains::player::messages::PlayerMessage::PlayPersonalChannelDirective { ticket, media }), None);
+                let directive = ticket.ticket.directive_id;
+                let result = crate::domains::player::update::update_player(state, crate::domains::player::messages::PlayerMessage::PlayPersonalChannelDirective { ticket, media });
+                super::remote_playback::native_started(state, directive);
+                return (result, None);
             }
             // This accepted target replaces the outgoing decoder even when its
             // local file is absent. Reset captures the old ordinary final sample;

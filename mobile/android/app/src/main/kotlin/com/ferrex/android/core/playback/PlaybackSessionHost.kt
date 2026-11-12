@@ -509,6 +509,15 @@ internal class PlaybackSessionHost(
     }
     internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
 
+    internal fun retainsChannelExecution(expected: ChannelExecutionContext): Boolean =
+        live?.let { it.context === expected && it.scope.isActive } == true
+
+    internal fun retireChannelExecution(expected: ChannelExecutionContext): Boolean {
+        val session = live?.takeIf { it.context === expected } ?: return false
+        finish(session.id, authorized = false, priorityStop = true)
+        return true
+    }
+
     internal fun channelMoved(message: String) = retireChannelPicture(message, retryable = false)
     internal fun channelNeedsAttention(message: String) = retireChannelPicture(message, retryable = true)
     private fun retireChannelPicture(message: String, retryable: Boolean) {

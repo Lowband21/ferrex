@@ -660,6 +660,7 @@ fn reset_content(state: &mut State, keep_frame: bool) {
     ui.library_surfaces.browse_all = Default::default();
     ui.library_surfaces.browse_library = None;
     ui.collection_save = Default::default();
+    ui.bulk_watch = Default::default();
     ui.channels = crate::domains::ui::channels::ChannelsState {
         epoch: uuid::Uuid::new_v4(),
         ..Default::default()

@@ -966,6 +966,8 @@ internal class ChannelController(
     private fun applyAcknowledgement(accepted: SettledOutcome.Accepted) {
         val binding = accepted.binding; val submission = accepted.submission; val value = accepted.value; val mutation = submission.record.mutation
         val currentBinding = mutableState.value.binding?.takeIf { ChannelJournalScope.from(it) == ChannelJournalScope.from(binding) && current(it) } ?: return
+        // Capture native/input identity before this receipt publishes its own new mode/generation.
+        val nativeContinuationCurrent = runCatching(submission.nativeContinuationCurrent).getOrDefault(false)
         readSerial++; pendingOrigin = null
         change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }
         var sourceContinuation: ChannelPlaybackContext? = null
@@ -994,7 +996,7 @@ internal class ChannelController(
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
                         else if (submission.runtime == null) submission.livePlaybackIntent && (submission.remoteOrigin || mutableState.value.scene == submission.scene)
                         else playbackCurrent(submission.runtime)
-                    if (directive != null && response.receipt?.directive_current != false && originCurrent && runCatching(submission.nativeContinuationCurrent).getOrDefault(false) &&
+                    if (directive != null && response.receipt?.directive_current != false && originCurrent && nativeContinuationCurrent &&
                         (!submission.remoteOrigin || remotePlaybackAllowed(mutation.operationId)) && directive.identity !in delivered) {
                         delivered += directive.identity; if (delivered.size > 256) delivered.remove(delivered.first())
                         val sessionRevision = response.session!!.revision

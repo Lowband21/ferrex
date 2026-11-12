@@ -59,10 +59,11 @@ internal class ChannelRuntimeControllerBinding(
             }
             override fun onPlaybackWithState(context: ChannelPlaybackContext, startPaused: Boolean, remoteOrigin: Boolean, commandId: String?) {
                 val operation = commandId?.let(remoteOperations::get)
-                operation?.nativePending = true
+                operation?.metadataPending = true
                 launchLocally(context, startPaused, if (remoteOrigin) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
                     allowed = { !remoteOrigin || commandId != null && (operation?.let { !it.cancelled } ?: controller.remotePlaybackAllowed(commandId)) },
-                    finished = { operation?.nativePending = false })
+                    finished = { operation?.metadataPending = false },
+                    onNativeAttempt = { operation?.nativeExecution = it })
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
                 if (value is ChannelMutationValue.Command) {
@@ -159,11 +160,12 @@ internal class ChannelRuntimeControllerBinding(
             }
         }
     }
-    private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, allowed: () -> Boolean = { true }, finished: () -> Unit = {}): Boolean {
+    private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
+        allowed: () -> Boolean = { true }, finished: () -> Unit = {}, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean {
         if (!allowed()) { finished(); return false }
         val attempt = ++launchPreparationAttempt
         launchPreparation?.cancel()
-        if (routeResolver(context) != null) return (allowed() && deliverPlayback(context, startPaused, origin)).also { finished() }
+        if (routeResolver(context) != null) return (allowed() && deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt)).also { finished() }
         val outgoing = admitting
         if (!current(context) || outgoing != null && !adapter.ownsPlayback(outgoing)) { finished(); return false }
         val captured = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
@@ -181,18 +183,19 @@ internal class ChannelRuntimeControllerBinding(
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
             if (!stillCurrent()) { immediateResult = false; return@launch }
-            immediateResult = if (ready) deliverPlayback(context, startPaused, origin)
+            immediateResult = if (ready) deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt)
                 else { refusedLaunch = captured; launchRejected(context); reportLoadFailed(context); false }
         }
         launchPreparation?.invokeOnCompletion { finished() }
         return immediateResult ?: true
     }
-    private fun deliverPlayback(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean {
+    private fun deliverPlayback(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
+        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean {
         val outgoing = admitting
         if (outgoing != null && !adapter.ownsPlayback(outgoing)) return false
         refusedLaunch = null
         val refusal = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
-        if (adapter.launch(context, startPaused, origin)) return true
+        if (adapter.launch(context, startPaused, origin, allowed, onNativeAttempt)) return true
         refusedLaunch = refusal; launchRejected(context); reportLoadFailed(context)
         return false
     }
@@ -353,7 +356,8 @@ internal class ChannelRuntimeControllerBinding(
 
     private class RemoteOperation(val outcome: kotlinx.coroutines.Deferred<ApiResult<Unit>>) {
         var cancelled = false
-        var nativePending = false
+        var metadataPending = false
+        var nativeExecution: ChannelExecutionContext? = null
         var cleanupPending = false
         var cancellationSettled = false
     }
@@ -367,7 +371,8 @@ internal class ChannelRuntimeControllerBinding(
         if (previous != null) return previous.outcome.await().let { if (previous.cancelled) ApiResult.HttpError(409, "Playback was closed on this device.") else it }
         if (remoteOperations.size >= 64) {
             remoteOperations.entries.firstOrNull { entry ->
-                entry.value.outcome.isCompleted && !entry.value.nativePending && !entry.value.cleanupPending &&
+                entry.value.outcome.isCompleted && !entry.value.metadataPending &&
+                    entry.value.nativeExecution?.let(host::retainsChannelExecution) != true && !entry.value.cleanupPending &&
                     (!entry.value.cancelled || entry.value.cancellationSettled) && controller.admittedState().pending?.mutation?.operationId != entry.key
             }?.let { remoteOperations.remove(it.key); remoteSubmissions.remove(it.key); cancelledResponses.remove(it.key); controller.forgetRemoteCommand(it.key) }
             if (remoteOperations.size >= 64) return ApiResult.NetworkError("Channel actions are still finishing.")
@@ -382,6 +387,9 @@ internal class ChannelRuntimeControllerBinding(
     override fun cancelRemoteCommand(commandId: String) {
         val operation = remoteOperations[commandId] ?: return
         operation.cancelled = true
+        // Retire only this command's actual native execution. A newer load, even with the same
+        // ticket value, owns a different execution object and must survive old cancellation.
+        operation.nativeExecution?.let(host::retireChannelExecution)
         if (operation.outcome.isCompleted && commandId !in remoteSubmissions) operation.cancellationSettled = true
         controller.cancelRemoteCommand(commandId)
         cancelledResponses[commandId]?.let { cleanupCancelledRemote(it.first, it.second) }
@@ -498,8 +506,10 @@ internal class ChannelRuntimeControllerBinding(
         val state = controller.admittedState()
         val binding = state.binding ?: return@remoteOperation stale()
         if (!controller.remotePlaybackAllowed(commandId)) return@remoteOperation ApiResult.HttpError(409, "Playback was closed on this device.")
-        if (!ownershipCurrent()) return@remoteOperation ApiResult.HttpError(409, "Channel ownership changed before cleanup.")
+        // Quiet cleanup may have acknowledged release while prepareExit joined it. No further
+        // mutation is needed in an inactive mode; ownership must still match before an Exit POST.
         if (state.mode?.active_channel_id == null) return@remoteOperation ApiResult.Success(Unit)
+        if (!ownershipCurrent()) return@remoteOperation ApiResult.HttpError(409, "Channel ownership changed before cleanup.")
         if (state.mode.active_channel_id != channelId || state.mode.device_id != binding.deviceId) return@remoteOperation stale()
         val expectedMode = state.mode.revision
         val accepted = when (controller.retainedSession(channelId)) {

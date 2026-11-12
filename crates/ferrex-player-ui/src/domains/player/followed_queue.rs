@@ -294,21 +294,39 @@ mod tests {
             })
         };
         for index in 0..2 {
-            let document:ferrex_core::api::types::channels::ChannelSessionDocument=serde_json::from_value(serde_json::json!({
-                "kind":"personal","session":{"id":id(100),"channel_id":id(101),"schema_version":2,"revision":1,
-                    "definition_revision":1,"scheduler_revision":1,"status":"playing",
-                    "round":{"round_id":id(102),"number":1,"source_ids":[id(103)],"next_index":1,"visited_source_ids":[id(103)]},
-                    "current_turn":{"turn_id":id(104),"source_id":id(103),"round_id_at_commit":id(102),"definition_revision":1,
-                        "source_revision":1,"committed_at":0,"progress_policy":"independent","turn_length":{"kind":"episode_count","episodes":2},
-                        "collection_processing":"after_turn","caught_up":"wait","content_hash":"turn","items":[item(1,"A1"),item(2,"A2")]},
-                    "item_index":index,"position_ms":0,"duration_ms":1000,"ticket":null,"source_states":[],
-                    "future":{"forecast_revision":"next","definition_revision":1,"scheduler_revision":1,"watch_revision":1,"policy_revision":1,
-                        "corpus_revision":1,"evaluated_at":0,"refresh_after_ms":30000,"stale":false,"notices":[],"has_more":true,
-                        "turns":[{"preview_turn_key":"next-turn","source_id":id(103),"progress_policy":"independent","partial":false,
-                            "items":[{"media_id":MediaID::Episode(EpisodeID(id(23))),
-                                "canonical_media_key":{"kind":"episode","provider":"tmdb","series_id":999,"season_number":1,"episode_number":3},
-                                "title":"B1","duration_ms":1000,"resume_position_ms":0}]}]}}
-            })).unwrap();
+            let round = serde_json::json!({
+                "round_id":id(102),"number":1,"source_ids":[id(103)],
+                "next_index":1,"visited_source_ids":[id(103)]
+            });
+            let current_turn = serde_json::json!({
+                "turn_id":id(104),"source_id":id(103),"round_id_at_commit":id(102),
+                "definition_revision":1,"source_revision":1,"committed_at":0,
+                "progress_policy":"independent","turn_length":{"kind":"episode_count","episodes":2},
+                "collection_processing":"after_turn","caught_up":"wait","content_hash":"turn",
+                "items":[item(1,"A1"),item(2,"A2")]
+            });
+            let forecast_item = serde_json::json!({
+                "media_id":MediaID::Episode(EpisodeID(id(23))),
+                "canonical_media_key":{"kind":"episode","provider":"tmdb","series_id":999,"season_number":1,"episode_number":3},
+                "title":"B1","duration_ms":1000,"resume_position_ms":0
+            });
+            let forecast_turn = serde_json::json!({
+                "preview_turn_key":"next-turn","source_id":id(103),
+                "progress_policy":"independent","partial":false,"items":[forecast_item]
+            });
+            let future = serde_json::json!({
+                "forecast_revision":"next","definition_revision":1,"scheduler_revision":1,
+                "watch_revision":1,"policy_revision":1,"corpus_revision":1,"evaluated_at":0,
+                "refresh_after_ms":30000,"stale":false,"notices":[],"has_more":true,"turns":[forecast_turn]
+            });
+            let session = serde_json::json!({
+                "id":id(100),"channel_id":id(101),"schema_version":2,"revision":1,
+                "definition_revision":1,"scheduler_revision":1,"status":"playing","round":round,
+                "current_turn":current_turn,"item_index":index,"position_ms":0,"duration_ms":1000,
+                "ticket":null,"source_states":[],"future":future
+            });
+            let document: ferrex_core::api::types::channels::ChannelSessionDocument =
+                serde_json::from_value(serde_json::json!({"kind":"personal","session":session})).unwrap();
             let (facts, items) = super::super::queue::channel_document_queue(
                 &state,
                 document,

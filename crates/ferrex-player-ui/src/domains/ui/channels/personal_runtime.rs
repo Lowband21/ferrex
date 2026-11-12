@@ -618,7 +618,24 @@ mod retry_history_tests {
                             bytes.windows(4).position(|v| v == b"\r\n\r\n")
                         {
                             let header = String::from_utf8_lossy(&bytes[..end]);
-                            assert!(header.starts_with("POST /api/v1/channel-mode/commands?personal_channels_version=1 "));
+                            let line = header.lines().next().unwrap();
+                            let mut words = line.split_whitespace();
+                            assert_eq!(words.next(), Some("POST"));
+                            let (path, query) =
+                                words.next().unwrap().split_once('?').unwrap();
+                            assert_eq!(path, "/api/v1/channel-mode/commands");
+                            let query: std::collections::BTreeMap<_, _> = query
+                                .split('&')
+                                .map(|pair| pair.split_once('=').unwrap())
+                                .collect();
+                            assert_eq!(
+                                query.get("personal_channels_version"),
+                                Some(&"1")
+                            );
+                            assert_eq!(
+                                query.get("collection_source_version"),
+                                Some(&"1")
+                            );
                             let length = header
                                 .lines()
                                 .find_map(|line| {

@@ -297,6 +297,15 @@ pub(super) fn command(
     if !accepts_channel_delivery(&state.domains.ui.state.channels) {
         return Task::none();
     }
+    if matches!(
+        command,
+        engine::ChannelCommand::Skip { .. }
+            | engine::ChannelCommand::Pause { .. }
+            | engine::ChannelCommand::Resume { .. }
+            | engine::ChannelCommand::Exit { .. }
+    ) {
+        super::remote_playback::independent_input(state);
+    }
     let command = match command {
         engine::ChannelCommand::NeedsAttention { ticket, reason } => {
             let ticket = wire(ticket);

@@ -351,6 +351,7 @@ pub(crate) fn control_with_origin(
                 | personal::PlaybackIntent::Resume(_)
                 | personal::PlaybackIntent::TakeOver(_)
         ) {
+        super::remote_playback::independent_input(state);
         crate::remote::local_start(state)
     } else {
         Task::none()
@@ -863,6 +864,15 @@ pub(crate) fn update(
 ) -> Task<DomainMessage> {
     match message {
         Message::Engine(command) => {
+            if matches!(
+                command,
+                PersonalChannelCommand::Pause { .. }
+                    | PersonalChannelCommand::Exit { .. }
+                    | PersonalChannelCommand::SkipTurn { .. }
+                    | PersonalChannelCommand::Resume { .. }
+            ) {
+                super::remote_playback::independent_input(state);
+            }
             let Some(ticket) = bridge::retained_ticket(state).cloned() else {
                 return Task::none();
             };

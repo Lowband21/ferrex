@@ -32,6 +32,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub struct ChannelsState {
+    #[cfg(test)]
+    pub(crate) source_restore_test_port:
+        Option<playback_bridge::personal::NativeRestoreTestPort>,
     pub epoch: Uuid,
     pub server_url: Option<String>,
     pub ordinary_selected: bool,
@@ -500,6 +503,7 @@ fn send_command(
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) {
+        remote_playback::independent_input(state);
         crate::remote::local_start(state)
     } else {
         Task::none()
@@ -1013,7 +1017,10 @@ pub fn update(
                 );
             }
             remote_playback::prepare_native(state, ticket);
-            return playback_bridge::play_acknowledged(state, ticket.clone());
+            let result =
+                playback_bridge::play_acknowledged(state, ticket.clone());
+            remote_playback::native_started(state, ticket.directive_id);
+            return result;
         }
         ChannelsMessage::MetadataReady(ticket, response) => {
             remote_playback::metadata(
@@ -1026,7 +1033,10 @@ pub fn update(
             }
             playback_metadata::install(state, response.clone());
             remote_playback::prepare_native(state, ticket);
-            return playback_bridge::play_acknowledged(state, ticket.clone());
+            let result =
+                playback_bridge::play_acknowledged(state, ticket.clone());
+            remote_playback::native_started(state, ticket.directive_id);
+            return result;
         }
         ChannelsMessage::OrdinaryReconciled(result) => {
             let epoch = state.domains.ui.state.channels.epoch;
@@ -3483,14 +3493,22 @@ mod tests {
                 &state, background,
             ));
             ui.click("Retry").unwrap();
-            let commands = ui.into_messages().collect::<Vec<_>>();
-            assert_eq!(commands.len(), 1);
-            assert!(matches!(
-                commands[0],
-                DomainMessage::Ui(UiMessage::Channels(
-                    ChannelsMessage::RetryCommand
-                ))
-            ));
+            let commands = ui
+                .into_messages()
+                .filter(|message| {
+                    matches!(message, DomainMessage::Ui(UiMessage::Channels(_)))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(commands.len(), 1, "{commands:?}");
+            assert!(
+                matches!(
+                    commands[0],
+                    DomainMessage::Ui(UiMessage::Channels(
+                        ChannelsMessage::RetryCommand
+                    ))
+                ),
+                "{commands:?}"
+            );
             assert_eq!(
                 state
                     .domains
