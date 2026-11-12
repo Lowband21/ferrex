@@ -32,11 +32,15 @@ pub async fn retry_transaction<T: Send>(
 ) -> Result<T> {
     for attempt in 1..=3 {
         let mut tx = pool.begin().await?;
-        if matches!(isolation, TransactionIsolation::RepeatableRead) {
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .execute(&mut *tx)
-                .await?;
-        }
+        let isolation_sql = match isolation {
+            TransactionIsolation::ReadCommitted => {
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+            }
+            TransactionIsolation::RepeatableRead => {
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+            }
+        };
+        sqlx::query(isolation_sql).execute(&mut *tx).await?;
         sqlx::query("SET LOCAL statement_timeout = '5s'")
             .execute(&mut *tx)
             .await?;
