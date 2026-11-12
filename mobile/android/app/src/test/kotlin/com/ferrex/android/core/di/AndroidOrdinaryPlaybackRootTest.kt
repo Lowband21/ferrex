@@ -87,6 +87,54 @@ class AndroidOrdinaryPlaybackRootTest {
         }
     }
 
+    @Test fun queueStartCompletesExactlyOnceAfterBackOrSameRouteReplacementDuringBegin() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (replace in listOf(false, true)) {
+                val f = Fixture(backgroundScope, false)
+                try {
+                    f.release.countDown()
+                    val owner = requireNotNull(f.root.receiverOwner(f.endpoint, false))
+                    val issued = (owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+                    assertTrue(owner.launch(issued))
+                    repeat(200) { runCurrent(); if (f.host.state.value !is PlaybackPlayerState.Ready) withContext(Dispatchers.IO) { Thread.sleep(5) } }
+                    assertTrue("native state=${f.host.state.value}; owner=${owner.state.value}; prepared=${f.prepared}", f.host.state.value is PlaybackPlayerState.Ready)
+                    val originalLaunch = f.host.launchId
+                    f.blockBegin = true
+                    val next = f.route.copy(logicalMediaId = rxId(96).value, targetMediaId = rxId(97).value)
+                    val completion = CompletableDeferred<OrdinaryLaunchResult>()
+                    var callbacks = 0
+                    assertTrue(f.root.request(next,
+                        callerCurrent = { f.host.launchId == originalLaunch && f.host.activeRoute == f.route },
+                        completeWhenStale = true) { callbacks++; completion.complete(it) })
+                    runCurrent()
+                    repeat(200) { runCurrent(); if (f.beginEntered.count != 0L) withContext(Dispatchers.IO) { Thread.sleep(5) } }
+                    assertEquals("successor Begin was dispatched", 0L, f.beginEntered.count)
+                    if (replace) {
+                        val native = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+                            preparationSource = PlaybackPreparationSource { ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(f.route, "https://example.test/stream", 0, 60)) })
+                        assertTrue(f.host.launchReceived(BoundPlaybackTarget(f.route, native), f.route.startPositionSeconds ?: 0.0, true) is PlaybackAdmission.Ready)
+                        assertEquals(f.route, f.host.activeRoute)
+                        assertNotEquals(originalLaunch, f.host.launchId)
+                    } else f.host.stopImmediately()
+                    val retainedLaunch = f.host.launchId
+                    f.beginRelease.countDown()
+                    assertTrue(completion.await() is OrdinaryLaunchResult.Unavailable)
+                    runCurrent()
+                    assertEquals(1, callbacks)
+                    assertEquals(retainedLaunch, f.host.launchId)
+                    assertEquals(if (replace) f.route else null, f.host.activeRoute)
+                    // The abandoned acknowledged viewing cannot reserve a later local Play.
+                    f.blockBegin = false
+                    val fresh = CompletableDeferred<OrdinaryLaunchResult>()
+                    assertTrue(f.root.request(f.route, callerCurrent = { f.host.launchId == retainedLaunch },
+                        completeWhenStale = true) { fresh.complete(it) })
+                    assertEquals(OrdinaryLaunchResult.Started, fresh.await())
+                } finally { f.beginRelease.countDown(); f.host.close(); f.server.shutdown() }
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun coldPlayerPlaceRestoresThroughFreshOrdinaryAdmissionPausedAtExactPosition() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f = Fixture(backgroundScope, false, restore = true)
@@ -119,6 +167,7 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
     }
 
+
     private fun assertCapabilities(projection: ReceiverNativeSnapshotOwner, available: Boolean) {
         val snapshot = requireNotNull(projection.captureAllocation())
         assertEquals(RuntimeState.Paused, snapshot.state)
@@ -126,11 +175,18 @@ class AndroidOrdinaryPlaybackRootTest {
         assertEquals(available, ActionKind.Transfer in snapshot.capabilities.actions)
     }
 
-    private class Fixture(scope: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login") {
+    private class Fixture(parent: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login") {
+        private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
         val server = MockWebServer().apply { start() }
         val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
         val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
-        val route = PlaybackRouteContract(CH_MEDIA, binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "media/movie/${binding.mediaId.id.value}?libraryId=$CH_CHANNEL&source=home_shelf")
+        val route = PlaybackRouteContract(rxId(93).value, binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false,
+            com.ferrex.android.core.browse.MediaRouteArgs(BrowseMediaType.Movie, binding.mediaId.id.value,
+                CH_CHANNEL, com.ferrex.android.core.browse.BrowseSourceSurface.LibraryGrid).toRouteString())
+        @Volatile var blockBegin = false
+        val beginEntered = CountDownLatch(1)
+        val beginRelease = CountDownLatch(1)
+
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val observations = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -172,7 +228,16 @@ class AndroidOrdinaryPlaybackRootTest {
         init {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (request.path == "/api/v1/watch/viewings") { begins += request.body.readUtf8(); return reply(binding) }
+                    if (request.path == "/api/v1/watch/viewings") {
+                        val beginBody = request.body.readUtf8(); begins += beginBody
+                        if (blockBegin) {
+                            val requested = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
+                            beginEntered.countDown(); check(beginRelease.await(5, TimeUnit.SECONDS))
+                            return reply(binding.copy(mediaId = requested.mediaId, viewingId = requested.commandId))
+                        }
+                        return reply(binding)
+                    }
+
                     val body = request.body.readUtf8()
                     val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                     observations += body; entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
@@ -201,6 +266,7 @@ class AndroidOrdinaryPlaybackRootTest {
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
                     issued.route, "https://example.test/unused", position ?: issued.route.initialStartPositionMs, 60)) }, {}, { PlaybackAdmission.Ready(Unit) },
                 placeStore = place, installEof = { owner, _ -> retain(owner) })
+
         }
         fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {
             val execution = rxScope().copy(endpoint = endpoint, controlEpoch = 1)

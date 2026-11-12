@@ -65,6 +65,8 @@ internal class OrdinaryPlaybackOwner(
     init { require(transport.scope == endpoint) }
     /** Explicit player Replay uses the same authorized Begin/admission as Details; recovered facts cannot call it. */
     var requestReplay: ((PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean)? = null
+    /** Queue continuation uses this same ordinary owner only after a matching EOF receipt. */
+    var onQueueEofCommitted: (suspend (PlaybackRouteContract) -> Boolean)? = null
     private val starts = Mutex()
     private val mutable = MutableStateFlow<OrdinaryViewingRecord?>(null)
     val state = mutable.asStateFlow()
@@ -79,6 +81,7 @@ internal class OrdinaryPlaybackOwner(
         var serviceEof: OrdinaryServiceEofPort? = null
         var capturedServiceEof: OrdinaryServiceEofPort? = null
         var canonicalEofContinuationPending = false
+        var queueEofCurrent: (() -> Boolean)? = null
         init {
             // Uncertain observations retain their original ID/body. Later heartbeats cannot
             // overtake them, but a transient network error must not stop progress forever.
@@ -230,8 +233,9 @@ internal class OrdinaryPlaybackOwner(
         }
     }
 
-    fun launch(issued: IssuedOrdinaryPlayback, startPaused: Boolean = false, caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null): Boolean = launchOwned(issued, null, { true },
-        PlaybackStartState(!startPaused, PlaybackTrackPreferences()), caller)
+    fun launch(issued: IssuedOrdinaryPlayback, startPaused: Boolean = false, caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null,
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, installed: (PlaybackRouteContract) -> Unit = {}): Boolean = launchOwned(issued, null, { true },
+        PlaybackStartState(!startPaused, PlaybackTrackPreferences()), caller, origin, installed)
     fun launchAllocated(issued: IssuedOrdinaryPlayback, generation: Long, isAuthorized: () -> Boolean): Boolean =
         launchOwned(issued, generation, isAuthorized)
     fun launchAllocatedTransfer(issued: IssuedOrdinaryPlayback, generation: Long,
@@ -239,7 +243,8 @@ internal class OrdinaryPlaybackOwner(
         launchOwned(issued, generation, isAuthorized, startState)
     private fun launchOwned(issued: IssuedOrdinaryPlayback, allocatedGeneration: Long?, isAuthorized: () -> Boolean,
         startState: com.ferrex.android.core.playback.PlaybackStartState? = null,
-        caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null): Boolean {
+        caller: com.ferrex.android.ui.player.PlaybackReturnSurface? = null,
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, installed: (PlaybackRouteContract) -> Unit = {}): Boolean {
         val session = sessions[issued.operationId] ?: return false
         if (issued.owner !== this || session.issued !== issued || issued.installed || !session.current()) return false
         val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null,
@@ -260,13 +265,14 @@ internal class OrdinaryPlaybackOwner(
                     // Reprepare retains this viewing/delivery and watch reporter generation. Native receiver generation rotates separately.
                     session.streamPreparation(issued, position)
                 }
-            }, flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
+            }, onInstalled = { installed(issued.route) },
+            flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
             ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) },
             replay = requestReplay?.let { request -> { current, complete ->
                 request(issued.route.copy(startOver = true, startPositionSeconds = 0.0), current, complete)
             } })
         val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }), startState)
-        val admitted = if (allocatedGeneration == null) host.launchExecution(execution, caller)
+        val admitted = if (allocatedGeneration == null) host.launchExecution(execution, caller, origin)
             else host.launchAllocatedExecution(execution, allocatedGeneration, isAuthorized)
         if (!admitted) return false
         issued.installed = true
@@ -277,12 +283,18 @@ internal class OrdinaryPlaybackOwner(
         val generation = session.record.reporterGeneration ?: return
         val commandId = newId()
         val serviceOwner = session.serviceEof.takeIf { terminal == OrdinaryTerminal.Eof }
+        val originalLaunch = host.launchId
+        val originalGeneration = host.nativeGeneration
+        val originalInput = host.localMutationSequence
+        val queueCurrent = { host.context === session.issued.context && host.launchId == originalLaunch &&
+            host.nativeGeneration == originalGeneration && host.localMutationSequence == originalInput }
         processScope.launch(start = CoroutineStart.UNDISPATCHED) {
             session.serial.withLock {
                 if (!session.nativeCurrent() || session.record.terminalIntent != null || session.record.phase == OrdinaryJournalPhase.Closed) return@withLock
                 val basis = session.staged ?: session.record
                 val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, serviceOwner?.operationId)
                 session.capturedServiceEof = serviceOwner
+                session.queueEofCurrent = queueCurrent.takeIf { terminal == OrdinaryTerminal.Eof && serviceOwner == null }
                 try {
                     persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
                     if (session.record.pending == null) sendTerminal(session)
@@ -378,9 +390,27 @@ internal class OrdinaryPlaybackOwner(
             persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
             return ApiResult.NetworkError("Ordinary receipt is unconfirmed")
         }
-        persist(session, session.record.copy(reporterRevision = receipt.viewingRevision, lastReceipt = receipt, pending = null,
-            phase = if (receipt.playbackClosed) OrdinaryJournalPhase.Closed else OrdinaryJournalPhase.Installed))
-        if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
+        val continueQueue = receipt.playbackClosed && request.terminal == OrdinaryTerminal.Eof &&
+            session.record.terminalIntent?.serviceBoundaryId == null && onQueueEofCommitted != null &&
+            host.context === session.issued.context
+        if (continueQueue) session.canonicalEofContinuationPending = true
+        try {
+            persist(session, session.record.copy(reporterRevision = receipt.viewingRevision, lastReceipt = receipt, pending = null,
+                phase = if (receipt.playbackClosed) OrdinaryJournalPhase.Closed else OrdinaryJournalPhase.Installed))
+            if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
+        } catch (failure: Exception) {
+            session.canonicalEofContinuationPending = false
+            throw failure
+        }
+        if (continueQueue) processScope.launch {
+            // Release the outgoing observation lock before ordinary admission starts.
+            try {
+                kotlinx.coroutines.yield()
+                if (session.queueEofCurrent?.invoke() == true) onQueueEofCommitted?.invoke(session.issued.route)
+            } finally {
+                session.canonicalEofContinuationPending = false
+            }
+        }.invokeOnCompletion { session.canonicalEofContinuationPending = false }
         return ApiResult.Success(Unit)
     }
     private suspend fun completeCanonicalEof(session: Session, owner: OrdinaryServiceEofPort, fact: kotlinx.serialization.json.JsonObject,

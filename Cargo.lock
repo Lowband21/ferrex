@@ -2497,6 +2497,7 @@ dependencies = [
  "ferrex-player-api",
  "ferrex-player-foundation",
  "ferrex-player-mpv",
+ "ferrex-presentation",
  "futures",
  "iced",
  "iced_runtime",

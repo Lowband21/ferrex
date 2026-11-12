@@ -554,7 +554,9 @@ impl ApiClient {
                 // The reviewed runtime envelope explicitly states delivery.
                 // Require its matching status as well; legacy codes and human
                 // wording alone still cannot establish a no-commit result.
-                let rejected = status.is_client_error()
+                let rejected = (status.is_client_error()
+                    || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        && matches!(code, "channel_retry" | "watch_retry"))
                     && payload
                         .pointer("/error/status")
                         .and_then(serde_json::Value::as_u64)
@@ -563,12 +565,24 @@ impl ApiClient {
                         .pointer("/error/delivery")
                         .and_then(serde_json::Value::as_str)
                         == Some("rejected");
-                return Err(PersonalChannelError::from_server_code(
+                let mut error = PersonalChannelError::from_server_code(
                     code,
                     status.as_u16(),
                     mutation,
                     rejected,
-                ));
+                );
+                error.message = payload
+                    .pointer("/error/message")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|message| !message.is_empty())
+                    .map(|message| message.chars().take(1024).collect());
+                log::warn!(
+                    "Channel request failed: code={code}, status={}, delivery={:?}, message={:?}",
+                    status.as_u16(),
+                    error.delivery,
+                    error.message
+                );
+                return Err(error);
             }
             let code = match status.as_u16() {
                 401 => PersonalChannelCode::Authentication,
@@ -1970,7 +1984,7 @@ impl ApiClient {
         device_id: uuid::Uuid,
         device_name: String,
     ) -> Result<String> {
-        #[derive(Deserialize)]
+        #[derive(serde::Deserialize)]
         struct Renamed {
             device_name: String,
         }
@@ -3268,6 +3282,170 @@ mod tests {
             .unwrap_err();
         assert_eq!(text_only.code, PersonalChannelCode::Protocol);
         assert_eq!(text_only.delivery, PersonalDelivery::Uncertain);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn personal_transport_retry_budget_rejection_requires_matching_proof()
+    {
+        use crate::channels::{PersonalChannelCode, PersonalDelivery};
+        let (url, server) = fake_server(9, |request| {
+            assert!(request.contains(r#"{"command_id":"immutable"}"#));
+            match request
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+            {
+                "/watch" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","message":"busy","status":503,"delivery":"rejected"}}"#,
+                ),
+                "/channel" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"channel_retry","status":503,"delivery":"rejected"}}"#,
+                ),
+                "/mismatch" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","status":500,"delivery":"rejected"}}"#,
+                ),
+                "/ordinary" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"channel_temporarily_unavailable","status":503,"delivery":"rejected"}}"#,
+                ),
+                "/wrong-status" => (
+                    "500 Internal Server Error",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","status":500,"delivery":"rejected"}}"#,
+                ),
+                "/no-status" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","delivery":"rejected"}}"#,
+                ),
+                "/uncertain" => (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","status":503,"delivery":"uncertain"}}"#,
+                ),
+                "/bare" => {
+                    ("503 Service Unavailable", "text/plain", "watch_retry")
+                }
+                _ => ("503 Service Unavailable", "application/json", "{broken"),
+            }
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("captured"))).await;
+        let lineage = client.capture_personal_lineage().unwrap();
+        for path in [
+            "watch",
+            "channel",
+            "mismatch",
+            "ordinary",
+            "wrong-status",
+            "no-status",
+            "uncertain",
+            "bare",
+            "malformed",
+        ] {
+            let error = client
+                .personal_request::<String>(
+                    &lineage,
+                    reqwest::Method::POST,
+                    &format!("/{path}"),
+                    &[],
+                    Some(br#"{"command_id":"immutable"}"#),
+                    true,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.delivery,
+                if matches!(path, "watch" | "channel") {
+                    PersonalDelivery::Rejected
+                } else {
+                    PersonalDelivery::Uncertain
+                },
+                "{path}"
+            );
+            if path == "watch" {
+                assert_eq!(
+                    error.code,
+                    PersonalChannelCode::OtherServer("watch_retry".into())
+                );
+                assert_eq!(error.message.as_deref(), Some("busy"));
+                assert_eq!(error.status, Some(503));
+            }
+        }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn later_http_retry_budget_rejection_preserves_original_uncertainty()
+    {
+        use crate::channels::{PersonalChannelCommandPort, PersonalDelivery};
+        use ferrex_core::api::types::channels::{
+            PersonalChannelCommand, PersonalChannelCommandRequest,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let request = PersonalChannelCommandRequest {
+            command_id: Uuid::from_u128(1),
+            expected_mode_revision: 2,
+            expected_session_revision: Some(3),
+            expected_definition_revision: Some(1),
+            device_id: Uuid::from_u128(4),
+            command: PersonalChannelCommand::Resume {
+                channel_id: Uuid::from_u128(5),
+            },
+        };
+        let body = serde_json::to_vec(&request).unwrap();
+        let expected = String::from_utf8(body.clone()).unwrap();
+        let (url, server) = fake_server(2, move |received| {
+            assert!(received.contains(&expected));
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    "500 Internal Server Error",
+                    "application/json",
+                    r#"{"error":{"code":"channel_request_uncertain","status":500,"delivery":"uncertain"}}"#,
+                )
+            } else {
+                (
+                    "503 Service Unavailable",
+                    "application/json",
+                    r#"{"error":{"code":"watch_retry","status":503,"delivery":"rejected"}}"#,
+                )
+            }
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("captured"))).await;
+        let lineage = client.capture_personal_lineage().unwrap();
+        let mut port = PersonalChannelCommandPort::default();
+        port.begin(request.clone()).unwrap();
+        for delivery in
+            [PersonalDelivery::Uncertain, PersonalDelivery::Rejected]
+        {
+            let error = client
+                .personal_request::<String>(
+                    &lineage,
+                    reqwest::Method::POST,
+                    "/api/v1/watch/bulk",
+                    &[],
+                    Some(&body),
+                    true,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.delivery, delivery);
+            assert!(port.observe_failure(&error));
+            assert_eq!(port.pending.as_ref(), Some(&request));
+        }
         server.join().unwrap();
     }
 

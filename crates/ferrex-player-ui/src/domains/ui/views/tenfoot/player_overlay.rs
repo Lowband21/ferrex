@@ -54,6 +54,7 @@ const SUBTITLE_ID: &str = "10ft.player.subtitles";
 const AUDIO_ID: &str = "10ft.player.audio";
 const FULLSCREEN_ID: &str = "10ft.player.fullscreen";
 const EXIT_ID: &str = "10ft.player.exit";
+const QUEUE_ID: &str = "10ft.player.queue";
 
 #[derive(Debug, Default)]
 struct OverlayRuntime {
@@ -76,12 +77,15 @@ static OVERLAY_RUNTIME: Mutex<OverlayRuntime> = Mutex::new(OverlayRuntime {
 enum PlayerMenu {
     Subtitles,
     Audio,
+    Queue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TrackChoice {
     Subtitle(Option<TrackId>),
     Audio(TrackId),
+    Queue(String, u64),
+    QueuePage(u32),
     Close(PlayerMenu),
 }
 impl TrackChoice {
@@ -91,6 +95,11 @@ impl TrackChoice {
                 PlayerMessage::SubtitleTrackSelected(id.clone())
             }
             Self::Audio(id) => PlayerMessage::AudioTrackSelected(id.clone()),
+            Self::Queue(key, attempt) => {
+                PlayerMessage::QueueJump(key.clone(), *attempt)
+            }
+            Self::QueuePage(offset) => PlayerMessage::QueuePage(*offset),
+            Self::Close(PlayerMenu::Queue) => PlayerMessage::ToggleQueue,
             Self::Close(PlayerMenu::Subtitles) => {
                 PlayerMessage::ToggleSubtitleMenu
             }
@@ -100,7 +109,9 @@ impl TrackChoice {
 }
 
 fn active_menu(player: &PlayerDomainState) -> Option<PlayerMenu> {
-    if player.show_subtitle_menu {
+    if player.queue_open {
+        Some(PlayerMenu::Queue)
+    } else if player.show_subtitle_menu {
         Some(PlayerMenu::Subtitles)
     } else if player.show_settings {
         Some(PlayerMenu::Audio)
@@ -114,6 +125,37 @@ fn track_choices(
     menu: PlayerMenu,
 ) -> Vec<TrackChoice> {
     let mut choices = match menu {
+        PlayerMenu::Queue => {
+            let mut rows: Vec<_> = player
+                .queue
+                .as_ref()
+                .map(|queue| {
+                    queue
+                        .entries
+                        .iter()
+                        .map(|row| {
+                            TrackChoice::Queue(
+                                row.item.key.clone(),
+                                player.playback_attempt,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(queue) = &player.queue {
+                if queue.offset > 0 {
+                    rows.push(TrackChoice::QueuePage(
+                        queue.offset.saturating_sub(256),
+                    ));
+                }
+                if queue.offset + (queue.entries.len() as u32)
+                    < queue.facts.total_entries
+                {
+                    rows.push(TrackChoice::QueuePage(queue.offset + 256));
+                }
+            }
+            rows
+        }
         PlayerMenu::Subtitles => std::iter::once(TrackChoice::Subtitle(None))
             .chain(
                 player
@@ -149,6 +191,7 @@ fn menu_focus(
         runtime.focused = Some(SpatialFocusId::from(match menu {
             PlayerMenu::Subtitles => SUBTITLE_ID,
             PlayerMenu::Audio => AUDIO_ID,
+            PlayerMenu::Queue => QUEUE_ID,
         }));
         selected
             .and_then(|focus| choices.iter().position(|choice| choice == focus))
@@ -167,6 +210,7 @@ fn dismiss_menu_focus(menu: PlayerMenu) {
     runtime.focused = Some(SpatialFocusId::from(match menu {
         PlayerMenu::Subtitles => SUBTITLE_ID,
         PlayerMenu::Audio => AUDIO_ID,
+        PlayerMenu::Queue => QUEUE_ID,
     }));
     runtime.controls_hidden = false;
 }
@@ -379,6 +423,7 @@ impl PlayerOverlayLayout {
             AUDIO_ID => Self::AUDIO_W,
             FULLSCREEN_ID => Self::FULLSCREEN_W,
             EXIT_ID => Self::EXIT_W,
+            QUEUE_ID => Self::AUDIO_W,
             _ => Self::AUDIO_W,
         }
     }
@@ -388,7 +433,8 @@ impl PlayerOverlayLayout {
             + Self::AUDIO_W
             + Self::FULLSCREEN_W
             + Self::EXIT_W
-            + Self::COMMAND_GAP * 3.0
+            + Self::AUDIO_W
+            + Self::COMMAND_GAP * 4.0
     }
 
     fn command_row_x(viewport_width: f32) -> f32 {
@@ -412,8 +458,16 @@ impl PlayerOverlayLayout {
                     + Self::SUBTITLE_W
                     + Self::COMMAND_GAP
             }
+            QUEUE_ID => {
+                Self::command_row_x(viewport_width)
+                    + Self::SUBTITLE_W
+                    + Self::AUDIO_W
+                    + Self::COMMAND_GAP * 2.0
+            }
             FULLSCREEN_ID => {
                 Self::command_row_x(viewport_width)
+                    + Self::AUDIO_W
+                    + Self::COMMAND_GAP
                     + Self::SUBTITLE_W
                     + Self::COMMAND_GAP
                     + Self::AUDIO_W
@@ -421,6 +475,8 @@ impl PlayerOverlayLayout {
             }
             EXIT_ID => {
                 Self::command_row_x(viewport_width)
+                    + Self::AUDIO_W
+                    + Self::COMMAND_GAP
                     + Self::SUBTITLE_W
                     + Self::COMMAND_GAP
                     + Self::AUDIO_W
@@ -457,6 +513,8 @@ struct TenFootPlayerInputSnapshot {
     menu: Option<PlayerMenu>,
     choices: Vec<TrackChoice>,
     selected: Option<TrackChoice>,
+    can_previous: bool,
+    can_next: bool,
 }
 
 impl TenFootPlayerInputSnapshot {
@@ -470,6 +528,11 @@ impl TenFootPlayerInputSnapshot {
 
         Self {
             has_internal_video,
+            can_previous: player
+                .queue
+                .as_ref()
+                .is_some_and(|queue| queue.can_previous),
+            can_next: player.queue.as_ref().is_some_and(|queue| queue.can_next),
             external_active,
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
@@ -488,17 +551,33 @@ impl TenFootPlayerInputSnapshot {
                 PlayerMenu::Audio => {
                     player.current_audio_track.clone().map(TrackChoice::Audio)
                 }
+                PlayerMenu::Queue => player
+                    .queue
+                    .as_ref()
+                    .and_then(|queue| queue.facts.current_key.clone())
+                    .map(|key| {
+                        TrackChoice::Queue(key, player.playback_attempt)
+                    }),
             }),
         }
     }
 
     fn focusables(&self) -> Vec<SpatialFocusable> {
-        scaled_focusables_for_viewport(
+        let mut controls = scaled_focusables_for_viewport(
             f32::from_bits(self.viewport_width_bits),
             f32::from_bits(self.viewport_height_bits),
             f32::from_bits(self.scale_bits),
             self.has_internal_video && self.overlay_visible,
-        )
+        );
+        for control in &mut controls {
+            if control.id.as_str() == PREVIOUS_ID {
+                control.enabled &= self.can_previous;
+            }
+            if control.id.as_str() == NEXT_ID {
+                control.enabled &= self.can_next;
+            }
+        }
+        controls
     }
 
     fn handle_event(&self, event: RuntimeEvent) -> Option<DomainMessage> {
@@ -837,6 +916,10 @@ fn overlay(
             &focused_id,
             false,
             scale,
+            player
+                .queue
+                .as_ref()
+                .is_some_and(|queue| queue.can_previous),
         ),
         transport_button(
             REWIND_ID,
@@ -845,6 +928,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
+            player.seek_controls_enabled(),
         ),
         transport_button(
             PLAY_ID,
@@ -857,6 +941,7 @@ fn overlay(
             &focused_id,
             true,
             scale,
+            true,
         ),
         transport_button(
             FORWARD_ID,
@@ -865,6 +950,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
+            player.seek_controls_enabled(),
         ),
         transport_button(
             NEXT_ID,
@@ -873,6 +959,7 @@ fn overlay(
             &focused_id,
             false,
             scale,
+            player.queue.as_ref().is_some_and(|queue| queue.can_next),
         ),
     ]
     .spacing(PlayerOverlayLayout::TRANSPORT_GAP * scale)
@@ -898,6 +985,13 @@ fn overlay(
             PlayerMessage::ToggleSettings,
             &focused_id,
             scale,
+        ),
+        command_button(
+            QUEUE_ID,
+            "Up next",
+            PlayerMessage::ToggleQueue,
+            &focused_id,
+            scale
         ),
         command_button(
             FULLSCREEN_ID,
@@ -1013,6 +1107,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         text(match menu {
             PlayerMenu::Subtitles => "Subtitles",
             PlayerMenu::Audio => "Audio tracks",
+            PlayerMenu::Queue => "Play queue",
         })
         .size(30.0 * scale),
         text(format!(
@@ -1035,7 +1130,21 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
+            TrackChoice::Queue(key, _) => player.queue.as_ref().and_then(|queue| queue.entries.iter().find(|row| row.item.key == *key))
+                .map(|row| format!("{} · {} · {}{}", row.item.subtitle, row.item.title, row.status_label,
+                    row.progress_bp.filter(|_| row.is_current).map(|progress| format!(" · {}%", progress / 100)).unwrap_or_default())).unwrap_or_default(),
+            TrackChoice::QueuePage(offset) => if *offset < player.queue_offset { "Earlier".into() } else { "Later".into() },
             TrackChoice::Close(_) => "Back".to_owned(),
+        };
+        let actionable = match choice {
+            TrackChoice::Queue(key, _) => player
+                .queue
+                .as_ref()
+                .and_then(|queue| {
+                    queue.entries.iter().find(|row| row.item.key == *key)
+                })
+                .is_some_and(|row| !row.locked),
+            _ => true,
         };
         let focused = position == index;
         let selected = snapshot.selected.as_ref() == Some(choice);
@@ -1050,7 +1159,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
                 .height(32.0 * scale)
                 .clip(true),
             )
-            .on_press(choice.message())
+            .on_press_maybe(actionable.then(|| choice.message()))
             .padding([10.0 * scale, 16.0 * scale])
             .width(Length::Fill)
             .height(60.0 * scale)
@@ -1119,12 +1228,21 @@ fn player_status_label(player: &PlayerDomainState) -> &'static str {
     }
 }
 
-fn action_label(state: &State, focused_id: &str) -> &'static str {
+fn action_label(state: &State, focused_id: &str) -> String {
+    if let Some(queue) = &state.domains.player.state.queue {
+        match focused_id {
+            NEXT_ID => return queue.next_label.clone(),
+            PREVIOUS_ID => return queue.previous_label.clone(),
+            QUEUE_ID => return queue.up_next_label.clone(),
+            _ => {}
+        }
+    }
     match focused_id {
         PLAY_ID => "Play / pause",
         REWIND_ID => "Seek back 15 seconds",
         FORWARD_ID => "Seek forward 30 seconds",
         PREVIOUS_ID => "Previous episode",
+        QUEUE_ID => "Up next",
         NEXT_ID => "Next episode",
         SUBTITLE_ID => "Choose subtitles",
         AUDIO_ID => "Choose audio track",
@@ -1133,6 +1251,7 @@ fn action_label(state: &State, focused_id: &str) -> &'static str {
         EXIT_ID => "Exit player",
         _ => "Player controls",
     }
+    .to_owned()
 }
 
 fn progress_bar(
@@ -1179,6 +1298,7 @@ fn transport_button(
     focused_id: &str,
     prominent: bool,
     scale: f32,
+    enabled: bool,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let focused = focused_id == id;
     let size = if prominent { 34.0 } else { 27.0 } * scale;
@@ -1193,7 +1313,7 @@ fn transport_button(
         .center();
 
     button(glyph)
-        .on_press(message)
+        .on_press_maybe(enabled.then_some(message))
         .width(Length::Fixed(width * scale))
         .height(Length::Fixed(height * scale))
         .padding(0)
@@ -1426,6 +1546,18 @@ fn focusables_for_viewport(
             true,
         )
         .push_layout_if(
+            QUEUE_ID,
+            PlayerOverlayLayout::focus_layout(
+                PlayerOverlayLayout::command_button_rect(
+                    viewport_width,
+                    viewport_height,
+                    QUEUE_ID,
+                ),
+            ),
+            visible,
+            true,
+        )
+        .push_layout_if(
             FULLSCREEN_ID,
             PlayerOverlayLayout::focus_layout(
                 PlayerOverlayLayout::command_button_rect(
@@ -1550,6 +1682,7 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         FORWARD_ID => PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE),
         PREVIOUS_ID => PlayerMessage::PreviousEpisode,
         NEXT_ID => PlayerMessage::NextEpisode,
+        QUEUE_ID => PlayerMessage::ToggleQueue,
         SUBTITLE_ID => PlayerMessage::ToggleSubtitleMenu,
         AUDIO_ID => PlayerMessage::ToggleSettings,
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,
@@ -1978,6 +2111,8 @@ mod tests {
             menu,
             choices,
             selected: None,
+            can_previous: true,
+            can_next: true,
         }
     }
 

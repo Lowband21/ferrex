@@ -147,6 +147,9 @@ pub enum PlayerMessage {
     ToggleFullscreen,
     DisableFullscreen,
     ToggleSettings,
+    ToggleQueue,
+    QueueJump(String, u64),
+    QueuePage(u32),
     ToggleDiagnostics,
     MouseMoved(iced::Point),
     VideoClicked,
@@ -322,6 +325,11 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::ToggleFullscreen => write!(f, "ToggleFullscreen"),
             PlayerMessage::DisableFullscreen => write!(f, "DisableFullscreen"),
             PlayerMessage::ToggleSettings => write!(f, "ToggleSettings"),
+            PlayerMessage::ToggleQueue => write!(f, "ToggleQueue"),
+            PlayerMessage::QueueJump(_, _) => write!(f, "QueueJump"),
+            PlayerMessage::QueuePage(offset) => {
+                write!(f, "QueuePage({offset})")
+            }
             PlayerMessage::ToggleDiagnostics => write!(f, "ToggleDiagnostics"),
             PlayerMessage::MouseMoved(point) => {
                 write!(f, "MouseMoved({:?})", point)

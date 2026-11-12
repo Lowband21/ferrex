@@ -26,7 +26,9 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     audioSummary: String, subtitleSummary: String, safeFocus: FocusRequester,
     onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit, onSeekForward: () -> Unit,
     onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
-    modifier: Modifier = Modifier, bufferedPositionMs: Long = positionMs) {
+    modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
+    onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs) {
+
     ModernBrowseTypography {
         Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
             listOf(Color.Transparent, Color(0xD60A1117), Color(0xED0A1117)))).padding(horizontal = 48.dp),
@@ -44,13 +46,18 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
             }
             Row(Modifier.height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIconControl("back", "Back", onBack)
+                PlayerIconControl("previous", queue?.previousLabel ?: "Previous episode", onPrevious, enabled = queue?.canPrevious == true)
                 PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, badge = "10")
                 PlayerIconControl(if (isPlaying) "pause" else "play", if (isPlaying) "Pause playback" else "Play playback", onPlayPause, safeFocus)
                 PlayerIconControl("forward", "Seek forward 30 seconds", onSeekForward, badge = "30")
                 PlayerDivider()
                 PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
-                channelNext?.let { next ->
+                if (queue != null) {
+                    PlayerDivider()
+                    PlayerIconControl("next", queue.nextLabel, onNext, enabled = queue.canNext)
+                    PlayerIconControl("queue", queue.upNextLabel, onQueue)
+                } else channelNext?.let { next ->
                     PlayerDivider()
                     PlayerIconControl("next", next.nextLabel, next.next, enabled = next.nextEnabled)
                 }
@@ -99,6 +106,11 @@ private fun PlayerGlyph(kind: String, enabled: Boolean) {
             "pause" -> { line(8f,5f,8f,19f);line(16f,5f,16f,19f) }
             "play" -> triangle()
             "next" -> { triangle();line(19f,5f,19f,19f) }
+            "previous" -> {
+                drawPath(Path().apply { moveTo(18f*scale,5f*scale);lineTo(8f*scale,12f*scale);lineTo(18f*scale,19f*scale);close() },c,style=Stroke(2f*scale))
+                line(5f,5f,5f,19f)
+            }
+            "queue" -> { line(3f,5f,21f,5f);line(3f,11f,21f,11f);line(3f,17f,15f,17f) }
             "backward", "forward" -> {
                 drawArc(c, if(kind=="backward") -140f else -40f, if(kind=="backward") -290f else 290f, false,
                     point(4f,4f), Size(16f*scale,16f*scale),style=Stroke(2f*scale))

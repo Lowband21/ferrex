@@ -145,7 +145,8 @@ internal fun platformLabel(platform: String) = when (platform) {
 
 /** Expanded, remote-focused Now Playing. Choosing a device moves playback there. */
 @Composable internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlayerActions, onCollapse: () -> Unit,
-    artwork: (@Composable (Modifier) -> Unit)? = null) {
+    artwork: (@Composable (Modifier) -> Unit)? = null,
+    queue: com.ferrex.presentation.core.Queue? = null, onOpenQueue: (() -> Unit)? = null) {
     val playing = ui.playing
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val (offset, drag) = rememberVerticalDrag(threshold * 4) { moved, velocity -> if (moved > threshold || velocity > 900f) onCollapse() }
@@ -187,6 +188,14 @@ internal fun platformLabel(platform: String) = when (platform) {
                             if (playing.hasNext) CompanionIconButton("next", "Next", modifier = Modifier.size(56.dp), onClick = actions.next)
                         }
                         playing.volume?.let { RemoteVolume(it, playing.device, actions) }
+                        if (queue != null && onOpenQueue != null) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onOpenQueue)
+                                .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(queue.upNextLabel, modifier = Modifier.weight(1f), fontSize = 15.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("Queue", color = T.Teal, fontSize = 14.sp)
+                            }
+                        }
                     }
                     ui.notice?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
                     if (ui.pending) TextButton(onClick = actions.cancel) { Text("Cancel") }

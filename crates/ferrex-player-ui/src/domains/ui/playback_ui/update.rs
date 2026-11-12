@@ -416,6 +416,11 @@ fn update_playback_ui_inner(
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            if !crate::remote::begin_series_continuation(
+                state, media_id, attempt,
+            ) {
+                return DomainUpdateResult::task(Task::none());
+            }
             use ferrex_player_playback::update::PlaybackStartMode;
             let next = match mode {
                 PlaybackStartMode::Internal => {
@@ -459,6 +464,19 @@ fn update_playback_ui_inner(
                 return crate::domains::ui::shell_ui::update::update_shell_ui(
                     state,
                     UiShellMessage::NavigateHome,
+                );
+            }
+            if let Some(origin) = state.domains.player.state.last_queue_episode
+                && origin.attempt == attempt
+                && origin.layer.is_some()
+            {
+                return DomainUpdateResult::task(
+                    navigation::return_to_series_from(
+                        state,
+                        origin.episode,
+                        origin.caller,
+                        origin.layer,
+                    ),
                 );
             }
             DomainUpdateResult::task(navigation::playback_ended(state, layer))

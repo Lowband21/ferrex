@@ -39,6 +39,8 @@ internal class PlaybackSessionDependencies(
     private val targets: PlaybackTargetAdmission,
 ) {
     @Volatile private var closed = false
+    /** Capture the existing launch at EOF; its sole progress writer awaits the same terminal write. */
+    internal var captureQueueEof: ((BoundPlaybackSession, () -> Boolean) -> PlaybackQueueEofCapture?)? = null
     fun close() { closed = true }
     private val progressQueue = OrderedPlaybackProgress(processScope)
 
@@ -82,6 +84,8 @@ internal class PlaybackSessionDependencies(
     }
 
     private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean, onInstalled: () -> Unit): BoundPlaybackSession {
+        val captureEof = captureQueueEof
+
         val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
@@ -184,7 +188,8 @@ internal class PlaybackSessionDependencies(
                 return if (current()) result else rejected
             }
         }
-        return BoundPlaybackSession(
+        lateinit var session: BoundPlaybackSession
+        session = BoundPlaybackSession(
             ticket = ticket,
             streamUrl = urlFactory,
             resume = resume,
@@ -207,7 +212,22 @@ internal class PlaybackSessionDependencies(
                     }
                 }
             },
+            ended = { position, duration ->
+                val eofSegment = synchronized(writerLock) { segment }
+                val segmentCurrent = { synchronized(writerLock) { segment == eofSegment && current() } }
+                val continuation = captureEof?.invoke(session, segmentCurrent)
+                if (duration > 0) {
+                    val written = submitProgress(position / 1000.0, duration / 1000.0, terminal = true)
+                    if (continuation != null) processScope.launch {
+                        val result = written.await()
+                        if (segmentCurrent()) {
+                            if (result is ApiResult.Success) continuation.advance() else continuation.failed()
+                        }
+                    }
+                }
+            },
         )
+        return session
     }
 }
 

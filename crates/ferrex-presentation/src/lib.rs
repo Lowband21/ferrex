@@ -12,6 +12,7 @@ pub mod core;
 pub mod detail_page;
 pub mod navigation;
 pub mod play_intent;
+pub mod queue;
 pub mod selection;
 pub mod shell_envelope;
 pub mod watch_actions;

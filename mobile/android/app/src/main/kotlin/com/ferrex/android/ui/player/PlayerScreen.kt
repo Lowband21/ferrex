@@ -307,6 +307,7 @@ typealias TvPlayerControlsContent = @Composable (
     safeFocus: FocusRequester, onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit,
     onSeekForward: () -> Unit, onAudio: () -> Unit, onSubtitle: () -> Unit,
     guardedAction: (() -> Unit) -> Unit,
+    queue: com.ferrex.presentation.core.Queue?, onPrevious: () -> Unit, onNext: () -> Unit, onQueue: () -> Unit,
 ) -> Unit
 
 @Composable
@@ -327,7 +328,10 @@ fun PlayerScreen(
     val attachment = remember(session, launchId) { session.attach(launchId) }
     DisposableEffect(session, attachment) { onDispose { attachment?.let(session::detach) } }
     fun attachedAction(action: () -> Unit) { if (attachment?.let(session::attached) == true) action() }
-    fun exitPlayback() = session.exitToCaller(launchId, onBack)
+    fun exitPlayback() {
+        if (session.launchId == launchId && session.host.returnFromSeriesQueue()) return
+        session.exitToCaller(launchId, onBack)
+    }
     var phoneOrientationLocked by rememberSaveable(route) { mutableStateOf(true) }
     val windowPolicy = PlaybackWindowPolicy.forPlayback(
         surface = chrome.surfaceKind(),
@@ -338,6 +342,7 @@ fun PlayerScreen(
 
     BackHandler(enabled = chrome == PlayerChrome.Phone || playerState !is PlaybackPlayerState.Ready) {
         exitPlayback()
+
     }
 
     Box(
@@ -352,6 +357,7 @@ fun PlayerScreen(
                     ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
                 chrome = chrome, fullScreen = true, onBack = ::exitPlayback,
                 onRetry = { session.retry(launchId) }, onSignOut = onSignOut,
+
             )
             is PlaybackPlayerState.Ready -> PlayerContent(
                 session = session,
@@ -361,6 +367,7 @@ fun PlayerScreen(
                 phoneOrientationLocked = phoneOrientationLocked,
                 onPhoneOrientationLockChange = { phoneOrientationLocked = it },
                 onBack = ::exitPlayback,
+
                 tvControlsContent = tvControlsContent,
                 onOpenNowPlaying = onOpenNowPlaying?.let { action -> { attachedAction(action) } },
             )
@@ -372,6 +379,7 @@ fun PlayerScreen(
                 onBack = ::exitPlayback,
                 onChangeServer = onChangeServer,
                 onSignOut = onSignOut,
+
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
             is PlaybackPlayerState.SessionInvalidated -> PlaybackErrorPanel(
@@ -382,6 +390,7 @@ fun PlayerScreen(
                 onBack = ::exitPlayback,
                 onChangeServer = onChangeServer,
                 onSignOut = onSignOut,
+
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
         }
@@ -417,6 +426,7 @@ private fun PlaybackStatus(feedback: PlaybackFeedback, chrome: PlayerChrome, ful
                 }
             }
         }
+
     }
 }
 
@@ -860,6 +870,9 @@ private fun PlayerContent(
     tvControlsContent: TvPlayerControlsContent? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
+    val queue by session.queue.collectAsState()
+    var queueOpen by remember(session.launchId) { mutableStateOf(false) }
+    var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
     val exoPlayer = session.player ?: return
     val outputDiagnostics = remember { PlayerOutputDiagnostics() }
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
@@ -915,7 +928,9 @@ private fun PlayerContent(
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
-                    onOpenNowPlaying = onOpenNowPlaying,
+                    queue = queue,
+                    onOpenQueue = { queueOpen = true },
+                    onOpenNowPlaying = if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
                     onToggleOrientation = { onPhoneOrientationLockChange(!phoneOrientationLocked) },
@@ -940,8 +955,25 @@ private fun PlayerContent(
                 player = exoPlayer,
                 onBack = onBack,
                 tvControlsContent = tvControlsContent,
+                onOpenQueue = { queueOpen = true },
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        if (localNowPlayingOpen) queue?.let { currentQueue ->
+            LocalNowPlayingSheet(currentQueue, exoPlayer.playWhenReady,
+                onDismiss = { localNowPlayingOpen = false },
+                onPrevious = { exoPlayer.seekToPreviousMediaItem() },
+                onPlayPause = { if (exoPlayer.playWhenReady) exoPlayer.pause() else exoPlayer.play() },
+                onNext = { exoPlayer.seekToNextMediaItem() },
+                onOpenQueue = { localNowPlayingOpen = false; queueOpen = true },
+                onDevices = onOpenNowPlaying?.let { action -> { localNowPlayingOpen = false; action() } })
+        }
+        if (queueOpen) queue?.let { currentQueue ->
+            PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
+                onDismiss = { queueOpen = false },
+                onJump = { key -> if (session.queueJump(key, exoPlayer)) queueOpen = false },
+                onPage = { session.queueWindow(it) }, artwork = session.host.queueBinding?.artwork())
         }
 
         (controlProblem ?: audioTrackWarning)?.let { warning ->
@@ -979,6 +1011,7 @@ private fun TvPlayerOverlay(
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
     modifier: Modifier = Modifier,
+    onOpenQueue: () -> Unit = {},
 ) {
     var overlayState by remember(player) {
         mutableStateOf(
@@ -996,6 +1029,7 @@ private fun TvPlayerOverlay(
     var trackSelectionParameters by remember(player) { mutableStateOf(player.trackSelectionParameters) }
     var interactionTick by remember(player) { mutableIntStateOf(0) }
 
+    val queue by session.queue.collectAsState()
     val rootFocusRequester = remember(player) { FocusRequester() }
     val safeControlFocusRequester = remember(player) { FocusRequester() }
 
@@ -1195,7 +1229,8 @@ private fun TvPlayerOverlay(
                     { applyEffect(TvPlaybackOverlayEffect.SeekForward); interactionTick += 1 },
                     { dispatch(TvPlaybackOverlayEvent.OpenAudioPicker) },
                     { dispatch(TvPlaybackOverlayEvent.OpenSubtitlePicker) },
-                    { action -> if (attached()) { action(); interactionTick += 1 } })
+                    { action -> if (attached()) { action(); interactionTick += 1 } },
+                    queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue)
             } else {
             Column(
                 modifier = Modifier.padding(

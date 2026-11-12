@@ -20,7 +20,8 @@ use iced::Theme;
 use iced::{
     Alignment, Element, Length,
     widget::{
-        Space, button, column, container, pick_list, row, slider, text, tooltip,
+        Space, button, column, container, pick_list, progress_bar, row,
+        scrollable, slider, text, tooltip,
     },
 };
 use lucide_icons::Icon;
@@ -219,6 +220,88 @@ impl PlayerDomainState {
         .into()
     }
 
+    /// Reusable bounded queue panel; native shells retain focus/scroll ownership.
+    pub fn queue_panel(&self, scale: f32) -> Element<'_, PlayerMessage, Theme> {
+        let mut content = column![
+            row![
+                text(
+                    self.queue
+                        .as_ref()
+                        .map(|queue| queue.facts.title.clone())
+                        .unwrap_or_else(|| "Play queue".into())
+                )
+                .size(24.0 * scale),
+                Space::new().width(Length::Fill),
+                button(text("Close")).on_press(PlayerMessage::ToggleQueue)
+            ]
+            .align_y(Alignment::Center)
+        ]
+        .spacing(12.0 * scale);
+        if let Some(queue) = &self.queue {
+            let mut entries = column![].spacing(4.0 * scale);
+            for row in &queue.entries {
+                let mut details = column![
+                    text(row.item.subtitle.clone()).size(13.0 * scale),
+                    text(row.item.title.clone()).size(18.0 * scale),
+                    text(row.status_label.clone()).size(13.0 * scale),
+                ]
+                .spacing(4.0 * scale)
+                .width(Length::Fill);
+                if row.is_current
+                    && let Some(progress) = row.progress_bp
+                {
+                    details = details.push(
+                        progress_bar(0.0..=10_000.0, progress as f32)
+                            .girth(3.0 * scale),
+                    );
+                }
+                entries = entries.push(
+                    button(details)
+                        .on_press_maybe((!row.locked).then(|| {
+                            PlayerMessage::QueueJump(
+                                row.item.key.clone(),
+                                self.playback_attempt,
+                            )
+                        }))
+                        .style(if row.is_current {
+                            theme::button_player_active
+                        } else {
+                            theme::button_transparent
+                        })
+                        .padding(12.0 * scale)
+                        .width(Length::Fill),
+                );
+            }
+            content = content.push(scrollable(entries).height(Length::Fill));
+            if queue.offset > 0
+                || queue.offset + (queue.entries.len() as u32)
+                    < queue.facts.total_entries
+            {
+                content = content.push(row![
+                    button(text("Earlier")).on_press_maybe(
+                        (queue.offset > 0).then(|| PlayerMessage::QueuePage(
+                            queue.offset.saturating_sub(256)
+                        ))
+                    ),
+                    Space::new().width(Length::Fill),
+                    button(text("Later")).on_press_maybe(
+                        (queue.offset + (queue.entries.len() as u32)
+                            < queue.facts.total_entries)
+                            .then(|| PlayerMessage::QueuePage(
+                                queue.offset + 256
+                            ))
+                    ),
+                ]);
+            }
+        }
+        container(content)
+            .padding(20.0 * scale)
+            .width(Length::Fixed(520.0 * scale))
+            .height(Length::Fill)
+            .style(theme::container_settings_panel)
+            .into()
+    }
+
     /// Build the main control buttons
     fn build_control_buttons(
         &self,
@@ -243,7 +326,10 @@ impl PlayerDomainState {
             let transport = row![
                 icon_button(
                     Icon::SkipBack,
-                    Some(PlayerMessage::PreviousEpisode),
+                    self.queue
+                        .as_ref()
+                        .is_some_and(|queue| queue.can_previous)
+                        .then_some(PlayerMessage::PreviousEpisode),
                     scale
                 ),
                 icon_button(
@@ -287,7 +373,10 @@ impl PlayerDomainState {
                 ),
                 icon_button(
                     Icon::SkipForward,
-                    Some(PlayerMessage::NextEpisode),
+                    self.queue
+                        .as_ref()
+                        .is_some_and(|queue| queue.can_next)
+                        .then_some(PlayerMessage::NextEpisode),
                     scale
                 ),
                 icon_button(Icon::Square, Some(PlayerMessage::Stop), scale),
@@ -307,6 +396,23 @@ impl PlayerDomainState {
                         scale_slider(theme::slider_volume(theme, status), scale)
                     });
             let options = row![
+                tooltip(
+                    button(text("Up next").size(14.0 * scale))
+                        .on_press_maybe(
+                            self.queue
+                                .as_ref()
+                                .map(|_| PlayerMessage::ToggleQueue)
+                        )
+                        .style(theme::button_transparent)
+                        .padding(8.0 * scale),
+                    text(
+                        self.queue
+                            .as_ref()
+                            .map(|queue| queue.up_next_label.clone())
+                            .unwrap_or_else(|| "Play queue".into())
+                    ),
+                    tooltip::Position::Top,
+                ),
                 icon_button(
                     if self.is_muted {
                         Icon::VolumeX

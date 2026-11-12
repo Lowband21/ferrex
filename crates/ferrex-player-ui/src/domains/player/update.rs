@@ -227,6 +227,11 @@ pub fn update_player(
     state: &mut State,
     message: PlayerMessage,
 ) -> DomainUpdateResult {
+    super::queue::refresh(state);
+    if matches!(&message, PlayerMessage::NextEpisode) && state.domains.player.state.queue.as_ref()
+        .is_some_and(|queue| queue.facts.source == ferrex_presentation::queue::QueueSource::Channel) {
+        return DomainUpdateResult::task(crate::domains::ui::channels::remote_playback::queue_next(state));
+    }
     if matches!(
         &message,
         PlayerMessage::ContinueMediaIfCurrent { .. }
@@ -292,6 +297,8 @@ pub fn update_player(
             message,
         )
     };
+
+    super::queue::refresh(state);
 
     // All admitted starts, including channels and receiver-owned loads, reach
     // this shell boundary. Resolve presentation only when the media changes.

@@ -122,6 +122,51 @@ class OrdinaryPlaybackOwnerTest {
         } finally { f.host.close(); process.cancel() }
     }
 
+    @Test fun queueContinuationWaitsForExactEofReceiptAndReleasesOutgoingObservationLock() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            val receipt = CompletableDeferred<Unit>()
+            f.gate = receipt
+            var continued = 0
+            f.owner.onQueueEofCommitted = { route ->
+                assertEquals(f.route, route)
+                assertEquals(OrdinaryJournalPhase.Closed, f.owner.state.value!!.phase)
+                assertEquals(OrdinaryTerminal.Eof, f.observations.last().terminal)
+                // This acquires the outgoing serial lock again. A continuation
+                // invoked under that lock deadlocks here.
+                assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success)
+                continued++
+                true
+            }
+            f.events.ended(); runCurrent()
+            assertEquals(0, continued)
+            receipt.complete(Unit); runCurrent()
+            assertEquals(1, continued)
+            f.events.ended(); runCurrent()
+            assertEquals(1, continued)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+
+    @Test fun queueEofAcknowledgementCannotAdvanceAfterNewLocalInputOnTheSameLaunch() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            val receipt = CompletableDeferred<Unit>()
+            f.gate = receipt
+            var continued = 0
+            f.owner.onQueueEofCommitted = { continued++; true }
+            f.events.ended(); runCurrent()
+            f.host.beforeLocalMutation()
+            receipt.complete(Unit); runCurrent()
+            assertEquals(0, continued)
+            assertEquals(1, f.observations.count { it.terminal == OrdinaryTerminal.Eof })
+        } finally { f.host.close(); process.cancel() }
+    }
+
     @Test fun firstNormalOwnerForcesOneDelegationBeforeTheOriginalSdkAndRetainsExactUncertainRecovery() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)

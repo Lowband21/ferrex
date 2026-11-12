@@ -362,7 +362,7 @@ pub(super) fn update(
                 Err(error) => format!("Could not rename device: {error}"),
             });
             return Task::batch([
-                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices),
+                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices).task,
                 crate::domains::settings::workspace::update(state,crate::domains::settings::workspace::Message::Refresh).task,
             ]);
         }

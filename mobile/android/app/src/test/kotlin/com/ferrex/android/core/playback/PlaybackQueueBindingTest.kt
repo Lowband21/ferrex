@@ -1,0 +1,145 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package com.ferrex.android.core.playback
+
+import android.app.Application
+import android.os.Looper
+import androidx.media3.common.Player
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.presentation.core.QueueFacts
+import com.ferrex.presentation.core.QueueItem
+import com.ferrex.presentation.core.QueueSource
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.lang.reflect.Proxy
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class PlaybackQueueBindingTest {
+    private fun id(n: Int) = "00000000-0000-4000-8000-%012d".format(n)
+    private fun route(n: Int) = PlaybackRouteContract(id(100+n), id(n), BrowseMediaType.Episode, 0.0, false, "source")
+    private fun row(n: Int) = QueueItem(id(n), id(n), "Episode $n", "S01 E%02d".format(n), null, 10_000uL, 0uL, false, false, true)
+
+    private class Native(scope: CoroutineScope) {
+        val changes = MutableStateFlow(0)
+        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
+            when (method.name) {
+                "getApplicationLooper" -> Looper.getMainLooper()
+                "getAvailableCommands" -> commands
+                "isCommandAvailable" -> commands.contains(args!![0] as Int)
+                "getPlaybackState" -> Player.STATE_READY
+                "getCurrentPosition" -> 1_000L
+                "getDuration" -> 10_000L
+                "getVolume" -> 1f
+                "getPlayWhenReady", "isPlaying" -> true
+                "getCurrentMediaItemIndex" -> 0
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.get(0)
+                else -> null
+            }
+        } as Player
+        val host = PlaybackSessionHost({ null }, changes, {
+            object : SessionPlayer {
+                override val media3 = player
+                override val positionMs = 1_000L
+                override val durationMs = 10_000L
+                override val playing = true
+                override fun prepare(playback: PreparedPlayback) {}
+                override fun listen(events: SessionPlayer.Events) {}
+                override fun release() {}
+            }
+        }, ownerScope = scope)
+        fun launch(route: PlaybackRouteContract) {
+            val binding = BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+                preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 0, 60)) })
+            assertTrue(host.launchReceived(BoundPlaybackTarget(route, binding), 0.0, false) is PlaybackAdmission.Ready)
+        }
+    }
+
+    @Test fun fencedNextThenAutomaticNextUsesOrdinaryStartAndFinalEpisodeReturnsItsActualSelection() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            val starts = mutableListOf<PlaybackRouteContract>()
+            val rows = (1..3).map(::row)
+            val queue = PlaybackQueueBinding(native.host, read = read@ {
+                val current = native.host.activeRoute ?: return@read null
+                val index = rows.indexOfFirst { it.key == current.logicalMediaId }
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId, 3u,
+                    rows.getOrNull(index-1), rows.getOrNull(index+1), false), rows,
+                    (1..3).associate { id(it) to route(it) }, QueueSeriesReturn(id(20), id(21), current.logicalMediaId, id(22)))
+            }, start = { target, current, complete ->
+                if (!current()) false else { starts += target; native.launch(target); complete(null); true }
+            })
+            native.host.queueBinding = queue
+            native.launch(route(1)); runCurrent(); queue.refresh()
+            assertFalse(queue.state.value!!.canPrevious)
+            val retained = requireNotNull(native.host.screenPlayer)
+            retained.seekToNextMediaItem(); runCurrent(); queue.refresh()
+            assertEquals(route(2), native.host.activeRoute)
+            assertTrue(queue.state.value!!.canPrevious)
+            retained.seekToNextMediaItem()
+            assertEquals(1, starts.size)
+            assertTrue(queue.ended(route(2))); runCurrent(); queue.refresh()
+            assertEquals(route(3), native.host.activeRoute)
+            assertFalse(queue.state.value!!.canNext)
+            assertTrue(queue.ended(route(3)))
+            val returned = requireNotNull(native.host.queueReturnRequest.value)
+            assertEquals(id(3), returned.target.episodeId)
+            assertEquals(id(21), returned.target.seasonId)
+            assertEquals(native.host.launchId, returned.launchId)
+            assertEquals(listOf(route(2), route(3)), starts)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun followerEofCannotAdvanceOrReturnAndPromotionRestoresTheSameQueue() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            var follower = true
+            var starts = 0
+            val rows = listOf(row(1), row(2))
+            val queue = PlaybackQueueBinding(native.host, read = {
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, rows[1], false),
+                    rows, mapOf(id(2) to route(2)), QueueSeriesReturn(id(20), id(21), id(1), id(22)))
+            }, start = { _, _, complete -> starts++; complete(null); true }, follower = { follower })
+            native.host.queueBinding = queue; native.launch(route(1)); runCurrent(); queue.refresh()
+            assertTrue(queue.state.value!!.entries.all { it.locked })
+            assertFalse(queue.ended(route(1)))
+            assertNull(native.host.queueReturnRequest.value)
+            assertEquals(0, starts)
+            follower = false; queue.refresh()
+            assertTrue(queue.canSubmit(PlaybackControl.Next))
+            assertTrue(queue.ended(route(1)))
+            assertEquals(1, starts)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun channelNextUsesItsOwnerAndNeverEntersOrdinaryAutoAdvanceOrJump() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            var ordinaryStarts = 0
+            var skips = 0
+            val rows = listOf(row(1), row(2))
+            val queue = PlaybackQueueBinding(native.host, read = {
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.CHANNEL, "Channel", id(1), 2u, null, rows[1], true), rows)
+            }, start = { _, _, _ -> ordinaryStarts++; false }, channelNext = { skips++; true })
+            native.host.queueBinding = queue; native.launch(route(1)); runCurrent(); queue.refresh()
+            assertFalse(queue.canSubmit(PlaybackControl.Previous))
+            assertFalse(queue.canSubmit(PlaybackControl.QueueJump(id(2))))
+            assertTrue(native.host.dispatchControl(PlaybackControl.Next))
+            assertEquals(1, skips)
+            assertFalse(queue.ended(route(1)))
+            assertEquals(0, ordinaryStarts)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+}

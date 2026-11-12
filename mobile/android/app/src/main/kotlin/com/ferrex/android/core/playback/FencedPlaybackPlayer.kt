@@ -11,6 +11,7 @@ import androidx.media3.common.TrackSelectionParameters
 internal open class FencedPlaybackPlayer(private val source: Player, private val canControl: () -> Boolean,
     private val dispatch: (PlaybackControl) -> Unit,
     private val replay: () -> Boolean = { false },
+    private val queueEnabled: (PlaybackControl) -> Boolean = { false },
 ) : ForwardingPlayer(source) {
     private fun submit(control: PlaybackControl) { if (canControl()) dispatch(control) }
     private fun replayEnded() = source.playbackState == Player.STATE_ENDED && replay()
@@ -25,13 +26,20 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     // Source/playlist lifetime belongs to the service and server-issued preparations.
     override fun prepare() {}
     override fun release() {}
-    override fun seekToNext() {}
-    override fun seekToNextMediaItem() {}
-    override fun seekToNextWindow() {}
-    override fun next() {}
-    override fun seekToPrevious() { seekToDefaultPosition() }
-    override fun seekToPreviousMediaItem() {}
-    override fun seekToPreviousWindow() {}
+    private fun navigate(control: PlaybackControl) { if (queueEnabled(control)) submit(control) }
+    internal fun jumpToQueue(key: String): Boolean {
+        val control = PlaybackControl.QueueJump(key)
+        if (!canControl() || !queueEnabled(control)) return false
+        dispatch(control)
+        return true
+    }
+    override fun seekToNext() = navigate(PlaybackControl.Next)
+    override fun seekToNextMediaItem() = navigate(PlaybackControl.Next)
+    override fun seekToNextWindow() = navigate(PlaybackControl.Next)
+    override fun next() = navigate(PlaybackControl.Next)
+    override fun seekToPrevious() = navigate(PlaybackControl.Previous)
+    override fun seekToPreviousMediaItem() = navigate(PlaybackControl.Previous)
+    override fun seekToPreviousWindow() = navigate(PlaybackControl.Previous)
     override fun seekTo(positionMs: Long) = submit(PlaybackControl.Seek(positionMs))
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) = submit(PlaybackControl.Seek(positionMs, mediaItemIndex))
     override fun seekBack() = submit(PlaybackControl.SeekBack)

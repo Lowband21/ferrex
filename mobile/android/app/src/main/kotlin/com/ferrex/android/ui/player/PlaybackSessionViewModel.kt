@@ -21,6 +21,10 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     val audioWarning get() = host.audioWarning
     val controlProblem get() = host.controlProblem
     val updates get() = host.updates
+    val queue get() = host.queue
+    internal val queueReturnRequest get() = host.queueReturnRequest
+    internal fun queueWindow(offset: Int) = host.queueBinding?.window(offset)
+    internal fun queueJump(key: String, expectedPlayer: Player?) = (expectedPlayer as? FencedPlaybackPlayer)?.jumpToQueue(key) == true
     val player: Player? get() = host.screenPlayer
 
     fun launch(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null, expectedSessionKey: String? = null) =

@@ -31,6 +31,8 @@ import org.robolectric.annotation.Config
 import java.nio.ByteBuffer
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Real resolver -> admission -> captured HTTP binding -> remote adapter -> host. Only native output is fake. */
 @RunWith(RobolectricTestRunner::class)
@@ -74,6 +76,76 @@ class PlaybackAdmissionIntegrationTest {
         }
     }
 
+    @Test fun receivedStartAndAtEofUseActualInstalledRouteAndOneAcknowledgedWriter() = runTest(dispatcher) {
+        for (from in listOf(From.Start, From.At(At(37_000_000u)))) {
+            val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
+            val queue = f.installQueue()
+            f.adapter.command(f.load(from, Role.Leader, Start.Playing))
+            settle(f) { f.prepared != null }
+            queue.refresh()
+            assertFalse(f.host.activeRoute!!.startOver)
+            f.events.ended()
+            settle(f) { f.queueStartAttempts == 1 }
+            assertEquals(1, f.progressWrites)
+            assertEquals(1, f.progressAcks)
+            assertEquals(0, f.begins)
+        }
+    }
+
+    @Test fun receivedEofCannotAdvanceAfterSameLaunchReplayBackOrSameItemReplacement() = runTest(dispatcher) {
+        for (replacement in listOf("replay", "back", "same_item")) {
+            val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
+            val queue = f.installQueue()
+            f.adapter.command(f.load(From.At(At(37_000_000u)), Role.Leader, Start.Playing))
+            settle(f) { f.prepared != null }; queue.refresh()
+            val original = f.host.launchId
+            f.gateProgress = true
+            f.events.ended()
+            settle(f) { f.progressWrites == 1 }
+            when (replacement) {
+                "replay" -> { f.host.beforeLocalMutation(); f.events.activity() }
+                "back" -> f.host.stopImmediately()
+                else -> {
+                    val target = (f.dependencies.admitVideo(f.media) as PlaybackAdmission.Ready).value
+                    assertTrue(f.host.launchReceived(target, 37.0, false) is PlaybackAdmission.Ready)
+                    assertNotEquals(original, f.host.launchId)
+                }
+            }
+            f.progressRelease.countDown()
+            settle(f) { f.progressAcks == 1 }
+            assertEquals("late EOF must not replace $replacement", 0, f.queueStartAttempts)
+        }
+    }
+
+    @Test fun rejectedTerminalAcknowledgementShowsRecoveryWithoutStartingOrRepeatingTheWrite() = runTest(dispatcher) {
+        val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
+        val queue = f.installQueue()
+        f.adapter.command(f.load(From.Start, Role.Leader, Start.Playing))
+        settle(f) { f.prepared != null }; queue.refresh()
+        f.progressStatus = 500
+        f.events.ended()
+        settle(f) { f.host.controlProblem.value != null }
+        assertEquals(1, f.progressWrites)
+        assertEquals(0, f.progressAcks)
+        assertEquals(0, f.queueStartAttempts)
+        f.events.ended(); runCurrent()
+        assertEquals(1, f.progressWrites)
+        assertNotNull(f.host.activeRoute)
+        f.host.stopImmediately(); assertNull(f.host.activeRoute)
+    }
+
+    @Test fun receivedFollowerEofNeverStartsAnotherSourceOrCancelsItsTransfer() = runTest(dispatcher) {
+        val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
+        val queue = f.installQueue()
+        f.adapter.command(f.load())
+        settle(f) { f.prepared != null }; queue.refresh()
+        f.events.ended(); settle(f) { f.progressAcks == 1 }
+        assertEquals(0, f.queueStartAttempts)
+        assertEquals(0, f.localSelections)
+        assertEquals(Role.Follower, f.adapter.state.session?.role)
+        assertEquals(1, f.players)
+    }
+
     @Test fun resolvedTargetSurvivesMetadataEvictionButCannotAuthorizeAnotherFileOwnerOrLogin() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Movie).also(fixtures::add)
         val target = (f.targets.resolve(BrowseMediaType.Movie, f.media) as PlaybackAdmission.Ready).value
@@ -91,6 +163,20 @@ class PlaybackAdmissionIntegrationTest {
         assertFalse(bound.session.isCurrent())
         assertEquals(PlaybackAdmissionFailure.AuthorityChanged,
             (f.host.launchReceived(bound, 37.0, true) as PlaybackAdmission.Refused).failure)
+    }
+
+    @Test fun pausedReceivedBindingSurvivesSameLoginRegrantButFreshAdmissionRejectsOldProof() = runTest(dispatcher) {
+        val f=Fixture(backgroundScope,BrowseMediaType.Movie).also(fixtures::add)
+        val target=(f.targets.resolve(BrowseMediaType.Movie,f.media) as PlaybackAdmission.Ready).value
+        val bound=(f.dependencies.bindTarget(target) as PlaybackAdmission.Ready).value
+        assertTrue(f.host.launchReceived(bound,37.0,true) is PlaybackAdmission.Ready)
+        settle(f) {f.prepared!=null}
+        val before=ContentAccessAuthority.state.value
+        ContentAccessAuthority.publish(before.serverUrl,before.userId,before.snapshot!!.copy(policyRevision=2,corpusRevision=2),before.epoch+1)
+        assertTrue("retained native binding follows the same permitted login",bound.session.isCurrent())
+        assertTrue("new admission still resolves a current target",f.dependencies.bindTarget(target) is PlaybackAdmission.Refused)
+        ContentAccessAuthority.publish(before.serverUrl,before.userId,before.snapshot.copy(permittedLibraryIds=emptyList()),before.epoch+2)
+        assertFalse("affirmative removal ends retained permission",bound.session.isCurrent())
     }
 
     @Test fun installedPausedLoadSurvivesRegrantButUninstalledProofAndRemovedLibraryDoNot() = runTest(dispatcher) {
@@ -117,6 +203,7 @@ class PlaybackAdmissionIntegrationTest {
             old.snapshot!!.copy(policyRevision = 10, permittedLibraryIds = emptyList()), old.epoch + 2)
         assertFalse(installed.session.isCurrent())
     }
+
 
     @Test fun revokedAuthorityDuringMetadataReadCannotBindOrStartANativePlayer() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Movie).also(fixtures::add)
@@ -181,6 +268,14 @@ class PlaybackAdmissionIntegrationTest {
         val dependencies: PlaybackSessionDependencies
         var prepared: com.ferrex.android.core.playback.PreparedPlayback? = null
         var players = 0
+        lateinit var events: SessionPlayer.Events
+        var queueStartAttempts = 0
+        var localSelections = 0
+        @Volatile var progressWrites = 0
+        @Volatile var progressAcks = 0
+        @Volatile var gateProgress = false
+        @Volatile var progressStatus = 204
+        val progressRelease = CountDownLatch(1)
         var at = 1L
         @Volatile var references = 0
         @Volatile var bundles = 0
@@ -198,7 +293,7 @@ class PlaybackAdmissionIntegrationTest {
                     override val durationMs = 100_000L
                     override val playing = false
                     override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { prepared = playback }
-                    override fun listen(events: SessionPlayer.Events) {}
+                    override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
                     override fun release() {}
                 }
             })
@@ -213,7 +308,7 @@ class PlaybackAdmissionIntegrationTest {
                 CollectionAuthority.fromVerifiedSession(origin, account, sessions.value!!.sessionKey)?.let { CollectionCredentials(it, "fixture-bearer") }
             })
             targets = PlaybackTargetAdmission({ LibraryIndexBinding.current(sessions.value, ContentAccessAuthority.state.value) }, { archive }, resolver)
-            dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, onProgress = {}, targets = targets)
+            dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, onProgress = { progressAcks++ }, targets = targets)
             val boot = Id(uuid(8))
             val clock = RemoteClock().also { it.observe(boot, 0, 0, 0, 0) }
             adapter = RemoteAdapter(host, scope, clock, { boot }, { at }, { dependencies.admitVideo(it.id.value) }, {},
@@ -229,13 +324,40 @@ class PlaybackAdmissionIntegrationTest {
                         "/api/v1/libraries/$owner/series-bundles:fetch" -> { bundles++; MockResponse().setBody(okio.Buffer().write(seriesBundle())) }
                         "/api/v1/stream/$file/ticket" -> { tickets++; MockResponse().setBody("""{"status":"success","data":{"access_token":"stream-fixture","expires_in":60}}""") }
                         "/api/v1/watch/viewings" -> { begins++; MockResponse().setResponseCode(500) }
+                        "/api/v1/watch/progress" -> {
+                            progressWrites++
+                            if (gateProgress) check(progressRelease.await(5, TimeUnit.SECONDS))
+                            MockResponse().setResponseCode(progressStatus)
+                        }
                         else -> MockResponse().setResponseCode(404)
                     }
                 }
             }
         }
-        fun load() = CommandPayload(Id(uuid(10)), null, CommandBody.Load(Load(Id(uuid(11)), OwnerRev(1u), Item(Id(media), Kind.Video),
-            From.At(At(37_000_000u)), Start.Prepare, emptyList(), Role.Follower)))
+        fun load(from: From = From.At(At(37_000_000u)), role: Role = Role.Follower, start: Start = Start.Prepare) =
+            CommandPayload(Id(uuid(10)), null, CommandBody.Load(Load(Id(uuid(11)), OwnerRev(1u), Item(Id(media), Kind.Video),
+                from, start, emptyList(), role)))
+
+        fun installQueue(): PlaybackQueueBinding {
+            val queue = PlaybackQueueBinding(host, read = read@ {
+                val route = host.activeRoute ?: return@read null
+                val now = com.ferrex.presentation.core.QueueItem(media, media, "Current", "S01 E01", null, 100_000uL, 0uL, false, false, true)
+                val next = now.copy(key=uuid(90), mediaId=uuid(90), title="Next", subtitle="S01 E02")
+                PlaybackQueueSnapshot(com.ferrex.presentation.core.QueueFacts(com.ferrex.presentation.core.QueueSource.SERIES,
+                    "Series", media, 2u, null, next, false), listOf(now,next),
+                    mapOf(next.key to route.copy(logicalMediaId=uuid(90),targetMediaId=uuid(91),startOver=true,startPositionSeconds=0.0)))
+            }, start = { _, current, complete ->
+                if (!current()) false else {
+                    queueStartAttempts++
+                    complete("Fixture records admission without starting another native source.")
+                    true
+                }
+            })
+            host.queueBinding = queue
+            dependencies.captureQueueEof = queueEofCapture(host, queue) { adapter.state.session?.role == Role.Follower }
+            host.onOrdinarySourceSelection = { localSelections++; adapter.localSelection() }
+            return queue
+        }
 
         fun detail(id: String = media) = DetailLoadResult.Movie(MediaRouteArgs(BrowseMediaType.Movie, id, owner, BrowseSourceSurface.LibraryGrid),
             MovieDetail(id, owner, "Fixture", null, null, null, null, null, null, emptyList(), null, null, null, file, null, DetailImageSet()))
@@ -301,7 +423,7 @@ class PlaybackAdmissionIntegrationTest {
             MediaFile.startMediaFile(b); MediaFile.addFilename(b, name)
             MediaFile.addId(b, UUID.fromString(file).toFlatBufferUuid(b)); return MediaFile.endMediaFile(b)
         }
-        override fun close() { if (!closed) { closed = true; host.close(); dependencies.close(); server.shutdown() } }
+        override fun close() { if (!closed) { closed = true; progressRelease.countDown(); host.close(); dependencies.close(); server.shutdown() } }
     }
     private fun uuid(n: Int) = UUID(0x1234000000004000L, Long.MIN_VALUE + n).toString()
 }

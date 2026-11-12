@@ -138,6 +138,11 @@ pub struct PlayerDomainState {
 
     // Settings panel
     pub show_settings: bool,
+    pub queue: Option<ferrex_presentation::queue::Queue>,
+    pub queue_items: Vec<ferrex_presentation::queue::QueueItem>,
+    pub queue_open: bool,
+    pub queue_offset: u32,
+    pub last_queue_episode: Option<SeriesQueueReturnOrigin>,
     pub show_diagnostics: bool,
 
     // Click tracking for double-click
@@ -180,6 +185,15 @@ pub struct PlayerDomainState {
     /// snapshot beside the process owner lets views, progress persistence, and
     /// episode policy use the same state model as in-process backends.
     pub external_mpv_snapshot: Option<PlaybackSnapshot>,
+}
+
+/// Existing playback/navigation identities captured before asynchronous completion.
+#[derive(Debug, Clone, Copy)]
+pub struct SeriesQueueReturnOrigin {
+    pub attempt: u64,
+    pub episode: ferrex_core::player_prelude::EpisodeID,
+    pub caller: ferrex_presentation::navigation::CallerToken,
+    pub layer: Option<ferrex_presentation::OpId>,
 }
 
 impl fmt::Debug for PlayerDomainState {
@@ -333,6 +347,11 @@ impl Default for PlayerDomainState {
             is_shuffle_enabled: false,
             is_repeat_enabled: false,
             show_settings: false,
+            queue: None,
+            queue_items: Vec::new(),
+            queue_open: false,
+            queue_offset: 0,
+            last_queue_episode: None,
             show_diagnostics: false,
             last_click_time: None,
             available_audio_tracks: Vec::new(),
@@ -638,7 +657,10 @@ impl PlayerDomainState {
     }
 
     pub fn menu_is_open(&self) -> bool {
-        self.show_settings || self.show_subtitle_menu || self.show_quality_menu
+        self.queue_open
+            || self.show_settings
+            || self.show_subtitle_menu
+            || self.show_quality_menu
     }
 
     pub fn update_controls(&mut self, in_use: bool) {

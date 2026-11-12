@@ -38,6 +38,24 @@ use ferrex_presentation::shell_envelope::{self, ShellEnvelope};
 use ferrex_presentation::{Controller, CopyText, Now};
 use std::sync::Mutex;
 
+/// A bounded, occurrence-keyed queue window for all native player surfaces.
+#[uniffi::export]
+pub fn queue_window(
+    facts: ferrex_presentation::queue::QueueFacts,
+    offset: u32,
+    items: Vec<ferrex_presentation::queue::QueueItem>,
+) -> ferrex_presentation::queue::Queue {
+    ferrex_presentation::queue::queue_window(facts, offset, &items)
+}
+
+#[uniffi::export]
+pub fn queue_for_role(
+    queue: ferrex_presentation::queue::Queue,
+    follower: bool,
+) -> ferrex_presentation::queue::Queue {
+    ferrex_presentation::queue::queue_for_role(queue, follower)
+}
+
 /// One play-intent step, as the host receives it.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PlayIntentStep {

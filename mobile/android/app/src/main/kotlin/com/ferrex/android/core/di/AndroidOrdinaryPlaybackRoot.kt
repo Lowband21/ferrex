@@ -75,6 +75,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val prepareAuthorized: suspend (PlaybackRouteContract) -> PlaybackAdmission<Unit>,
     private val placeStore: PlaybackPlaceStore? = null,
     private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
+    private val queueEof: suspend (PlaybackRouteContract) -> Boolean = { false },
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
     private data class Pending(val entry: Entry, val route: PlaybackRouteContract, val id: WireUuid?, val issued: IssuedOrdinaryPlayback?)
@@ -176,6 +177,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     }
 
     fun placeIdentity(): Triple<String, String, String>? = savedPlace?.let { Triple(it.serverUrl, it.accountId, it.loginGeneration) }
+    fun queueCallerFrame(): String? = callerFrame
     fun returnSurface(route: PlaybackRouteContract?): PlaybackReturnSurface? =
         callerSurface.takeIf { route != null && route == callerRoute && host.context == callerContext }
 
@@ -186,6 +188,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
             { issued, position -> prepareOwned(authority, issued, position) },
             invalidated = {}, progressCommitted = progressCommitted)).also { entry ->
+                entry.owner.onQueueEofCommitted = queueEof
                 entry.owner.requestReplay = { route, current, complete ->
                     request(route, caller = returnSurface(host.activeRoute), callerCurrent = current) { result ->
                         complete((result as? OrdinaryLaunchResult.Unavailable)?.message)
@@ -254,12 +257,15 @@ internal class AndroidOrdinaryPlaybackRoot(
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
                 startPaused: Boolean = false, frame: String? = null,
-                callerCurrent: () -> Boolean, complete: (OrdinaryLaunchResult) -> Unit): Boolean {
+                callerCurrent: () -> Boolean, completeWhenStale: Boolean = false,
+                origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, installed: (PlaybackRouteContract) -> Unit = {},
+                complete: (OrdinaryLaunchResult) -> Unit): Boolean {
+
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         if (request?.isActive == true || !callerCurrent() ||
             route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
             runCatching { WireUuid(route.logicalMediaId); WireUuid(route.targetMediaId) }.isFailure) return false
-        host.onOrdinarySourceSelection()
+        if (origin == PlaybackInputOrigin.Local) host.onOrdinarySourceSelection()
         val authority = capture() ?: return false
         val original = pending?.takeIf {
             if (it.entry.authority.device.loginGeneration != authority.device.loginGeneration ||
@@ -269,12 +275,20 @@ internal class AndroidOrdinaryPlaybackRoot(
         }
         if (original != null && original.route != route) return false
         var originating = OrdinaryLaunchOrigin(host)
+        var delivered = false
+        fun deliver(result: OrdinaryLaunchResult) {
+            if (!delivered) {
+                delivered = true
+                if (completeWhenStale || callerCurrent() || result is OrdinaryLaunchResult.Started) complete(result)
+            }
+        }
         request = scope.launch {
+            try {
             fun refuse(reason: AdmissionFailure) {
                 DiagnosticLog.warn("OrdinaryPlayback", "Local admission refused: reason=${reason.name}",
                     source = DiagnosticLog.Source.Playback)
                 android.util.Log.w("FerrexPlayback", "local_admission_refused reason=${reason.name}")
-                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(admission = reason))
+                deliver(OrdinaryLaunchResult.Unavailable(admission = reason))
             }
             fun currentAdmission(): AdmissionFailure? = when {
                 !callerCurrent() -> AdmissionFailure.CallerChanged
@@ -285,7 +299,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             currentAdmission()?.let { refuse(it); return@launch }
             fun refuseTarget(failure: PlaybackAdmissionFailure) {
                 playbackAdmissionRefused("local_target", failure.code)
-                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(targetFailure = failure))
+                deliver(OrdinaryLaunchResult.Unavailable(targetFailure = failure))
             }
             if (!authorized(route)) {
                 val target = prepareAuthorized(route)
@@ -330,25 +344,40 @@ internal class AndroidOrdinaryPlaybackRoot(
                     val code = failure.code?.takeIf { it.length <= 96 && it.matches(Regex("[a-z0-9_]+")) }
                     DiagnosticLog.warn("OrdinaryPlayback", "Begin refused: delivery=${failure.delivery} status=${failure.status} code=${code ?: "unknown"}",
                         source = DiagnosticLog.Source.Playback)
-                    if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(failure))
+                    deliver(OrdinaryLaunchResult.Unavailable(failure))
                 }
                 is OrdinaryStartResult.Issued -> {
                     val issued = result.playback
                     pending = Pending(owner, route, issued.operationId, issued)
-                    if (!callerCurrent() || !authorized(route)) return@launch
-                    if (!originating.current()) {
-                        // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
-                        if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
+                    if (completeWhenStale && (!callerCurrent() || !originating.current())) {
+                        // This positively acknowledged viewing never installed a native player.
+                        // Retain its factual receipt without reserving a later source selection.
+                        pending?.let { historicalPending += it }
+                        pending = null
                         return@launch
                     }
-                    val launched = owner.owner.launch(issued, startPaused, caller)
+                    if (!callerCurrent() || !authorized(route)) return@launch
+
+                    if (!originating.current()) {
+                        // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
+                        deliver(OrdinaryLaunchResult.Unavailable())
+                        return@launch
+                    }
+                    val launched = owner.owner.launch(issued, startPaused, caller, origin, installed)
                     if (launched) {
                         pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
                         callerRoute = route; callerContext = issued.context; callerSurface = caller; callerFrame = frame ?: route.sourceDetailRoute
                         retainPlace(route, route.initialStartPositionMs, startPaused, null)
                     }
-                    if (callerCurrent()) complete(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())
+                    deliver(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())
                 }
+            }
+            } finally {
+                if (completeWhenStale && !delivered) deliver(OrdinaryLaunchResult.Unavailable(admission = AdmissionFailure.CallerChanged))
+            }
+        }.also { job ->
+            job.invokeOnCompletion {
+                if (completeWhenStale && !delivered) deliver(OrdinaryLaunchResult.Unavailable(admission = AdmissionFailure.CallerChanged))
             }
         }
         return true

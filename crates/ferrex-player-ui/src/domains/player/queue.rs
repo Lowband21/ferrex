@@ -1,0 +1,428 @@
+//! Factual queue adapter for the existing playback and channel owners.
+
+use crate::state::State;
+use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike};
+use ferrex_model::Media;
+use ferrex_presentation::{
+    play_intent::{EpisodeWatch, MediaKey, ms_from_seconds},
+    queue::{QueueFacts, QueueItem, QueueSource, queue_for_role, queue_window},
+};
+
+/// Factual remaining ordinary order for the current native source, bounded by the link contract.
+pub(crate) fn upcoming(state: &State) -> Vec<ferrex_remote_core::wire::Item> {
+    let player = &state.domains.player.state;
+    let Some(queue) = player
+        .queue
+        .as_ref()
+        .filter(|queue| queue.facts.source == QueueSource::Series)
+    else {
+        return Vec::new();
+    };
+    let Some(current) =
+        player.current_media_id.map(|id| id.to_uuid().to_string())
+    else {
+        return Vec::new();
+    };
+    if queue.facts.current_key.as_ref() != Some(&current) {
+        return Vec::new();
+    }
+    let Some(index) = player
+        .queue_items
+        .iter()
+        .position(|item| item.key == current)
+    else {
+        return Vec::new();
+    };
+    player
+        .queue_items
+        .iter()
+        .skip(index + 1)
+        .filter_map(|item| item.media_id)
+        .take(64)
+        .map(|media| ferrex_remote_core::wire::Item {
+            id: media.0,
+            kind: ferrex_remote_core::wire::Kind::Video,
+        })
+        .collect()
+}
+
+/// Refresh the currently visible queue without creating a playback owner.
+pub(crate) fn refresh(state: &mut State) {
+    if let Some((facts, items)) = channel_queue(state) {
+        let player = &mut state.domains.player.state;
+        let cursor = items
+            .iter()
+            .position(|item| Some(&item.key) == facts.current_key.as_ref())
+            .unwrap_or(0);
+        if player
+            .queue
+            .as_ref()
+            .is_none_or(|queue| queue.facts.current_key != facts.current_key)
+        {
+            player.queue_offset =
+                ((cursor.saturating_sub(1) / 256) * 256) as u32;
+        }
+        let offset =
+            (player.queue_offset as usize).min(items.len().saturating_sub(1));
+        player.queue =
+            Some(queue_window(facts, offset as u32, &items[offset..]));
+        player.queue_items = items;
+        patch_progress(state);
+        return;
+    }
+    let Some(current) = state.domains.player.state.current_media_id else {
+        state.domains.player.state.queue = None;
+        state.domains.player.state.queue_items.clear();
+        return;
+    };
+    if !matches!(
+        state.domains.player.state.playback_context,
+        ferrex_player_playback::channel_mode::PlaybackContext::Ordinary
+    ) {
+        return;
+    }
+    if let MediaID::Episode(episode) = current {
+        let player = &mut state.domains.player.state;
+        if player.last_queue_episode.is_none_or(|origin| {
+            origin.attempt != player.playback_attempt
+                || origin.episode != episode
+                || origin.layer.is_none()
+        }) {
+            let navigation = &state.domains.ui.state.navigation;
+            player.last_queue_episode =
+                Some(ferrex_player_playback::state::SeriesQueueReturnOrigin {
+                    attempt: player.playback_attempt,
+                    episode,
+                    caller: navigation.caller(),
+                    layer: navigation.view().playback,
+                });
+        }
+    } else {
+        state.domains.player.state.last_queue_episode = None;
+    }
+    let key = current.to_uuid().to_string();
+    if state
+        .domains
+        .player
+        .state
+        .queue
+        .as_ref()
+        .is_some_and(|queue| queue.facts.current_key.as_deref() == Some(&key))
+    {
+        patch_progress(state);
+        return;
+    }
+    let repo = &state.domains.ui.state.repo_accessor;
+    let watch = state.domains.media.state.get_watch_state();
+    let mut items = Vec::new();
+    let mut source = QueueSource::OneOff;
+    let mut title = crate::domains::ui::playback_ui::ordinary::catalog_title(
+        state, current,
+    )
+    .unwrap_or_else(|| "Now Playing".into());
+    if let MediaID::Episode(episode_id) = current
+        && let Ok(Media::Episode(episode)) =
+            repo.get(&MediaID::Episode(episode_id))
+    {
+        if let Ok(Media::Series(series)) =
+            repo.get(&MediaID::Series(episode.series_id))
+        {
+            title = series.title.to_string();
+        }
+        // G owns this selector's ordering and Specials policy.
+        let rows =
+            crate::domains::media::selectors::series_episode_rows_with_repo(
+                repo,
+                watch.as_ref(),
+                episode.series_id,
+            );
+        for row in rows {
+            let id = EpisodeID(row.media.0);
+            let Ok(Media::Episode(entry)) = repo.get(&MediaID::Episode(id))
+            else {
+                continue;
+            };
+            let progress = watch
+                .as_ref()
+                .and_then(|watch| watch.in_progress.get(&id.to_uuid()));
+            items.push(QueueItem {
+                key: id.to_uuid().to_string(),
+                media_id: Some(row.media),
+                title: entry.details.name.clone(),
+                subtitle: format!(
+                    "S{:02} E{:02}",
+                    entry.season_number.value(),
+                    entry.episode_number.value()
+                ),
+                poster: entry
+                    .details
+                    .primary_still_iid
+                    .map(|iid| iid.to_string()),
+                duration_ms: entry
+                    .file
+                    .media_file_metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.duration)
+                    .and_then(ms_from_seconds)
+                    .filter(|duration| *duration > 0),
+                position_ms: progress
+                    .and_then(|progress| {
+                        ms_from_seconds(f64::from(progress.position))
+                    })
+                    .unwrap_or(0),
+                played: row.watch == EpisodeWatch::Completed,
+                needs_attention: false,
+                available: true,
+            });
+        }
+        if items.iter().any(|item| item.key == key) {
+            source = QueueSource::Series;
+        } else {
+            items.clear();
+        }
+    }
+    if items.is_empty() {
+        items.push(QueueItem {
+            key: key.clone(),
+            media_id: Some(MediaKey(current.to_uuid())),
+            title: title.clone(),
+            subtitle: String::new(),
+            poster: None,
+            duration_ms: None,
+            position_ms: 0,
+            played: false,
+            needs_attention: false,
+            available: true,
+        });
+    }
+    let cursor = items.iter().position(|item| item.key == key).unwrap_or(0);
+    let facts = QueueFacts {
+        source,
+        title,
+        current_key: Some(key),
+        total_entries: items.len() as u32,
+        previous: cursor
+            .checked_sub(1)
+            .and_then(|index| items.get(index))
+            .cloned(),
+        next: items.get(cursor + 1).cloned(),
+        channel_can_next: false,
+    };
+    let player = &mut state.domains.player.state;
+    player.queue_offset = ((cursor.saturating_sub(1) / 256) * 256) as u32;
+    player.queue = Some(queue_window(
+        facts,
+        player.queue_offset,
+        &items[player.queue_offset as usize..],
+    ));
+    player.queue_items = items;
+    patch_progress(state);
+}
+
+fn channel_queue(state: &State) -> Option<(QueueFacts, Vec<QueueItem>)> {
+    use crate::domains::ui::channels::{
+        playback_bridge::personal, remote_playback,
+    };
+    let session = remote_playback::queue_session(state)?;
+    let title = remote_playback::descriptor(state)
+        .map(|(_, _, title)| title)
+        .unwrap_or_else(|| "Channel".into());
+    let current = personal::retained_ticket(state)
+        .map(|ticket| ticket.ticket.occurrence_id)
+        .or_else(|| match &state.domains.player.state.playback_context {
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(
+                ticket,
+            ) => Some(ticket.occurrence_id),
+            _ => None,
+        })
+        .map(|key| key.to_string());
+    channel_document_queue(
+        state,
+        session,
+        title,
+        current,
+        remote_playback::queue_can_next(state),
+    )
+}
+
+pub(crate) fn channel_document_queue(
+    state: &State,
+    session: ferrex_core::api::types::channels::ChannelSessionDocument,
+    title: String,
+    current: Option<String>,
+    allow_next: bool,
+) -> Option<(QueueFacts, Vec<QueueItem>)> {
+    use ferrex_core::api::types::channels::{
+        ChannelSessionDocument, ChannelSessionStatus, PersonalSessionStatus,
+    };
+    let mut rows = Vec::new();
+    let next;
+    let can_next;
+    match session {
+        ChannelSessionDocument::Finite(session) => {
+            for (index, entry) in session.lineup.entries.iter().enumerate() {
+                let mut row = channel_item(
+                    state,
+                    entry.occurrence_id.to_string(),
+                    entry.media_id,
+                    entry.title.clone(),
+                    entry.duration_ms,
+                    entry.resume_position_ms,
+                    index < session.cursor,
+                    false,
+                );
+                if Some(&row.key) == current.as_ref() {
+                    row.position_ms = session.position_ms;
+                    row.duration_ms = session.duration_ms.or(row.duration_ms);
+                    row.needs_attention =
+                        session.status == ChannelSessionStatus::NeedsAttention;
+                }
+                rows.push(row);
+            }
+            next = rows.get(session.cursor + 1).cloned();
+            can_next = allow_next
+                && next.is_some()
+                && session.status != ChannelSessionStatus::Exhausted;
+        }
+        ChannelSessionDocument::Personal(session) => {
+            if let Some(turn) = &session.current_turn {
+                for (index, entry) in turn.items.iter().enumerate() {
+                    let mut row = channel_item(
+                        state,
+                        entry.occurrence_id.to_string(),
+                        entry.media_id,
+                        entry.title.clone(),
+                        entry.duration_ms,
+                        entry.initial_position_ms,
+                        index < usize::from(session.item_index),
+                        entry.notice.is_some(),
+                    );
+                    if Some(&row.key) == current.as_ref() {
+                        row.position_ms = session.position_ms;
+                        row.duration_ms =
+                            session.duration_ms.or(row.duration_ms);
+                        row.needs_attention |= session.status
+                            == PersonalSessionStatus::NeedsAttention;
+                    }
+                    rows.push(row);
+                }
+            }
+            for turn in &session.future.turns {
+                for (index, entry) in turn.items.iter().enumerate() {
+                    let mut row = channel_item(
+                        state,
+                        format!("forecast:{}:{index}", turn.preview_turn_key),
+                        entry.media_id,
+                        entry.title.clone(),
+                        entry.duration_ms,
+                        entry.resume_position_ms,
+                        false,
+                        false,
+                    );
+                    row.available = false;
+                    rows.push(row);
+                }
+            }
+            next = rows
+                .iter()
+                .position(|row| Some(&row.key) == current.as_ref())
+                .and_then(|index| rows.get(index + 1))
+                .cloned();
+            can_next = allow_next;
+        }
+    }
+    Some((
+        QueueFacts {
+            source: QueueSource::Channel,
+            title,
+            current_key: current,
+            total_entries: rows.len() as u32,
+            previous: None,
+            next,
+            channel_can_next: can_next,
+        },
+        rows,
+    ))
+}
+
+fn channel_item(
+    state: &State,
+    key: String,
+    media: MediaID,
+    title: String,
+    duration_ms: Option<u64>,
+    position_ms: u64,
+    played: bool,
+    needs_attention: bool,
+) -> QueueItem {
+    let episode = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&media)
+        .ok()
+        .and_then(|media| match media {
+            Media::Episode(episode) => Some(episode),
+            _ => None,
+        });
+    QueueItem {
+        key,
+        media_id: Some(MediaKey(media.to_uuid())),
+        title,
+        subtitle: episode
+            .as_ref()
+            .map(|episode| {
+                format!(
+                    "S{:02} E{:02}",
+                    episode.season_number.value(),
+                    episode.episode_number.value()
+                )
+            })
+            .unwrap_or_default(),
+        poster: episode
+            .and_then(|episode| episode.details.primary_still_iid)
+            .map(|iid| iid.to_string()),
+        duration_ms,
+        position_ms,
+        played,
+        needs_attention,
+        available: !needs_attention,
+    }
+}
+
+fn patch_progress(state: &mut State) {
+    let follower = crate::remote::series_queue_follower(state);
+    let player = &mut state.domains.player.state;
+    let position = ms_from_seconds(player.last_valid_position).unwrap_or(0);
+    let duration = player
+        .source_duration
+        .or(Some(player.last_valid_duration))
+        .and_then(ms_from_seconds)
+        .filter(|duration| *duration > 0);
+    if let Some(queue) = &mut player.queue {
+        *queue = queue_for_role(
+            queue_window(
+                queue.facts.clone(),
+                queue.offset,
+                player
+                    .queue_items
+                    .get(queue.offset as usize..)
+                    .unwrap_or_default(),
+            ),
+            follower,
+        );
+        for row in &mut queue.entries {
+            if row.is_current {
+                row.item.position_ms = duration
+                    .map_or(position, |duration| position.min(duration));
+                row.item.duration_ms = duration.or(row.item.duration_ms);
+                row.progress_bp = row.item.duration_ms.map(|duration| {
+                    ((u128::from(row.item.position_ms) * 10_000
+                        / u128::from(duration)) as u32)
+                        .min(10_000)
+                });
+            }
+        }
+    }
+}

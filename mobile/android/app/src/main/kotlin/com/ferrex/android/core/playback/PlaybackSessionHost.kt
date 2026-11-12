@@ -95,12 +95,40 @@ internal class PlaybackSessionHost(
             finish(session.id, priorityStop = true, reason = PlaybackEndReason.PausedResourceRelease, keepPlace = true)
         }
     }
+
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
     private var replayPending: Any? = null
     private val _controlProblem = MutableStateFlow<String?>(null)
     val controlProblem = _controlProblem.asStateFlow()
+    internal var queueBinding: PlaybackQueuePort? = null
+    private val emptyQueue = MutableStateFlow<com.ferrex.presentation.core.Queue?>(null)
+    internal val queue get() = queueBinding?.state ?: emptyQueue.asStateFlow()
+    private val _queueReturnRequest = MutableStateFlow<QueueReturnRequest?>(null)
+    internal val queueReturnRequest = _queueReturnRequest.asStateFlow()
+    internal fun queueProblem(message: String) { _controlProblem.value = message }
+    internal fun requestQueueReturn(route: PlaybackRouteContract, target: QueueSeriesReturn) {
+        _queueReturnRequest.value = QueueReturnRequest(route, launchId, target)
+    }
+    internal fun consumeQueueReturn() { _queueReturnRequest.value = null }
+    internal var queueReturnOriginLaunch: Long? = null
+    internal fun captureQueueInput(binding: BoundPlaybackSession): QueueInputCapture? {
+        val original = live?.takeIf { it.dependencies === binding && accepts(it.id) } ?: return null
+        val route = activeRoute ?: return null
+        val generation = nativeGeneration
+        val mutation = localMutationSequence
+        return QueueInputCapture(route, original.id) {
+            live === original && nativeGeneration == generation && localMutationSequence == mutation && accepts(original.id)
+        }
+    }
+    internal fun returnFromSeriesQueue(): Boolean {
+        if (queueReturnOriginLaunch != launchId) return false
+        val route = activeRoute ?: return false
+        val target = queueBinding?.returnTarget() ?: return false
+        requestQueueReturn(route, target)
+        return true
+    }
     // Actual process/native lifecycle counter, including transition to idle. Never restored from C1.
     var nativeGeneration = 1L
         private set
@@ -293,8 +321,10 @@ internal class PlaybackSessionHost(
         )
         val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
         live = session
-        dependencies.onInstalled()
         activeRoute = route
+        dependencies.onInstalled()
+        _queueReturnRequest.value = null
+        queueReturnOriginLaunch = null
         returnSurface = caller
         _state.value = PlaybackPlayerState.Loading()
         _audioWarning.value = null
@@ -326,7 +356,8 @@ internal class PlaybackSessionHost(
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || session.context is ChannelExecutionContext || dependencies.preparationSource == null)
                 }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) },
-                    replay = { requestReplay(id, actual) })
+                    replay = { requestReplay(id, actual) },
+                    queueEnabled = { queueBinding?.canSubmit(it) == true })
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
@@ -580,10 +611,18 @@ internal class PlaybackSessionHost(
     /** All ordinary input adapters enter the same generation-bound runtime admission. */
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
         origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
+        if (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump) {
+            val original = live ?: run { completed(PlaybackControlResult.Rejected); return false }
+            val mutation = localMutationSequence
+            val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && accepts(original.id) && stillCurrent() }
+            if (!current()) { completed(PlaybackControlResult.Rejected); return false }
+            return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
+        }
         if (context is ChannelExecutionContext) channelControl(control)?.let { accepted ->
             completed(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
             return accepted
         }
+
         val captured = player
         if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
         var delivered = false

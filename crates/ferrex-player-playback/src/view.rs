@@ -303,7 +303,9 @@ impl PlayerDomainState {
             }
             let background = iced::widget::Stack::with_children(children);
 
-            let active_menu = if self.show_quality_menu {
+            let active_menu = if self.queue_open {
+                Some((self.queue_panel(scale), PlayerMessage::ToggleQueue))
+            } else if self.show_quality_menu {
                 Some((
                     self.build_quality_menu_at_scale(scale),
                     PlayerMessage::ToggleQualityMenu,

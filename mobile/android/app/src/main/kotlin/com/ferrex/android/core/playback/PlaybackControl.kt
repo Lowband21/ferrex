@@ -16,6 +16,9 @@ internal sealed interface PlaybackControl {
     data class SeekDefault(val mediaItemIndex: Int? = null) : PlaybackControl
     data object SeekBack : PlaybackControl
     data object SeekForward : PlaybackControl
+    data object Previous : PlaybackControl
+    data object Next : PlaybackControl
+    data class QueueJump(val key: String) : PlaybackControl
     data class Volume(val level: Float) : PlaybackControl
     data class Muted(val muted: Boolean) : PlaybackControl
     data class Tracks(val parameters: TrackSelectionParameters) : PlaybackControl
@@ -28,12 +31,16 @@ internal sealed interface PlaybackControl {
     }
 
     fun supportedBy(player: Player): Boolean {
+        // These replace an ordinary source through its existing owner. Media3
+        // deliberately has one item, so native playlist commands are irrelevant.
+        if (this is Previous || this is Next || this is QueueJump) return true
         val command = when (this) {
             is SetPlaying -> Player.COMMAND_PLAY_PAUSE
             is Seek -> Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
             is SeekDefault -> Player.COMMAND_SEEK_TO_DEFAULT_POSITION
             SeekBack -> Player.COMMAND_SEEK_BACK
             SeekForward -> Player.COMMAND_SEEK_FORWARD
+            Previous, Next, is QueueJump -> return true
             is Volume, is Muted -> Player.COMMAND_SET_VOLUME
             is Tracks -> Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS
             is Parameters -> Player.COMMAND_SET_SPEED_AND_PITCH
@@ -58,6 +65,7 @@ internal sealed interface PlaybackControl {
             is SeekDefault -> if (mediaItemIndex == null) player.seekToDefaultPosition() else player.seekToDefaultPosition(mediaItemIndex)
             SeekBack -> player.seekBack()
             SeekForward -> player.seekForward()
+            Previous, Next, is QueueJump -> error("Queue input must be submitted to the playback owner")
             is Volume -> volume(level)
             is Muted -> muted(this.muted)
             is Tracks -> player.trackSelectionParameters = parameters

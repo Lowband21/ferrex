@@ -671,6 +671,66 @@ where
     // Convenience alias
     let state: &mut PlayerDomainState = context.playback;
 
+    match &message {
+        PlayerMessage::ToggleQueue => {
+            state.queue_open = !state.queue_open;
+            state.controls = true;
+            return DomainUpdateResult::task(Task::none());
+        }
+        PlayerMessage::QueuePage(offset) => {
+            state.queue_offset = *offset;
+            if let Some(queue) = state.queue.take() {
+                state.queue = Some(ferrex_presentation::queue::queue_window(
+                    queue.facts,
+                    *offset,
+                    state
+                        .queue_items
+                        .get(*offset as usize..)
+                        .unwrap_or_default(),
+                ));
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
+        PlayerMessage::QueueJump(key, attempt) => {
+            if *attempt != state.playback_attempt {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let target = state
+                .queue
+                .as_ref()
+                .filter(|queue| queue.can_jump)
+                .and_then(|_| {
+                    state
+                        .queue_items
+                        .iter()
+                        .find(|item| item.key == *key && item.available)
+                })
+                .and_then(|item| item.media_id);
+            let Some(target) = target else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            state.queue_open = false;
+            let (position, duration) = current_playback_progress(state);
+            let progress = state
+                .current_media_id
+                .map(|media| {
+                    reported_progress_task::<P>(
+                        media, position, duration, state,
+                    )
+                })
+                .unwrap_or_else(Task::none);
+            return DomainUpdateResult::task(sequence_tasks([
+                progress,
+                Task::done(P::continue_media(
+                    MediaID::Episode(EpisodeID(target.0)),
+                    current_playback_start_mode(state),
+                    state.playback_attempt,
+                )),
+            ]));
+        }
+        _ => {}
+    }
+
     // Revoke companion work at intent, including channel controls which await
     // a server response before touching the engine. Rendering/ticks and a
     // change of desktop presentation mode do not create another receiver.
@@ -841,6 +901,11 @@ where
     }
 
     match message {
+        PlayerMessage::ToggleQueue
+        | PlayerMessage::QueueJump(_, _)
+        | PlayerMessage::QueuePage(_) => {
+            unreachable!("queue inputs handled before source routing")
+        }
         PlayerMessage::PlayPersonalChannelDirective { ticket, media } => {
             if !P::supports_identified_playback()
                 || !P::supports_channels()
@@ -2139,71 +2204,28 @@ where
         }
 
         PlayerMessage::PreviousEpisode => {
-            // Only valid for episodes
-            let current_episode_id = match state.current_media_id {
-                Some(ferrex_core::player_prelude::MediaID::Episode(ep)) => ep,
-                _ => return DomainUpdateResult::task(Task::none()),
+            let Some(MediaID::Episode(current)) = state.current_media_id else {
+                return DomainUpdateResult::task(Task::none());
             };
-
-            // Determine progress ratio using the most reliable numbers
-            let (position, mut duration) = current_playback_progress(state);
-            if let Some(src) = state.source_duration
-                && src > 0.0
-            {
-                duration = src;
-            }
-            if should_restart_current_episode(position, duration) {
-                // Restart current episode from beginning
-                if let Some(base) =
-                    prepare_restart_current_episode(state, position)
-                {
-                    // Use immediate relative seek to 0 for internal player
-                    update_player::<P>(
-                        context,
-                        PlayerMessage::SeekRelative(-base),
-                    )
-                } else {
-                    DomainUpdateResult::task(Task::none())
-                }
-            } else {
-                // Less than 5% watched: go to previous episode by ordering
-                let mode = current_playback_start_mode(state);
-                let mid_opt = state.current_media_id;
-                let (p, d) = current_playback_progress(state);
-
-                let prev_opt =
-                    context.episodes.previous_episode(current_episode_id);
-
-                if let Some(prev_ep_id) = prev_opt {
-                    let progress_task = if let Some(mid) = mid_opt {
-                        reported_progress_task::<P>(mid, p, d, state)
-                    } else {
-                        Task::none()
-                    };
-
-                    let tasks = sequence_tasks([
-                        progress_task,
-                        Task::done(P::continue_media(
-                            MediaID::Episode(prev_ep_id),
-                            mode,
-                            state.playback_attempt,
-                        )),
-                    ]);
-                    DomainUpdateResult::task(tasks)
-                } else {
-                    // No previous episode -> restart current instead
-                    if let Some(base) =
-                        prepare_restart_current_episode(state, p)
-                    {
-                        update_player::<P>(
-                            context,
-                            PlayerMessage::SeekRelative(-base),
-                        )
-                    } else {
-                        DomainUpdateResult::task(Task::none())
-                    }
-                }
-            }
+            let Some(previous) = context.episodes.previous_episode(current)
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let (position, duration) = current_playback_progress(state);
+            let progress = reported_progress_task::<P>(
+                MediaID::Episode(current),
+                position,
+                duration,
+                state,
+            );
+            DomainUpdateResult::task(sequence_tasks([
+                progress,
+                Task::done(P::continue_media(
+                    MediaID::Episode(previous),
+                    current_playback_start_mode(state),
+                    state.playback_attempt,
+                )),
+            ]))
         }
 
         PlayerMessage::ContinueMediaExternallyIfCurrent {
@@ -3089,16 +3111,6 @@ where
         .fold(Task::none(), |sequence, task| sequence.chain(task))
 }
 
-fn should_restart_current_episode(position: f64, duration: f64) -> bool {
-    // Preserve the established player rule: at or beyond five percent,
-    // Previous restarts the current episode. With no trustworthy duration,
-    // restarting is safer than unexpectedly leaving the current item.
-    !position.is_finite()
-        || !duration.is_finite()
-        || duration <= 0.0
-        || position.max(0.0) / duration >= 0.05
-}
-
 /// Freeze outgoing channel playback before awaiting any server control receipt.
 /// Capture a confirmed observation first; this invalidates pending load/EOF work
 /// while preserving the current immutable context and observed cursor.
@@ -3305,28 +3317,6 @@ fn current_playback_start_mode(state: &PlayerDomainState) -> PlaybackStartMode {
         PlaybackStartMode::MpvNativeWindow
     } else {
         PlaybackStartMode::Internal
-    }
-}
-
-/// Prepare a restart of the current episode. External-process selection is
-/// read from the same backend-neutral snapshot used by episode policy.
-fn prepare_restart_current_episode(
-    state: &mut PlayerDomainState,
-    position: f64,
-) -> Option<f64> {
-    if state.is_external_playback() {
-        if let Some(handle) = state.external_mpv_handle.as_mut() {
-            if let Err(e) = handle.seek_absolute(0.0) {
-                error!("Failed to seek external MPV to start: {}", e);
-            } else {
-                state.last_valid_position = 0.0;
-            }
-        }
-        None
-    } else if state.video_opt.is_some() {
-        Some(position.max(0.0))
-    } else {
-        None
     }
 }
 
@@ -4367,13 +4357,69 @@ mod tests {
     }
 
     #[test]
-    fn previous_episode_restart_policy_has_a_precise_five_percent_boundary() {
-        assert!(!should_restart_current_episode(4.999, 100.0));
-        assert!(should_restart_current_episode(5.0, 100.0));
-        assert!(should_restart_current_episode(80.0, 100.0));
-        assert!(should_restart_current_episode(0.0, 0.0));
-        assert!(should_restart_current_episode(f64::NAN, 100.0));
-        assert!(should_restart_current_episode(1.0, f64::INFINITY));
+    fn queue_jump_rejects_stale_attempt_and_preserves_outgoing_progress() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        use ferrex_presentation::{
+            play_intent::MediaKey,
+            queue::{QueueFacts, QueueItem, QueueSource, queue_window},
+        };
+        let current = EpisodeID::new();
+        let next = EpisodeID::new();
+        let item = |id: EpisodeID| QueueItem {
+            key: id.to_uuid().to_string(),
+            media_id: Some(MediaKey(id.to_uuid())),
+            title: "Episode".into(),
+            subtitle: "S01 E02".into(),
+            poster: None,
+            duration_ms: Some(100_000),
+            position_ms: 0,
+            played: false,
+            needs_attention: false,
+            available: true,
+        };
+        let items = vec![item(current), item(next)];
+        let facts = QueueFacts {
+            source: QueueSource::Series,
+            title: "Series".into(),
+            current_key: Some(items[0].key.clone()),
+            total_entries: 2,
+            previous: None,
+            next: Some(items[1].clone()),
+            channel_can_next: false,
+        };
+        let mut playback = PlayerDomainState {
+            current_media_id: Some(MediaID::Episode(current)),
+            playback_attempt: 7,
+            queue: Some(queue_window(facts, 0, &items)),
+            queue_items: items,
+            last_valid_position: 42.5,
+            last_valid_duration: 100.0,
+            ..PlayerDomainState::default()
+        };
+        let mut ui = TestUi {
+            player: true,
+            ..TestUi::default()
+        };
+        let stale = record_update(
+            &mut playback,
+            &mut ui,
+            PlayerMessage::QueueJump(next.to_uuid().to_string(), 6),
+        );
+        assert!(stale.is_empty());
+        let actual = record_update(
+            &mut playback,
+            &mut ui,
+            PlayerMessage::QueueJump(next.to_uuid().to_string(), 7),
+        );
+        assert!(actual.contains(&RecordedMessage::Progress(
+            MediaID::Episode(current),
+            42.5,
+            100.0
+        )));
+        assert!(actual.contains(&RecordedMessage::Play(
+            MediaID::Episode(next),
+            PlaybackStartMode::Internal
+        )));
     }
 
     #[test]
@@ -4551,7 +4597,7 @@ mod tests {
                         crate::contract::PlaybackCapabilities::default(),
                     );
                     snapshot.state = PlaybackState::Playing;
-                    snapshot.position = Duration::from_secs(2);
+                    snapshot.position = Duration::from_secs(80);
                     snapshot.duration = Some(Duration::from_secs(100));
                     snapshot
                 });
@@ -4559,7 +4605,7 @@ mod tests {
                     current_media_id: Some(MediaID::Episode(current)),
                     backend_request: request,
                     external_mpv_snapshot,
-                    last_valid_position: 2.0,
+                    last_valid_position: 80.0,
                     last_valid_duration: 100.0,
                     ..PlayerDomainState::default()
                 };
@@ -4586,7 +4632,7 @@ mod tests {
 
                 assert!(records.contains(&RecordedMessage::Progress(
                     MediaID::Episode(current),
-                    2.0,
+                    80.0,
                     100.0,
                 )));
                 assert!(records.contains(&RecordedMessage::Play(

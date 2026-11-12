@@ -29,6 +29,9 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
     private val orientation = action(PhonePlayerGlyph.Orientation)
     private val display = action(PhonePlayerGlyph.Display)
+    private val previous = action(PhonePlayerGlyph.Previous)
+    private val next = action(PhonePlayerGlyph.Next)
+    private val queueAction = action(PhonePlayerGlyph.Queue)
 
     init {
         val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
@@ -68,7 +71,20 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         onToggleOrientation: () -> Unit,
         displayMode: String,
         onCycleDisplayMode: () -> Unit,
+        queue: com.ferrex.presentation.core.Queue? = null,
+        onOpenQueue: (() -> Unit)? = null,
     ) {
+        previous.describe(queue?.previousLabel ?: "Previous episode")
+        previous.isEnabled = queue?.canPrevious == true
+        previous.alpha = if (previous.isEnabled) 1f else .4f
+        previous.onAction { player?.seekToPreviousMediaItem() }
+        next.describe(queue?.nextLabel ?: "Next episode")
+        next.isEnabled = queue?.canNext == true
+        next.alpha = if (next.isEnabled) 1f else .4f
+        next.onAction { player?.seekToNextMediaItem() }
+        queueAction.describe(queue?.upNextLabel ?: "Play queue")
+        queueAction.isEnabled = queue != null && onOpenQueue != null
+        queueAction.onAction { onOpenQueue?.invoke() }
         nowPlaying.visibility = if (onOpenNowPlaying != null) View.VISIBLE else View.GONE
         nowPlaying.describe("Open Now Playing controls")
         nowPlaying.onAction { onOpenNowPlaying?.invoke() }
@@ -110,7 +126,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Previous, Next, Queue }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
@@ -130,6 +146,17 @@ private class PhonePlayerIcon(
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         when (glyph) {
+            PhonePlayerGlyph.Previous, PhonePlayerGlyph.Next -> {
+                val backwards = glyph == PhonePlayerGlyph.Previous
+                if (backwards) { canvas.translate(24f, 0f); canvas.scale(-1f, 1f) }
+                canvas.drawPath(Path().apply { moveTo(5f, 5f); lineTo(15f, 12f); lineTo(5f, 19f); close() }, paint)
+                canvas.drawLine(19f, 5f, 19f, 19f, paint)
+            }
+            PhonePlayerGlyph.Queue -> {
+                canvas.drawLine(3f, 5f, 21f, 5f, paint)
+                canvas.drawLine(3f, 11f, 21f, 11f, paint)
+                canvas.drawLine(3f, 17f, 13f, 17f, paint)
+            }
             PhonePlayerGlyph.NowPlaying -> {
                 canvas.drawLine(3f, 5f, 21f, 5f, paint)
                 canvas.drawLine(3f, 10f, 13f, 10f, paint)

@@ -1,0 +1,166 @@
+package com.ferrex.android.core.playback
+
+import com.ferrex.presentation.core.Queue
+import com.ferrex.presentation.core.QueueFacts
+import com.ferrex.presentation.core.QueueItem
+import com.ferrex.presentation.core.QueueSource
+import com.ferrex.presentation.ffi.queueWindow
+import com.ferrex.presentation.ffi.queueForRole
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** A projection of the current source owner; never a second playback owner. */
+internal interface PlaybackQueuePort {
+    val state: StateFlow<Queue?>
+    fun window(offset: Int): Queue?
+    fun canSubmit(control: PlaybackControl): Boolean
+    fun submit(control: PlaybackControl, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean
+    fun artwork(): PlaybackQueueArtwork? = null
+    fun returnTarget(): QueueSeriesReturn? = null
+}
+
+internal data class PlaybackQueueArtwork(val imageLoader: coil.ImageLoader,
+    val resolve: suspend (List<com.ferrex.android.core.image.ImageRequestKey>) -> Map<com.ferrex.android.core.image.ImageRequestKey, com.ferrex.android.core.image.ImageResolution>)
+
+internal data class PlaybackQueueSnapshot(
+    val facts: QueueFacts,
+    val items: List<QueueItem>,
+    val routes: Map<String, PlaybackRouteContract> = emptyMap(),
+    val returnTarget: QueueSeriesReturn? = null,
+)
+
+internal data class QueueSeriesReturn(val seriesId: String, val seasonId: String, val episodeId: String, val libraryId: String?)
+internal data class QueueReturnRequest(val route: PlaybackRouteContract, val launchId: Long, val target: QueueSeriesReturn)
+internal data class QueueInputCapture(val route: PlaybackRouteContract, val launchId: Long, val current: () -> Boolean)
+
+internal data class PlaybackQueueEofCapture(val advance: suspend () -> Boolean, val failed: () -> Unit)
+
+/** Capture the actual installed binding/route and reuse its input, segment and role identities. */
+internal fun queueEofCapture(host: PlaybackSessionHost, queue: PlaybackQueueBinding, follower: () -> Boolean):
+    (BoundPlaybackSession, () -> Boolean) -> PlaybackQueueEofCapture? = { binding, segmentCurrent ->
+    val installed = host.captureQueueInput(binding)
+    if (installed == null || host.context is ChannelExecutionContext || follower()) null else {
+        val current = { installed.current() && segmentCurrent() && !follower() }
+        PlaybackQueueEofCapture(advance = { queue.ended(installed.route, installed.launchId, current) }, failed = {
+            if (current()) host.queueProblem("Playback progress could not be confirmed. Try Next or return to the series.")
+        })
+    }
+}
+
+/** Keeps presentation facts only. All actions enter the existing ordinary or channel owner. */
+internal class PlaybackQueueBinding(
+    private val host: PlaybackSessionHost,
+    private val read: () -> PlaybackQueueSnapshot?,
+    private val start: (PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean,
+    private val channelNext: (() -> Boolean)? = null,
+    private val queueArtwork: () -> PlaybackQueueArtwork? = { null },
+    private val follower: () -> Boolean = { false },
+) : PlaybackQueuePort {
+    private val mutable = MutableStateFlow<Queue?>(null)
+    override val state = mutable.asStateFlow()
+    private var snapshot: PlaybackQueueSnapshot? = null
+    private var pending = false
+    private var offset = 0
+    override fun artwork() = queueArtwork()
+    override fun returnTarget() = snapshot?.returnTarget
+    fun upcomingMediaIds(): List<String> {
+        val source = snapshot?.takeIf { it.facts.source == QueueSource.SERIES } ?: return emptyList()
+        val index = source.items.indexOfFirst { it.key == source.facts.currentKey }
+        return if (index < 0) emptyList() else source.items.drop(index + 1).mapNotNull { it.mediaId }.take(64)
+    }
+
+    fun refresh() {
+        val previous = snapshot?.facts?.currentKey
+        snapshot = read()
+        val actual = snapshot
+        if (previous != actual?.facts?.currentKey) {
+            val index = actual?.items?.indexOfFirst { it.key == actual.facts.currentKey } ?: -1
+            offset = ((index.coerceAtLeast(0) - 1) / 256) * 256
+        }
+        mutable.value = actual?.let { project(it, offset) }
+    }
+
+    private fun project(source: PlaybackQueueSnapshot, requestedOffset: Int): Queue {
+        val start = requestedOffset.coerceIn(0, (source.items.size - 1).coerceAtLeast(0))
+        val items = source.items.drop(start).take(256).map { item ->
+            if (item.key == source.facts.currentKey) item.copy(
+                positionMs = (host.player?.currentPosition ?: item.positionMs.toLong()).coerceAtLeast(0).toULong(),
+                durationMs = host.player?.duration?.takeIf { it > 0 }?.toULong() ?: item.durationMs,
+            ) else item
+        }
+        return queueForRole(queueWindow(source.facts, start.toUInt(), items), follower())
+    }
+
+    override fun window(offset: Int): Queue? {
+        this.offset = offset.coerceAtLeast(0)
+        return snapshot?.let { project(it, this.offset) }.also { mutable.value = it }
+    }
+
+    override fun canSubmit(control: PlaybackControl): Boolean {
+        if (pending || follower()) return false
+        val queue = mutable.value ?: return false
+        return when (control) {
+            PlaybackControl.Previous -> queue.canPrevious
+            PlaybackControl.Next -> queue.canNext
+            is PlaybackControl.QueueJump -> queue.canJump && snapshot?.items?.any {
+                it.key == control.key && it.available && it.mediaId != null
+            } == true && snapshot?.routes?.containsKey(control.key) == true
+            else -> false
+        }
+    }
+
+    override fun submit(control: PlaybackControl, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean {
+        if (!current() || !canSubmit(control)) { complete(PlaybackControlResult.Rejected); return false }
+        val queue = mutable.value ?: return false
+        if (queue.facts.source == QueueSource.CHANNEL) {
+            val accepted = control == PlaybackControl.Next && channelNext?.invoke() == true
+            complete(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+            return accepted
+        }
+        val key = when (control) {
+            PlaybackControl.Previous -> queue.facts.previous?.key
+            PlaybackControl.Next -> queue.facts.next?.key
+            is PlaybackControl.QueueJump -> control.key
+            else -> null
+        }
+        val route = key?.let { snapshot?.routes?.get(it) }
+        if (route == null) { complete(PlaybackControlResult.Rejected); return false }
+        pending = true
+        val accepted = start(route, current) { failure ->
+            pending = false
+            if (failure != null && current()) host.queueProblem(failure)
+            complete(if (failure == null) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+            refresh()
+        }
+        if (!accepted) { pending = false; complete(PlaybackControlResult.Rejected) }
+        return accepted
+    }
+
+    /** Called by the ordinary owner only after its exact EOF receipt is committed. */
+    suspend fun ended(route: PlaybackRouteContract, expectedLaunch: Long = host.launchId, stillCurrent: () -> Boolean = { true }): Boolean {
+        if (follower() || host.launchId != expectedLaunch || host.activeRoute != route || !stillCurrent()) return false
+        refresh()
+        val queue = mutable.value?.takeIf { it.facts.source == QueueSource.SERIES } ?: return false
+        if (host.activeRoute != route) return false
+        if (!queue.canNext) {
+            snapshot?.returnTarget?.let { host.requestQueueReturn(route, it) }
+            return true
+        }
+        val result = CompletableDeferred<PlaybackControlResult>()
+        val launch = host.launchId
+        val accepted = submit(PlaybackControl.Next, { host.activeRoute == route && host.launchId == launch && stillCurrent() }) { result.complete(it) }
+        if (!accepted) { host.queueProblem("The next episode could not start. Retry Next or go back to the series."); return false }
+        return coroutineScope {
+            val cancelled = launch {
+                host.state.first { host.activeRoute != route || it is PlaybackPlayerState.Idle }
+                result.complete(PlaybackControlResult.Rejected)
+            }
+            try { result.await() == PlaybackControlResult.Applied } finally { cancelled.cancel(); pending = false }
+        }
+    }
+}

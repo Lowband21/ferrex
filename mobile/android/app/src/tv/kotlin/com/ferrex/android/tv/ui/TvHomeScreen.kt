@@ -816,8 +816,29 @@ internal fun TvHomeScreen(
     // The playback layer follows the installed player: playback installed without a Play here (a
     // channel start) opens the layer over the frame on top, and a player that ended ends the layer it
     // was installed under, read when it ended; Rust drops the end of a layer no longer open (I2).
-    val endedLayer = if (activePlaybackContract == null) nav.installedLayer else null
-    LaunchedEffect(activePlaybackContract == null) {
+    var queueReturnOrigin by remember(playbackSession) { mutableStateOf<com.ferrex.android.ui.player.QueueReturnOrigin?>(null) }
+    LaunchedEffect(playbackSession?.launchId, nav.installedLayer, activePlaybackContract) {
+        val layer = nav.installedLayer
+        val launch = playbackSession?.launchId
+        if (activePlaybackContract != null && launch != null && layer != null && queueReturnOrigin?.launchId != launch) {
+            queueReturnOrigin = com.ferrex.android.ui.player.QueueReturnOrigin(launch, nav.caller, layer)
+            playbackSession?.host?.queueReturnOriginLaunch = launch
+        }
+    }
+    val queueReturn by playbackSession?.queueReturnRequest?.collectAsState()
+        ?: remember { mutableStateOf<com.ferrex.android.core.playback.QueueReturnRequest?>(null) }
+    LaunchedEffect(queueReturn, queueReturnOrigin) {
+        val request = queueReturn ?: return@LaunchedEffect
+        val host = playbackSession?.host ?: return@LaunchedEffect
+        val origin = queueReturnOrigin?.takeIf { it.launchId == request.launchId } ?: return@LaunchedEffect
+        if (host.launchId == request.launchId && (host.activeRoute == request.route || host.activeRoute == null)) {
+            val target = request.target
+            nav.returnToSeriesFrom(origin.caller, origin.layer, target.seriesId, target.seasonId, target.episodeId, target.libraryId)
+        }
+        host.consumeQueueReturn()
+    }
+    val endedLayer = if (activePlaybackContract == null && queueReturn == null) nav.installedLayer else null
+    LaunchedEffect(activePlaybackContract == null, queueReturn) {
         if (activePlaybackContract == null) endedLayer?.let(nav::installedPlaybackEnded)
         else nav.playbackInstalledHere()
     }

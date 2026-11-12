@@ -55,6 +55,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     var chooser by remember(runtime,origin) { mutableStateOf(false) }
     var request by remember(runtime,origin) { mutableStateOf<Pair<Item,From>?>(null) }
     var nowPlaying by remember(runtime,origin) { mutableStateOf(false) }
+    var queueOpen by remember(runtime, origin) { mutableStateOf(false) }
+    var queueOffset by remember(runtime, origin) { mutableIntStateOf(0) }
     var dismissedFailure by remember(runtime) { mutableStateOf<Id?>(null) }
     val nativeLoaded=root?.host?.activeRoute!=null
     LaunchedEffect(root?.host?.launchId) { if(root?.host?.activeRoute!=null) nowPlaying=false }
@@ -98,6 +100,13 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     }
     var position by remember(session?.id) { mutableStateOf<Long?>(null) }
     LaunchedEffect(runtime,session) { while(isActive) { position=session?.let { runtime?.positionUs(it) };delay(250) } }
+    val channelState = root?.channels?.state?.collectAsState()?.value
+    val baseQueueSnapshot = remember(session, root, channelState) { session?.let { root?.followedQueue(it, null) } }
+    val queueSnapshot = baseQueueSnapshot?.let { snapshot -> snapshot.copy(items = snapshot.items.map { item ->
+        if (item.key == snapshot.facts.currentKey) item.copy(positionMs=(position ?: 0).coerceAtLeast(0).toULong()/1000uL) else item
+    }) }
+    val followedQueue = queueSnapshot?.let { com.ferrex.presentation.ffi.queueWindow(it.facts,
+        queueOffset.toUInt(), it.items.drop(queueOffset).take(256)) }
     val display=session?.item?.let { root?.remoteMediaDisplay(it) }
     val playingUi=if(remotePlaying) session?.let { current ->
         RemotePlayingUi(display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.displayName,deviceIcon(leader.platform),
@@ -125,8 +134,20 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         else { nowPlaying=true }
     }, { value,_ -> stageTarget(value) },PhonePlaybackDestination.capture(CompanionState(),true),
         originCurrent,{ _,_,_ -> null },{nowPlaying=false},{nowPlaying=false;chooser=false;request=null},strip,
-        content={PhoneRemoteNowPlayingPanel(ui,actions,onCollapse={nowPlaying=false})},
+        content={PhoneRemoteNowPlayingPanel(ui,actions,onCollapse={nowPlaying=false},queue=followedQueue,onOpenQueue={queueOpen=true})},
         sheets={
+            if (queueOpen) followedQueue?.let { queue ->
+                com.ferrex.android.ui.player.PlaybackQueueSheet(queue, false,
+                    onDismiss = { queueOpen=false }, onPage = { queueOffset=it },
+                    onJump = { key ->
+                        val index = queueSnapshot?.items?.indexOfFirst { it.key==key } ?: -1
+                        if (index>=0 && session?.channel==null && leader!=null) {
+                            val item = (listOfNotNull(session?.item)+session?.queue.orEmpty()).getOrNull(index)
+                            if (item!=null && runtime?.play(leader.key,item)==true) queueOpen=false
+                        }
+                    }, artwork=root?.host?.queueBinding?.artwork())
+            }
+
             if(chooser) PhoneRemoteDestinationChooser(devices,moving=request==null && session!=null,
                 onChoose=::choose,onDismiss={chooser=false;request=null})
             val failed=intent?.takeIf { it.id!=dismissedFailure && it.status is Status.Failed && (it.status as Status.Failed).value.reason!=FailedReason.Superseded }
