@@ -17,4 +17,16 @@ class RemoteWireGoldenFixtureTest {
             directory.deleteRecursively()
         }
     }
+    @Test fun channelPhaseCommandsMatchExistingRustUuidV5WireIdentity() {
+        val controller=DeviceKey(Id("00000000-0000-0000-0000-000000000064"),Id("00000000-0000-0000-0000-000000000001"))
+        val intent=IntentKey(controller,Id("00000000-0000-0000-0000-000000000320"))
+        val boot=Id("00000000-0000-0000-0000-0000000003e7")
+        val expected=mapOf(
+            "exit-channel" to "c83edd16-4e4b-5cb2-9cb8-815dcfe0f0de",
+            "load-channel" to "43dad744-7e7a-5953-b475-0a437e84e596",
+            "cancel-channel" to "dc769a77-534a-53de-a1d4-9824d8d2767d",
+            "restore-channel" to "3b2315ed-1aeb-5565-ae72-4cc7f3aadf7b")
+        for((phase,id) in expected) org.junit.Assert.assertEquals(phase,Id(id),assignedCommandId(boot,intent,phase))
+    }
+
 }

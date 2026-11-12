@@ -285,6 +285,12 @@ impl Frame {
                         DomainMessage::Connection(message),
                     );
                 }
+                DomainMessage::Remote(message) => {
+                    return crate::update::update(
+                        &mut self.state,
+                        DomainMessage::Remote(message),
+                    );
+                }
                 DomainMessage::Endpoint(crate::endpoint::Message::Select(
                     value,
                 )) => {

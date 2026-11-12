@@ -1870,6 +1870,7 @@ mod tests {
                 SUBTITLE_ID,
                 AUDIO_ID,
                 QUEUE_ID,
+                OUTPUTS_ID,
                 FULLSCREEN_ID,
                 EXIT_ID,
             ]
@@ -1935,6 +1936,8 @@ mod tests {
             fullscreen.rect.x,
             subtitle.rect.x
                 + PlayerOverlayLayout::SUBTITLE_W
+                + PlayerOverlayLayout::COMMAND_GAP
+                + PlayerOverlayLayout::AUDIO_W
                 + PlayerOverlayLayout::COMMAND_GAP
                 + PlayerOverlayLayout::AUDIO_W
                 + PlayerOverlayLayout::COMMAND_GAP

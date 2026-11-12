@@ -1298,3 +1298,8 @@ async fn finite_automatic_critical_retry_keeps_the_original_request_after_later_
         assert_eq!(attempts[0]["command_id"], id.to_string());
     }
 }
+
+// D owns this regression; nesting keeps existing transport fixtures test-private.
+#[cfg(test)]
+#[path = "../../../remote/channel_source_tests.rs"]
+mod remote_source_tests;

@@ -2138,6 +2138,21 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
 }
 
 #[cfg(test)]
+pub(crate) fn retain_test_source(
+    state: &mut State,
+    session: Session,
+) -> Arc<Mutex<mpsc::Receiver<ClientFrame>>> {
+    state.remote.you = Some(DeviceKey {
+        account_id: Uuid::new_v4(),
+        client_device_id: Uuid::new_v4(),
+    });
+    state.remote.linked = true;
+    state.remote.template = Some(session.clone());
+    state.remote.state.session = Some(session);
+    state.remote.rx.clone()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     pub(super) fn session() -> Session {
