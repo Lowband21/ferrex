@@ -1793,6 +1793,14 @@ impl AuthenticationService {
                         )
                         .await
                         .map_err(anyhow::Error::from)?;
+                    // DeviceSession::save already revokes its auth rows. The
+                    // later session-store update may return no changed rows, so
+                    // retain this known device notice in the same transaction.
+                    // CommittedAuthTransaction publishes only after COMMIT.
+                    tx.notices.push(super::AuthDeviceRevocation {
+                        account: user_id,
+                        client: client_device_id,
+                    });
                 } else {
                     // Legacy registrations lack the client UUID. Conservatively
                     // pause/fence account channel mode without revoking another

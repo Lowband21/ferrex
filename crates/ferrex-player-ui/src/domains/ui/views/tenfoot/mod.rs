@@ -87,15 +87,15 @@ pub fn is_home(state: &State) -> bool {
 pub fn header_wraps(state: &State) -> bool {
     !header_collapsed(state)
         && state.window_size.width
-            < 900.0 * state.domains.ui.state.size_provider.scale
+            < 1100.0 * state.domains.ui.state.size_provider.scale
 }
 
 /// A selected destination with previous/next navigation retains the configured
-/// reading scale when six labels or two rows would crowd out native content.
+/// reading scale when header labels or two rows would crowd out native content.
 pub fn header_collapsed(state: &State) -> bool {
     let sizes = &state.domains.ui.state.size_provider;
     state.window_size.width < 560.0 * sizes.scale
-        || (state.window_size.width < 900.0 * sizes.scale
+        || (state.window_size.width < 1100.0 * sizes.scale
             && header_row_height(state) * 2.0 > state.window_size.height * 0.45)
 }
 

@@ -50,6 +50,7 @@ internal class ChannelRuntimeControllerBinding(
         set(value) { if (field != value) { field = value; refusedChanges.value++ } }
     private var launchPreparationAttempt = 0L
     private var launchPreparation: Job? = null
+    private var lastAcknowledgedModeCommand: Pair<String, ChannelCommandResponse>? = null
 
     val controller: ChannelController = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
@@ -57,17 +58,21 @@ internal class ChannelRuntimeControllerBinding(
                 launchLocally(context)
             }
             override fun onPlaybackWithState(context: ChannelPlaybackContext, startPaused: Boolean, remoteOrigin: Boolean, commandId: String?) {
+                val operation = commandId?.let(remoteOperations::get)
+                operation?.nativePending = true
                 launchLocally(context, startPaused, if (remoteOrigin) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
-                    allowed = { !remoteOrigin || commandId != null && controller.remotePlaybackAllowed(commandId) })
+                    allowed = { !remoteOrigin || commandId != null && (operation?.let { !it.cancelled } ?: controller.remotePlaybackAllowed(commandId)) },
+                    finished = { operation?.nativePending = false })
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
                 if (value is ChannelMutationValue.Command) {
+                    if (lastAcknowledgedModeCommand?.second?.mode?.revision?.let { it <= value.value.mode.revision } != false)
+                        lastAcknowledgedModeCommand = mutation.operationId to value.value
                     adapter.acknowledgedSource(binding, value.value)
                     if (mutation.operationId in remoteOperations) {
-                        if (cancelledResponses.size >= 64) cancelledResponses.remove(cancelledResponses.keys.first())
                         cancelledResponses[mutation.operationId] = mutation to value.value
                     }
-                    if (!controller.remotePlaybackAllowed(mutation.operationId)) cleanupCancelledRemote(mutation, value.value)
+                    if (remoteOperations[mutation.operationId]?.cancelled == true || !controller.remotePlaybackAllowed(mutation.operationId)) cleanupCancelledRemote(mutation, value.value)
                 }
                 acknowledged(binding, mutation, value)
             }
@@ -101,11 +106,15 @@ internal class ChannelRuntimeControllerBinding(
             if (control !is PlaybackControl.SetPlaying || !stillCurrent()) {
                 completed(PlaybackControlResult.Rejected); false
             } else {
+                val launch = host.launchId; val generation = host.nativeGeneration; val mutation = host.localMutationSequence
+                var superseded = false
+                fun continuationCurrent() = (host.launchId == launch && host.nativeGeneration == generation && host.context === captured && host.localMutationSequence == mutation)
+                    .also { if (!it) superseded = true }
                 scope.launch {
                     if (!stillCurrent()) completed(PlaybackControlResult.Rejected) else {
                         val result = if (!control.playing) adapter.pauseCurrent(captured.channel)
-                            else resumeChannelLocal(captured.channel, remoteOrigin = origin == PlaybackInputOrigin.Receiver)
-                        completed(if (result is ApiResult.Success) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+                            else resumeChannelLocal(captured.channel, remoteOrigin = origin == PlaybackInputOrigin.Receiver, nativeContinuationCurrent = ::continuationCurrent)
+                        completed(if (result is ApiResult.Success && !superseded) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
                     }
                 }
                 true
@@ -150,13 +159,13 @@ internal class ChannelRuntimeControllerBinding(
             }
         }
     }
-    private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, allowed: () -> Boolean = { true }): Boolean {
-        if (!allowed()) return false
+    private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, allowed: () -> Boolean = { true }, finished: () -> Unit = {}): Boolean {
+        if (!allowed()) { finished(); return false }
         val attempt = ++launchPreparationAttempt
         launchPreparation?.cancel()
-        if (routeResolver(context) != null) return allowed() && deliverPlayback(context, startPaused, origin)
+        if (routeResolver(context) != null) return (allowed() && deliverPlayback(context, startPaused, origin)).also { finished() }
         val outgoing = admitting
-        if (!current(context) || outgoing != null && !adapter.ownsPlayback(outgoing)) return false
+        if (!current(context) || outgoing != null && !adapter.ownsPlayback(outgoing)) { finished(); return false }
         val captured = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
         val nativeGeneration = host.nativeGeneration
         val scene = controller.state.value.scene
@@ -175,6 +184,7 @@ internal class ChannelRuntimeControllerBinding(
             immediateResult = if (ready) deliverPlayback(context, startPaused, origin)
                 else { refusedLaunch = captured; launchRejected(context); reportLoadFailed(context); false }
         }
+        launchPreparation?.invokeOnCompletion { finished() }
         return immediateResult ?: true
     }
     private fun deliverPlayback(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean {
@@ -341,32 +351,50 @@ internal class ChannelRuntimeControllerBinding(
         } finally { waiting--; if (waiting == 0) adapter.refreshSource() }
     }
 
-    private val remoteOperations = linkedMapOf<String, kotlinx.coroutines.Deferred<ApiResult<Unit>>>()
+    private class RemoteOperation(val outcome: kotlinx.coroutines.Deferred<ApiResult<Unit>>) {
+        var cancelled = false
+        var nativePending = false
+        var cleanupPending = false
+        var cancellationSettled = false
+    }
+    private val remoteOperations = linkedMapOf<String, RemoteOperation>()
     private data class RemoteSubmission(val channelId: String, val scope: ChannelJournalScope, val expectedMode: Long,
         val exiting: Boolean = false, val context: ChannelPlaybackContext? = null, var hadUncertainty: Boolean = false)
     private val remoteSubmissions = linkedMapOf<String, RemoteSubmission>()
     private suspend fun remoteOperation(commandId: String, operation: suspend () -> ApiResult<Unit>): ApiResult<Unit> {
         if (!controller.remotePlaybackAllowed(commandId)) return ApiResult.HttpError(409, "Playback was closed on this device.")
         val previous = remoteOperations[commandId]
-        if (previous != null) return previous.await()
+        if (previous != null) return previous.outcome.await().let { if (previous.cancelled) ApiResult.HttpError(409, "Playback was closed on this device.") else it }
         if (remoteOperations.size >= 64) {
-            remoteOperations.entries.firstOrNull { it.value.isCompleted }?.let { remoteOperations.remove(it.key); remoteSubmissions.remove(it.key) }
+            remoteOperations.entries.firstOrNull { entry ->
+                entry.value.outcome.isCompleted && !entry.value.nativePending && !entry.value.cleanupPending &&
+                    (!entry.value.cancelled || entry.value.cancellationSettled) && controller.admittedState().pending?.mutation?.operationId != entry.key
+            }?.let { remoteOperations.remove(it.key); remoteSubmissions.remove(it.key); cancelledResponses.remove(it.key); controller.forgetRemoteCommand(it.key) }
             if (remoteOperations.size >= 64) return ApiResult.NetworkError("Channel actions are still finishing.")
         }
         val task = scope.async(start = CoroutineStart.LAZY) { operation() }
-        remoteOperations[commandId] = task
+        val entry = RemoteOperation(task)
+        remoteOperations[commandId] = entry
         val result = task.await()
-        return if (controller.remotePlaybackAllowed(commandId)) result else ApiResult.HttpError(409, "Playback was closed on this device.")
+        if (entry.cancelled && commandId !in remoteSubmissions) entry.cancellationSettled = true
+        return if (!entry.cancelled && controller.remotePlaybackAllowed(commandId)) result else ApiResult.HttpError(409, "Playback was closed on this device.")
     }
     override fun cancelRemoteCommand(commandId: String) {
+        val operation = remoteOperations[commandId] ?: return
+        operation.cancelled = true
+        if (operation.outcome.isCompleted && commandId !in remoteSubmissions) operation.cancellationSettled = true
         controller.cancelRemoteCommand(commandId)
         cancelledResponses[commandId]?.let { cleanupCancelledRemote(it.first, it.second) }
     }
     override suspend fun cancelAndExitChannel(channelId: String, originalCommandId: String, cleanupCommandId: String): ApiResult<ChannelCancellationDisposition> {
         val original = remoteOperations[originalCommandId] ?: return ApiResult.HttpError(409, "The original channel action is unavailable.")
         cancelRemoteCommand(originalCommandId)
-        val outcome = original.await() // owner-scoped HTTP continues until its actual outcome; the caller's Move bound still applies
-        val submitted = remoteSubmissions[originalCommandId] ?: return ApiResult.Success(ChannelCancellationDisposition.NoEffect) // cancelled before POST admission
+        fun settled(value: ChannelCancellationDisposition): ApiResult<ChannelCancellationDisposition> {
+            original.cancellationSettled = true; original.cleanupPending = false
+            return ApiResult.Success(value)
+        }
+        val outcome = original.outcome.await() // owner-scoped HTTP continues until its actual outcome; the caller's Move bound still applies
+        val submitted = remoteSubmissions[originalCommandId] ?: return settled(ChannelCancellationDisposition.NoEffect) // cancelled before POST admission
         var state = controller.admittedState()
         val binding = state.binding ?: return stale()
         if (submitted.channelId != channelId || submitted.scope != ChannelJournalScope.from(binding) || !authorityCurrent(binding)) return stale()
@@ -379,20 +407,26 @@ internal class ChannelRuntimeControllerBinding(
         if (state.binding?.let(ChannelJournalScope::from) != submitted.scope || !authorityCurrent(binding)) return stale()
         if (state.pending?.mutation?.operationId == originalCommandId) return ApiResult.NetworkError("The cancelled channel result is still unconfirmed.")
         val accepted = cancelledResponses[originalCommandId]?.second
-        if (accepted == null && submitted.hadUncertainty && (state.mode?.revision ?: -1) <= submitted.expectedMode)
+        if (accepted == null && submitted.hadUncertainty) {
+            val newer = lastAcknowledgedModeCommand
+            if (newer != null && newer.first != originalCommandId && newer.second.mode.revision > submitted.expectedMode &&
+                newer.second.mode.generation == state.mode?.generation)
+                return settled(ChannelCancellationDisposition.Superseded)
+            // A revision advance alone cannot attribute a current ticket to this unknown request.
             return ApiResult.NetworkError("The cancelled channel result is still unconfirmed.")
-        if (accepted == null && outcome !is ApiResult.Success && !submitted.hadUncertainty) return ApiResult.Success(ChannelCancellationDisposition.NoEffect)
+        }
+        if (accepted == null && outcome !is ApiResult.Success && !submitted.hadUncertainty) return settled(ChannelCancellationDisposition.NoEffect)
         val mode = state.mode ?: return stale()
-        if (mode.active_channel_id == null) return ApiResult.Success(ChannelCancellationDisposition.Released)
-        if (mode.active_channel_id != channelId || mode.device_id != binding.deviceId) return ApiResult.Success(ChannelCancellationDisposition.Superseded)
+        if (mode.active_channel_id == null) return settled(ChannelCancellationDisposition.Released)
+        if (mode.active_channel_id != channelId || mode.device_id != binding.deviceId) return settled(ChannelCancellationDisposition.Superseded)
         val local = (host.context as? ChannelExecutionContext)?.channel
         val localId = when (local) { is ChannelPlaybackContext.Finite -> local.ticket.channel_id; is ChannelPlaybackContext.Personal -> local.ticket.ticket.channel_id; null -> null }
         val originalTicket = accepted?.session
         val ownsOriginal = local == submitted.context && submitted.context != null || when { local is ChannelPlaybackContext.Finite && originalTicket is ChannelSessionDocument.Finite -> local.ticket == originalTicket.session.ticket
             local is ChannelPlaybackContext.Personal && originalTicket is ChannelSessionDocument.Personal -> local.ticket == originalTicket.session.ticket; else -> false }
         // A later explicit local channel launch owns its own ticket; cancellation cannot release it.
-        if (localId == channelId && !ownsOriginal) return if (mode.revision > submitted.expectedMode) ApiResult.Success(ChannelCancellationDisposition.Superseded) else stale()
-        if (accepted != null && mode.generation != accepted.mode.generation) return ApiResult.Success(ChannelCancellationDisposition.Superseded)
+        if (localId == channelId && !ownsOriginal) return if (mode.revision > submitted.expectedMode) settled(ChannelCancellationDisposition.Superseded) else stale()
+        if (accepted != null && mode.generation != accepted.mode.generation) return settled(ChannelCancellationDisposition.Superseded)
         val generation = mode.generation
         fun stillOwnsCancelled() : Boolean {
             val now = controller.admittedState()
@@ -409,28 +443,36 @@ internal class ChannelRuntimeControllerBinding(
         val cleanup = exitRemote(channelId, cleanupCommandId, ::stillOwnsCancelled)
         if (controller.admittedState().binding?.let(ChannelJournalScope::from) != submitted.scope || !authorityCurrent(binding)) return stale()
         if (!stillOwnsCancelled() && controller.admittedState().mode?.active_channel_id != null)
-            return ApiResult.Success(ChannelCancellationDisposition.Superseded)
-        return cleanup.mapSuccess {
-            if (controller.admittedState().mode?.active_channel_id == null) ChannelCancellationDisposition.Released else ChannelCancellationDisposition.Superseded
+            return settled(ChannelCancellationDisposition.Superseded)
+        return when (cleanup) {
+            is ApiResult.Success -> settled(if (controller.admittedState().mode?.active_channel_id == null) ChannelCancellationDisposition.Released else ChannelCancellationDisposition.Superseded)
+            else -> cleanup.mapSuccess { ChannelCancellationDisposition.Released }
         }
     }
     private val cancelledResponses = linkedMapOf<String, Pair<ChannelMutation, ChannelCommandResponse>>()
     private fun cleanupCancelledRemote(mutation: ChannelMutation, response: ChannelCommandResponse) {
-        if (mutation.commandKind !in setOf("resume", "start", "take_over")) return
-        if (cancelledResponses.size >= 64) cancelledResponses.remove(cancelledResponses.keys.first())
-        cancelledResponses[mutation.operationId] = mutation to response
+        val operation = remoteOperations[mutation.operationId] ?: return
+        if (mutation.commandKind == "exit") { operation.cancellationSettled = true; return }
+        if (mutation.commandKind !in setOf("resume", "start", "take_over") || operation.cleanupPending) return
+        operation.cleanupPending = true
         scope.launch {
-            controller.state.first { !it.sending }
-            yield()
+            controller.state.first { !it.sending }; yield()
             val state = controller.admittedState()
             val binding = state.binding ?: return@launch
             val channel = mutation.channelId ?: return@launch
-            if (state.mode != response.mode || state.mode?.active_channel_id != channel || state.mode.device_id != binding.deviceId) return@launch
-            // Release the old server channel only. This never touches a newer native player.
-            when (response.session) {
-                is ChannelSessionDocument.Finite -> controller.finite(binding, channel, FiniteCommand.Exit())
-                is ChannelSessionDocument.Personal -> controller.personal(binding, channel, PersonalCommand.Exit())
-                null -> Unit
+            if (state.mode != response.mode || state.mode?.active_channel_id != channel || state.mode.device_id != binding.deviceId) {
+                operation.cleanupPending = false
+                operation.cancellationSettled = state.mode?.let { it.active_channel_id != channel || it.device_id != binding.deviceId || it.generation != response.mode.generation } == true
+                return@launch
+            }
+            val id = java.util.UUID.randomUUID().toString()
+            val accepted = when (response.session) {
+                is ChannelSessionDocument.Finite -> controller.finite(binding, channel, FiniteCommand.Exit(), commandId = id)
+                is ChannelSessionDocument.Personal -> controller.personal(binding, channel, PersonalCommand.Exit(), commandId = id)
+                null -> false
+            }
+            if (accepted && awaitCommand(true, id) is ApiResult.Success) {
+                operation.cleanupPending = false; operation.cancellationSettled = true
             }
         }
     }
@@ -487,15 +529,15 @@ internal class ChannelRuntimeControllerBinding(
         }
     }
 
-    private suspend fun resumeChannelLocal(context: ChannelPlaybackContext, remoteOrigin: Boolean = false): ApiResult<Unit> {
+    private suspend fun resumeChannelLocal(context: ChannelPlaybackContext, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): ApiResult<Unit> {
         val binding = controller.admittedState().binding ?: return stale()
         if (!authorityCurrent(binding) || ChannelJournalScope.from(binding) != ChannelJournalScope.from(context.binding)) return stale()
         val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id }
         val accepted = when (context) {
-            is ChannelPlaybackContext.Finite -> controller.finite(binding, id, FiniteCommand.Resume(id), remoteOrigin = remoteOrigin)
+            is ChannelPlaybackContext.Finite -> controller.finite(binding, id, FiniteCommand.Resume(id), remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
             is ChannelPlaybackContext.Personal -> {
                 val session = (recoverySession(context) as? ChannelSessionDocument.Personal)?.session
-                controller.personal(binding, id, session?.ticket?.let(PersonalCommand::RetryCurrent) ?: PersonalCommand.Resume(id), remoteOrigin = remoteOrigin)
+                controller.personal(binding, id, session?.ticket?.let(PersonalCommand::RetryCurrent) ?: PersonalCommand.Resume(id), remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
             }
         }
         if (!accepted) return stale()

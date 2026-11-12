@@ -31,6 +31,30 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var pending: Pending?=null
     private var load: Job?=null
     private var launched: Long?=null
+    private data class SourceExit(val command: CommandPayload,val launch: Long,val native: Long,val input: Long)
+    private var sourceExit: SourceExit?=null
+    private fun phase(command: CommandPayload,label: String)=command.intent?.let {command.id==assignedCommandId(boot(),it,label)}==true
+    private fun restoreCurrent(command: CommandPayload,value: LoadChannel): Boolean {
+        val exit=sourceExit ?: return false
+        val previous=(exit.command.body as? CommandBody.ExitChannel)?.value ?: return false
+        return command.intent!=null && command.intent==exit.command.intent && value.session==previous.session && value.channel==previous.channel &&
+            host.launchId==exit.launch && host.nativeGeneration==exit.native && host.localMutationSequence==exit.input && host.activeRoute==null
+    }
+    private fun channelCancellationMatches(load: CommandPayload,exit: CommandPayload): Boolean {
+        val value=(load.body as? CommandBody.LoadChannel)?.value ?: return false
+        val target=(exit.body as? CommandBody.ExitChannel)?.value ?: return false
+        return value.session==target.session && value.channel.channel_id==target.channel.channel_id && load.intent==exit.intent
+    }
+    /** Retire only this phase's pending/queued acquisition; newer intents retain their place. */
+    private fun cancelChannelLoads(exit: CommandPayload): Pair<Boolean,Boolean> {
+        val active=pending?.command?.takeIf {channelCancellationMatches(it,exit)}
+        val cancelled=listOfNotNull(active)+queue.filter {channelCancellationMatches(it,exit)}
+        if(cancelled.isEmpty())return false to false
+        if(active!=null) {load?.cancel();load=null;pending=null}
+        queue.removeAll {channelCancellationMatches(it,exit)}
+        cancelled.forEach {reject(it,"Playback was closed on this device.");channels?.cancelRemoteCommand(it.id.value)}
+        return (active!=null) to true
+    }
     private var receipts=ArrayDeque<Pair<CommandPayload,CommandResult>>()
     private val queue=ArrayDeque<CommandPayload>()
     private val arrivals=linkedMapOf<Id,Pair<Long,Boolean>>()
@@ -76,20 +100,21 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             if(it.body is CommandBody.LoadChannel || it.body is CommandBody.ExitChannel) channels?.cancelRemoteCommand(it.id.value)
         }
     }
-    private fun stop() { cancelLoads(); restoreOutput(); aligned=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    private fun stop() { sourceExit=null;cancelLoads(); restoreOutput(); aligned=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
     fun cancelUnpromoted() {
         if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop() else cancelLoads()
     }
     fun localSelection() {
+        sourceExit=null
         if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop()
         else cancelLoads()
     }
-    fun identityChanged() { cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
+    fun identityChanged() { sourceExit=null;cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
     fun reset() { cancelUnpromoted() }
     private fun complete(command: CommandPayload,value: CommandResult) {
         if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","result command=${command.id.value} ok=${value==CommandResult.Ok} local_us=${nowUs()}")
         val body=command.body
-        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && body !is CommandBody.ExitChannel && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
+        val final=body !is CommandBody.Follow && body !is CommandBody.Discard && body !is CommandBody.Release && body !is CommandBody.ExitChannel && (body !is CommandBody.LoadChannel || phase(command,"load-channel") && state.session?.let {it.id==body.value.session && it.owner_rev==body.value.owner_rev && it.channel==body.value.channel && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused)}==true) && !(body is CommandBody.Load && body.value.start==Start.Prepare) &&
             (body !is CommandBody.Adopt || state.session?.let { it.id==body.value.session && it.item==body.value.item && it.owner_rev==body.value.owner_rev && it.role==Role.Leader && it.rendering in setOf(Rendering.Playing,Rendering.Paused) }==true)
         command.intent?.takeIf { final && state.last_intents.none { old -> old.intent==it } }?.let {
             val outcome=if(value==CommandResult.Ok) IntentOutcome.Done else IntentOutcome.Failed(Failed(FailedReason.LoadFailed((value as CommandResult.Err).value)))
@@ -129,7 +154,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
         if(expired(command) && command.body !is CommandBody.Adopt) { reject(command,"Playback request timed out."); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
-        val immediate=command.body is CommandBody.ExitChannel || (command.body is CommandBody.Control && pending?.command?.body is CommandBody.Follow) || command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
+        val immediate=(command.body is CommandBody.ExitChannel && (phase(command,"cancel-channel") || pending?.command?.let {channelCancellationMatches(it,command)}==true || queue.any {channelCancellationMatches(it,command)})) || (command.body is CommandBody.Control && pending?.command?.body is CommandBody.Follow) || command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
         if(pending!=null && !immediate) {
             if(queue.size<64) queue.addLast(command)
             else { cancelUnpromoted(); overflow() }
@@ -141,21 +166,59 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         }
         when(val body=command.body) {
             is CommandBody.ExitChannel -> {
-                val loadingChannel=(pending?.command?.body as? CommandBody.LoadChannel)?.value
-                    ?.takeIf { it.session==body.value.session && it.channel.channel_id==body.value.channel.channel_id }
-                if(loadingChannel!=null) cancelLoads()
+                val originalPending=pending?.command?.takeIf {channelCancellationMatches(it,command)}
+                val originalQueued=queue.firstOrNull {channelCancellationMatches(it,command)}
+                val originalReceipt=receipts.lastOrNull {channelCancellationMatches(it.first,command)}?.first
+                val source=sourceExit?.takeIf {it.command.intent==command.intent}
+                val cleanup=originalPending!=null || queue.any {channelCancellationMatches(it,command)} || phase(command,"cancel-channel")
+                val original=originalPending ?: originalQueued ?: originalReceipt
+                val originalId=original?.id ?: command.intent?.let {assignedCommandId(boot(),it,if(source!=null) "restore-channel" else "load-channel")}
+                val (cancelledPending,cancelledAny)=cancelChannelLoads(command)
+                if(phase(command,"cancel-channel")) {
+                    if(source!=null) sourceExit=null
+                    if(original==null && originalId!=null) reject(command.copy(id=originalId),"Playback was closed on this device.")
+                }
+                // A queued phase was positively never dispatched. Its cached Err
+                // retires that exact admission before acknowledging NoEffect.
+                if(cancelledAny && !cancelledPending && originalPending==null && originalReceipt==null) {complete(command,CommandResult.Ok);return}
+                if(cleanup && pending!=null) {
+                    originalId?.let {channels?.cancelRemoteCommand(it.value)}
+                    reject(command,"A newer playback request superseded this move.");return
+                }
                 val port=channels ?: return reject(command,"Channel playback is unavailable.")
-                val current=port.currentChannel()
-                if(current?.channelId!=body.value.channel.channel_id.value) { if(loadingChannel!=null) complete(command,CommandResult.Ok) else reject(command,"Channel playback changed.");return }
+                if(!cleanup && template?.let {it.id==body.value.session && it.channel?.channel_id==body.value.channel.channel_id}!=true) {reject(command,"Channel playback changed.");return}
                 pending=Pending(command,nowUs())
+                val input=host.localMutationSequence
                 load=scope.launch {
-                    val outcome=port.exitChannel(current.channelId,command.id.value)
-                    ensureActive();if(pending?.command!=command)return@launch
-                    if(outcome is ApiResult.Success) {pending=null;template=null;launched=null;state=state.copy(session=null);complete(command,CommandResult.Ok)}
-                    else failPending(channelFailure(outcome))
+                    if(cleanup) {
+                        if(originalId==null) {failPending("The original channel action is unavailable.");return@launch}
+                        val outcome=port.cancelAndExitChannel(body.value.channel.channel_id.value,originalId.value,command.id.value)
+                        ensureActive();if(pending?.command!=command)return@launch
+                        if(outcome is ApiResult.Success && outcome.data!=ChannelCancellationDisposition.Superseded) {
+                            pending=null
+                            if(template?.let {it.id==body.value.session && it.channel?.channel_id==body.value.channel.channel_id}==true && host.activeRoute==null) {
+                                template=null;launched=null;state=state.copy(session=null)
+                            }
+                            complete(command,CommandResult.Ok)
+                        } else failPending(if(outcome is ApiResult.Success) "A newer channel action superseded this move." else channelFailure(outcome))
+                    } else {
+                        val outcome=port.exitChannel(body.value.channel.channel_id.value,command.id.value)
+                        ensureActive();if(pending?.command!=command)return@launch
+                        if(outcome is ApiResult.Success) {
+                            pending=null
+                            if(template?.let {it.id==body.value.session && it.channel?.channel_id==body.value.channel.channel_id}==true && host.activeRoute==null) {
+                                template=null;launched=null;state=state.copy(session=null)
+                            }
+                            if(phase(command,"exit-channel") && host.localMutationSequence==input && host.activeRoute==null)
+                                sourceExit=SourceExit(command,host.launchId,host.nativeGeneration,input)
+                            complete(command,CommandResult.Ok)
+                        } else failPending(channelFailure(outcome))
+                    }
                 }
             }
             is CommandBody.LoadChannel -> {
+                if(phase(command,"restore-channel") && !restoreCurrent(command,body.value)) {reject(command,"Playback changed on the original device.");return}
+                if(!phase(command,"restore-channel")) sourceExit=null
                 val port=channels ?: return reject(command,"Channel playback is unavailable.")
                 if(body.value.start==Start.Prepare) {reject(command,"Channel handoff cannot prepare an ordinary follower.");return}
                 cancelLoads();pending=Pending(command,nowUs())
@@ -230,8 +293,9 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     is Action.Next -> false
                 }
                 if(applied) {
-                    // Accepted human Control invalidates the existing continuation;
-                    // acquisition Follow setters retain their Receiver origin untouched.
+                    // Human controller input invalidates the same existing EOF/
+                    // successor continuation as local input, without cancelling
+                    // this Receiver-origin command or acquisition Follow traffic.
                     host.beforeLocalMutation()
                     pending=Pending(command,nowUs())
                 } else reject(command,"Playback control could not be applied.")

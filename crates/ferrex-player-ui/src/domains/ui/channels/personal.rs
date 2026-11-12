@@ -2218,6 +2218,7 @@ mod tests {
                     code: PersonalChannelCode::UpgradeRequired,
                     delivery: PersonalDelivery::Rejected,
                     status: Some(409),
+
                     message: None,
                 }),
             },

@@ -24,6 +24,11 @@ pub(crate) struct Operation {
     pub(super) cleanup_sending: bool,
     pub(super) cleanup_uncertain: bool,
     pub(super) superseded: bool,
+    pub(super) metadata_pending: std::cell::Cell<bool>,
+    pub(super) native_pending: std::cell::Cell<bool>,
+    pub(super) receipt_observed: std::cell::Cell<bool>,
+    pub(super) cleanup_history: Vec<Cleanup>,
+    pub(super) cleanup_context: Option<Ownership>,
 }
 #[derive(Debug, Clone)]
 pub(super) struct Ownership {
@@ -39,6 +44,12 @@ pub(super) enum Cleanup {
             NegotiatedChannelCommandResponse,
         >,
     ),
+}
+#[derive(Debug, Clone)]
+pub(super) struct CleanupReceipt {
+    mode: ChannelMode,
+    release_revision: u64,
+    released: bool,
 }
 /// Factual settlement of the original ID, independent of the cached remote Err.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,11 +92,13 @@ pub(crate) enum ChannelRemoteStatus {
 pub(crate) enum Message {
     CleanupCompleted {
         original_id: Uuid,
-        response: ferrex_player_api::channels::PersonalResult<ChannelMode>,
+        response: ferrex_player_api::channels::PersonalResult<CleanupReceipt>,
     },
     CleanupRead {
         original_id: Uuid,
-        response: ferrex_player_api::channels::PersonalResult<ChannelMode>,
+        response: ferrex_player_api::channels::PersonalResult<
+            NegotiatedChannelModeResponse,
+        >,
     },
     QueueContext {
         channel: Uuid,
@@ -207,17 +220,39 @@ pub(super) fn observe_personal(
         ferrex_player_api::channels::PersonalChannelCommandPort::default();
     if port.begin(request).is_ok()
         && response.receipt.command_id == id
-        && response.receipt.mode_revision == response.mode.revision
         && port.acknowledge(response, 0).is_ok_and(|matched| matched)
     {
-        accepted(
-            channels,
-            id,
-            &response.mode,
-            response.session.as_ref().map(|s| s.revision),
-            response.directive.as_ref().map(|t| t.ticket.directive_id),
-        );
+        accepted_personal(channels, id, response);
     }
+}
+pub(super) fn accepted_personal(
+    channels: &mut ChannelsState,
+    id: Uuid,
+    response: &PersonalChannelCommandResponse,
+) {
+    if response.receipt.command_id != id {
+        return;
+    }
+    if response.receipt.mode_revision != response.mode.revision {
+        if let Some(op) = operation_mut(channels, id) {
+            op.original_sending = false;
+            if response.receipt.replayed
+                && response.mode.revision > response.receipt.mode_revision
+            {
+                op.settled = true;
+                op.superseded = true;
+                op.failure = None;
+            }
+        }
+        return;
+    }
+    accepted(
+        channels,
+        id,
+        &response.mode,
+        response.session.as_ref().map(|s| s.revision),
+        response.directive.as_ref().map(|t| t.ticket.directive_id),
+    );
 }
 pub(super) fn settled(channels: &mut ChannelsState, id: Uuid) {
     if let Some(op) = operation_mut(channels, id) {
@@ -236,6 +271,7 @@ pub(super) fn accepted(
         op.original_sending = false;
         op.failure = None;
         op.directive_id = directive;
+        op.native_pending.set(directive.is_some() && !op.cancelled);
         op.receipt = Some(Ownership {
             mode: mode.clone(),
             session_revision,
@@ -273,6 +309,7 @@ fn begin(
     let channels = &mut state.domains.ui.state.channels;
     // Never evict a cancellation while HTTP or metadata callbacks may still exist.
     // Overflow refuses a new remote action; independent local playback remains available.
+    retire_observed(channels);
     if channels.retained_remote_operations.len() >= 64 {
         channels.error = Some("Too many unresolved channel actions. Resolve them before another move.".into());
         return Task::none();
@@ -281,6 +318,7 @@ fn begin(
         channels
             .retained_remote_operations
             .insert(previous.id, previous);
+        retire_observed(channels);
     }
     channels.remote_operation = Some(Operation {
         id,
@@ -366,12 +404,18 @@ pub(crate) fn update(
                 &mut op.cleanup_uncertain,
             );
             match response {
-                Ok(mode)
-                    if mode.active_channel_id.is_none()
-                        && op.receipt.as_ref().is_some_and(|receipt| {
-                            mode.revision > receipt.mode.revision
-                        }) =>
+                Ok(receipt)
+                    if receipt.released
+                        && op
+                            .cleanup_context
+                            .as_ref()
+                            .or(op.receipt.as_ref())
+                            .is_some_and(|original| {
+                                receipt.release_revision
+                                    > original.mode.revision
+                            }) =>
                 {
+                    let mode = receipt.mode;
                     op.cleanup_settled = true;
                     op.failure = None;
                     if mode.revision >= channels.mode.mode.revision {
@@ -387,12 +431,10 @@ pub(crate) fn update(
                 }
                 Err(error) => {
                     op.failure = Some(error.to_string());
-                    if op.cleanup_uncertain {
-                        return Task::none();
-                    }
                 }
             }
-            // Only a definitive cleanup rejection after original settlement permits this read.
+            // The original acquisition is settled. This read can prove only a newer
+            // active owner; an empty read never substitutes for a cleanup receipt.
             let api = channels.personal_playback.api();
             let finite = state.api_service.clone();
             let epoch = channels.epoch;
@@ -400,9 +442,10 @@ pub(crate) fn update(
                 epoch,
                 async move {
                     if let Some(api) = api {
-                        api.mode().await.map(|r| r.mode)
+                        api.mode().await
                     } else {
-                        finite.channel_mode().await.map(|r| r.mode).map_err(|e|
+                        finite.channel_mode().await.map(|r| NegotiatedChannelModeResponse { mode: r.mode,
+                            sessions: r.sessions.into_iter().map(ChannelSessionDocument::Finite).collect() }).map_err(|e|
                     ferrex_player_api::channels::PersonalChannelError::from_http(e.into(), false))
                     }
                 },
@@ -418,24 +461,70 @@ pub(crate) fn update(
             original_id,
             response,
         } => {
-            if let Ok(mode) = response {
-                let channels = &mut state.domains.ui.state.channels;
-                if let Some(op) = operation_mut(channels, original_id) {
-                    if op.receipt.as_ref().is_some_and(|r| {
-                        mode.revision > r.mode.revision
-                            && (mode.generation != r.mode.generation
-                                || mode.device_id != r.mode.device_id
-                                || mode.active_channel_id
-                                    != r.mode.active_channel_id)
-                    }) {
-                        op.superseded = true;
+            let Ok(response) = response else {
+                return Task::none();
+            };
+            let mode = response.mode;
+            let channels = &mut state.domains.ui.state.channels;
+            let Some(op) = operation_mut(channels, original_id) else {
+                return Task::none();
+            };
+            let Some(receipt) =
+                op.cleanup_context.as_ref().or(op.receipt.as_ref())
+            else {
+                return Task::none();
+            };
+            let same_owner = mode.active_channel_id == Some(op.channel)
+                && mode.device_id == receipt.mode.device_id
+                && mode.generation == receipt.mode.generation;
+            let session_revision =
+                response.sessions.iter().find_map(|session| match session {
+                    ChannelSessionDocument::Finite(s)
+                        if !op.personal && s.channel_id == op.channel =>
+                    {
+                        Some(s.revision)
                     }
+                    ChannelSessionDocument::Personal(s)
+                        if op.personal && s.channel_id == op.channel =>
+                    {
+                        Some(s.revision)
+                    }
+                    _ => None,
+                });
+            let mut retry = false;
+            if mode.active_channel_id.is_some()
+                && mode.revision > receipt.mode.revision
+                && !same_owner
+            {
+                op.superseded = true;
+            } else if same_owner
+                && !op.cleanup_uncertain
+                && mode.revision > receipt.mode.revision
+                && session_revision.is_some_and(|revision| {
+                    receipt.session_revision.is_none_or(|old| revision >= old)
+                })
+            {
+                // The old cleanup is positively rejected. Keep its exact bytes/ID;
+                // the new request is correlated to the same acknowledged owner generation.
+                if let Some(old) = op.cleanup.take() {
+                    op.cleanup_history.push(old);
                 }
-                if mode.revision >= channels.mode.mode.revision {
-                    channels.mode.mode = mode;
-                }
+                op.cleanup_id = Some(Uuid::new_v4());
+                op.cleanup_context = Some(Ownership {
+                    mode: mode.clone(),
+                    session_revision,
+                });
+                op.failure = None;
+                retry = true;
             }
-            return Task::none();
+            if mode.revision >= channels.mode.mode.revision {
+                channels.mode.mode = mode;
+            }
+            return if retry {
+                cleanup_one(state, original_id)
+            } else {
+                Task::none()
+            };
         }
         Message::QueueContext { channel, response } => {
             let channels = &mut state.domains.ui.state.channels;
@@ -550,6 +639,7 @@ pub(crate) fn cancellation_status(
         return CancellationStatus::Pending;
     }
     if !op.submitted || op.no_effect {
+        op.receipt_observed.set(true);
         return CancellationStatus::NoEffect;
     }
     if op.cleanup_settled
@@ -559,9 +649,11 @@ pub(crate) fn cancellation_status(
                 .as_ref()
                 .is_some_and(|r| r.mode.active_channel_id.is_none())
     {
+        op.receipt_observed.set(true);
         return CancellationStatus::Released;
     }
     if op.superseded {
+        op.receipt_observed.set(true);
         return CancellationStatus::Superseded;
     }
     if !op.settled || op.cleanup_sending || op.cleanup_uncertain {
@@ -605,20 +697,33 @@ pub(crate) fn status_for_command(
             .as_ref()
             .is_some_and(|r| r.mode.active_channel_id.is_none())
         {
+            op.receipt_observed.set(true);
+            op.native_pending.set(false);
             Ok(ChannelRemoteStatus::Exited)
         } else {
             Err("Channel Exit did not release ownership.".into())
         };
     }
-    let ticket = playback_bridge::personal::retained_ticket(state)
-        .map(|t| t.ticket.clone())
-        .or_else(|| match &state.domains.player.state.playback_context {
-            engine::PlaybackContext::Channel(t) => Some(t.clone().into()),
-            _ => None,
-        });
-    if !ticket.is_some_and(|t| {
-        t.channel_id == channel && op.directive_id == Some(t.directive_id)
-    }) {
+    // A pending/hydrating ticket plus an older Playing snapshot is not native
+    // readiness for this acquisition. Require the installed rendering context.
+    let player = &state.domains.player.state;
+    if player.channel_suspended {
+        return Ok(ChannelRemoteStatus::Pending);
+    }
+    let engine::PlaybackContext::Channel(ticket) = &player.playback_context
+    else {
+        return Ok(ChannelRemoteStatus::Pending);
+    };
+    if ticket.channel_id != channel
+        || op.directive_id != Some(ticket.directive_id)
+    {
+        return Ok(ChannelRemoteStatus::Pending);
+    }
+    if op.personal
+        && !matches!(&player.identified_playback,
+        Some(engine::IdentifiedPlaybackBinding::PersonalChannel(installed))
+            if installed.ticket.directive_id == ticket.directive_id)
+    {
         return Ok(ChannelRemoteStatus::Pending);
     }
     use ferrex_player_playback::contract::PlaybackState;
@@ -629,8 +734,16 @@ pub(crate) fn status_for_command(
         .playback_snapshot()
         .map(|s| s.state)
     {
-        Some(PlaybackState::Playing) => Ok(ChannelRemoteStatus::Playing),
-        Some(PlaybackState::Paused) => Ok(ChannelRemoteStatus::Paused),
+        Some(PlaybackState::Playing) => {
+            op.receipt_observed.set(true);
+            op.native_pending.set(false);
+            Ok(ChannelRemoteStatus::Playing)
+        }
+        Some(PlaybackState::Paused) => {
+            op.receipt_observed.set(true);
+            op.native_pending.set(false);
+            Ok(ChannelRemoteStatus::Paused)
+        }
         Some(PlaybackState::Failed | PlaybackState::Terminated) => {
             Err("Channel playback could not start.".into())
         }
@@ -674,6 +787,24 @@ pub(crate) fn cancel(
         if op.cleanup.is_some() && !op.cleanup_sending {
             op.failure = None;
         }
+    }
+    let directive = operation(&state.domains.ui.state.channels, command_id)
+        .and_then(|op| op.directive_id);
+    let player = &mut state.domains.player.state;
+    if directive.is_some()
+        && matches!(&player.playback_context,
+        engine::PlaybackContext::Channel(ticket) if Some(ticket.directive_id) == directive)
+    {
+        player.stop_native_playback();
+        player.begin_playback_attempt();
+        player.pending_source_attempt = None;
+        player.channel_suspended = true;
+        player.clear_external_playback();
+    }
+    if let Some(op) =
+        operation_mut(&mut state.domains.ui.state.channels, command_id)
+    {
+        op.native_pending.set(false);
     }
     cleanup(state)
 }
@@ -789,7 +920,8 @@ fn cleanup_one(state: &mut State, original_id: Uuid) -> Task<DomainMessage> {
     let Some(op) = operation_mut(channels, original_id) else {
         return Task::none();
     };
-    let Some(receipt) = &op.receipt else {
+    let Some(receipt) = op.cleanup_context.as_ref().or(op.receipt.as_ref())
+    else {
         return Task::none();
     };
     if receipt.mode.active_channel_id != Some(op.channel) {
@@ -852,10 +984,15 @@ fn cleanup_one(state: &mut State, original_id: Uuid) -> Task<DomainMessage> {
                         .await;
                 }
                 result = match &request {
-                Cleanup::Finite(request) => api.channel_command(request.clone()).await.map(|r| r.mode)
+                Cleanup::Finite(request) => api.channel_command(request.clone()).await.map(|r| CleanupReceipt {
+                    release_revision: r.mode.revision, released: r.mode.active_channel_id.is_none(), mode: r.mode })
                     .map_err(|e| ferrex_player_api::channels::PersonalChannelError::from_http(e.into(), true)),
                 Cleanup::Personal(api, prepared) => api.execute_personal_command(prepared).await.and_then(|r| {
-                    if r.receipt.command_id == id && r.receipt.mode_revision == r.mode.revision && r.directive.is_none() { Ok(r.mode) }
+                    if r.receipt.command_id == id && r.directive.is_none()
+                        && (r.receipt.mode_revision == r.mode.revision || r.receipt.replayed && r.receipt.mode_revision < r.mode.revision) {
+                        Ok(CleanupReceipt { release_revision: r.receipt.mode_revision,
+                            released: r.mode.active_channel_id.is_none() || r.receipt.replayed && r.receipt.mode_revision < r.mode.revision,
+                            mode: r.mode }) }
                     else { Err(ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::Uncertain)) }
                 }),
             };
@@ -874,6 +1011,39 @@ fn cleanup_one(state: &mut State, original_id: Uuid) -> Task<DomainMessage> {
             })
         },
     )
+}
+pub(super) fn receiver_allowed(channels: &ChannelsState, id: Uuid) -> bool {
+    operation(channels, id).is_some_and(|op| !op.cancelled)
+}
+pub(super) fn metadata(
+    channels: &mut ChannelsState,
+    directive_id: Uuid,
+    pending: bool,
+) {
+    for op in channels
+        .remote_operation
+        .iter_mut()
+        .chain(channels.retained_remote_operations.values_mut())
+    {
+        if op.directive_id == Some(directive_id) {
+            op.metadata_pending.set(pending);
+        }
+    }
+}
+fn retire_observed(channels: &mut ChannelsState) {
+    channels.retained_remote_operations.retain(|_, op| {
+        let terminal = op.no_effect
+            || !op.submitted && op.cancelled
+            || op.cleanup_settled
+            || op.superseded
+            || !op.cancelled && op.settled;
+        !(terminal
+            && op.receipt_observed.get()
+            && !op.original_sending
+            && !op.cleanup_sending
+            && !op.metadata_pending.get()
+            && !op.native_pending.get())
+    });
 }
 pub(super) fn cancelled_channels(channels: &ChannelsState, id: Uuid) -> bool {
     operation(channels, id).is_some_and(|op| op.cancelled)
@@ -958,13 +1128,19 @@ pub(crate) fn set_device_names(
 }
 pub(super) fn displaced(state: &mut State) -> Task<DomainMessage> {
     let attempt = state.domains.player.state.playback_attempt;
-    let Some(api) = state.domains.ui.state.channels.personal_playback.api()
-    else {
-        return Task::none();
-    };
+    let personal = state.domains.ui.state.channels.personal_playback.api();
+    let finite = state.api_service.clone();
     task(
         state.domains.ui.state.channels.epoch,
-        async move { api.mode().await },
+        async move {
+            if let Some(api) = personal {
+                api.mode().await
+            } else {
+                finite.channel_mode().await.map(|r| NegotiatedChannelModeResponse {
+            mode: r.mode, sessions: r.sessions.into_iter().map(ChannelSessionDocument::Finite).collect()
+        }).map_err(|e| ferrex_player_api::channels::PersonalChannelError::from_http(e.into(), false))
+            }
+        },
         move |response| ChannelsMessage::OwnershipRead { attempt, response },
     )
 }
@@ -1002,6 +1178,8 @@ pub(super) fn reconcile_owner(
         .cloned()
         .unwrap_or_else(|| "another device".into());
     state.domains.player.state.stop_native_playback();
+    state.domains.player.state.channel_suspended = true;
+    state.domains.player.state.clear_external_playback();
     state.domains.ui.state.view = ViewState::VideoError {
         message: format!("This channel is now playing on {device}."),
     };

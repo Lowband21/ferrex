@@ -5,7 +5,10 @@ use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike, MovieID};
 use ferrex_model::Media;
 use ferrex_presentation::{
     play_intent::MediaKey,
-    queue::{Queue, QueueFacts, QueueItem, QueueSource, queue_window},
+    queue::{
+        Queue, QueueFacts, QueueItem, QueueSource, queue_window,
+        queue_window_offset,
+    },
 };
 use ferrex_remote_core::wire::{Item, Session};
 use iced::{
@@ -20,7 +23,7 @@ pub(crate) fn projection(
     state: &State,
     session: &Session,
     position_us: u64,
-    offset: u32,
+    offset: Option<u32>,
 ) -> Queue {
     if let Some(channel) = &session.channel
         && let Some(document) = crate::domains::ui::channels::remote_playback::retained_queue_session(state, channel.channel_id)
@@ -40,6 +43,8 @@ pub(crate) fn projection(
                 item.position_ms = position_us / 1000;
                 item.duration_ms = session.duration_us.map(|value| value / 1000).or(item.duration_ms);
             }
+            let cursor = items.iter().position(|item|Some(&item.key)==facts.current_key.as_ref()).unwrap_or(0);
+            let offset=offset.unwrap_or_else(||queue_window_offset(cursor as u32));
             return queue_window(facts, offset, items.get(offset as usize..).unwrap_or_default());
         }
     }
@@ -105,8 +110,10 @@ pub(crate) fn projection(
     };
     queue_window(
         facts,
-        offset,
-        items.get(offset as usize..).unwrap_or_default(),
+        offset.unwrap_or(0),
+        items
+            .get(offset.unwrap_or(0) as usize..)
+            .unwrap_or_default(),
     )
 }
 
@@ -153,20 +160,25 @@ pub(crate) fn panel(
             content = content
                 .push(progress_bar(0.0..=10_000.0, progress as f32).girth(3));
         }
-        entries = entries.push(
-            button(content)
-                .on_press_maybe(
-                    (!entry.locked).then(|| jump(entry.item.key.clone())),
-                )
-                .width(Length::Fill)
-                .padding(12),
-        );
+        let message = (!entry.locked).then(|| jump(entry.item.key.clone()));
+        let button = button(content)
+            .on_press_maybe(message.clone())
+            .width(Length::Fill)
+            .padding(12);
+        let element: Element<'static, DomainMessage> = if let Some(message) =
+            message
+        {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button,message,1.0,format!("remote-queue-item:{}",entry.item.key))
+        } else {
+            button.into()
+        };
+        entries = entries.push(element);
     }
     let mut content = column![
         row![
             text(queue.facts.title.clone()).size(24),
             Space::new().width(Length::Fill),
-            button("Close queue").on_press(close)
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button("Close queue").on_press(close.clone()),close,1.0,"remote-queue-close")
         ]
         .spacing(12),
         scrollable(entries).height(Length::Fill)
@@ -176,16 +188,30 @@ pub(crate) fn panel(
         || queue.offset + (queue.entries.len() as u32)
             < queue.facts.total_entries
     {
+        let page_action = |label,
+                           message: Option<DomainMessage>,
+                           id|
+         -> Element<'static, DomainMessage> {
+            let button = button(label).on_press_maybe(message.clone());
+            match message {
+                Some(message)=>crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button,message,1.0,id),
+                None=>button.into(),
+            }
+        };
         content = content.push(row![
-            button("Earlier").on_press_maybe(
+            page_action(
+                "Earlier",
                 (queue.offset > 0)
-                    .then(|| page(queue.offset.saturating_sub(256)))
+                    .then(|| page(queue.offset.saturating_sub(256))),
+                "remote-queue-earlier"
             ),
             Space::new().width(Length::Fill),
-            button("Later").on_press_maybe(
+            page_action(
+                "Later",
                 (queue.offset + (queue.entries.len() as u32)
                     < queue.facts.total_entries)
-                    .then(|| page(queue.offset + 256))
+                    .then(|| page(queue.offset + 256)),
+                "remote-queue-later"
             )
         ]);
     }

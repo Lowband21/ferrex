@@ -462,7 +462,10 @@ pub(crate) fn series_watch(
         });
     }
     let rows =
-        crate::domains::media::selectors::series_episode_rows(state, series);
+        crate::domains::media::selectors::series_episode_rows(state, series)
+            .into_iter()
+            .filter(|r| r.season_number > 0)
+            .collect::<Vec<_>>();
     let knowledge = if state.domains.media.state.user_watch_state.is_none() {
         if state.domains.ui.state.watch_status_unavailable {
             WatchKnowledge::Unavailable
@@ -472,19 +475,66 @@ pub(crate) fn series_watch(
     } else if rows.is_empty() {
         WatchKnowledge::Unavailable
     } else {
-        WatchKnowledge::Known {
+        WatchKnowledge::Partial {
             watched: rows
                 .iter()
-                .all(|row| row.watch == EpisodeWatch::Completed),
-            server_progress: false,
+                .filter(|row| row.watch == EpisodeWatch::Completed)
+                .count() as u32,
+            total: rows.len() as u32,
+            in_progress: rows
+                .iter()
+                .filter(|row| row.watch == EpisodeWatch::InProgress)
+                .count() as u32,
         }
     };
-    let known = matches!(knowledge, WatchKnowledge::Known { .. });
+    let known = matches!(
+        knowledge,
+        WatchKnowledge::Known { .. } | WatchKnowledge::Partial { .. }
+    );
     Some(PersonalWatch {
         facts: WatchFacts {
             knowledge,
             pending: false,
             manual: known,
+            clear: false,
+            undo: false,
+            failed_write: false,
+        },
+        retry: None,
+    })
+}
+
+/// A selected season's watch actions use that season UUID, including Specials.
+pub(crate) fn season_watch(
+    state: &State,
+    season: ferrex_model::SeasonID,
+) -> Option<PersonalWatch> {
+    let episodes = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_season_episodes(&season)
+        .ok()?;
+    let watch = state.domains.media.state.user_watch_state.as_ref()?;
+    let total = episodes.len() as u32;
+    let watched = episodes
+        .iter()
+        .filter(|e| watch.completed.contains(&e.id.0))
+        .count() as u32;
+    let in_progress = episodes
+        .iter()
+        .filter(|e| watch.in_progress.contains_key(&e.id.0))
+        .count() as u32;
+    Some(PersonalWatch {
+        facts: WatchFacts {
+            knowledge: WatchKnowledge::Partial {
+                watched,
+                total,
+                in_progress,
+            },
+            pending: false,
+            manual: total > 0,
             clear: false,
             undo: false,
             failed_write: false,
@@ -561,14 +611,25 @@ pub(crate) fn message(
                     .into()
             }
             (WatchCommand::RetryWrite, _) => watch?.retry.clone()?,
-            // A series is marked through the server's series route.
             (
                 WatchCommand::MarkWatched | WatchCommand::MarkUnwatched,
                 Some(MediaID::Series(series)),
-            ) => PlaybackMessage::Ordinary(ordinary::Message::MarkSeries(
-                series,
+            ) => crate::domains::ui::bulk_watch::Message::Open(
+                ferrex_core::domain::watch::BulkWatchScope::Series {
+                    id: series.0,
+                },
                 command == WatchCommand::MarkWatched,
-            ))
+            )
+            .into(),
+            (
+                WatchCommand::MarkWatched | WatchCommand::MarkUnwatched,
+                Some(MediaID::Season(season)),
+            ) => crate::domains::ui::bulk_watch::Message::Open(
+                ferrex_core::domain::watch::BulkWatchScope::Season {
+                    id: season.0,
+                },
+                command == WatchCommand::MarkWatched,
+            )
             .into(),
             (WatchCommand::MarkWatched, Some(media)) => {
                 ChannelsMessage::Personal(Message::Mark(media, true)).into()
@@ -780,9 +841,9 @@ mod tests {
             assert_eq!(action.availability, Availability::Enabled);
             assert!(matches!(
                 message(action.effect, &targets, Some(&watch)),
-                Some(UiMessage::Playback(PlaybackMessage::Ordinary(
-                    ordinary::Message::MarkSeries(id, value)
-                ))) if id == series && value == mark
+                Some(UiMessage::BulkWatch(crate::domains::ui::bulk_watch::Message::Open(
+                    ferrex_core::domain::watch::BulkWatchScope::Series{id},value
+                ))) if id == series.0 && value == mark
             ));
             assert!(view.action(DetailActionKind::ClearProgress).is_none());
         }

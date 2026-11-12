@@ -511,7 +511,9 @@ fn send_command_with_id(
     command: ChannelCommand,
     command_id: Option<Uuid>,
 ) -> Task<DomainMessage> {
-    if command_id.is_some_and(|id| remote_playback::cancelled(state, id)) {
+    if command_id.is_some_and(|id| {
+        !remote_playback::receiver_allowed(&state.domains.ui.state.channels, id)
+    }) {
         return Task::none();
     }
     if command_id.is_some()
@@ -986,6 +988,11 @@ pub fn update(
                 return DomainUpdateResult::task(Task::none());
             }
             if !playback_metadata::cached(state, &ticket.media_id) {
+                remote_playback::metadata(
+                    &mut state.domains.ui.state.channels,
+                    ticket.directive_id,
+                    true,
+                );
                 let ticket = ticket.clone();
                 let epoch = state.domains.ui.state.channels.epoch;
                 return DomainUpdateResult::task(
@@ -1009,6 +1016,11 @@ pub fn update(
             return playback_bridge::play_acknowledged(state, ticket.clone());
         }
         ChannelsMessage::MetadataReady(ticket, response) => {
+            remote_playback::metadata(
+                &mut state.domains.ui.state.channels,
+                ticket.directive_id,
+                false,
+            );
             if remote_playback::cancelled_ticket(state, ticket) {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -1754,7 +1766,11 @@ pub fn update(
             } else if let Some((channel, _, _)) =
                 remote_playback::descriptor(state)
             {
-                work = remote_playback::exit(state, channel, Uuid::new_v4());
+                let _ = channel;
+                work = send_command(
+                    state,
+                    ChannelCommand::Exit { observation: None },
+                );
             }
         }
         ChannelsMessage::Recover => {
@@ -3446,6 +3462,14 @@ mod tests {
         // Play/Exit or replacing the retained command identity.
         state.domains.ui.state.view = ViewState::Player;
         state.domains.player.state.channel_suspended = true;
+        if let engine::PlaybackContext::Channel(ticket) =
+            &state.domains.player.state.playback_context
+        {
+            let mut session = upcoming_session(ticket.channel_id);
+            session.id = ticket.session_id;
+            session.ticket = Some(playback_bridge::wire(ticket.clone()));
+            state.domains.ui.state.channels.mode.sessions = vec![session];
+        }
         for tenfoot in [false, true] {
             state.interface_mode = if tenfoot {
                 crate::state::InterfaceMode::TenFoot
@@ -3464,9 +3488,7 @@ mod tests {
             assert!(matches!(
                 commands[0],
                 DomainMessage::Ui(UiMessage::Channels(
-                    ChannelsMessage::PersonalPlayback(
-                        personal_playback::Message::Retry
-                    )
+                    ChannelsMessage::RetryCommand
                 ))
             ));
             assert_eq!(
@@ -4349,4 +4371,4 @@ pub(super) fn install_home_transition(
 }
 
 #[cfg(test)]
-mod desktop_rework_tests;
+pub(crate) mod desktop_rework_tests;

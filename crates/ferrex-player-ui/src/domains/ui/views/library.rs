@@ -381,13 +381,18 @@ pub(crate) fn card_with_priority<'a>(
             .and_then(|y| y.get().details.primary_poster_iid.as_ref().copied()),
         _ => None,
     });
-    view::wide_card_with_poster_priority(
+    let content = view::wide_card_with_poster_priority(
         state,
         card,
         geometry,
         poster,
         priority,
         actions.into(),
+    );
+    crate::domains::ui::bulk_watch::selected_border(
+        state,
+        media.media_id,
+        content,
     )
 }
 

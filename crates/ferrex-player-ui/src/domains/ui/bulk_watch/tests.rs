@@ -1,0 +1,265 @@
+//! Real desktop reducer + captured HTTP transport recovery, independent of GPU.
+use super::*;
+use ferrex_player_api::testing::http::{Http, Reply};
+use futures::StreamExt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+async fn signed_in(server: &Http) -> Box<State> {
+    let mut state = Box::new(State::new(server.url.clone()));
+    crate::connection::testing::sign_in(&mut state);
+    state
+        .companion_api
+        .set_token(Some(ferrex_core::player_prelude::AuthToken {
+            access_token: "bulk-desktop-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 3600,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(state.content_access.as_ref().unwrap().account_id),
+            scope: Default::default(),
+        }))
+        .await;
+    assert!(
+        ContentTaskAuthority::capture(&state)
+            .is_some_and(|a| a.is_current(&state))
+    );
+    state
+}
+fn capabilities(supported: Option<bool>) -> Reply {
+    let mut value = serde_json::to_value(
+        ferrex_core::api::types::channels::ChannelCapabilities::default(),
+    )
+    .unwrap();
+    if let Some(supported) = supported {
+        value["personal_channels"] = serde_json::json!({
+            "version":1,"definition_schema_version":2,"session_schema_version":2,
+            "source_orders":[],"turn_lengths":[],"collection_processing":[],
+            "progress_policies":[],"independent_start":[],"caught_up":[],
+            "follow":false,"identified_ordinary_viewings":true,"manual_watch_commands":true,
+            "bulk_watch_commands":supported,"undo":true,"max_sources":50,
+            "max_turn_items":50,"max_forecast_items":50,"refresh_after_ms":30000
+        });
+    }
+    Reply::data(value)
+}
+fn response() -> BulkWatchResponse {
+    BulkWatchResponse {
+        resolved: 3,
+        changed: 2,
+        unchanged: 1,
+        ordinary_watch_revision: 9,
+    }
+}
+fn target() -> BulkWatchScope {
+    BulkWatchScope::Season {
+        id: Uuid::from_u128(0xaaaa),
+    }
+}
+async fn output(task: Task<DomainMessage>) -> Message {
+    let mut actions = iced_runtime::task::into_stream(task).expect("HTTP task");
+    while let Some(action) = actions.next().await {
+        if let iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::BulkWatch(message),
+        )) = action
+        {
+            return message;
+        }
+    }
+    panic!("bulk task must return its fenced result");
+}
+async fn deliver(state: &mut State, task: Task<DomainMessage>) {
+    let result = output(task).await;
+    // Follow-on readback tasks are held; the command and its UI effects are real.
+    drop(update(state, result));
+}
+async fn open(state: &mut State) {
+    let task = update(state, Message::Open(target(), true)).task;
+    deliver(state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Confirm
+    ));
+    assert_eq!(
+        state.domains.ui.state.bulk_watch.focus, 1,
+        "confirmation initially focuses Cancel"
+    );
+}
+fn write_bodies(server: &Http) -> Vec<Vec<u8>> {
+    server
+        .seen()
+        .into_iter()
+        .filter(|r| r.target.split('?').next() == Some("/api/v1/watch/bulk"))
+        .map(|r| r.body)
+        .collect()
+}
+
+#[tokio::test]
+async fn desktop_bulk_lost_ack_then_rejected_retry_retains_original_command_and_body()
+ {
+    let count = Arc::new(AtomicUsize::new(0));
+    let writes = count.clone();
+    let server = Http::new(move |request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        if request.target == "/api/v1/watch/bulk/preview" {
+            return Reply::data(response());
+        }
+        assert_eq!(
+            request.target.split('?').next(),
+            Some("/api/v1/watch/bulk")
+        );
+        match writes.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::hang_up(),
+            1 => Reply::raw(403, serde_json::json!({"error":{"code":"watch_target_unavailable","status":403,"delivery":"rejected"}}).to_string()),
+            _ => Reply::data(response()),
+        }
+    });
+    let mut state = signed_in(&server).await;
+    open(&mut state).await;
+    let task = update(&mut state, Message::Confirm).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Unknown
+    ));
+    let original = state.domains.ui.state.bulk_watch.request.clone().unwrap();
+    drop(update(
+        &mut state,
+        Message::Open(
+            BulkWatchScope::Series {
+                id: Uuid::from_u128(0xbbbb),
+            },
+            false,
+        ),
+    ));
+    assert_eq!(
+        state.domains.ui.state.bulk_watch.request.as_ref(),
+        Some(&original)
+    );
+    let task = update(&mut state, Message::Retry).task;
+    deliver(&mut state, task).await;
+    assert!(
+        matches!(state.domains.ui.state.bulk_watch.phase, Phase::Unknown),
+        "a later rejection cannot settle the first uncertain attempt"
+    );
+    let task = update(&mut state, Message::Retry).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Result
+    ));
+    let bodies = write_bodies(&server);
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| *body == bodies[0]));
+    let request: BulkWatchRequest = serde_json::from_slice(&bodies[0]).unwrap();
+    assert_eq!(request, original);
+    assert_eq!(request.expected_resolved, Some(3));
+}
+
+#[tokio::test]
+async fn desktop_bulk_known_rollback_is_retryable_and_reuses_the_original_id() {
+    let count = AtomicUsize::new(0);
+    let server = Http::new(move |request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        if request.target == "/api/v1/watch/bulk/preview" {
+            return Reply::data(response());
+        }
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            Reply::raw(503, serde_json::json!({"error":{"code":"watch_retry","message":"busy","status":503,"delivery":"rejected"}}).to_string())
+        } else {
+            Reply::data(response())
+        }
+    });
+    let mut state = signed_in(&server).await;
+    open(&mut state).await;
+    let task = update(&mut state, Message::Confirm).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Retryable
+    ));
+    let task = update(&mut state, Message::Retry).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Result
+    ));
+    let bodies = write_bodies(&server);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1]);
+}
+
+#[tokio::test]
+async fn desktop_bulk_account_retirement_drops_a_late_preview_and_its_confirm()
+{
+    let seen = Arc::new(tokio::sync::Notify::new());
+    let notification = seen.clone();
+    let (release, receiver) = std::sync::mpsc::channel();
+    let receiver = std::sync::Mutex::new(Some(receiver));
+    let server = Http::new(move |request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        assert_eq!(request.target, "/api/v1/watch/bulk/preview");
+        Reply {
+            body_gate: Some((
+                notification.clone(),
+                receiver.lock().unwrap().take().unwrap(),
+            )),
+            ..Reply::data(response())
+        }
+    });
+    let mut state = signed_in(&server).await;
+    let task = update(&mut state, Message::Open(target(), true)).task;
+    let result = tokio::spawn(output(task));
+    tokio::time::timeout(std::time::Duration::from_secs(3), seen.notified())
+        .await
+        .unwrap();
+    crate::connection::testing::unbind(&mut state);
+    synchronize(&mut state);
+    release.send(()).unwrap();
+    drop(update(&mut state, result.await.unwrap()));
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Idle
+    ));
+    drop(update(&mut state, Message::Confirm));
+    assert!(write_bodies(&server).is_empty());
+}
+
+#[tokio::test]
+async fn desktop_bulk_unsupported_capability_never_previews_or_mutates() {
+    for supported in [None, Some(false)] {
+        let server = Http::new(move |request| {
+            assert_eq!(request.target, "/api/v1/channels/capabilities");
+            capabilities(supported)
+        });
+        let mut state = signed_in(&server).await;
+        let task = update(&mut state, Message::Open(target(), false)).task;
+        deliver(&mut state, task).await;
+        assert!(matches!(
+            state.domains.ui.state.bulk_watch.phase,
+            Phase::Error
+        ));
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .bulk_watch
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("unavailable")
+        );
+        drop(update(&mut state, Message::Confirm));
+        assert_eq!(server.seen().len(), 1);
+        assert!(write_bodies(&server).is_empty());
+    }
+}

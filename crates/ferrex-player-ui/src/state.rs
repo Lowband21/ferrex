@@ -267,6 +267,7 @@ impl State {
             library_surfaces: Default::default(),
             home_rows: Default::default(),
             channels: Default::default(),
+            bulk_watch: Default::default(),
             artwork: Default::default(),
             collection_save: Default::default(),
             exploration: Default::default(),

@@ -8,9 +8,9 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone)]
 pub struct Context {
-    mode: NegotiatedChannelModeResponse,
-    definition: PersonalChannelDefinitionV2,
-    device_id: Uuid,
+    pub(super) mode: NegotiatedChannelModeResponse,
+    pub(super) definition: PersonalChannelDefinitionV2,
+    pub(super) device_id: Uuid,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -335,6 +335,11 @@ pub(crate) fn control_with_origin(
 ) -> Task<DomainMessage> {
     if state.domains.ui.state.channels.personal.authority.as_ref()
         != Some(&authority)
+        || receiver
+            && !super::remote_playback::receiver_allowed(
+                &state.domains.ui.state.channels,
+                id,
+            )
         || super::remote_playback::cancelled(state, id)
     {
         return Task::none();
@@ -749,7 +754,12 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let id = queued.capture.command_id;
-    if super::remote_playback::cancelled(state, id)
+    if queued.receiver
+        && !super::remote_playback::receiver_allowed(
+            &state.domains.ui.state.channels,
+            id,
+        )
+        || super::remote_playback::cancelled(state, id)
         || !queued.capture.is_current(state)
     {
         log::info!("Channel control {id}: discard stale queued capture");
@@ -909,6 +919,11 @@ pub(crate) fn update(
                 .is_some_and(|q| {
                     q.capture.command_id == id
                         && q.capture.is_current(state)
+                        && (!q.receiver
+                            || super::remote_playback::receiver_allowed(
+                                &state.domains.ui.state.channels,
+                                id,
+                            ))
                         && !super::remote_playback::cancelled(state, id)
                 });
             let channels = &mut state.domains.ui.state.channels;
@@ -1221,6 +1236,18 @@ pub(crate) fn update(
                 !super::remote_playback::cancelled(state, completion.command_id)
                     && !super::playback_metadata::cached(state, id)
             }) {
+                if let Some(ticket) = completion
+                    .result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.directive.as_ref())
+                {
+                    super::remote_playback::metadata(
+                        &mut state.domains.ui.state.channels,
+                        ticket.ticket.directive_id,
+                        true,
+                    );
+                }
                 let epoch = state.domains.ui.state.channels.epoch;
                 return super::playback_metadata::fetch(state, media).map(
                     move |result| {
@@ -1242,6 +1269,18 @@ pub(crate) fn update(
             complete(state, completion)
         }
         Message::MetadataReady(completion, response) => {
+            if let Some(ticket) = completion
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.directive.as_ref())
+            {
+                super::remote_playback::metadata(
+                    &mut state.domains.ui.state.channels,
+                    ticket.ticket.directive_id,
+                    false,
+                );
+            }
             if state
                 .domains
                 .ui
@@ -1392,7 +1431,12 @@ fn complete(
             } else {
                 Task::none()
             };
-            Task::batch([done, ownership, drain(state)])
+            Task::batch([
+                done,
+                ownership,
+                drain(state),
+                super::remote_playback::cleanup(state),
+            ])
         }
         Ok(None) => {
             log::warn!(
@@ -1445,18 +1489,10 @@ fn complete(
                 });
             }
 
-            super::remote_playback::accepted(
+            super::remote_playback::accepted_personal(
                 &mut state.domains.ui.state.channels,
                 completion.command_id,
-                &ack.response.mode,
-                ack.response
-                    .session
-                    .as_ref()
-                    .map(|session| session.revision),
-                ack.response
-                    .directive
-                    .as_ref()
-                    .map(|ticket| ticket.ticket.directive_id),
+                &ack.response,
             );
             if super::remote_playback::cancelled(state, completion.command_id) {
                 return super::remote_playback::cleanup(state);

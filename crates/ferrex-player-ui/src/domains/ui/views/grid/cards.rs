@@ -71,13 +71,18 @@ pub fn create_movie_card<'a>(
         .map(|key| key == &instance_key)
         .unwrap_or(false);
 
-    movie_reference_card_with_state(
+    let content = movie_reference_card_with_state(
         state,
         MovieID(movie_id),
         is_hovered,
         is_visible,
         watch_progress,
         carousel_key,
+    );
+    crate::domains::ui::bulk_watch::selected_border(
+        state,
+        MediaID::Movie(MovieID(movie_id)),
+        content,
     )
 }
 
@@ -103,13 +108,18 @@ pub fn create_series_card<'a>(
         .map(|key| key == &instance_key)
         .unwrap_or(false);
 
-    series_reference_card_with_state(
+    let content = series_reference_card_with_state(
         state,
         SeriesID(series_id),
         is_hovered,
         is_visible,
         watch_progress,
         carousel_key,
+    );
+    crate::domains::ui::bulk_watch::selected_border(
+        state,
+        MediaID::Series(SeriesID(series_id)),
+        content,
     )
 }
 

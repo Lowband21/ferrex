@@ -1038,7 +1038,9 @@ mod tests {
             state.selection.submitted[&command].edits[&canonical].selection,
             only(4, 9)
         );
-        super::super::update(&mut state,ParentMessage::WriteCompleted { authority:auth,command_id:command,result:Err(PersonalChannelError { code:ferrex_player_api::channels::PersonalChannelCode::PreviewStale,delivery:PersonalDelivery::Rejected,status:Some(409), message: None, }) });
+        super::super::update(&mut state,ParentMessage::WriteCompleted { authority:auth,command_id:command,result:Err(PersonalChannelError { code:ferrex_player_api::channels::PersonalChannelCode::PreviewStale,delivery:PersonalDelivery::Rejected,status:Some(409) ,
+message: None,
+}) });
         assert_eq!(state.writes[&command].phase, WritePhase::Uncertain);
     }
     #[test]

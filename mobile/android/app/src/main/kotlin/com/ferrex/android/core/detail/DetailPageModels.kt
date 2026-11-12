@@ -1993,3 +1993,12 @@ object DetailPageMapper {
 /** Shared detail copy only: never infer a position or a positive ratio from an activity badge. */
 internal fun detailProgressPercent(ratio: Float): String = if (ratio > 0f && ratio < 0.01f) "<1%"
     else "${(ratio * 100f).toInt().coerceIn(0, 100)}%"
+
+/** A peer's current capability controls fresh aggregate actions; playback facts stay unchanged. */
+internal fun DetailPageModel.withBulkWatchAvailability(supported: Boolean): DetailPageModel {
+    fun gate(action: DetailPageAction): DetailPageAction =
+        if (!supported && action.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) &&
+            (kind in setOf(DetailPageKind.Series, DetailPageKind.Season) || action.bulkScope != null))
+            action.copy(enabled=false,disabledReason="Bulk watch actions aren’t available on this server.") else action
+    return copy(actions=actions.map(::gate),seasonSelector=seasonSelector?.let { it.copy(actions=it.actions.map(::gate)) })
+}

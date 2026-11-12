@@ -4,6 +4,7 @@
 
 pub mod artwork;
 pub mod background_ui;
+pub mod bulk_watch;
 pub mod channels;
 pub mod collection_save;
 pub mod collections;
@@ -91,6 +92,7 @@ pub struct UIDomainState {
     pub home_rows: home_rows::runtime::Controller,
     pub library_surfaces: views::library_surface::LibrarySurfaces,
     pub channels: channels::ChannelsState,
+    pub bulk_watch: bulk_watch::BulkWatchState,
     pub artwork: artwork::ArtworkState,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,

@@ -798,6 +798,30 @@ class DetailPageModelsTest {
         assertEquals("Mark season watched", mark.label)
     }
 
+    @Test
+    fun shortSavedPositionCanBeClearedFromSeriesAndSelectedSeasonWithoutOfferingResume() {
+        val series=seriesDetail()
+        val episode=episodeDetail().copy(seasonId="season-1",runtimeMinutes=30)
+        val season=SeasonDetail("season-1",1,"Season 1",null,null,1,30,DetailImageSet())
+        val result=DetailLoadResult.Series(route(BrowseMediaType.Series,series.id,series.libraryId),
+            SeriesBundleDetail(series,listOf(season),mapOf(1 to listOf(episode)),EpisodesAvailability.Available(1)))
+        val status=WatchSeriesStatus(1234,1,0,0,mapOf(1 to WatchSeasonStatus(1,1,0,0,false,
+            mapOf(1 to WatchEpisodeStatus(WatchEpisodeState.Unwatched)))),null)
+        val page=DetailPageMapper.toPage(result,watchState=WatchRepositoryState(series=mapOf(1234L to status),
+            media=mapOf(episode.id to WatchMediaProgress(episode.id,positionSeconds=10.0,durationSeconds=1800.0))))
+        assertFalse(page.actions.any { it.kind==DetailPageActionKind.Resume })
+        assertTrue(page.actions.any { it.kind==DetailPageActionKind.MarkUnwatched })
+        val selected=requireNotNull(page.seasonSelector)
+        assertTrue(selected.actions.any { it.kind==DetailPageActionKind.MarkUnwatched && it.bulkScope==com.ferrex.android.core.watch.BulkWatchScope.Season("season-1") })
+        assertEquals(null,(selected.playbackFacts?.playback as? com.ferrex.presentation.core.PlaybackFacts.Item)?.let {
+            com.ferrex.presentation.ffi.detailPageView(requireNotNull(selected.playbackFacts)).actions.firstOrNull { action -> action.kind==com.ferrex.presentation.core.DetailActionKind.Resume }
+        })
+        val unavailable=page.withBulkWatchAvailability(false)
+        val marks=(unavailable.actions+unavailable.seasonSelector!!.actions).filter { it.kind in setOf(DetailPageActionKind.MarkWatched,DetailPageActionKind.MarkUnwatched) }
+        assertTrue(marks.isNotEmpty());assertTrue(marks.all { !it.enabled && it.disabledReason?.contains("available")==true })
+        assertEquals(page.actions.filter { it.playbackContract!=null },unavailable.actions.filter { it.playbackContract!=null })
+    }
+
     private fun seriesDetail(
         cast: List<DetailCastCredit> = emptyList(),
         crew: List<DetailCrewCredit> = emptyList(),

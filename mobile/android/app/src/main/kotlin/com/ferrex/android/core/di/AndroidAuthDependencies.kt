@@ -378,7 +378,8 @@ internal class AndroidAuthDependencies(
             globalWatchBinding()?.takeIf {globalWatchTransport.current(it)}?.let { binding ->
                 com.ferrex.android.core.watch.BulkWatchSession(binding.scope.toString(),{globalWatchBinding()==binding && globalWatchTransport.current(binding)},
                     {request -> globalWatchTransport.previewBulk(binding,request)},
-                    {request,body -> globalWatchTransport.bulkCommand(binding,request,body)})
+                    {request,body -> globalWatchTransport.bulkCommand(binding,request,body)},
+                    {com.ferrex.android.core.watch.bulkWatchSupported(binding,connectedPlaybackRoot?.channels?.admittedState())})
             }
         }
     }

@@ -62,6 +62,9 @@ fn poster_action_message(
         (MenuButton::Details, MediaID::Series(id)) => {
             Some(UiShellMessage::ViewTvShow(id).into())
         }
+        (MenuButton::Watched, MediaID::Movie(_) | MediaID::Series(_)) => {
+            Some(super::super::bulk_watch::Message::Choose(media).into())
+        }
         (MenuButton::Save, MediaID::Movie(_) | MediaID::Series(_)) => Some(
             CollectionSaveMessage::OpenFromPoster(media, instance_key).into(),
         ),
@@ -314,7 +317,7 @@ mod tests {
             Some(UiMessage::CollectionSave(CollectionSaveMessage::OpenFromPoster(MediaID::Movie(id), origin)))
                 if id == movie && origin == key
         ));
-        for button in [MenuButton::Watched, MenuButton::Edit] {
+        for button in [MenuButton::Edit] {
             assert!(button.is_disabled());
             assert!(
                 poster_action_message(

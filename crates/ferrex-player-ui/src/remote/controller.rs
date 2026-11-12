@@ -18,6 +18,8 @@ pub(super) struct Controller {
     pub operation: Option<(Uuid, Intent, Status)>,
     waits: BTreeMap<Uuid, (Intent, IntentWait, Instant)>,
     pub offline: bool,
+    pub queue_open: bool,
+    pub queue_offset: Option<u32>,
     pub names: BTreeMap<String, String>,
     pub notice: Option<String>,
 }
@@ -107,6 +109,9 @@ pub fn followed_session(state: &State) -> Option<&Session> {
 }
 pub fn is_open(state: &State) -> bool {
     state.remote.controller.open
+}
+pub fn queue_is_open(state: &State) -> bool {
+    state.remote.controller.queue_open
 }
 fn msg(message: Message) -> DomainMessage {
     DomainMessage::Remote(message)
@@ -252,7 +257,58 @@ pub(super) fn update(
             state.remote.controller.open = true;
             state.remote.controller.staged = None;
         }
-        Message::CloseController => state.remote.controller.open = false,
+        Message::CloseController => {
+            state.remote.controller.open = false;
+            state.remote.controller.queue_open = false;
+        }
+        Message::OpenQueue => {
+            state.remote.controller.queue_open = true;
+            state.remote.controller.queue_offset = None;
+            if let Some(channel) = current(state)
+                .and_then(|(_, s)| s.channel.as_ref())
+                .map(|c| c.channel_id)
+            {
+                return channel_playback::refresh_queue(state, channel);
+            }
+        }
+        Message::CloseQueue => state.remote.controller.queue_open = false,
+        Message::QueuePage(offset) => {
+            state.remote.controller.queue_offset = Some(offset)
+        }
+        Message::QueueJump(key) => {
+            if let Some((to, session)) =
+                current(state).map(|(d, s)| (d.key, s.clone()))
+                && session.channel.is_none()
+            {
+                let queue = crate::domains::player::followed_queue::projection(
+                    state,
+                    &session,
+                    session.timeline.position_us,
+                    state.remote.controller.queue_offset,
+                );
+                if let Some(entry) = queue
+                    .entries
+                    .iter()
+                    .find(|entry| entry.item.key == key && !entry.locked)
+                    && let Some(media) = &entry.item.media_id
+                {
+                    submit(
+                        state,
+                        Intent::Play {
+                            to,
+                            item: Item {
+                                id: media.0,
+                                kind: Kind::Video,
+                            },
+                            from: From::Start,
+                            mode: Mode::Now,
+                            replace: false,
+                        },
+                    );
+                    state.remote.controller.queue_open = false;
+                }
+            }
+        }
         Message::PlayOn { item, from } => {
             state.remote.controller.staged = Some((item, from));
             state.remote.controller.open = true;
@@ -364,7 +420,7 @@ pub(super) fn update(
                 Err(error) => format!("Could not rename device: {error}"),
             });
             return Task::batch([
-                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices).task,
+                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices),
                 crate::domains::settings::workspace::update(state,crate::domains::settings::workspace::Message::Refresh).task,
             ]);
         }
@@ -482,6 +538,21 @@ pub fn wrap<'a>(
     if !state.remote.controller.open {
         return body.into();
     }
+    if state.remote.controller.queue_open {
+        if let Some((_, session)) = current(state) {
+            let position = server_now(state)
+                .map(|at| session.timeline.position_at(at))
+                .unwrap_or(session.timeline.position_us);
+            let queue = crate::domains::player::followed_queue::projection(
+                state,
+                session,
+                position,
+                state.remote.controller.queue_offset,
+            );
+            return crate::domains::ui::shell_ui::remote_scope::controller_scope(state,
+                crate::domains::player::followed_queue::panel(&queue,msg(Message::CloseQueue),|offset|msg(Message::QueuePage(offset)),|key|msg(Message::QueueJump(key))));
+        }
+    }
     let mut panel = column![
         row![
             text(if state.remote.controller.staged.is_some() {
@@ -515,6 +586,8 @@ pub fn wrap<'a>(
             / 1_000_000;
         panel =
             panel.push(text(format!("{}:{:02}", position / 60, position % 60)));
+        panel =
+            panel.push(action("Up next", Message::OpenQueue, "remote-up-next"));
         panel = panel.push(
             row![
                 action(
@@ -710,7 +783,7 @@ pub fn wrap<'a>(
             }
         );
         let mut details = column![
-            text(name).size(18),
+            container(text(name).size(18)).max_height(44).clip(true),
             text(status_line(state, device)).size(14)
         ]
         .spacing(4)

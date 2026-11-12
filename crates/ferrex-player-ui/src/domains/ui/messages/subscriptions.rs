@@ -69,6 +69,16 @@ pub fn subscription_with_keyboard(
                 state,
             ));
     let mut subscriptions = vec![];
+    if !state.interface_mode.is_tenfoot() {
+        subscriptions.push(event::listen_with(|event, _, _| match event {
+            RuntimeEvent::Keyboard(keyboard::Event::ModifiersChanged(
+                modifiers,
+            )) => Some(DomainMessage::Ui(
+                super::super::bulk_watch::Message::Modifiers(modifiers).into(),
+            )),
+            _ => None,
+        }));
+    }
     if keyboard_enabled {
         subscriptions.push(
             crate::domains::ui::settings_ui::keyboard::subscription(state),

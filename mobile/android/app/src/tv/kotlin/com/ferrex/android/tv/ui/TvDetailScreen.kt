@@ -77,6 +77,7 @@ import com.ferrex.android.core.detail.DetailActionRole
 import com.ferrex.android.core.detail.DetailPageAction
 import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.detail.DetailPageKind
+import com.ferrex.android.core.detail.withBulkWatchAvailability
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailRail
@@ -140,6 +141,7 @@ internal fun TvMediaDetailScreen(
     onMarkEpisodeWatched: (String, Boolean) -> Unit,
     onMarkSeriesWatched: (Long, Boolean) -> Unit,
     onBulkWatch: ((com.ferrex.android.core.watch.BulkWatchScope, Boolean) -> Unit)? = null,
+    bulkWatchAvailable: Boolean = false,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -160,6 +162,7 @@ internal fun TvMediaDetailScreen(
         imageResolutions,
         connectionStatus.networkActionsEnabled,
         connectionStatus.networkActionMessage,
+        bulkWatchAvailable,
     ) {
         detailResult?.let { result ->
             DetailPageMapper.toPage(
@@ -169,7 +172,7 @@ internal fun TvMediaDetailScreen(
                 imageResolutions = imageResolutions,
                 networkActionsEnabled = connectionStatus.networkActionsEnabled,
                 networkActionMessage = connectionStatus.networkActionMessage,
-            )
+            ).withBulkWatchAvailability(bulkWatchAvailable)
         }
     }
     // D11: a movie's or episode's global watch record supplies the toggle, Undo last and Retry

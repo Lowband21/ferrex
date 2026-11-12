@@ -463,6 +463,7 @@ impl ApiClient {
             code,
             delivery,
             status,
+
             message: None,
         };
         let current = || {
@@ -1984,7 +1985,7 @@ impl ApiClient {
         device_id: uuid::Uuid,
         device_name: String,
     ) -> Result<String> {
-        #[derive(serde::Deserialize)]
+        #[derive(Deserialize)]
         struct Renamed {
             device_name: String,
         }
@@ -3299,42 +3300,42 @@ mod tests {
                 .nth(1)
                 .unwrap()
             {
-                "/watch" => (
+                "/api/v1/watch" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"watch_retry","message":"busy","status":503,"delivery":"rejected"}}"#,
                 ),
-                "/channel" => (
+                "/api/v1/channel" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"channel_retry","status":503,"delivery":"rejected"}}"#,
                 ),
-                "/mismatch" => (
+                "/api/v1/mismatch" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"watch_retry","status":500,"delivery":"rejected"}}"#,
                 ),
-                "/ordinary" => (
+                "/api/v1/ordinary" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"channel_temporarily_unavailable","status":503,"delivery":"rejected"}}"#,
                 ),
-                "/wrong-status" => (
+                "/api/v1/wrong-status" => (
                     "500 Internal Server Error",
                     "application/json",
                     r#"{"error":{"code":"watch_retry","status":500,"delivery":"rejected"}}"#,
                 ),
-                "/no-status" => (
+                "/api/v1/no-status" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"watch_retry","delivery":"rejected"}}"#,
                 ),
-                "/uncertain" => (
+                "/api/v1/uncertain" => (
                     "503 Service Unavailable",
                     "application/json",
                     r#"{"error":{"code":"watch_retry","status":503,"delivery":"uncertain"}}"#,
                 ),
-                "/bare" => {
+                "/api/v1/bare" => {
                     ("503 Service Unavailable", "text/plain", "watch_retry")
                 }
                 _ => ("503 Service Unavailable", "application/json", "{broken"),
@@ -3394,6 +3395,7 @@ mod tests {
             PersonalChannelCommand, PersonalChannelCommandRequest,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use uuid::Uuid;
         let calls = AtomicUsize::new(0);
         let request = PersonalChannelCommandRequest {
             command_id: Uuid::from_u128(1),

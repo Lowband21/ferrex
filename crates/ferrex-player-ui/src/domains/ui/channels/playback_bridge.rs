@@ -6,7 +6,9 @@ use ferrex_player_playback::channel_mode as engine;
 #[path = "personal_playback_bridge.rs"]
 pub(crate) mod personal;
 
-fn wire(ticket: engine::ChannelPlaybackTicket) -> ChannelPlaybackTicket {
+pub(super) fn wire(
+    ticket: engine::ChannelPlaybackTicket,
+) -> ChannelPlaybackTicket {
     ChannelPlaybackTicket {
         directive_id: ticket.directive_id,
         channel_id: ticket.channel_id,

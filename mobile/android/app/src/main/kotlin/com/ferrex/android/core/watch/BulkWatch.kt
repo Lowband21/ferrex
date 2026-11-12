@@ -31,12 +31,23 @@ data class BulkWatchState(val phase: Phase = Phase.Idle, val preview: BulkWatchP
  * the existing identified-watch executor, never read from a later login. */
 internal data class BulkWatchSession(val ownerKey: String, val current: () -> Boolean,
     val preview: suspend (BulkWatchPreviewRequest) -> GlobalWatchReply<BulkWatchReceipt>,
-    val command: suspend (BulkWatchRequest,String) -> GlobalWatchReply<BulkWatchReceipt>)
+    val command: suspend (BulkWatchRequest,String) -> GlobalWatchReply<BulkWatchReceipt>,
+    val supportsFresh: () -> Boolean = { true })
+
+/** Capability facts authorize fresh work only for their exact current content binding. */
+internal fun bulkWatchSupported(binding: GlobalWatchBinding?, actual: com.ferrex.android.core.channels.ChannelFeatureState?): Boolean {
+    val feature = actual ?: return false
+    val current = feature.binding ?: return false
+    val capability = feature.capabilities?.personal_channels ?: return false
+    return binding != null && current.route == binding.route && current.policyRevision == binding.policyRevision &&
+        current.corpusRevision == binding.corpusRevision && capability.version == 1 && capability.bulk_watch_commands
+}
 
 /** One authenticated repository owns confirmation and exact-body retry. */
 internal class BulkWatchController(private var capture: () -> BulkWatchSession? = { null }, private val committed: () -> Unit) {
     private val _state=MutableStateFlow(BulkWatchState())
     val state=_state.asStateFlow()
+    val freshAvailable get() = capture()?.let { it.current() && it.supportsFresh() } == true
     private var generation=0L
     private var session:BulkWatchSession?=null
     private var body:String?=null
@@ -47,6 +58,7 @@ internal class BulkWatchController(private var capture: () -> BulkWatchSession? 
         if(_state.value.busy || _state.value.phase==BulkWatchState.Phase.Unknown || !stillCurrent()) return
         val captured=capture()?.takeIf {it.current()}
         if(captured==null) {_state.value=BulkWatchState(BulkWatchState.Phase.Error,message="Watch access is unavailable. Reconnect and try again.");return}
+        if (!captured.supportsFresh()) {_state.value=BulkWatchState(BulkWatchState.Phase.Error,message="Bulk watch actions aren’t available on this server.");return}
         session=captured
         val expected=++generation
         val preview=BulkWatchPreviewRequest(watched=watched,scope=scope)
@@ -66,6 +78,7 @@ internal class BulkWatchController(private var capture: () -> BulkWatchSession? 
     suspend fun confirm(stillCurrent:()->Boolean={true}) {
         val shown=_state.value
         if(shown.phase!=BulkWatchState.Phase.Confirm || !stillCurrent()) return
+        if (session?.supportsFresh?.invoke() != true) {_state.value=BulkWatchState(BulkWatchState.Phase.Error,message="Bulk watch actions aren’t available on this server.");return}
         val preview=shown.preview?:return
         val command=BulkWatchRequest(commandId=UUID.randomUUID().toString(),watched=preview.watched,scope=preview.scope,expectedResolved=shown.receipt?.resolved?:return)
         body=globalWatchJson.encodeToString(BulkWatchRequest.serializer(),command)

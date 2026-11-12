@@ -91,15 +91,17 @@ internal class ChannelController(
     private val delivered = linkedSetOf<String>()
     private val cancelledRemote = linkedSetOf<String>()
     fun cancelRemoteCommand(commandId: String) = synchronized(lock) {
-        if (cancelledRemote.size >= 64) cancelledRemote.remove(cancelledRemote.first())
+        // The binding retains at most64 live/cached operations and forgets only unreachable terminal work.
+        // Never evict cancellation independently of that owner: a metadata callback can outlive HTTP.
         cancelledRemote += commandId
     }
+    fun forgetRemoteCommand(commandId: String) = synchronized(lock) { cancelledRemote.remove(commandId) }
     fun remotePlaybackAllowed(commandId: String): Boolean = synchronized(lock) { commandId !in cancelledRemote }
 
     private data class Fence(val binding: ChannelBinding, val scene: ChannelScene, val read: Long)
     private data class Submission(val record: ChannelPendingRecord, val scene: ChannelScene, val admission: JournalAdmission,
         val runtime: ChannelPlaybackContext? = null, val livePlaybackIntent: Boolean = true, val startPaused: Boolean = false, val remoteOrigin: Boolean = false,
-        val sourceContinuation: SourceContinuation? = null)
+        val sourceContinuation: SourceContinuation? = null, val nativeContinuationCurrent: () -> Boolean = { true })
     private data class SourceContinuation(val original: ChannelSourceAction, val current: () -> Boolean)
 
     override fun sourceRecovery(): ChannelSourceAction? = synchronized(lock) {
@@ -689,7 +691,7 @@ internal class ChannelController(
             else ChannelMutation.update(id, preview.id, expectedRevision!!, preview is ChannelAuthoringPreview.Personal, capabilities.negotiation())
         submit(binding, mutation)
     }
-    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean = synchronized(lock) {
+    fun finite(binding: ChannelBinding, channelId: String, command: FiniteCommand, runtime: ChannelPlaybackContext.Finite? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.finiteSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Finite)?.session
@@ -697,9 +699,9 @@ internal class ChannelController(
         if (!finiteCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) || runtime.ticket != checked?.ticket))) return false
         val definition = s.selected?.takeIf { it.id == channelId }?.revision ?: session?.lineup?.definition_revision
         val request = FiniteCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
-        submit(binding, ChannelMutation.finite(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin)
+        submit(binding, ChannelMutation.finite(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)
     }
-    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean = synchronized(lock) {
+    fun personal(binding: ChannelBinding, channelId: String, command: PersonalCommand, runtime: ChannelPlaybackContext.Personal? = null, commandId: String = UUID.randomUUID().toString(), startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean = synchronized(lock) {
         val s = admittedState(); val capabilities = s.capabilities ?: return false; val mode = retainedMode ?: return false
         if (!current(binding) || !capabilities.personalSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Personal)?.session
@@ -707,7 +709,7 @@ internal class ChannelController(
         if (!personalCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) || runtime.ticket != checked?.ticket))) return false
         val definition = s.selected?.takeIf { it.id == channelId }?.revision ?: session?.definition_revision
         val request = PersonalCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
-        submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin)
+        submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)
     }
     fun archiveSelected(archived: Boolean): Boolean = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return false; val document = s.selected ?: return false
@@ -717,7 +719,7 @@ internal class ChannelController(
         if (target == ChannelArchiveTarget.Personal && !capabilities.personalSupported) return false
         submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))
     }
-    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: Boolean = false, remoteOrigin: Boolean = false): Boolean {
+    private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean {
         val s = mutableState.value
         if (!current(binding) || !s.recoveryRestored || s.pending != null || s.sending || mutationJob?.isActive == true) return false
         try { mutation.validate(binding.deviceId) } catch (_: Exception) { fail("channel_request_invalid"); return false }
@@ -726,7 +728,7 @@ internal class ChannelController(
         val admission = journal ?: return false
         admission.pending = record; admission.settled = null
         change { it.copy(pending = record, sending = true, failure = null) }
-        val submission = Submission(record, s.scene, admission, runtime, startPaused = startPaused, remoteOrigin = remoteOrigin); pendingOrigin = submission
+        val submission = Submission(record, s.scene, admission, runtime, startPaused = startPaused, remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent); pendingOrigin = submission
         launchMutation(binding, submission); return true
     }
     fun retryPending(): Boolean = synchronized(lock) {
@@ -756,24 +758,45 @@ internal class ChannelController(
     }
     /** Explicit Exit supersedes a failed observation after factual server readback. */
     suspend fun prepareExit(channelId: String): ChannelResult<Unit> {
-        state.first { !it.sending }
-        yield()
-        val refreshed = refreshRuntime(channelId)
-        if (refreshed is ChannelResult.Failure) return refreshed
-        val pair = synchronized(lock) { journal?.let { admission -> admission.pending?.let { admission to it } } }
-        if (pair != null) {
-            val (admission, pending) = pair
-            try { pendingStore.clear(pending.scope, pending.mutation.operationId) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { persistenceFailure(admission); return channelLocalFailure("channel_recovery_store_unavailable") }
-            synchronized(lock) {
-                if (admission.pending?.mutation?.operationId == pending.mutation.operationId) {
-                    admission.pending = null; admission.settled = null; pendingOrigin = null
-                    publishJournal(admission, sending = false); change { it.copy(failure = null) }
-                }
-            }
+        val starting = synchronized(lock) {
+            val binding = mutableState.value.binding ?: return channelLocalFailure("channel_authority_changed")
+            val admission = journal ?: return channelLocalFailure("channel_authority_changed")
+            Triple(binding, admission, admission.pending)
         }
-        return ChannelResult.Success(Unit)
+        state.first { !it.sending }; yield()
+        val finishing = synchronized(lock) {
+            if (journal !== starting.second || mutableState.value.binding != starting.first || !current(starting.first)) return channelLocalFailure("channel_authority_changed")
+            val pending = starting.second.pending
+            if (pending != null && (pending.mutation.operationId != starting.third?.mutation?.operationId || pending.mutation.body != starting.third?.mutation?.body)) return channelLocalFailure("channel_exit_superseded")
+            mutationJob
+        }
+        finishing?.join()
+        val captured = synchronized(lock) {
+            val (binding, admission, original) = starting
+            if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
+            if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending?.mutation?.operationId?.let { it != original?.mutation?.operationId } == true) return channelLocalFailure("channel_exit_superseded")
+            Triple(binding, admission, admission.pending)
+        }
+        val (binding, admission, pending) = captured
+        when (val refreshed = refreshRuntime(channelId)) { is ChannelResult.Failure -> return refreshed; else -> Unit }
+        synchronized(lock) {
+            if (journal !== admission || mutableState.value.binding != binding || !current(binding)) return channelLocalFailure("channel_authority_changed")
+            if (mutableState.value.sending || mutationJob?.isActive == true || admission.pending !== pending) return channelLocalFailure("channel_exit_superseded")
+            if (pending == null) return ChannelResult.Success(Unit)
+            // Reserve only this exact record during its durable removal. A later command cannot enter the gap.
+            publishJournal(admission, sending = true)
+        }
+        val original = requireNotNull(pending)
+        try { pendingStore.clear(original.scope, original.mutation.operationId) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { persistenceFailure(admission); return channelLocalFailure("channel_recovery_store_unavailable") }
+        return synchronized(lock) {
+            if (journal !== admission || mutableState.value.binding != binding || !current(binding) || admission.pending !== original)
+                return@synchronized channelLocalFailure("channel_authority_changed")
+            admission.pending = null; admission.settled = null; pendingOrigin = null
+            publishJournal(admission, sending = false); change { it.copy(failure = null) }
+            ChannelResult.Success(Unit)
+        }
     }
 
     /** Explicit recovery releases only this journal record, then reloads server state. */
@@ -971,7 +994,7 @@ internal class ChannelController(
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
                         else if (submission.runtime == null) submission.livePlaybackIntent && (submission.remoteOrigin || mutableState.value.scene == submission.scene)
                         else playbackCurrent(submission.runtime)
-                    if (directive != null && response.receipt?.directive_current != false && originCurrent &&
+                    if (directive != null && response.receipt?.directive_current != false && originCurrent && runCatching(submission.nativeContinuationCurrent).getOrDefault(false) &&
                         (!submission.remoteOrigin || remotePlaybackAllowed(mutation.operationId)) && directive.identity !in delivered) {
                         delivered += directive.identity; if (delivered.size > 256) delivered.remove(delivered.first())
                         val sessionRevision = response.session!!.revision

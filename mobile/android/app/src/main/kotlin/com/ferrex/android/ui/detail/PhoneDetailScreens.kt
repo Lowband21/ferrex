@@ -22,6 +22,7 @@ import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.detail.DetailPageAction
 import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.detail.DetailPageKind
+import com.ferrex.android.core.detail.withBulkWatchAvailability
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailLoadResult
@@ -105,6 +106,7 @@ internal fun PhoneDetailScreen(
         surfacedFreshness,
         connectionStatus.networkActionsEnabled,
         connectionStatus.networkActionMessage,
+        bulkActions?.available,
     ) {
         DetailPageMapper.toPage(
             result = detailResult,
@@ -113,7 +115,7 @@ internal fun PhoneDetailScreen(
             imageResolutions = imageResolutions,
             networkActionsEnabled = connectionStatus.networkActionsEnabled,
             networkActionMessage = connectionStatus.networkActionMessage,
-        )
+        ).withBulkWatchAvailability(bulkActions?.available == true)
     }
     // D11: the manual record's toggle, Undo last and Retry watch action are Rust's. Keyed on what
     // the projection reads (the page's route and kind, never its artwork), so an image emission

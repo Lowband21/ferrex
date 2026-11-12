@@ -245,11 +245,11 @@ class AndroidOrdinaryPlaybackRootTest {
                     val started=CompletableDeferred<OrdinaryLaunchResult>()
                     assertTrue(f.root.request(f.route,callerCurrent={true}) {started.complete(it)})
                     assertEquals(OrdinaryLaunchResult.Started,started.await());settle { f.prepared.size==1 }
-                    f.queue!!.refresh();adapter?.sample(null)
+                    f.queue!!.refresh();org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
                     val original=adapter?.state?.session
                     for(index in 1..2) {
                         f.events.ended();settle { f.host.activeRoute?.logicalMediaId==routes[index].logicalMediaId && f.prepared.size==index+1 }
-                        f.queue!!.refresh();adapter?.sample(null)
+                        f.queue!!.refresh();org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
                         assertEquals(routes[index],f.host.activeRoute)
                         assertEquals(index+1,f.begins.size)
                         if(adapter!=null) {
@@ -262,7 +262,7 @@ class AndroidOrdinaryPlaybackRootTest {
                     assertEquals(2,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
                     val independent=CompletableDeferred<OrdinaryLaunchResult>()
                     assertTrue(f.root.request(f.route,callerCurrent={true}) {independent.complete(it)})
-                    assertEquals(OrdinaryLaunchResult.Started,independent.await());settle {f.prepared.size==4};adapter?.sample(null)
+                    assertEquals(OrdinaryLaunchResult.Started,independent.await());settle {f.prepared.size==4};org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
                     if(adapter!=null) assertNotEquals(original!!.id,adapter.state.session!!.id)
                 } finally { f.host.close();f.server.shutdown() }
             }

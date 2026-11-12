@@ -24,7 +24,7 @@ pub(crate) fn needs_animation_frame<'a>(
 pub enum MenuButton {
     Play = 0,
     Details = 1,
-    Watched = 2, // Not implemented
+    Watched = 2,
     Save = 3,
     Edit = 4, // Not implemented
 }
@@ -35,7 +35,7 @@ impl MenuButton {
 
     /// Returns true when the menu has no implemented action for this row.
     pub fn is_disabled(&self) -> bool {
-        matches!(self, MenuButton::Watched | MenuButton::Edit)
+        matches!(self, MenuButton::Edit)
     }
 
     pub fn next_tenfoot_action(self) -> Self {

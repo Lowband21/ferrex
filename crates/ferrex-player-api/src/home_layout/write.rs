@@ -127,6 +127,7 @@ fn authentication(delivery: PersonalDelivery) -> PersonalChannelError {
         code: PersonalChannelCode::Authentication,
         delivery,
         status: None,
+
         message: None,
     }
 }

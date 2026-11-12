@@ -336,10 +336,10 @@ internal class PlaybackSessionHost(
                 if (live?.id != id) return@collectLatest
                 val loss = definiteAuthorityLoss(route)
                 if (loss != null) finish(id, authorized = false, reason = loss)
-                else if (!dependencies.isCurrent()) {
-                    val channel = session.context as? ChannelExecutionContext
-                    if (channel != null && channelRecoveryCurrent(channel)) channelNeedsAttention("The next item could not start. Retry, skip, or exit this channel.")
-                    else if (channel != null) finish(id, authorized = false, reason = PlaybackEndReason.AuthorityLost)
+                else if (!dependencies.isCurrent() && session.context is ChannelExecutionContext) {
+                    val channel = session.context as ChannelExecutionContext
+                    if (channelRecoveryCurrent(channel)) channelNeedsAttention("The next item could not start. Retry, skip, or exit this channel.")
+                    else finish(id, authorized = false, reason = PlaybackEndReason.AuthorityLost)
                 } else awaitCancellation()
             }
         }
@@ -629,7 +629,6 @@ internal class PlaybackSessionHost(
             if (!current()) { completed(PlaybackControlResult.Rejected); return false }
             return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
         }
-
         val captured = player
         val capturedSession = live
         val channel = context as? ChannelExecutionContext

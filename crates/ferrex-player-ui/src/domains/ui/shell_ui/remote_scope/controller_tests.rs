@@ -26,6 +26,8 @@ struct Frame {
     drop_native_lookup: bool,
     drop_scan_preflight: bool,
     requested_quit: Option<iced::window::Id>,
+    captured_channel_actions:
+        Option<Vec<crate::domains::ui::channels::ChannelsMessage>>,
 }
 #[derive(Default)]
 struct TextBounds(Vec<(String, Rectangle)>);
@@ -96,6 +98,7 @@ impl Frame {
             drop_native_lookup: false,
             drop_scan_preflight: false,
             requested_quit: None,
+            captured_channel_actions: None,
         }
     }
     fn operate(&mut self, mut op: Box<dyn Operation>) {
@@ -208,6 +211,15 @@ impl Frame {
                     message = *inner;
                 }
                 DomainMessage::Ui(message) => {
+                    if let crate::domains::ui::messages::UiMessage::Channels(
+                        action,
+                    ) = &message
+                        && let Some(captured) =
+                            self.captured_channel_actions.as_mut()
+                    {
+                        captured.push(action.clone());
+                        return iced::Task::none();
+                    }
                     let scan_preflight = matches!(&message,
                         crate::domains::ui::messages::UiMessage::Settings(
                             crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(
@@ -3290,6 +3302,8 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
                 frame.state.domains.ui.state.tenfoot_shell.header_focus,
                 Some(HeaderTarget::NowPlaying)
             );
+            frame
+                .assert_control_visible(&Id::from("tenfoot-header:NowPlaying"));
             frame.controller(SpatialAction::Activate).await;
         } else {
             frame.click_text("Now Playing").await;
@@ -3309,4 +3323,48 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
         assert!(!crate::remote::controller::is_open(&frame.state));
         assert_eq!(frame.state.domains.player.state.playback_attempt, attempt);
     }
+}
+
+#[tokio::test]
+async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
+    use crate::domains::ui::{
+        channels::{ChannelsMessage, desktop_rework_tests as channel_fixture},
+        types::ViewState,
+    };
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Player;
+    let ticket = channel_fixture::ticket(uuid::Uuid::new_v4(), 2);
+    channel_fixture::native(&mut state, &ticket);
+    state.domains.ui.state.channels.mode.sessions =
+        vec![channel_fixture::session(ticket, 5)];
+    state.domains.ui.state.channels.error =
+        Some("Could not advance the channel.".into());
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.captured_channel_actions = Some(vec![]);
+    frame.controller(SpatialAction::Activate).await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame.controller(SpatialAction::Activate).await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame.controller(SpatialAction::Activate).await;
+    frame.controller(SpatialAction::Back).await;
+    let actions = frame.captured_channel_actions.unwrap();
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            ChannelsMessage::RetryCommand,
+            ChannelsMessage::RecoverControl { skip: true },
+            ChannelsMessage::RecoverControl { skip: false },
+            ChannelsMessage::RecoverControl { skip: false }
+        ]
+    ));
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Player
+    ));
 }

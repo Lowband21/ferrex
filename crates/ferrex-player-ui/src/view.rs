@@ -638,6 +638,8 @@ fn view_content(
         };
 
     let with_collection_save = compose_browse_save(state, with_collection_save);
+    let with_collection_save =
+        ui::bulk_watch::compose(state, with_collection_save);
     let with_collection_save = if state.interface_mode.is_tenfoot()
         && state.domains.ui.state.tenfoot_shell.confirm_sign_out
     {

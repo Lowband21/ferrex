@@ -264,6 +264,8 @@ internal fun PhoneHomeScreen(
     }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
+    val bulkChannelState = channelFeature?.controller?.state?.collectAsState()?.value
+    val bulkWatchAvailable = bulkChannelState != null && watchRepository?.bulkWatch?.freshAvailable == true
     val coroutineScope = rememberCoroutineScope()
     val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
     val collectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
@@ -1525,8 +1527,16 @@ internal fun PhoneHomeScreen(
 
     com.ferrex.android.ui.watch.PhoneWatchHost(
         controller=watchRepository?.bulkWatch,
+        available=bulkWatchAvailable,
         context="${scope}:${selectedDetailRoute?.mediaId ?: selectedDestination.name}:${selectedDetailRoute?.selectedSeasonId}:${selectedBrowseLibraryId}:${activePlaybackContract?.logicalMediaId}",
-        resolve={ DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState,it) },
+        resolve={ target ->
+            val authority=requireNotNull(CollectionAuthority.fromVerifiedSession(state.serverUrl,state.user.id,state.sessionKey))
+            com.ferrex.android.ui.watch.resolvePhoneWatchDetail(target,
+                detailHydrations.values.toList() + listOfNotNull(hydratedDetail,DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState,target)),
+                collectionOccurrenceResolver,authority,
+                { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope,it) },
+                { com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted()!=false })
+        },
         stillCurrent={ com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted()!=false },
     ) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {

@@ -148,6 +148,7 @@ pub enum PlayerMessage {
     DisableFullscreen,
     ToggleSettings,
     ToggleQueue,
+    OpenOutputPicker,
     QueueJump(String, u64),
     QueuePage(u32),
     ToggleDiagnostics,
@@ -326,6 +327,7 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::DisableFullscreen => write!(f, "DisableFullscreen"),
             PlayerMessage::ToggleSettings => write!(f, "ToggleSettings"),
             PlayerMessage::ToggleQueue => write!(f, "ToggleQueue"),
+            PlayerMessage::OpenOutputPicker => write!(f, "OpenOutputPicker"),
             PlayerMessage::QueueJump(_, _) => write!(f, "QueueJump"),
             PlayerMessage::QueuePage(offset) => {
                 write!(f, "QueuePage({offset})")

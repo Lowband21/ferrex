@@ -46,7 +46,13 @@ pub fn controller_scope<'a>(
         state,
         content,
         "remote-controller".into(),
-        Some(Id::from("remote-close")),
+        Some(Id::from(
+            if crate::remote::controller::queue_is_open(state) {
+                "remote-queue-close"
+            } else {
+                "remote-close"
+            },
+        )),
         false,
     );
     scope.modal = true;
@@ -54,7 +60,13 @@ pub fn controller_scope<'a>(
     scope.allow_header = false;
     scope.header = false;
     scope.reveal_on_layout = true;
-    scope.back = DomainMessage::Remote(crate::remote::Message::CloseController);
+    scope.back = DomainMessage::Remote(
+        if crate::remote::controller::queue_is_open(state) {
+            crate::remote::Message::CloseQueue
+        } else {
+            crate::remote::Message::CloseController
+        },
+    );
     Element::new(scope)
 }
 pub fn controller_input(
@@ -64,7 +76,13 @@ pub fn controller_input(
     use crate::common::{focus::SpatialAction, messages::DomainUpdateResult};
     if action == SpatialAction::Back {
         return DomainUpdateResult::task(iced::Task::done(
-            DomainMessage::Remote(crate::remote::Message::CloseController),
+            DomainMessage::Remote(
+                if crate::remote::controller::queue_is_open(state) {
+                    crate::remote::Message::CloseQueue
+                } else {
+                    crate::remote::Message::CloseController
+                },
+            ),
         ));
     }
     if !matches!(action, SpatialAction::Move(_) | SpatialAction::Activate) {

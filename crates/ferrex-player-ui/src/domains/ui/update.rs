@@ -37,6 +37,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
         let _ = super::artwork::update(state, super::artwork::Message::Reload);
     }
     // Collection save learns the session before any update or delivered result (I2).
+    super::bulk_watch::synchronize(state);
     let synced = super::collection_save::sync_account(state);
     let mut result = update_ui_inner(state, message);
     result.task = Task::batch([
@@ -44,6 +45,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
         result.task,
         super::artwork::synchronize(state),
     ]);
+    super::bulk_watch::synchronize(state);
     result.events.extend(synced.events);
     result
 }
@@ -51,6 +53,9 @@ fn update_ui_inner(
     state: &mut State,
     message: UiMessage,
 ) -> DomainUpdateResult {
+    if let Some(selection) = super::bulk_watch::intercept(state, &message) {
+        return super::bulk_watch::update(state, selection);
+    }
     if state.domains.ui.state.artwork.editor.is_some()
         && matches!(&message, UiMessage::Shell(_))
     {
@@ -107,6 +112,7 @@ fn update_ui_inner(
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
         UiMessage::Artwork(msg) => super::artwork::update(state, msg),
+        UiMessage::BulkWatch(msg) => super::bulk_watch::update(state, msg),
         UiMessage::Exploration(msg) => super::exploration::update(state, msg),
         UiMessage::SearchSession(msg) => {
             super::search_sessions::update(state, msg)

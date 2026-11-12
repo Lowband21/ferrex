@@ -37,7 +37,7 @@ fn target(
     action: Action,
 ) -> Option<(MediaID, Option<SeriesID>, Option<f32>)> {
     match action {
-        Action::Details => Some((item.media_id, None, None)),
+        Action::Details | Action::Watch => Some((item.media_id, None, None)),
         Action::Save
             if matches!(
                 item.media_id,
@@ -298,6 +298,10 @@ pub(super) fn loaded(
         (Action::Details, MediaID::Episode(id)) => {
             shell_ui::update_shell_ui(state, UiShellMessage::ViewEpisode(id))
         }
+        (Action::Watch, media) => crate::domains::ui::bulk_watch::update(
+            state,
+            crate::domains::ui::bulk_watch::Message::Choose(media),
+        ),
         (Action::Save, _) => collection_save::update(
             state,
             CollectionSaveMessage::OpenFromPoster(

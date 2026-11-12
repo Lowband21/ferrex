@@ -55,6 +55,15 @@ const AUDIO_ID: &str = "10ft.player.audio";
 const FULLSCREEN_ID: &str = "10ft.player.fullscreen";
 const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
+const OUTPUTS_ID: &str = "10ft.player.outputs";
+const COMMAND_IDS: [&str; 6] = [
+    SUBTITLE_ID,
+    AUDIO_ID,
+    QUEUE_ID,
+    OUTPUTS_ID,
+    FULLSCREEN_ID,
+    EXIT_ID,
+];
 
 #[derive(Debug, Default)]
 struct OverlayRuntime {
@@ -429,12 +438,11 @@ impl PlayerOverlayLayout {
     }
 
     fn command_row_width() -> f32 {
-        Self::SUBTITLE_W
-            + Self::AUDIO_W
-            + Self::FULLSCREEN_W
-            + Self::EXIT_W
-            + Self::AUDIO_W
-            + Self::COMMAND_GAP * 4.0
+        COMMAND_IDS
+            .iter()
+            .map(|id| Self::command_button_width(id))
+            .sum::<f32>()
+            + Self::COMMAND_GAP * ((COMMAND_IDS.len() - 1) as f32)
     }
 
     fn command_row_x(viewport_width: f32) -> f32 {
@@ -451,41 +459,14 @@ impl PlayerOverlayLayout {
         viewport_height: f32,
         id: &str,
     ) -> FocusLayoutRect {
-        let x = match id {
-            SUBTITLE_ID => Self::command_row_x(viewport_width),
-            AUDIO_ID => {
-                Self::command_row_x(viewport_width)
-                    + Self::SUBTITLE_W
-                    + Self::COMMAND_GAP
-            }
-            QUEUE_ID => {
-                Self::command_row_x(viewport_width)
-                    + Self::SUBTITLE_W
-                    + Self::AUDIO_W
-                    + Self::COMMAND_GAP * 2.0
-            }
-            FULLSCREEN_ID => {
-                Self::command_row_x(viewport_width)
-                    + Self::AUDIO_W
-                    + Self::COMMAND_GAP
-                    + Self::SUBTITLE_W
-                    + Self::COMMAND_GAP
-                    + Self::AUDIO_W
-                    + Self::COMMAND_GAP
-            }
-            EXIT_ID => {
-                Self::command_row_x(viewport_width)
-                    + Self::AUDIO_W
-                    + Self::COMMAND_GAP
-                    + Self::SUBTITLE_W
-                    + Self::COMMAND_GAP
-                    + Self::AUDIO_W
-                    + Self::COMMAND_GAP
-                    + Self::FULLSCREEN_W
-                    + Self::COMMAND_GAP
-            }
-            _ => Self::command_row_x(viewport_width),
-        };
+        let x = Self::command_row_x(viewport_width)
+            + COMMAND_IDS
+                .iter()
+                .take_while(|candidate| **candidate != id)
+                .map(|candidate| {
+                    Self::command_button_width(candidate) + Self::COMMAND_GAP
+                })
+                .sum::<f32>();
         let width = Self::command_button_width(id);
 
         FocusLayoutRect::new(
@@ -990,6 +971,13 @@ fn overlay(
             QUEUE_ID,
             "Up next",
             PlayerMessage::ToggleQueue,
+            &focused_id,
+            scale
+        ),
+        command_button(
+            OUTPUTS_ID,
+            "Devices",
+            PlayerMessage::OpenOutputPicker,
             &focused_id,
             scale
         ),
@@ -1558,6 +1546,18 @@ fn focusables_for_viewport(
             true,
         )
         .push_layout_if(
+            OUTPUTS_ID,
+            PlayerOverlayLayout::focus_layout(
+                PlayerOverlayLayout::command_button_rect(
+                    viewport_width,
+                    viewport_height,
+                    OUTPUTS_ID,
+                ),
+            ),
+            visible,
+            true,
+        )
+        .push_layout_if(
             FULLSCREEN_ID,
             PlayerOverlayLayout::focus_layout(
                 PlayerOverlayLayout::command_button_rect(
@@ -1683,6 +1683,7 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         PREVIOUS_ID => PlayerMessage::PreviousEpisode,
         NEXT_ID => PlayerMessage::NextEpisode,
         QUEUE_ID => PlayerMessage::ToggleQueue,
+        OUTPUTS_ID => PlayerMessage::OpenOutputPicker,
         SUBTITLE_ID => PlayerMessage::ToggleSubtitleMenu,
         AUDIO_ID => PlayerMessage::ToggleSettings,
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,

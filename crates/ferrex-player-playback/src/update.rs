@@ -672,6 +672,9 @@ where
     let state: &mut PlayerDomainState = context.playback;
 
     match &message {
+        PlayerMessage::OpenOutputPicker => {
+            return DomainUpdateResult::task(Task::none());
+        }
         PlayerMessage::ToggleQueue => {
             state.queue_open = !state.queue_open;
             state.controls = true;
@@ -902,6 +905,7 @@ where
 
     match message {
         PlayerMessage::ToggleQueue
+        | PlayerMessage::OpenOutputPicker
         | PlayerMessage::QueueJump(_, _)
         | PlayerMessage::QueuePage(_) => {
             unreachable!("queue inputs handled before source routing")

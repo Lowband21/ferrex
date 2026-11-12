@@ -30,6 +30,7 @@ pub enum Action {
     Details,
     Play,
     Save,
+    Watch,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -47,7 +48,7 @@ pub struct StateData {
 #[derive(Debug)]
 struct LayoutMenu {
     poster: PosterInstanceKey,
-    messages: [Option<UiMessage>; 3],
+    messages: [Option<UiMessage>; 4],
 }
 
 /// Capture the actual owner-produced commands when the menu opens. A target
@@ -56,15 +57,16 @@ pub fn capture_layout_menu(state: &mut State, poster: &PosterInstanceKey) {
     let occurrence = runtime::layout::occurrence_for_poster(state, poster);
     let menu = occurrence.map(|occurrence| LayoutMenu {
         poster: poster.clone(),
-        messages: [Action::Play, Action::Details, Action::Save].map(|action| {
-            layout_message(
-                state,
-                runtime::layout::visit(state),
-                occurrence.clone(),
-                poster.clone(),
-                action,
-            )
-        }),
+        messages: [Action::Play, Action::Details, Action::Save, Action::Watch]
+            .map(|action| {
+                layout_message(
+                    state,
+                    runtime::layout::visit(state),
+                    occurrence.clone(),
+                    poster.clone(),
+                    action,
+                )
+            }),
     });
     state.domains.ui.state.home_rows.actions.layout_menu = menu;
 }
@@ -91,6 +93,7 @@ pub fn layout_menu_message(
         MenuButton::Play => 0,
         MenuButton::Details => 1,
         MenuButton::Save => 2,
+        MenuButton::Watched => 3,
         _ => return None,
     };
     menu.messages[index].clone()

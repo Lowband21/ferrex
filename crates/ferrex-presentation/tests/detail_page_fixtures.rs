@@ -992,3 +992,25 @@ fn partial_aggregates_offer_both_scoped_actions_without_undo() {
         ));
     }
 }
+
+#[test]
+fn aggregate_clear_does_not_depend_on_resume_eligibility() {
+    for kind in [DetailKind::Series, DetailKind::Season] {
+        let mut facts = episodes(
+            kind,
+            Some(row(10_000, Some(1_800_000))),
+            true,
+            EpisodeProgress::Ready,
+        );
+        facts.watch = Some(watch(WatchKnowledge::Partial {
+            watched: 0,
+            total: 3,
+            in_progress: 0,
+        }));
+        let view = project(&facts);
+        assert!(view.action(DetailActionKind::Resume).is_none());
+        assert!(view.action(DetailActionKind::Play).is_some());
+        assert!(view.action(DetailActionKind::MarkUnwatched).is_some());
+        assert!(view.action(DetailActionKind::UndoWatch).is_none());
+    }
+}

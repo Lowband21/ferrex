@@ -1333,6 +1333,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if crate::remote::controller::is_open(state) {
                 return super::remote_scope::controller_input(state, action);
             }
+            if let Some(result) =
+                super::super::bulk_watch::spatial_input(state, action)
+            {
+                return result;
+            }
             if tenfoot::access::active(state) {
                 return tenfoot::access::update(
                     state,

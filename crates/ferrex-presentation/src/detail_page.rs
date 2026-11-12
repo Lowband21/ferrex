@@ -1109,7 +1109,16 @@ fn watch_actions(facts: &DetailFacts) -> Vec<DetailAction> {
                 watched,
                 total,
                 in_progress,
-            } => (watched < total, watched > 0 || in_progress > 0),
+            } => (
+                watched < total,
+                watched > 0
+                    || in_progress > 0
+                    // Aggregate Resume counts exclude short saved positions.
+                    // The confirmed bulk preview decides whether clearing this
+                    // scope changes anything; it does not change Resume policy.
+                    || total > 0
+                        && matches!(facts.kind, DetailKind::Series | DetailKind::Season),
+            ),
             WatchKnowledge::Known { watched, .. } => (!watched, watched),
             _ => (true, false),
         };

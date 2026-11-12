@@ -161,6 +161,8 @@ internal fun TvHomeScreen(
     }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
+    val bulkChannelState = channelFeature?.feature?.controller?.state?.collectAsState()?.value
+    val bulkWatchAvailable = bulkChannelState != null && watchRepository?.bulkWatch?.freshAvailable == true
     val coroutineScope = rememberCoroutineScope()
     val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
     val observedCollectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
@@ -1402,6 +1404,7 @@ internal fun TvHomeScreen(
             onMarkMovieWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markMovieWatched(mediaId, watched) } },
             onMarkEpisodeWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markEpisodeWatched(mediaId, watched) } },
             onMarkSeriesWatched = { _, _ -> },
+            bulkWatchAvailable = bulkWatchAvailable,
             onBulkWatch = { target,watched -> coroutineScope.launch { watchRepository?.bulkWatch?.request(target,watched) {com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)} } },
             manualWatch = detailManualWatch,
             onManualWatch = { original -> coroutineScope.launch {

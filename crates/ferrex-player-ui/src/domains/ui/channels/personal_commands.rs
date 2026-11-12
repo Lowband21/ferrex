@@ -623,6 +623,7 @@ where
                     ferrex_player_api::channels::PersonalChannelCode::Transport,
                 delivery: PersonalDelivery::ReadOnly,
                 status: None,
+
                 message: None,
             }),
         };

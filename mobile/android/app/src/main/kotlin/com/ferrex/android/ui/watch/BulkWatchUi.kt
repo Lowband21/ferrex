@@ -27,12 +27,15 @@ internal class PhoneWatchSelection {
     var keys by mutableStateOf(emptyList<String>()); private set
     var limitReached by mutableStateOf(false); private set
     private val routes = mutableMapOf<String, MediaRouteArgs>()
+    var revision = 0L; private set
+    private var contextKey: String? = null
     val active get() = keys.isNotEmpty()
     fun key(route: MediaRouteArgs) = "${route.mediaType}:${route.mediaId}"
     fun selected(route: MediaRouteArgs) = key(route) in keys
-    fun clear() { keys = owner.clear().keys; routes.clear(); limitReached = false }
-    fun context(value: String) { keys = owner.setContext(value).keys; if (keys.isEmpty()) routes.clear() }
+    fun clear() { revision++; keys = owner.clear().keys; routes.clear(); limitReached = false }
+    fun context(value: String) { if(contextKey != value) { revision++; contextKey=value }; keys = owner.setContext(value).keys; if (keys.isEmpty()) routes.clear() }
     fun toggle(route: MediaRouteArgs) {
+        revision++
         // Touch has no range gesture: only the activated key crosses the bridge.
         // The owner retains earlier selections; a large grid is never serialized.
         routes[key(route)]=route
@@ -40,54 +43,88 @@ internal class PhoneWatchSelection {
         keys = next.keys; limitReached = next.limitReached
         routes.keys.retainAll(keys.toSet())
     }
-    fun resolve(resolve: (MediaRouteArgs) -> DetailLoadResult): List<MediaId> {
-        fun episode(e: EpisodeDetail) = MediaId(MediaId.Kind.Episode,WireUuid(e.id))
-        return keys.asSequence().flatMap { key ->
-            val route = requireNotNull(routes[key])
-            (when (route.mediaType) {
-                BrowseMediaType.Movie -> listOf(MediaId(MediaId.Kind.Movie,WireUuid(route.mediaId)))
-                BrowseMediaType.Episode -> listOf(MediaId(MediaId.Kind.Episode,WireUuid(route.mediaId)))
+    suspend fun resolve(resolve: suspend (MediaRouteArgs) -> DetailLoadResult, stillCurrent: () -> Boolean = { true }): List<MediaId> {
+        val expected = revision
+        fun current() = revision == expected && stillCurrent()
+        check(current()) { "Selection changed. Select the items again." }
+        val selected = keys.map { requireNotNull(routes[it]) }
+        val ids = linkedSetOf<MediaId>()
+        fun add(id: MediaId) {
+            check(ids.size < 500 || id in ids) { "Select at most 500 playable items. Mark a whole series from its detail page." }
+            ids.add(id)
+        }
+        for (route in selected) {
+            check(current()) { "Selection changed. Select the items again." }
+            when (route.mediaType) {
+                BrowseMediaType.Movie -> add(MediaId(MediaId.Kind.Movie,WireUuid(route.mediaId)))
+                BrowseMediaType.Episode -> add(MediaId(MediaId.Kind.Episode,WireUuid(route.mediaId)))
                 BrowseMediaType.Series -> {
-                    val detail = resolve(route) as? DetailLoadResult.Series ?: error("Load the selected series' episodes before marking it.")
-                    check(detail.detail.episodesAvailability is EpisodesAvailability.Available) { "Reload episodes before marking this selection." }
-                    detail.detail.episodes.filter { it.seasonNumber > 0 && it.fileId != null }.map(::episode)
+                    val detail = resolve(route) as? DetailLoadResult.Series ?: error("Couldn’t load the selected series. Retry this action.")
+                    check(current()) { "Selection changed. Select the items again." }
+                    check(detail.route.mediaId == route.mediaId && detail.route.libraryId == route.libraryId && detail.detail.episodesAvailability is EpisodesAvailability.Available) {
+                        "Couldn’t load the selected series' episodes. Retry this action."
+                    }
+                    for (episode in detail.detail.episodes) if (episode.seasonNumber > 0 && episode.fileId != null)
+                        add(MediaId(MediaId.Kind.Episode,WireUuid(episode.id)))
                 }
                 BrowseMediaType.Season -> {
-                    val detail = resolve(route) as? DetailLoadResult.Season ?: error("Reload the selected season's episodes.")
-                    detail.episodes.filter { it.fileId != null }.map(::episode)
+                    val detail = resolve(route) as? DetailLoadResult.Season ?: error("Couldn’t load the selected season. Retry this action.")
+                    check(current() && detail.route.mediaId == route.mediaId && detail.route.libraryId == route.libraryId) { "Selection changed. Select the items again." }
+                    for (episode in detail.episodes) if (episode.fileId != null) add(MediaId(MediaId.Kind.Episode,WireUuid(episode.id)))
                 }
-                else -> emptyList()
-            }).asSequence()
-        }.distinct().take(501).toList().also { check(it.isNotEmpty()) { "No available items in this selection." }; check(it.size <= 500) { "Select at most 500 playable items. Mark a whole series from its detail page." } }
+                else -> error("This selection cannot be marked watched.")
+            }
+        }
+        check(current()) { "Selection changed. Select the items again." }
+        check(ids.isNotEmpty()) { "No available items in this selection." }
+        return ids.toList()
     }
+    suspend fun request(controller: BulkWatchController, watched: Boolean, resolve: suspend (MediaRouteArgs) -> DetailLoadResult, stillCurrent: () -> Boolean) {
+        val expected=revision
+        val current = { revision == expected && stillCurrent() }
+        val ids=resolve(resolve,current)
+        if(current()) controller.request(BulkWatchScope.Items(ids),watched,current)
+    }
+
 }
-internal data class BulkWatchActions(val selection: PhoneWatchSelection?, val request: (BulkWatchScope,Boolean) -> Unit)
+internal data class BulkWatchActions(val selection: PhoneWatchSelection?, val available: Boolean, val request: (BulkWatchScope,Boolean) -> Unit)
 internal val LocalBulkWatchActions = staticCompositionLocalOf<BulkWatchActions?> { null }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PhoneWatchHost(controller: BulkWatchController?, context: String, resolve: (MediaRouteArgs) -> DetailLoadResult,
+internal fun PhoneWatchHost(controller: BulkWatchController?, available: Boolean, context: String, resolve: suspend (MediaRouteArgs) -> DetailLoadResult,
     stillCurrent: () -> Boolean, content: @Composable () -> Unit) {
     val selection = remember(controller) { PhoneWatchSelection() }
     LaunchedEffect(context) { selection.context(context) }
     val scope = rememberCoroutineScope()
+    val latestContext by rememberUpdatedState(context)
+    var resolvingSelection by remember { mutableStateOf(false) }
     var selectionError by remember { mutableStateOf<String?>(null) }
     val operation = controller?.state?.collectAsState()?.value
-    val blocked = operation?.busy == true || operation?.phase == BulkWatchState.Phase.Unknown
+    val blocked = resolvingSelection || operation?.busy == true || operation?.phase == BulkWatchState.Phase.Unknown
     val request: (BulkWatchScope,Boolean) -> Unit = { target,watched -> scope.launch { controller?.request(target,watched,stillCurrent) } }
-    CompositionLocalProvider(LocalBulkWatchActions provides BulkWatchActions(selection,request)) {
+    CompositionLocalProvider(LocalBulkWatchActions provides BulkWatchActions(selection,available,request)) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) { content() }
             if (selection.active) Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().padding(8.dp)) {
                     Text("${selection.keys.size} selected")
                     if (selection.limitReached) Text("Select at most 500 items.")
+                    if (!available) Text("Bulk watch actions aren’t available on this server.")
+                    if (resolvingSelection) Text("Checking selected episodes…")
                     selectionError?.let { Text(it) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(true,false).forEach { watched -> TextButton(onClick = {
-                            runCatching { selection.resolve(resolve) }.onSuccess { request(BulkWatchScope.Items(it),watched); selectionError=null }
-                                .onFailure { selectionError=it.message }
-                        }, enabled=controller!=null && !blocked) { Text(bulkWatchActionLabel(WatchScopeKind.ITEMS,watched)) } }
+                            val expected=selection.revision
+                            val pressedContext=context
+                            scope.launch {
+                                resolvingSelection=true;selectionError=null
+                                try { controller?.let { selection.request(it,watched,resolve) { stillCurrent() && latestContext==pressedContext } } }
+                                catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                catch(error: Exception) { if(selection.revision==expected && latestContext==pressedContext) selectionError=error.message }
+                                finally { resolvingSelection=false }
+                            }
+                        }, enabled=controller!=null && available && !blocked) { Text(bulkWatchActionLabel(WatchScopeKind.ITEMS,watched)) } }
                         TextButton(onClick = { selection.clear(); selectionError=null }) { Text("Clear") }
                     }
                 }
@@ -149,3 +186,24 @@ internal fun aggregateScope(page: DetailPageModel): BulkWatchScope? = page.route
     DetailPageKind.Season -> BulkWatchScope.Season(id)
     else -> null
 } }
+
+/** Resolve only a selected aggregate, reusing current-authority retained metadata when complete. */
+internal suspend fun resolvePhoneWatchDetail(
+    target: MediaRouteArgs,
+    retained: List<DetailLoadResult>,
+    resolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver?,
+    authority: com.ferrex.android.core.collections.CollectionAuthority,
+    permitted: (String) -> Boolean,
+    stillCurrent: () -> Boolean,
+): DetailLoadResult {
+    fun matches(result: DetailLoadResult) = result.route.mediaType == target.mediaType && result.route.mediaId == target.mediaId &&
+        result.route.libraryId == target.libraryId && result.route.libraryId?.let(permitted) == true &&
+        result !is DetailLoadResult.Missing && (result !is DetailLoadResult.Series || result.detail.episodesAvailability is EpisodesAvailability.Available)
+    check(stillCurrent() && target.libraryId?.let(permitted)==true) { "Watch access changed. Reload and try again." }
+    retained.firstOrNull(::matches)?.let { return it }
+    val result = resolver?.resolve(authority,com.ferrex.android.core.collections.CollectionMediaId(target.mediaType.routeValue,target.mediaId))
+    check(stillCurrent()) { "Watch access changed. Reload and try again." }
+    val detail=(result as? com.ferrex.android.core.api.ApiResult.Success)?.data
+    check(detail!=null && matches(detail)) { "Couldn’t load the selected episodes. Retry this action." }
+    return detail
+}

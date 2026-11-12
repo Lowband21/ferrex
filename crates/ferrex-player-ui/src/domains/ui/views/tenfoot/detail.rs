@@ -633,12 +633,15 @@ struct PanelBandMeasure {
 pub enum TenFootDetailAction {
     Primary,
     StartOver,
+    PlayOn,
     /// Retry watch state, beside Play from beginning (D12).
     Retry,
     Save,
     Series,
     Season,
     PlaySeason,
+    MarkWatched,
+    MarkUnwatched,
     Back,
 }
 
@@ -777,6 +780,7 @@ pub enum PanelHeadingPart {
     Range,
     Status,
     Playback(TenFootDetailAction),
+    Watch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1160,6 +1164,7 @@ impl SeasonPlayback {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TenFootDetailActivation {
     PlayMedia(MediaID),
+    PlayOn(MediaID),
     /// Resume exactly where the label says, in milliseconds (D10).
     PlayMediaAt(MediaID, u64),
     PlayMediaFromStart(MediaID),
@@ -1170,6 +1175,8 @@ enum TenFootDetailActivation {
     ViewSeries(SeriesID),
     ViewEpisode(EpisodeID),
     Save(MediaID),
+    BulkWatch(MediaID, bool),
+    ChooseBulkWatch(MediaID),
     Back,
     Inspect,
 }
@@ -1197,6 +1204,31 @@ struct TenFootDetailPanel {
 }
 
 impl TenFootDetailPanel {
+    fn selected_season(&self) -> Option<SeasonID> {
+        if !matches!(self.id, TenFootDetailPanelId::SeriesSeasons(_)) {
+            return None;
+        }
+        self.season_playback
+            .as_ref()
+            .map(|playback| playback.season)
+            .or_else(|| {
+                self.items.iter().find_map(|item| match item.id {
+                    TenFootDetailItemId::Season(id)
+                        if item.rail_item.selected =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+            })
+    }
+    fn season_watch_focus(&self) -> Option<TenFootDetailFocusId> {
+        Some(TenFootDetailFocusId::PanelHeading {
+            panel: self.id.clone(),
+            item: TenFootDetailItemId::Season(self.selected_season()?),
+            part: PanelHeadingPart::Watch,
+        })
+    }
     fn single_season_actions(&self) -> bool {
         matches!(self.id, TenFootDetailPanelId::SeriesSeasons(_))
             && self.items.len() == 1
@@ -1989,6 +2021,7 @@ impl TenFootDetailData {
                 next: next_episode.map(MediaID::Episode),
                 first: first_episode.map(MediaID::Episode),
                 series: Some(series_id),
+                watch: Some(MediaID::Series(series_id)),
                 ..Default::default()
             },
         );
@@ -2171,6 +2204,7 @@ impl TenFootDetailData {
             crate::domains::ui::views::detail::page::Targets {
                 next: next_episode.map(MediaID::Episode),
                 first: first_episode.map(MediaID::Episode),
+                watch: Some(MediaID::Season(season_id)),
                 ..Default::default()
             },
         );
@@ -2437,7 +2471,12 @@ impl TenFootDetailData {
                 })
             }
             TenFootDetailFocusId::PanelHeading { panel, item, part } => {
-                if matches!(part, PanelHeadingPart::Playback(_)) {
+                if *part == PanelHeadingPart::Watch {
+                    self.panel(panel)
+                        .and_then(|p| p.season_watch_focus())
+                        .as_ref()
+                        == Some(focus)
+                } else if matches!(part, PanelHeadingPart::Playback(_)) {
                     self.season_playback_for_focus(focus).is_some()
                 } else {
                     self.heading_reading_panels.contains(panel)
@@ -2502,7 +2541,9 @@ impl TenFootDetailData {
         preferred_index: usize,
     ) -> Option<TenFootDetailFocusId> {
         if panel.single_season_actions() {
-            return panel.playback_focus(0);
+            return panel
+                .playback_focus(0)
+                .or_else(|| panel.season_watch_focus());
         }
         let index = preferred_index.min(panel.items.len().saturating_sub(1));
         panel
@@ -2519,7 +2560,10 @@ impl TenFootDetailData {
         panel: &TenFootDetailPanel,
         preferred_index: usize,
     ) -> Option<TenFootDetailFocusId> {
-        if let Some(focus) = panel.playback_focus(0) {
+        if let Some(focus) = panel
+            .playback_focus(0)
+            .or_else(|| panel.season_watch_focus())
+        {
             return Some(focus);
         }
         let card = self.focus_for_panel_index(panel, preferred_index)?;
@@ -2657,6 +2701,19 @@ impl TenFootDetailData {
             return Some(spec.activation.clone());
         }
         match focus {
+            TenFootDetailFocusId::PanelHeading {
+                panel,
+                part: PanelHeadingPart::Watch,
+                ..
+            } => self
+                .contains_focus(focus)
+                .then(|| self.panel(panel)?.selected_season())
+                .flatten()
+                .map(|season| {
+                    TenFootDetailActivation::ChooseBulkWatch(MediaID::Season(
+                        season,
+                    ))
+                }),
             TenFootDetailFocusId::Title(_)
             | TenFootDetailFocusId::Description(_)
             | TenFootDetailFocusId::PanelHeading { .. } => None,
@@ -2821,6 +2878,48 @@ impl TenFootDetailData {
                     .items
                     .iter()
                     .position(|candidate| candidate.id() == item)?;
+                if part == PanelHeadingPart::Watch {
+                    let panel_ref = self.panel(&panel)?;
+                    let watch = panel_ref.season_watch_focus();
+                    return match direction {
+                        SpatialDirection::Left => panel_ref
+                            .season_playback
+                            .as_ref()
+                            .and_then(|p| {
+                                panel_ref.playback_focus(
+                                    p.actions.len().saturating_sub(1),
+                                )
+                            })
+                            .or(watch),
+                        SpatialDirection::Up
+                            if self.heading_reading_panels.contains(&panel) =>
+                        {
+                            Some(TenFootDetailFocusId::PanelHeading {
+                                panel,
+                                item,
+                                part: PanelHeadingPart::Status,
+                            })
+                        }
+                        SpatialDirection::Up => self.focus_before_panel(
+                            panel_index,
+                            item_index,
+                            columns,
+                        ),
+                        SpatialDirection::Down
+                            if panel_ref.single_season_actions() =>
+                        {
+                            self.next_populated_panel(panel_index)
+                                .and_then(|next| {
+                                    self.entry_focus_for_panel_index(next, 0)
+                                })
+                                .or(watch)
+                        }
+                        SpatialDirection::Down => {
+                            self.focus_for_panel_index(panel_ref, item_index)
+                        }
+                        _ => watch,
+                    };
+                }
                 if let PanelHeadingPart::Playback(action) = part {
                     let panel_ref = self.panel(&panel)?;
                     let playback = panel_ref.season_playback.as_ref()?;
@@ -2836,6 +2935,11 @@ impl TenFootDetailData {
                             if index + 1 < playback.actions.len() =>
                         {
                             panel_ref.playback_focus(index + 1)
+                        }
+                        SpatialDirection::Right
+                            if panel_ref.season_watch_focus().is_some() =>
+                        {
+                            panel_ref.season_watch_focus()
                         }
                         SpatialDirection::Up
                             if self.heading_reading_panels.contains(&panel) =>
@@ -2881,7 +2985,9 @@ impl TenFootDetailData {
                     }
                     (SpatialDirection::Down, PanelHeadingPart::Status) => {
                         if let Some(focus) =
-                            self.panel(&panel)?.playback_focus(0)
+                            self.panel(&panel)?.playback_focus(0).or_else(
+                                || self.panel(&panel)?.season_watch_focus(),
+                            )
                         {
                             return Some(focus);
                         }
@@ -2945,7 +3051,9 @@ impl TenFootDetailData {
                                 panel_ref,
                                 item_index - columns,
                             )
-                        } else if let Some(focus) = panel_ref.playback_focus(0)
+                        } else if let Some(focus) = panel_ref
+                            .playback_focus(0)
+                            .or_else(|| panel_ref.season_watch_focus())
                         {
                             Some(focus)
                         } else if self.heading_reading_panels.contains(&panel) {
@@ -3712,7 +3820,8 @@ pub fn update_tenfoot_detail(
             let focus = if matches!(
                 retained,
                 Some(TenFootDetailFocusId::PanelHeading {
-                    part: PanelHeadingPart::Playback(_),
+                    part: PanelHeadingPart::Playback(_)
+                        | PanelHeadingPart::Watch,
                     ..
                 })
             ) {
@@ -4598,8 +4707,9 @@ fn view_season_playback<'a>(
     focused: Option<&TenFootDetailFocusId>,
     plan: &DetailLayoutPlan,
 ) -> Option<Element<'a, UiMessage>> {
-    let playback = panel.season_playback.as_ref()?;
-    if playback.actions.is_empty() {
+    let playback = panel.season_playback.as_ref();
+    let watch_focus = panel.season_watch_focus();
+    if playback.is_none_or(|p| p.actions.is_empty()) && watch_focus.is_none() {
         return None;
     }
     let mut controls =
@@ -4608,7 +4718,10 @@ fn view_season_playback<'a>(
     copy_style.overflow = DetailTextOverflow::Wrap;
     copy_style.measure =
         (plan.content_width - 2.0 * panel_band_padding(plan) - 32.0).max(1.0);
-    for spec in &playback.actions {
+    for (playback, spec) in playback
+        .into_iter()
+        .flat_map(|p| p.actions.iter().map(move |s| (p, s)))
+    {
         let focus = playback.focus(&panel.id, spec.action);
         let mut label = Column::new().push(budgeted_text(
             spec.label.clone(),
@@ -4645,6 +4758,28 @@ fn view_season_playback<'a>(
             &panel.id,
             focused,
             PanelHeadingPart::Playback(spec.action),
+            plan,
+        ));
+    }
+    if let Some(focus) = watch_focus {
+        let button =
+            button(budgeted_text("Watch season…", copy_style, Length::Shrink))
+                .padding([8.0, 16.0])
+                .style(tenfoot_button_style(
+                    tenfoot_surface_tokens(
+                        plan,
+                        DetailForegroundSurface::ControlShelf,
+                        DetailTone::Neutral,
+                    ),
+                    DetailTone::Neutral,
+                    focused == Some(&focus),
+                ))
+                .on_press(TenFootDetailMessage::Activate(focus).into());
+        controls = controls.push(view_panel_heading_part(
+            button.into(),
+            &panel.id,
+            focused,
+            PanelHeadingPart::Watch,
             plan,
         ));
     }
@@ -5267,7 +5402,15 @@ fn tenfoot_shelf_at(
     let facts = DetailFacts {
         kind,
         playback,
-        watch: None,
+        watch: match targets.watch {
+            Some(MediaID::Series(id)) => {
+                page::series_watch(state, id).map(|w| w.facts)
+            }
+            Some(MediaID::Season(id)) => {
+                page::season_watch(state, id).map(|w| w.facts)
+            }
+            _ => None,
+        },
         save: None,
         readiness: page::readiness(state),
         policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
@@ -5288,6 +5431,10 @@ fn tenfoot_shelf_at(
         let slot = match action.kind {
             DetailActionKind::StartOver => TenFootDetailAction::StartOver,
             DetailActionKind::RetryWatch => TenFootDetailAction::Retry,
+            DetailActionKind::MarkWatched => TenFootDetailAction::MarkWatched,
+            DetailActionKind::MarkUnwatched => {
+                TenFootDetailAction::MarkUnwatched
+            }
             DetailActionKind::Recovery {
                 kind: RecoveryKind::Back,
             } => TenFootDetailAction::Back,
@@ -5312,6 +5459,25 @@ fn tenfoot_shelf_at(
             activation,
             source: Some(action.kind),
         });
+    }
+    if let Some(item) = targets
+        .item
+        .filter(|item| matches!(item, MediaID::Movie(_) | MediaID::Episode(_)))
+    {
+        let index = specs
+            .iter()
+            .position(|spec| spec.action == TenFootDetailAction::Back)
+            .unwrap_or(specs.len());
+        specs.insert(
+            index,
+            DetailActionSpec {
+                action: TenFootDetailAction::PlayOn,
+                label: "Play on…".into(),
+                subtitle: String::new(),
+                activation: TenFootDetailActivation::PlayOn(item),
+                source: None,
+            },
+        );
     }
     (specs, note, gate)
 }
@@ -5389,6 +5555,18 @@ fn tenfoot_activation(
             })
         }
         DetailEffect::Watch {
+            command: WatchCommand::MarkWatched | WatchCommand::MarkUnwatched,
+        } => {
+            let media = targets.watch?;
+            let watched = matches!(
+                effect,
+                DetailEffect::Watch {
+                    command: WatchCommand::MarkWatched
+                }
+            );
+            Some(TenFootDetailActivation::BulkWatch(media, watched))
+        }
+        DetailEffect::Watch {
             command: WatchCommand::Reload,
         } => Some(TenFootDetailActivation::RefreshWatch),
         DetailEffect::Recover {
@@ -5421,6 +5599,7 @@ fn task_for_activation(
     activation: Option<TenFootDetailActivation>,
 ) -> Task<DomainMessage> {
     match activation {
+        Some(TenFootDetailActivation::PlayOn(item))=>Task::done(DomainMessage::Remote(crate::remote::Message::PlayOn{item:ferrex_remote_core::wire::Item{id:item.to_uuid(),kind:ferrex_remote_core::wire::Kind::Video},from:ferrex_remote_core::wire::From::Start})),
         Some(TenFootDetailActivation::PlayMedia(media_id)) => {
             Task::done(DomainMessage::Ui(
                 PlaybackMessage::PlayMediaWithId(media_id).into(),
@@ -5463,6 +5642,13 @@ fn task_for_activation(
         Some(TenFootDetailActivation::ViewEpisode(episode_id)) => Task::done(
             DomainMessage::Ui(UiShellMessage::ViewEpisode(episode_id).into()),
         ),
+        Some(TenFootDetailActivation::BulkWatch(media,watched))=>Task::done(DomainMessage::Ui(crate::domains::ui::bulk_watch::Message::Open(match media {
+            MediaID::Series(id)=>ferrex_core::domain::watch::BulkWatchScope::Series{id:id.0},
+            MediaID::Season(id)=>ferrex_core::domain::watch::BulkWatchScope::Season{id:id.0},
+            _=>ferrex_core::domain::watch::BulkWatchScope::Items{ids:vec![media]},
+        },watched).into())),
+        Some(TenFootDetailActivation::ChooseBulkWatch(media)) => Task::done(DomainMessage::Ui(
+            crate::domains::ui::bulk_watch::Message::Choose(media).into())),
         Some(TenFootDetailActivation::Save(media)) => Task::done(DomainMessage::Ui(
             crate::domains::ui::collection_save::CollectionSaveMessage::Open(media).into(),
         )),
@@ -6084,9 +6270,13 @@ fn tenfoot_surface_style(
 fn action_tone(action: TenFootDetailAction) -> DetailTone {
     match action {
         TenFootDetailAction::Primary => DetailTone::Accent,
-        TenFootDetailAction::StartOver => DetailTone::Neutral,
+        TenFootDetailAction::StartOver | TenFootDetailAction::PlayOn => {
+            DetailTone::Neutral
+        }
         TenFootDetailAction::Retry => DetailTone::Neutral,
-        TenFootDetailAction::Save => DetailTone::Neutral,
+        TenFootDetailAction::Save
+        | TenFootDetailAction::MarkWatched
+        | TenFootDetailAction::MarkUnwatched => DetailTone::Neutral,
         TenFootDetailAction::Series
         | TenFootDetailAction::Season
         | TenFootDetailAction::PlaySeason => DetailTone::Neutral,
@@ -6499,6 +6689,7 @@ mod tests {
                     PanelHeadingPart::Status => {
                         before_after_copy(retained_window, end, 80)
                     }
+                    PanelHeadingPart::Watch => "Watch season…".into(),
                     PanelHeadingPart::Playback(_) => unreachable!(
                         "this fixture has no season playback controls"
                     ),
@@ -7396,6 +7587,99 @@ mod tests {
             panel: panel.id.clone(),
             item: panel.items[item_index].id(),
         }
+    }
+
+    #[test]
+    fn season_watch_control_reaches_the_selected_scope_and_rejects_a_stale_selector()
+     {
+        let mut data = detail_data(&[2]);
+        let panel = &mut data.panels[0];
+        panel.id =
+            TenFootDetailPanelId::SeriesSeasons(SeriesID(Uuid::from_u128(90)));
+        panel.items = vec![season_item(0), season_item(1)];
+        panel.items[1].rail_item.selected = true;
+        let watch = data
+            .entry_focus_for_panel_index(&data.panels[0], 0)
+            .unwrap();
+        assert!(matches!(
+            &watch,
+            TenFootDetailFocusId::PanelHeading {
+                part: PanelHeadingPart::Watch,
+                ..
+            }
+        ));
+        assert_eq!(
+            data.activation_for_focus(&watch),
+            Some(TenFootDetailActivation::ChooseBulkWatch(MediaID::Season(
+                season_id(2)
+            )))
+        );
+        let card = data
+            .move_focus(Some(&watch), SpatialDirection::Down, 4, 1)
+            .unwrap();
+        assert_eq!(card, panel_focus(&data, 0, 1));
+        assert_eq!(
+            data.move_focus(Some(&card), SpatialDirection::Up, 4, 1),
+            Some(watch.clone())
+        );
+        data.panels[0].items[1].rail_item.selected = false;
+        data.panels[0].items[0].rail_item.selected = true;
+        assert!(!data.contains_focus(&watch));
+        assert_eq!(
+            data.activation_for_focus(&watch),
+            None,
+            "a stale season control cannot retarget a new season"
+        );
+        let fresh = data
+            .entry_focus_for_panel_index(&data.panels[0], 1)
+            .unwrap();
+        assert_eq!(
+            data.activation_for_focus(&fresh),
+            Some(TenFootDetailActivation::ChooseBulkWatch(MediaID::Season(
+                season_id(1)
+            )))
+        );
+    }
+
+    #[tokio::test]
+    async fn single_season_watch_action_skips_a_hidden_selector_and_reveals_its_control()
+     {
+        let mut data = detail_data(&[1, 2]);
+        data.panels[0].id =
+            TenFootDetailPanelId::SeriesSeasons(SeriesID(Uuid::from_u128(90)));
+        data.panels[0].items = vec![season_item(0)];
+        data.panels[0].items[0].rail_item.selected = true;
+        let watch = data
+            .entry_focus_for_panel_index(&data.panels[0], 0)
+            .unwrap();
+        let next = data
+            .move_focus(Some(&watch), SpatialDirection::Down, 4, 1)
+            .unwrap();
+        assert_eq!(next, panel_focus(&data, 1, 0));
+        assert_eq!(
+            data.move_focus(Some(&next), SpatialDirection::Up, 4, 1),
+            Some(watch.clone())
+        );
+        assert!(!data.contains_focus(&panel_focus(&data, 0, 0)));
+        let state = detail_reading_state();
+        let plan = tenfoot_detail_layout_plan(&state);
+        let detail = TenFootDetailState::new();
+        let mut native = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(plan.content_width, 8192.0),
+            view_panel(
+                &state,
+                &detail,
+                &data.panels[0],
+                Some(&watch),
+                &plan,
+                None,
+            ),
+        );
+        assert!(native.find("Select season").is_err());
+        let button = native.find("Watch season…").unwrap().bounds();
+        let reveal = native.find(focus_reveal_id(&watch)).unwrap().bounds();
+        assert!(button.height <= reveal.height && button.width <= reveal.width);
     }
 
     #[test]

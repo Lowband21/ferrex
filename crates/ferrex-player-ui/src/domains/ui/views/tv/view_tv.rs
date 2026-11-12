@@ -284,6 +284,8 @@ pub fn view_series_detail(
                 "play-selected-season",
             );
             input.site = page::DetailSite::SeasonSelector;
+            input.watch = page::season_watch(state, season_id);
+            input.watch_target = Some(MediaID::Season(season_id));
             if let Some(selector) = &mut model.season_selector {
                 selector.actions = tv_actions(input).0;
             }
@@ -434,13 +436,16 @@ pub fn view_season_detail(
         })
         .collect();
 
-    let (actions, context) = tv_actions(TvActionInput::new(
+    let mut input = TvActionInput::new(
         state,
         DetailKind::Season,
         next_episode.as_ref(),
         selectors::select_first_episode_for_season(state, *season_id),
         "play-season",
-    ));
+    );
+    input.watch = page::season_watch(state, *season_id);
+    input.watch_target = Some(MediaID::Season(*season_id));
+    let (actions, context) = tv_actions(input);
     model.actions = actions;
     if next_episode.is_none() {
         ensure_recovery_actions(&mut model.actions);
@@ -862,6 +867,16 @@ fn decorate_episode_rail(
         item.progress = progress;
         item.selected =
             selected == Some(play_intent::MediaKey(episode.id.to_uuid()));
+        if crate::domains::ui::bulk_watch::is_selected(
+            state,
+            MediaID::Episode(episode.id),
+        ) {
+            item.selected = true;
+            item.badge = Some(match item.badge.take() {
+                Some(watch) => format!("Selected · {watch}"),
+                None => "Selected".into(),
+            });
+        }
         item.on_play = Some((
             detail_page::episode_play_label(
                 matches!(

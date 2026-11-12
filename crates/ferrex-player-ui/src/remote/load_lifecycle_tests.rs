@@ -355,10 +355,16 @@ async fn channel_cancel_overtakes_resume_and_late_native_preparation_then_resend
                 received: Instant::now(),
             },
         ));
-        assert!(
-            app.remote.pending.is_none(),
-            "Cancel must overtake the unfinished Resume"
+        assert_eq!(
+            app.remote.pending.as_ref().unwrap().command.id,
+            cancel.id,
+            "Cancel overtakes Resume but still awaits its factual settlement"
         );
+        assert!(!app.remote.completed.iter().any(|(c, _)| c.id == cancel.id));
+        // This B phase has positively not submitted its HTTP request. Merely
+        // dispatching a submitted cleanup would not provide this NoEffect proof.
+        drop(tick(&mut app));
+        assert!(app.remote.pending.is_none());
         assert!(app.remote.queue.is_empty());
         assert!(
             app.domains
@@ -423,5 +429,195 @@ async fn channel_cancel_overtakes_resume_and_late_native_preparation_then_resend
             );
         }
         drop((dispatch, metadata));
+    }
+}
+
+#[tokio::test]
+async fn canonical_channel_cancel_retires_only_its_queued_admission_and_preserves_unrelated_pending()
+ {
+    for queued in [false, true] {
+        let (mut app, source) = fixture();
+        let ordinary = incoming(&source);
+        let ordinary_task = execute(&mut app, ordinary.clone());
+        let key = IntentKey {
+            controller: app.remote.you.unwrap(),
+            id: Uuid::new_v4(),
+        };
+        let channel = ChannelSession {
+            channel_id: Uuid::new_v4(),
+            kind: ChannelKind::Finite,
+            title: Text::new("Evening films").unwrap(),
+        };
+        let session = SessionId(Uuid::new_v4());
+        let load = Command {
+            id: command_id(app.remote.boot, key, b"load-channel"),
+            intent: Some(key),
+            body: CommandBody::LoadChannel {
+                session,
+                owner_rev: OwnerRev::LOCAL,
+                channel: channel.clone(),
+                start: Start::Playing,
+            },
+        };
+        if queued {
+            drop(update(
+                &mut app,
+                Message::Wire {
+                    frame: ServerFrame::Command(load.clone()),
+                    received: Instant::now(),
+                },
+            ));
+        }
+        let cancel = Command {
+            id: command_id(app.remote.boot, key, b"cancel-channel"),
+            intent: Some(key),
+            body: CommandBody::ExitChannel { session, channel },
+        };
+        drop(update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(cancel.clone()),
+                received: Instant::now(),
+            },
+        ));
+        assert_eq!(
+            app.remote.pending.as_ref().unwrap().command.id,
+            ordinary.id
+        );
+        assert!(app.remote.queue.is_empty());
+        assert_eq!(app.remote.state.session.as_ref().unwrap().id, source.id);
+        let receipt = &app
+            .remote
+            .completed
+            .iter()
+            .find(|(c, _)| c.id == cancel.id)
+            .unwrap()
+            .1;
+        assert_eq!(
+            matches!(receipt, CommandResult::Ok),
+            queued,
+            "only a positively retired queued admission proves local NoEffect"
+        );
+        assert!(
+            app.remote.completed.iter().any(|(c, r)| c.id == load.id
+                && matches!(r, CommandResult::Err { .. }))
+        );
+        drop(update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(load),
+                received: Instant::now(),
+            },
+        ));
+        assert_eq!(
+            app.remote.pending.as_ref().unwrap().command.id,
+            ordinary.id
+        );
+        assert!(app.domains.ui.state.channels.remote_operation.is_none());
+        drop(ordinary_task);
+    }
+}
+
+#[tokio::test]
+async fn conditional_source_restore_rejects_cancel_and_local_input_even_when_idle_again()
+ {
+    for change in ["unchanged", "cancel", "local-play-stop", "back"] {
+        let (mut app, source) = fixture();
+        let key = IntentKey {
+            controller: app.remote.you.unwrap(),
+            id: Uuid::new_v4(),
+        };
+        let channel = ChannelSession {
+            channel_id: Uuid::new_v4(),
+            kind: ChannelKind::Finite,
+            title: Text::new("Evening films").unwrap(),
+        };
+        let exit = Command {
+            id: command_id(app.remote.boot, key, b"exit-channel"),
+            intent: Some(key),
+            body: CommandBody::ExitChannel {
+                session: source.id,
+                channel: channel.clone(),
+            },
+        };
+        // The real Exit's positively released post-native/input facts are the
+        // adapter boundary; B's HTTP/receipt behavior has its own transport tests.
+        app.remote.template = None;
+        app.remote.state.session = None;
+        app.domains.player.state.current_media_id = None;
+        app.domains.player.state.external_mpv_snapshot = None;
+        app.remote.source_exit = Some(SourceExitContinuation {
+            command: exit,
+            attempt: app.domains.player.state.playback_attempt,
+            native: None,
+            media: None,
+        });
+        if change == "cancel" {
+            let cancel = Command {
+                id: command_id(app.remote.boot, key, b"cancel-channel"),
+                intent: Some(key),
+                body: CommandBody::ExitChannel {
+                    session: source.id,
+                    channel: channel.clone(),
+                },
+            };
+            drop(update(
+                &mut app,
+                Message::Wire {
+                    frame: ServerFrame::Command(cancel),
+                    received: Instant::now(),
+                },
+            ));
+            drop(tick(&mut app));
+        } else if change == "local-play-stop" || change == "back" {
+            drop(local_start(&mut app));
+            // No current-media/native fact remains with which to distinguish
+            // this later idle state: the retained original input owner matters.
+        }
+        let restore = Command {
+            id: command_id(app.remote.boot, key, b"restore-channel"),
+            intent: Some(key),
+            body: CommandBody::LoadChannel {
+                session: source.id,
+                owner_rev: OwnerRev::LOCAL,
+                channel,
+                start: Start::Paused,
+            },
+        };
+        drop(update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(restore.clone()),
+                received: Instant::now(),
+            },
+        ));
+        if change == "unchanged" {
+            assert_eq!(
+                app.remote.pending.as_ref().unwrap().command.id,
+                restore.id
+            );
+            assert_eq!(
+                app.domains
+                    .ui
+                    .state
+                    .channels
+                    .remote_operation
+                    .as_ref()
+                    .unwrap()
+                    .id,
+                restore.id
+            );
+        } else {
+            assert!(app.remote.pending.is_none(), "{change}");
+            assert!(
+                app.domains.ui.state.channels.remote_operation.is_none(),
+                "{change}"
+            );
+            assert!(
+                app.remote.completed.iter().any(|(c, r)| c.id == restore.id
+                    && matches!(r, CommandResult::Err { .. })),
+                "{change}"
+            );
+        }
     }
 }

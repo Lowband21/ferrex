@@ -1530,7 +1530,8 @@ async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_r
             }
         }
     })
-    .await?;
+    .await
+    .context("initial named roster with both devices")?;
     let device = frame
         .devices
         .iter()
@@ -1559,7 +1560,8 @@ async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_r
             }
         }
     })
-    .await?;
+    .await
+    .context("target Bye offline roster")?;
     let revoked = server
         .post(v1::auth::device::REVOKE)
         .add_header(
@@ -1586,6 +1588,7 @@ async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_r
             }
         }
     })
-    .await?;
+    .await
+    .context("offline device revocation roster removal")?;
     Ok(())
 }

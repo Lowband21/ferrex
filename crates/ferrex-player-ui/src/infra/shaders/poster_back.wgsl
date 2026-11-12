@@ -615,8 +615,8 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
         let btn_coverage = 1.0 - smoothstep(0.0, btn_aa, btn_dist);
 
         if btn_coverage > 0.0 {
-            // Watched and Edit have no implemented menu action.
-            let is_grayed = (i == BTN_WATCHED) || (i == BTN_EDIT);
+            // Edit remains unavailable. Watched opens the confirmed bulk action.
+            let is_grayed = i == BTN_EDIT;
             let is_selected = (i == selected_btn) && !is_grayed;
             let is_hovered = (i == hovered_btn) && !is_grayed;
             let is_active = is_selected || is_hovered;
@@ -658,7 +658,7 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Render icons and labels on top of buttons
     for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
-        let is_grayed = (i == BTN_WATCHED) || (i == BTN_EDIT);
+        let is_grayed = i == BTN_EDIT;
         let is_selected = (i == selected_btn) && !is_grayed;
         let is_hovered = (i == hovered_btn) && !is_grayed;
 

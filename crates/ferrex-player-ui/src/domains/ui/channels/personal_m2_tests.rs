@@ -50,6 +50,7 @@ fn changed() -> PersonalChannelError {
         code: PersonalChannelCode::PreviewStale,
         delivery: PersonalDelivery::Rejected,
         status: Some(409),
+
         message: None,
     }
 }
