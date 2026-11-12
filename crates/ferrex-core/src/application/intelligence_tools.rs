@@ -479,6 +479,7 @@ impl IntelligenceToolError {
                 "tool response could not be serialized safely",
             ),
             MediaError::Io(_)
+            | MediaError::RetryableTransaction(_)
             | MediaError::Http(_)
             | MediaError::HttpStatus { .. }
             | MediaError::Internal(_) => Self::new(

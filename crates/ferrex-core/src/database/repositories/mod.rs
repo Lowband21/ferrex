@@ -24,6 +24,7 @@ pub mod semantic_discovery;
 pub mod setup_claims;
 pub mod sync_sessions;
 pub mod transcripts;
+pub mod transaction_retry;
 pub mod users;
 pub mod watch_metrics;
 pub mod watch_status;

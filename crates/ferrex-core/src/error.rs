@@ -31,6 +31,10 @@ pub enum MediaError {
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
+    /// All bounded transaction attempts were confirmed rolled back.
+    #[error("{0}")]
+    RetryableTransaction(&'static str),
+
     #[error("Invalid media file: {0}")]
     InvalidMedia(String),
 
