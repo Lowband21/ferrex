@@ -1,0 +1,196 @@
+{
+  "status": "success",
+  "data": {
+    "mode": {
+      "revision": 5,
+      "active_channel_id": "00000000-0000-0000-0000-000000000001",
+      "device_id": "00000000-0000-0000-0000-000000000002",
+      "generation": 2
+    },
+    "session": {
+      "kind": "personal",
+      "session": {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "channel_id": "00000000-0000-0000-0000-000000000001",
+        "schema_version": 2,
+        "revision": 4,
+        "definition_revision": 1,
+        "scheduler_revision": 2,
+        "status": "needs_attention",
+        "round": {
+          "round_id": "00000000-0000-0000-0000-000000000004",
+          "number": 0,
+          "source_ids": [
+            "00000000-0000-0000-0000-000000000005"
+          ],
+          "next_index": 1,
+          "visited_source_ids": [
+            "00000000-0000-0000-0000-000000000005"
+          ]
+        },
+        "current_turn": {
+          "turn_id": "00000000-0000-0000-0000-000000000006",
+          "source_id": "00000000-0000-0000-0000-000000000005",
+          "round_id_at_commit": "00000000-0000-0000-0000-000000000004",
+          "definition_revision": 1,
+          "source_revision": 1,
+          "committed_at": 0,
+          "progress_policy": "ordinary",
+          "turn_length": {
+            "kind": "episode_count",
+            "episodes": 3
+          },
+          "collection_processing": "after_episode",
+          "caught_up": "wait",
+          "content_hash": "sha256:fixture",
+          "items": [
+            {
+              "occurrence_id": "00000000-0000-0000-0000-000000000101",
+              "viewing_id": "00000000-0000-0000-0000-000000000201",
+              "media_id": {
+                "Episode": "00000000-0000-0000-0000-000000000501"
+              },
+              "canonical_media_key": {
+                "kind": "episode",
+                "provider": "tmdb",
+                "series_id": 42,
+                "season_number": 1,
+                "episode_number": 1
+              },
+              "canonical_series_key": {
+                "provider": "tmdb",
+                "series_id": 42
+              },
+              "title": "Episode 1",
+              "duration_ms": 600000,
+              "initial_position_ms": 0,
+              "progress_policy": "ordinary",
+              "cursor_id": null,
+              "cursor_cycle": null
+            },
+            {
+              "occurrence_id": "00000000-0000-0000-0000-000000000102",
+              "viewing_id": "00000000-0000-0000-0000-000000000202",
+              "media_id": {
+                "Episode": "00000000-0000-0000-0000-000000000502"
+              },
+              "canonical_media_key": {
+                "kind": "episode",
+                "provider": "tmdb",
+                "series_id": 42,
+                "season_number": 1,
+                "episode_number": 2
+              },
+              "canonical_series_key": {
+                "provider": "tmdb",
+                "series_id": 42
+              },
+              "title": "Unavailable item",
+              "duration_ms": null,
+              "initial_position_ms": 0,
+              "progress_policy": "ordinary",
+              "cursor_id": null,
+              "cursor_cycle": null,
+              "notice": {
+                "code": "channel_item_unavailable",
+                "message": "This item is no longer available."
+              }
+            },
+            {
+              "occurrence_id": "00000000-0000-0000-0000-000000000103",
+              "viewing_id": "00000000-0000-0000-0000-000000000203",
+              "media_id": {
+                "Episode": "00000000-0000-0000-0000-000000000503"
+              },
+              "canonical_media_key": {
+                "kind": "episode",
+                "provider": "tmdb",
+                "series_id": 42,
+                "season_number": 1,
+                "episode_number": 3
+              },
+              "canonical_series_key": {
+                "provider": "tmdb",
+                "series_id": 42
+              },
+              "title": "Episode 3",
+              "duration_ms": 600000,
+              "initial_position_ms": 0,
+              "progress_policy": "ordinary",
+              "cursor_id": null,
+              "cursor_cycle": null
+            }
+          ]
+        },
+        "item_index": 1,
+        "position_ms": 0,
+        "duration_ms": null,
+        "ticket": {
+          "directive_id": "00000000-0000-0000-0000-000000000007",
+          "channel_id": "00000000-0000-0000-0000-000000000001",
+          "session_id": "00000000-0000-0000-0000-000000000003",
+          "occurrence_id": "00000000-0000-0000-0000-000000000102",
+          "server_generation": 2,
+          "lease_epoch": null,
+          "media_id": {
+            "Episode": "00000000-0000-0000-0000-000000000502"
+          },
+          "resume_position_ms": 0,
+          "viewing_binding": {
+            "version": 1,
+            "turn_id": "00000000-0000-0000-0000-000000000006",
+            "source_id": "00000000-0000-0000-0000-000000000005",
+            "viewing_id": "00000000-0000-0000-0000-000000000202",
+            "canonical_media_key": {
+              "kind": "episode",
+              "provider": "tmdb",
+              "series_id": 42,
+              "season_number": 1,
+              "episode_number": 2
+            },
+            "progress_policy": "ordinary",
+            "cursor_id": null,
+            "cursor_cycle": null
+          }
+        },
+        "source_states": [
+          {
+            "source_id": "00000000-0000-0000-0000-000000000005",
+            "traversal_revision": 0,
+            "state": "ready",
+            "suspended_turn_id": null
+          }
+        ],
+        "future": {
+          "forecast_revision": "fixture",
+          "definition_revision": 1,
+          "scheduler_revision": 2,
+          "watch_revision": 3,
+          "policy_revision": 1,
+          "corpus_revision": 1,
+          "evaluated_at": 0,
+          "refresh_after_ms": 30000,
+          "stale": true,
+          "turns": [],
+          "notices": [
+            {
+              "source_id": "00000000-0000-0000-0000-000000000005",
+              "state": "unavailable",
+              "code": "channel_next_selection_failed",
+              "message": "The next channel item could not be selected. Retry or skip this turn."
+            }
+          ],
+          "has_more": false
+        }
+      }
+    },
+    "directive": null,
+    "receipt": {
+      "command_id": "00000000-0000-0000-0000-000000000008",
+      "mode_revision": 5,
+      "session_revision": 4,
+      "replayed": false,
+      "directive_current": true
+    }
+  }
+}

@@ -216,6 +216,12 @@ pub struct PersonalSourceState {
     pub state: SourceReadiness,
     pub suspended_turn_id: Option<Uuid>,
 }
+/// Permission-safe explanation attached to one retained committed occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelItemNotice {
+    pub code: String,
+    pub message: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommittedTurnItem {
     pub occurrence_id: Uuid,
@@ -229,6 +235,8 @@ pub struct CommittedTurnItem {
     pub progress_policy: ChannelProgressPolicy,
     pub cursor_id: Option<Uuid>,
     pub cursor_cycle: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<ChannelItemNotice>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommittedTurn {

@@ -1,0 +1,14 @@
+[
+  {"error":{"code":"channel_retry","message":"channel_retry","status":503,"delivery":"rejected"}},
+  {"error":{"code":"watch_retry","message":"watch_retry","status":503,"delivery":"rejected"}},
+  {"error":{"code":"channel_mode_revision_changed","message":"channel mode revision changed; reload before retrying","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_session_revision_changed","message":"channel session revision changed; reload before retrying","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_stale_ticket","message":"stale channel playback ticket","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_playback_owned_by_another_device","message":"channels are active on another device; takeover is not supported","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_duplicate_observation","message":"duplicate or out-of-order channel observation","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_load_not_confirmed","message":"no confirmed observation is accepted from a failed load","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_exhausted","message":"channel is exhausted; start again explicitly","status":400,"delivery":"rejected"}},
+  {"error":{"code":"command_id_reused","message":"channel_command_id_reused","status":409,"delivery":"rejected"}},
+  {"error":{"code":"command_id_reused","message":"watch_command_id_reused","status":409,"delivery":"rejected"}},
+  {"error":{"code":"channel_request_uncertain","message":"commit acknowledgement was lost","status":500,"delivery":"uncertain"}}
+]
