@@ -708,6 +708,41 @@ class DetailPageModelsTest {
     )
 
     @Test
+    fun artworkDemandFollowsNextUpSeasonAndRevealedEpisodeWindow() {
+        val series = seriesDetail()
+        val seasons = (1..2).map { number -> SeasonDetail("season-$number", number, "Season $number", null, null, 20, null,
+            DetailImageSet(poster = key("season-$number-poster", BrowseImageCategory.Poster))) }
+        val episodes = (1..2).associateWith { season -> (1..20).map { number ->
+            episodeDetail(id = "s${season}e$number", episodeNumber = number,
+                images = DetailImageSet(still = key("s${season}e$number-still", BrowseImageCategory.Episode)))
+                .copy(seasonId = "season-$season", seasonNumber = season)
+        } }
+        val result = DetailLoadResult.Series(route(BrowseMediaType.Series, series.id, series.libraryId),
+            SeriesBundleDetail(series, seasons, episodes, EpisodesAvailability.Available(40)))
+        val watch = WatchRepositoryState(nextEpisodes = mapOf(1234L to WatchNextEpisode(
+            WatchEpisodeKey(1234, 2, 17), "s2e17", "next up")))
+        val policy = DetailImagePrefetchPolicy(visibleRailItemWindow = 5, maxImageKeys = 12)
+        val page = DetailPageMapper.toPage(result, watch, prefetchPolicy = policy)
+        assertEquals("season-2", page.seasonSelector?.selectedSeasonId)
+        assertEquals("s2e17", page.rail(DetailRailKind.Episodes)?.items?.single { it.selected }?.stableId)
+        val demand = DetailPageMapper.imageKeys(result, policy, watch)
+        assertEquals(page.imageKeys.toList(), demand.toList())
+        assertTrue(demand.contains(key("s2e17-still", BrowseImageCategory.Episode)))
+        assertFalse(demand.contains(key("s2e1-still", BrowseImageCategory.Episode)))
+        assertFalse(demand.contains(key("s1e17-still", BrowseImageCategory.Episode)))
+        assertEquals(5, demand.count { it.category == BrowseImageCategory.Episode })
+        assertTrue(demand.size <= policy.maxImageKeys)
+        // A deliberate selector/Parent route overrides the default next-up season.
+        val selected = result.copy(route = result.route.copy(selectedSeasonId = "season-1", selectedEpisodeId = "s1e19"))
+        val selectedPage = DetailPageMapper.toPage(selected, watch, prefetchPolicy = policy)
+        val selectedDemand = DetailPageMapper.imageKeys(selected, policy, watch)
+        assertEquals(selectedPage.imageKeys, selectedDemand)
+        assertTrue(selectedDemand.contains(key("s1e19-still", BrowseImageCategory.Episode)))
+        assertFalse(selectedDemand.contains(key("s2e17-still", BrowseImageCategory.Episode)))
+        assertEquals(DetailPageMapper.toPage(result, watch).imageKeys, DetailCache.imageKeys(result, watch))
+    }
+
+    @Test
     fun explicitSpecialsSeasonPlayHasItsOwnGateAndCannotBecomeSeriesNextUp() {
         val series = seriesDetail()
         val regular = episodeDetail(id = "regular").copy(seasonId = "season-1")

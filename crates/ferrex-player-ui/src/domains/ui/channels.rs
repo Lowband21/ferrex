@@ -41,6 +41,7 @@ pub struct ChannelsState {
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
+    pub(crate) recovery_after_settlement: Option<bool>,
     pub(crate) command_failure:
         Option<ferrex_player_api::channels::PersonalChannelError>,
     /// Initial qualified Home caller, associated with this operation's request.
@@ -94,6 +95,10 @@ pub struct ChannelsState {
     pub(crate) personal_finite: bool,
     pub(crate) personal_playback: personal_playback::Controller,
     pub(crate) remote_operation: Option<remote_playback::Operation>,
+    pub(crate) retained_remote_operations:
+        std::collections::HashMap<Uuid, remote_playback::Operation>,
+    pub(crate) queued_remote_commands:
+        std::collections::VecDeque<(Uuid, ChannelCommand)>,
     pub(crate) queue_reads: std::collections::HashSet<Uuid>,
     pub(crate) device_names: std::collections::HashMap<Uuid, String>,
     pub preview_request: Option<Uuid>,
@@ -272,6 +277,7 @@ pub enum ChannelsMessage {
     Exit,
     Next,
     Command(ChannelCommand),
+    CommandWithId(Uuid, ChannelCommand),
     RetryCommand,
     RecoverControl {
         skip: bool,
@@ -487,22 +493,52 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
-    send_command_with_id(state, command, None)
+    let local = if matches!(
+        command,
+        ChannelCommand::Start { .. }
+            | ChannelCommand::Resume { .. }
+            | ChannelCommand::TakeOver { .. }
+            | ChannelCommand::Switch { .. }
+    ) {
+        crate::remote::local_start(state)
+    } else {
+        Task::none()
+    };
+    Task::batch([local, send_command_with_id(state, command, None)])
 }
 fn send_command_with_id(
     state: &mut State,
     command: ChannelCommand,
     command_id: Option<Uuid>,
 ) -> Task<DomainMessage> {
+    if command_id.is_some_and(|id| remote_playback::cancelled(state, id)) {
+        return Task::none();
+    }
+    if command_id.is_some()
+        && state.domains.ui.state.channels.commands.pending.is_some()
+    {
+        let channels = &mut state.domains.ui.state.channels;
+        let id = command_id.unwrap();
+        if !channels
+            .queued_remote_commands
+            .iter()
+            .any(|(queued, _)| *queued == id)
+        {
+            channels.queued_remote_commands.push_back((id, command));
+        }
+        return Task::none();
+    }
     if matches!(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
             | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
-    ) && let Some(task) =
-        super::playback_ui::ordinary::before_finite(state, command.clone())
-    {
+    ) && let Some(task) = super::playback_ui::ordinary::before_finite_with_id(
+        state,
+        command.clone(),
+        command_id,
+    ) {
         return task;
     }
     if matches!(
@@ -519,7 +555,9 @@ fn send_command_with_id(
             }
             command => command,
         };
-        return personal_playback::start_finite(state, command);
+        return personal_playback::start_finite_with_id(
+            state, command, command_id,
+        );
     }
     if !playback_bridge::accepts_observed_command(state, &command) {
         return Task::none();
@@ -655,6 +693,7 @@ fn send_command_with_id(
             *operation=Some(command_id);admitted_home=Some(origin.clone());
         }
     }
+    remote_playback::submitted(s, command_id);
     personal_playback::finite_submitted(s, command_id, exiting);
     s.terminal_binding = terminal_binding;
     s.upcoming_apply = upcoming_apply;
@@ -688,7 +727,20 @@ fn retry_command(state: &mut State) -> Task<DomainMessage> {
                     ChannelCommand::Advance { .. }
                         | ChannelCommand::Exit { .. }
                 );
-                let mut result = api.channel_command(request.clone()).await;
+                let mut uncertain = false;
+                let convert = |e: anyhow::Error| {
+                    ferrex_player_api::channels::PersonalChannelError::from_http(
+                        e, true,
+                    )
+                };
+                let mut result = api
+                    .channel_command(request.clone())
+                    .await
+                    .map_err(|e| convert(e.into()));
+                ferrex_player_api::channels::retain_delivery_history(
+                    &mut result,
+                    &mut uncertain,
+                );
                 if critical {
                     for seconds in [1, 2, 4] {
                         if result.is_ok() {
@@ -698,14 +750,25 @@ fn retry_command(state: &mut State) -> Task<DomainMessage> {
                             seconds,
                         ))
                         .await;
-                        result = api.channel_command(request.clone()).await;
+                        result = api
+                            .channel_command(request.clone())
+                            .await
+                            .map_err(|e| convert(e.into()));
+                        ferrex_player_api::channels::retain_delivery_history(
+                            &mut result,
+                            &mut uncertain,
+                        );
                     }
                 }
                 result.map_err(|e| {
-                        let error = ferrex_player_api::channels::PersonalChannelError::from_http(e.into(), true);
-                        log::warn!("Finite channel command failed: code={:?} status={:?}", error.code, error.status);
-                        error
-                    })
+                    let error = e;
+                    log::warn!(
+                        "Finite channel command failed: code={:?} status={:?}",
+                        error.code,
+                        error.status
+                    );
+                    error
+                })
             })
         },
         move |(id, result)| {
@@ -867,46 +930,48 @@ pub fn update(
             ));
         }
         ChannelsMessage::CommandFailed(id, error) => {
-            let displaced = matches!(&error.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device");
+            let ownership = if state
+                .domains
+                .ui
+                .state
+                .channels
+                .commands
+                .pending
+                .as_ref()
+                .is_some_and(|r| {
+                    r.command_id == *id
+                        && matches!(
+                            r.command,
+                            ChannelCommand::Checkpoint { .. }
+                                | ChannelCommand::Pause { .. }
+                                | ChannelCommand::Advance { .. }
+                                | ChannelCommand::LoadFailed { .. }
+                        )
+                        && command_matches_active(
+                            &state.domains.ui.state.channels,
+                            &r.command,
+                        )
+                }) {
+                remote_playback::displaced(state)
+            } else {
+                Task::none()
+            };
             state.domains.ui.state.channels.command_failure =
                 Some(error.clone());
             let mut result = update(
                 state,
                 ChannelsMessage::CommandCompleted(*id, Err(error.to_string())),
             );
-            if displaced {
-                result.task = Task::batch([
-                    result.task,
-                    remote_playback::displaced(state),
-                ]);
-            }
+            result.task = Task::batch([result.task, ownership]);
             return result;
         }
         ChannelsMessage::OwnershipRead { attempt, response } => {
-            if *attempt == state.domains.player.state.playback_attempt {
-                if let Ok(response) = response {
-                    let device = response
-                        .mode
-                        .device_id
-                        .and_then(|id| {
-                            state
-                                .domains
-                                .ui
-                                .state
-                                .channels
-                                .device_names
-                                .get(&id)
-                        })
-                        .cloned()
-                        .unwrap_or_else(|| "another device".into());
-                    state.domains.ui.state.channels.mode.mode =
-                        response.mode.clone();
-                    state.domains.ui.state.view = ViewState::VideoError {
-                        message: format!(
-                            "This channel is now playing on {device}."
-                        ),
-                    };
-                }
+            if let Ok(response) = response {
+                remote_playback::reconcile_owner(
+                    state,
+                    *attempt,
+                    &response.mode,
+                );
             }
             return DomainUpdateResult::task(Task::none());
         }
@@ -917,7 +982,7 @@ pub fn update(
             ));
         }
         ChannelsMessage::PlayAcknowledged(ticket) => {
-            if remote_playback::cancelled_channel(state, ticket.channel_id) {
+            if remote_playback::cancelled_ticket(state, ticket) {
                 return DomainUpdateResult::task(Task::none());
             }
             if !playback_metadata::cached(state, &ticket.media_id) {
@@ -940,15 +1005,15 @@ pub fn update(
                     ),
                 );
             }
-            remote_playback::prepare_native(state, ticket.channel_id);
+            remote_playback::prepare_native(state, ticket);
             return playback_bridge::play_acknowledged(state, ticket.clone());
         }
         ChannelsMessage::MetadataReady(ticket, response) => {
-            if remote_playback::cancelled_channel(state, ticket.channel_id) {
+            if remote_playback::cancelled_ticket(state, ticket) {
                 return DomainUpdateResult::task(Task::none());
             }
             playback_metadata::install(state, response.clone());
-            remote_playback::prepare_native(state, ticket.channel_id);
+            remote_playback::prepare_native(state, ticket);
             return playback_bridge::play_acknowledged(state, ticket.clone());
         }
         ChannelsMessage::OrdinaryReconciled(result) => {
@@ -1638,6 +1703,9 @@ pub fn update(
                 );
             }
         }
+        ChannelsMessage::CommandWithId(id, command) => {
+            work = send_command_with_id(state, command, Some(id))
+        }
         ChannelsMessage::Command(command) => {
             work = send_command(state, command)
         }
@@ -1646,7 +1714,10 @@ pub fn update(
             if s.busy {
                 return DomainUpdateResult::task(Task::none());
             }
-            s.commands.pending = None;
+            if s.commands.pending.is_some() {
+                s.recovery_after_settlement = Some(skip);
+                return DomainUpdateResult::task(retry_command(state));
+            }
             s.queued_commands.clear();
             s.error = None;
             if skip {
@@ -1693,8 +1764,10 @@ pub fn update(
             if s.busy {
                 return DomainUpdateResult::task(Task::none());
             }
-            let abandoned =
-                s.commands.pending.take().map(|request| request.command_id);
+            if s.commands.pending.is_some() {
+                return DomainUpdateResult::task(retry_command(state));
+            }
+            let abandoned: Option<Uuid> = None;
             if abandoned.is_some()
                 && s.home_playback
                     .as_ref()
@@ -1710,30 +1783,52 @@ pub fn update(
         }
         ChannelsMessage::CommandCompleted(id, result) => {
             if s.commands.pending.as_ref().map(|r| r.command_id) != Some(id) {
-                return DomainUpdateResult::task(Task::none());
+                if let Ok(response) = &result {
+                    remote_playback::accepted(
+                        s,
+                        id,
+                        &response.mode,
+                        response
+                            .session
+                            .as_ref()
+                            .map(|session| session.revision),
+                        response
+                            .directive
+                            .as_ref()
+                            .map(|ticket| ticket.directive_id),
+                    );
+                } else if let Some(error) = s.command_failure.clone() {
+                    remote_playback::failed(s, id, &error, true);
+                }
+                return DomainUpdateResult::task(remote_playback::cleanup(
+                    state,
+                ));
             }
             s.busy = false;
             match result {
                 Ok(mut response) => {
-                    let cancelled = s
-                        .remote_operation
-                        .as_ref()
-                        .is_some_and(|op| op.id == id && op.cancelled);
+                    let cancelled = remote_playback::cancelled_channels(s, id);
+                    remote_playback::accepted(
+                        s,
+                        id,
+                        &response.mode,
+                        response
+                            .session
+                            .as_ref()
+                            .map(|session| session.revision),
+                        response
+                            .directive
+                            .as_ref()
+                            .map(|ticket| ticket.directive_id),
+                    );
                     if cancelled {
                         response.directive = None;
-                        if response.mode.active_channel_id
-                            == s.remote_operation.as_ref().map(|op| op.channel)
-                        {
-                            s.queued_commands.push_front(
-                                ChannelCommand::Exit { observation: None },
-                            );
-                        }
                     }
-                    remote_playback::settled(s, id);
                     s.command_failure = None;
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
                         if s.commands.acknowledge(id, &response) {
+                            remote_playback::settled(s, id);
                             personal_playback::finite_received(
                                 s, id, &response,
                             );
@@ -1749,6 +1844,7 @@ pub fn update(
                                 )
                             });
                         if s.commands.acknowledge(id, &response) {
+                            remote_playback::settled(s, id);
                             personal_playback::finite_received(
                                 s, id, &response,
                             );
@@ -1783,9 +1879,18 @@ pub fn update(
                     }
                 }
                 Err(e) => {
-                    if s.commands.pending.as_ref().is_some_and(|r| {
-                        matches!(r.command, ChannelCommand::Checkpoint { .. })
-                    }) {
+                    let checkpoint =
+                        s.commands.pending.as_ref().is_some_and(|r| {
+                            matches!(
+                                r.command,
+                                ChannelCommand::Checkpoint { .. }
+                            )
+                        });
+                    if let Some(error) = s.command_failure.clone() {
+                        let retained = s.commands.observe_failure(&error);
+                        remote_playback::failed(s, id, &error, retained);
+                    }
+                    if checkpoint {
                         s.commands.pending = None;
                         s.reconcile_pending = true;
                         s.error = Some(e);
@@ -1873,6 +1978,21 @@ pub fn update(
             }
         }
     }
+    if state.domains.ui.state.channels.commands.pending.is_none()
+        && let Some(skip) = state
+            .domains
+            .ui
+            .state
+            .channels
+            .recovery_after_settlement
+            .take()
+    {
+        work = Task::batch([
+            work,
+            update(state, ChannelsMessage::RecoverControl { skip }).task,
+        ]);
+    }
+    work = Task::batch([work, remote_playback::cleanup(state)]);
     let session = selected_session(&state.domains.ui.state.channels).cloned();
     if let Some(draft) = &mut state.domains.ui.state.channels.upcoming {
         if draft.is_stale(session.as_ref()) {
@@ -1897,6 +2017,24 @@ pub fn update(
         cancelled_transition,
         transition,
     ]);
+    if state.domains.ui.state.channels.commands.pending.is_none() {
+        while let Some((id, command)) = state
+            .domains
+            .ui
+            .state
+            .channels
+            .queued_remote_commands
+            .pop_front()
+        {
+            if !remote_playback::cancelled(state, id) {
+                work = Task::batch([
+                    work,
+                    send_command_with_id(state, command, Some(id)),
+                ]);
+                break;
+            }
+        }
+    }
     if state.domains.ui.state.channels.commands.pending.is_none() {
         while let Some(command) =
             state.domains.ui.state.channels.queued_commands.pop_front()
@@ -2105,6 +2243,15 @@ pub(crate) fn with_player_recovery<'a>(
             status = status.push(text(next).size(sizes.scale_font(16.0)));
         }
     }
+    let recovery_visible = problem.is_some();
+    let back: DomainMessage = UiMessage::from(if personal {
+        ChannelsMessage::PersonalPlayback(
+            personal_playback::Message::RecoverControl { skip: false },
+        )
+    } else {
+        ChannelsMessage::RecoverControl { skip: false }
+    })
+    .into();
     if let Some(problem) = problem {
         let message = |kind| -> DomainMessage { UiMessage::from(kind).into() };
         let retry = message(if personal {
@@ -2131,32 +2278,52 @@ pub(crate) fn with_player_recovery<'a>(
         } else {
             channels.busy
         };
-        let action = |label, event| {
-            button(text(label).size(sizes.scale_font(16.0)))
+        let action = |label,
+                      event: DomainMessage,
+                      id|
+         -> Element<'a, DomainMessage> {
+            let button = button(text(label).size(sizes.scale_font(16.0)))
                 .padding(12.0 * scale)
-                .on_press_maybe((!busy).then_some(event))
+                .on_press_maybe((!busy).then_some(event.clone()));
+            if busy {
+                button.into()
+            } else {
+                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, event, scale, id)
+            }
         };
         status = status
             .push(text(problem).size(sizes.scale_font(16.0)))
             .push(
                 row![
-                    action("Retry", retry),
-                    action("Skip", skip),
-                    action("Exit channel", exit),
+                    action("Retry", retry, "channel-player-retry"),
+                    action("Skip", skip, "channel-player-skip"),
+                    action("Exit channel", exit, "channel-player-exit"),
                 ]
                 .spacing(10.0 * scale),
             );
     }
-    iced::widget::stack![
-        content,
-        container(status)
-            .padding(16.0 * scale)
-            .max_width(680.0 * scale)
-            .style(super::theme::resolved_modal_style(
-                crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes)
-            ))
-    ]
-    .into()
+    let surface: Element<'a, DomainMessage> = container(status)
+        .padding(16.0 * scale)
+        .max_width(680.0 * scale)
+        .style(super::theme::resolved_modal_style(
+            crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes),
+        ))
+        .into();
+    if recovery_visible {
+        let surface = super::shell_ui::remote_scope::player_recovery(
+            state,
+            surface,
+            iced::widget::Id::from("channel-player-retry"),
+            back,
+        );
+        crate::domains::ui::widgets::modal_scope::optional_modal_scope(
+            content,
+            Some(surface),
+            |_, _, _, _| None,
+        )
+    } else {
+        iced::widget::stack![content, surface].into()
+    }
 }
 use ferrex_player_playback::channel_mode as engine;
 
@@ -3291,7 +3458,7 @@ mod tests {
             let mut ui = iced_test::Simulator::new(with_player_recovery(
                 &state, background,
             ));
-            ui.click("Retry original action").unwrap();
+            ui.click("Retry").unwrap();
             let commands = ui.into_messages().collect::<Vec<_>>();
             assert_eq!(commands.len(), 1);
             assert!(matches!(
@@ -4180,3 +4347,6 @@ pub(super) fn install_home_transition(
         super::playback_ui::origin::start(state, origin);
     }
 }
+
+#[cfg(test)]
+mod desktop_rework_tests;

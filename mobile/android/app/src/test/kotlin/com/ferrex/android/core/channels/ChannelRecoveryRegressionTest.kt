@@ -70,4 +70,45 @@ class ChannelRecoveryRegressionTest {
         assertEquals(CH_OPERATION, controller.settlement.value!!.operationId)
         assertEquals(4, controller.admittedState().mode!!.revision)
     }
+    @Test fun automaticCriticalRetriesKeepEarlierUncertaintyUntilExactSuccess() = runTest {
+        for (kind in listOf("complete", "skip", "exit")) {
+            val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore()
+            val controller = ChannelController(transport, store, backgroundScope, { true }, RecordingChannelEffects())
+            controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+            var calls = 0
+            transport.answer = { ChannelResult.Failure(ChannelFailure(if (++calls == 1) "channel_transport_unavailable" else "channel_authentication_required",
+                if (calls == 1) null else 401, if (calls == 1) ChannelDelivery.Uncertain else ChannelDelivery.Rejected, it.operationId)) }
+            val sample = PersonalObservation(personalTicket(), 7, 9, 1000, 1000)
+            val command = when (kind) { "complete" -> PersonalCommand.CompleteItem(sample.ticket, sample); "skip" -> PersonalCommand.SkipTurn(sample.ticket, sample); else -> PersonalCommand.Exit(sample) }
+            assertTrue(controller.personal(binding, CH_CHANNEL, command)); runCurrent(); advanceTimeBy(1_001); runCurrent()
+            val pending = controller.admittedState().pending!!
+            assertTrue(kind, pending.hadUncertainDelivery); assertEquals(ChannelDelivery.Uncertain, controller.admittedState().failure!!.delivery)
+            assertEquals(2, transport.mutations.size); assertEquals(1, transport.mutations.map { it.operationId }.distinct().size)
+            assertEquals(pending.mutation.body, transport.mutations.last().body); assertEquals(pending, store.records.values.single())
+            transport.answer = { transport.acknowledge(it) }
+            assertTrue(controller.retryPending()); runCurrent()
+            assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty())
+            assertEquals(1, transport.mutations.map { it.operationId }.distinct().size)
+            assertEquals(1, transport.mutations.map { it.body }.distinct().size)
+        }
+    }
+
+    @Test fun freshRejectedCriticalAttemptsClearButUncertainThenAcceptedSettles() = runTest {
+        for (uncertainFirst in listOf(false, true)) {
+            val transport = FakeChannelTransport(); val store = MemoryChannelStore()
+            val controller = ChannelController(transport, store, backgroundScope, { true }, RecordingChannelEffects())
+            val binding = channelBinding(); controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+            var calls = 0
+            transport.answer = { mutation -> calls++
+                if (uncertainFirst && calls == 2) transport.acknowledge(mutation)
+                else ChannelResult.Failure(ChannelFailure("channel_retry", 503, if (uncertainFirst) ChannelDelivery.Uncertain else ChannelDelivery.Rejected, mutation.operationId))
+            }
+            assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.SkipTurn(personalTicket()))); runCurrent(); advanceTimeBy(7_001); runCurrent()
+            assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty())
+            assertEquals(if (uncertainFirst) 2 else 4, transport.mutations.size)
+            assertEquals(1, transport.mutations.map { it.operationId }.distinct().size)
+            if (!uncertainFirst) assertEquals(ChannelDelivery.Rejected, controller.admittedState().failure!!.delivery)
+        }
+    }
+
 }

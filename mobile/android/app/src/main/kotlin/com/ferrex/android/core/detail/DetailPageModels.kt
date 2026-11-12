@@ -485,14 +485,15 @@ object DetailPageMapper {
     }
 
     /**
-     * The same ordered keys as `toPage(result, prefetchPolicy = prefetchPolicy).imageKeys`, without
-     * building the page. Hero and rail art use the same key selectors as [toPage]; only the first
-     * `visibleRailItemWindow` items of each rail, in page rail order, are read. Related-media rails
+     * The same ordered keys as `toPage(result, watchState, prefetchPolicy = prefetchPolicy).imageKeys`,
+     * without building the page. Episode demand follows the effective season and the bounded window
+     * revealed for its selected episode. Other rails start at their first item. Related-media rails
      * and missing details carry no artwork and contribute nothing.
      */
     fun imageKeys(
         result: DetailLoadResult?,
         prefetchPolicy: DetailImagePrefetchPolicy = DetailImagePrefetchPolicy(),
+        watchState: WatchRepositoryState = WatchRepositoryState(),
     ): Set<ImageRequestKey> {
         val keys = PrefetchKeys(prefetchPolicy)
         when (result) {
@@ -508,10 +509,9 @@ object DetailPageMapper {
                 keys.hero(series.images)
                 keys.rail(detail.seasons, ::seasonArtKey)
                 if (detail.episodesAvailability !is EpisodesAvailability.Unavailable) {
-                    val season = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
-                        ?: detail.seasons.firstOrNull { it.seasonNumber != 0 } ?: detail.seasons.firstOrNull()
-                    val number = season?.seasonNumber ?: detail.episodes.firstOrNull { it.seasonNumber != 0 }?.seasonNumber ?: detail.episodes.firstOrNull()?.seasonNumber
-                    keys.rail(detail.episodes.filter { it.seasonNumber == number }, ::episodeArtKey)
+                    val selection = seriesSelection(result, watchState)
+                    keys.rail(revealedWindow(selection.episodes,
+                        selection.episodes.indexOfFirst { it.id == selection.episodeId }, prefetchPolicy.visibleRailItemWindow), ::episodeArtKey)
                 }
                 keys.rail(series.cast) { profileKey(it) }
                 keys.rail(guestStars(detail.episodes).asIterable()) { (_, credit) -> profileKey(credit) }
@@ -525,7 +525,9 @@ object DetailPageMapper {
                 val episode = result.detail
                 keys.add(episodeHeroBackgroundKey(result.parentSeries))
                 keys.add(episodeHeroForegroundKey(result.parentSeries, episode.images))
-                keys.rail(seasonSiblings(episode, result.siblingEpisodes), ::episodeArtKey)
+                val siblings = seasonSiblings(episode, result.siblingEpisodes)
+                keys.rail(revealedWindow(siblings, siblings.indexOfFirst { it.id == episode.id },
+                    prefetchPolicy.visibleRailItemWindow), ::episodeArtKey)
                 keys.rail(result.parentSeries?.cast.orEmpty()) { profileKey(it) }
                 keys.rail(episode.guestStars) { profileKey(it) }
                 keys.rail(episode.crew) { profileKey(it) }
@@ -905,6 +907,34 @@ object DetailPageMapper {
         )
     }
 
+    private data class SeriesSelection(
+        val season: SeasonDetail?,
+        val episodeId: String?,
+        val episodes: List<EpisodeDetail>,
+    )
+
+    /** One effective selection for the page, reveal and lightweight artwork demand. */
+    private fun seriesSelection(result: DetailLoadResult.Series, watchState: WatchRepositoryState): SeriesSelection {
+        val detail = result.detail
+        val series = detail.series
+        val status = watchState.seriesStatus(series.tmdbId)
+        val nextContract = DetailRouteContracts.seriesNext(detail,
+            status?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }, result.route, status)
+        val next = detail.episodes.firstOrNull { it.id == nextContract?.logicalMediaId }
+        val season = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
+            ?: detail.seasons.firstOrNull { it.seasonNumber == next?.seasonNumber }
+            ?: detail.seasons.firstOrNull { it.seasonNumber != 0 } ?: detail.seasons.firstOrNull()
+        val number = season?.seasonNumber ?: next?.seasonNumber
+            ?: detail.episodes.firstOrNull { it.seasonNumber != 0 }?.seasonNumber ?: detail.episodes.firstOrNull()?.seasonNumber
+        val episodes = detail.episodes.filter { it.seasonNumber == number }
+        val episode = result.route.selectedEpisodeId?.takeIf { id -> episodes.any { it.id == id } }
+            ?: next?.takeIf { it.seasonNumber == number }?.id
+        return SeriesSelection(season, episode, episodes)
+    }
+
+    private fun <T> revealedWindow(items: List<T>, selectedIndex: Int, size: Int): List<T> =
+        items.drop(selectedIndex.coerceAtLeast(0).coerceAtMost((items.size - size).coerceAtLeast(0))).take(size)
+
     private fun seriesPage(
         result: DetailLoadResult.Series,
         watchState: WatchRepositoryState,
@@ -918,15 +948,10 @@ object DetailPageMapper {
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
         val hero = heroFor("series:${series.id}", series.title, series.images, imageResolutions)
-        val nextContract = DetailRouteContracts.seriesNext(detail, seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }, result.route, seriesStatus)
-        val next = detail.episodes.firstOrNull { it.id == nextContract?.logicalMediaId }
-        val selectedSeason = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
-            ?: detail.seasons.firstOrNull { it.seasonNumber == next?.seasonNumber }
-            ?: detail.seasons.firstOrNull { it.seasonNumber != 0 } ?: detail.seasons.firstOrNull()
-        val selectedSeasonNumber = selectedSeason?.seasonNumber ?: next?.seasonNumber
-            ?: detail.episodes.firstOrNull { it.seasonNumber != 0 }?.seasonNumber ?: detail.episodes.firstOrNull()?.seasonNumber
-        val selectedEpisode = result.route.selectedEpisodeId ?: next?.takeIf { it.seasonNumber == selectedSeasonNumber }?.id
-        val selectedEpisodes = detail.episodes.filter { it.seasonNumber == selectedSeasonNumber && it.playbackTargetId != null }.sortedBy { it.episodeNumber }
+        val selection = seriesSelection(result, watchState)
+        val selectedSeason = selection.season
+        val selectedEpisode = selection.episodeId
+        val selectedEpisodes = selection.episodes.filter { it.playbackTargetId != null }.sortedBy { it.episodeNumber }
         val selectedRows = selectedEpisodes.mapIndexed { index, episode -> com.ferrex.presentation.core.EpisodeRow(episode.seasonNumber.toUInt(), episode.episodeNumber.toUInt(),
             com.ferrex.android.core.playback.episodeRowKey(index), when (seriesStatus?.episodeStatus(episode.seasonNumber, episode.episodeNumber)?.state) {
                 WatchEpisodeState.Completed -> EpisodeWatch.COMPLETED
@@ -964,7 +989,7 @@ object DetailPageMapper {
                 stableKey = "series:${series.id}:episodes",
                 title = "Episodes",
                 route = result.route,
-                episodes = detail.episodes.filter { it.seasonNumber == selectedSeasonNumber },
+                episodes = selection.episodes,
                 availability = detail.episodesAvailability,
                 watchState = watchState,
                 seriesStatus = seriesStatus,
@@ -979,6 +1004,8 @@ object DetailPageMapper {
         val plan = memo(listOf(result, watchState), listOf(networkActionsEnabled, networkActionMessage, sectionInputs(rails))) {
             seriesPlan(result, watchState, networkActionsEnabled, networkActionMessage, rails)
         }
+        val displayedRails = plan.rails(rails).map { rail -> if (rail.kind == DetailRailKind.Episodes)
+            rail.copy(items = rail.items.map { it.copy(selected = it.stableId == selectedEpisode) }) else rail }
         return page(
             stableKey = "series:${series.id}",
             kind = DetailPageKind.Series,
@@ -993,14 +1020,11 @@ object DetailPageMapper {
             actions = plan.actions,
             detailFacts = plan.facts,
             recovery = plan.recovery(libraryFreshness),
-            rails = plan.rails(rails),
+            rails = displayedRails,
             prefetchPolicy = prefetchPolicy,
         ).copy(seasonSelector = selectedSeason?.let { DetailSeasonSelector(it.id, selectedEpisode, rails.first().items,
             seasonPlan.actions.filter { action -> action.effect is com.ferrex.presentation.core.DetailEffect.Play } + seasonWatchActions,
-            seasonFacts, seasonWatchFacts) },
-            rails = plan.rails(rails).map { rail -> if (rail.kind == DetailRailKind.Episodes)
-                rail.copy(items = rail.items.map { it.copy(selected = it.stableId == selectedEpisode) }) else rail },
-            actions = plan.actions)
+            seasonFacts, seasonWatchFacts) })
     }
 
     private fun episodePage(
@@ -1157,7 +1181,7 @@ object DetailPageMapper {
             if (ordered.size < policy.maxImageKeys) ordered.add(key)
         }
         rails.forEach { rail ->
-            rail.items.take(policy.visibleRailItemWindow).forEach { item ->
+            revealedWindow(rail.items, rail.items.indexOfFirst { it.selected }, policy.visibleRailItemWindow).forEach { item ->
                 val key = item.art.requestKey ?: return@forEach
                 if (ordered.size < policy.maxImageKeys) ordered.add(key)
             }

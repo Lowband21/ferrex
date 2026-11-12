@@ -24,12 +24,14 @@ import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.Assert.*
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ChannelRuntimeControllerBindingTest {
     private val dispatcher = StandardTestDispatcher()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { Dispatchers.resetMain() }
 
-    private inner class Fixture(val test: TestScope, dispatcher: CoroutineDispatcher = Dispatchers.Unconfined) {
+    private inner class Fixture(val test: TestScope, dispatcher: CoroutineDispatcher = Dispatchers.Unconfined, transportPort: (FakeChannelTransport) -> ChannelTransport = { it }, native: androidx.media3.common.Player? = null) {
         val owner = CoroutineScope(SupervisorJob() + dispatcher)
         val changes = MutableStateFlow(0)
         var authority = true
@@ -38,6 +40,7 @@ class ChannelRuntimeControllerBindingTest {
         var routeRequests = 0
         var resolveColdRoute: suspend () -> Boolean = { routeReady = true; true }
         var preparations = 0
+        var releases = 0
         val preparedStates = mutableListOf<PreparedPlayback>()
         var ordinary = 0
         var ordinaryBinding: ((PlaybackRouteContract) -> BoundPlaybackSession?)? = null
@@ -47,18 +50,18 @@ class ChannelRuntimeControllerBindingTest {
         val store = MemoryChannelStore()
         val host = PlaybackSessionHost({ route -> ordinary++; ordinaryBinding?.invoke(route) }, changes, {
             object : SessionPlayer {
-                override val media3: androidx.media3.common.Player? = null
+                override val media3: androidx.media3.common.Player? = native
                 override val positionMs get() = position
                 override val durationMs = 1000L
                 override val playing = true
                 override fun prepare(playback: PreparedPlayback) { preparations++; preparedStates += playback }
                 override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
-                override fun release() {}
+                override fun release() { releases++ }
             }
         }, requestService = { serviceAccepted })
         val acknowledgements = mutableListOf<ChannelMutation>()
         val rejectedLoads = mutableListOf<ChannelPlaybackContext>()
-        val binding = ChannelRuntimeControllerBinding(host, transport, store, owner, { authority }, changes,
+        val binding = ChannelRuntimeControllerBinding(host, transportPort(transport), store, owner, { authority }, changes,
             routeResolver = { if (routeReady) PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") else null },
             streamPreparation = { _, route, position -> ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", position ?: 700, 60)) },
             acknowledged = { _, mutation, _ -> acknowledgements += mutation }, launchRejected = { rejectedLoads += it }, now = { 100 },
@@ -159,7 +162,10 @@ class ChannelRuntimeControllerBindingTest {
             val code = error.getValue("code").jsonPrimitive.content
             val f = Fixture(this, StandardTestDispatcher(testScheduler))
             try {
-                f.start(); runCurrent(); assertEquals(1, f.preparations)
+                f.binding.controller.bind(channelBinding()); runCurrent()
+                f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+                assertEquals(1, f.preparations)
                 f.position = 1_123 // native overshoot is clamped on the command
                 f.transport.answer = { mutation -> if (mutation.commandKind == "complete_item") {
                     ChannelResult.Failure(ChannelFailure(code, error.getValue("status").jsonPrimitive.int,
@@ -216,6 +222,269 @@ class ChannelRuntimeControllerBindingTest {
             assertEquals(mutations, f.transport.mutations.size)
             assertEquals(results.first(), results.last())
             assertEquals(local, f.host.activeRoute); assertEquals(launch, f.host.launchId)
+        } finally { f.close() }
+    }
+
+    @Test fun invalidCheckpointAndEofReceiptsReleaseAdmissionForRetryDiscardAndExit() = runTest(dispatcher) {
+        for (discard in listOf(false, true)) {
+            val f = Fixture(this, StandardTestDispatcher(testScheduler))
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+                f.transport.answer = { mutation -> f.transport.acknowledge(mutation, receiptId = CH_SOURCE) }
+                advanceTimeBy(10_001); runCurrent()
+                assertNull(f.binding.controller.admittedState().pending) // invalid checkpoints are droppable too
+                f.events.ended(); runCurrent(); advanceTimeBy(7_001); runCurrent()
+                assertFalse(f.binding.controller.admittedState().sending)
+                assertEquals("channel_response_invalid", f.binding.controller.admittedState().failure!!.code)
+                assertEquals(f.transport.mutations.last().operationId, f.binding.controller.settlement.value!!.operationId)
+                f.transport.answer = { f.transport.acknowledge(it) }
+                assertTrue(if (discard) f.binding.controller.discardAndReload() else f.binding.controller.retryPending()); runCurrent()
+                f.host.finish(); runCurrent()
+                assertTrue(f.kinds().contains("exit")); assertNull(f.host.activeRoute)
+                assertFalse(f.binding.controller.admittedState().sending)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun heldRemoteExitCannotFinishANewerOrdinaryOrSameChannelLaunch() = runTest(dispatcher) {
+        for (sameChannel in listOf(false, true)) {
+            val f = Fixture(this)
+            try {
+                f.start(); runCurrent()
+                val old = (f.host.context as ChannelExecutionContext).channel
+                val reply = CompletableDeferred<Unit>()
+                f.transport.answer = { mutation -> if (mutation.commandKind == "exit") reply.await(); f.transport.acknowledge(mutation) }
+                val exited = backgroundScope.async { f.binding.exitChannel(CH_CHANNEL, CH_OPERATION) }
+                runCurrent(); assertFalse(exited.isCompleted)
+                f.binding.cancelRemoteCommand(CH_OPERATION)
+                val replacement: PlaybackContext = if (sameChannel) ChannelExecutionContext(old) else object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
+                val route = PlaybackRouteContract("replacement", CH_MEDIA, BrowseMediaType.Episode, 0.0, false, "replacement")
+                val bound = BoundPlaybackSession(null, null, null, object : PlaybackProgressReporter {
+                    override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double) = ApiResult.Success(Unit)
+                }, { true }, {}, {}, { _, _ -> }, preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/replacement", 0, 60)) })
+                assertTrue(f.host.launchExecution(PlaybackExecution(replacement, route, bound, f.changes))); runCurrent()
+                val replacementLaunch = f.host.launchId
+                reply.complete(Unit); runCurrent()
+                assertTrue(exited.await() is ApiResult.HttpError)
+                assertEquals(replacementLaunch, f.host.launchId); assertSame(replacement, f.host.context); assertEquals(route, f.host.activeRoute)
+                assertEquals(ApiResult.Success(ChannelCancellationDisposition.Released), f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE))
+                assertSame(replacement, f.host.context)
+                val sent = f.transport.mutations.size
+                assertTrue(f.binding.exitChannel(CH_CHANNEL, CH_OPERATION) is ApiResult.HttpError)
+                assertEquals(sent, f.transport.mutations.size)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun cancelledRemoteExitDuringReadbackNeverPosts() = runTest(dispatcher) {
+        val reads = CompletableDeferred<Unit>(); val entered = CompletableDeferred<Unit>()
+        var block = false
+        val f = Fixture(this, transportPort = { delegate -> object : ChannelTransport by delegate {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> {
+                if (block) { entered.complete(Unit); reads.await() }
+                return delegate.mode(binding, negotiation)
+            }
+        } })
+        try {
+            f.start(); runCurrent(); block = true
+            val exited = backgroundScope.async { f.binding.exitChannel(CH_CHANNEL, CH_OPERATION) }
+            runCurrent(); assertTrue(entered.isCompleted)
+            f.binding.cancelRemoteCommand(CH_OPERATION); reads.complete(Unit); runCurrent()
+            assertTrue(exited.await() is ApiResult.HttpError)
+            assertFalse(f.kinds().contains("exit")); assertNotNull(f.host.activeRoute)
+        } finally { f.close() }
+    }
+
+    @Test fun channelControlsRejectStaleIdentityBeforeNativeOrHttpAndCompleteRealLocalAndReceiverActions() = runTest(dispatcher) {
+        var playing = true; var setters = 0
+        val available = androidx.media3.common.Player.Commands.Builder().add(androidx.media3.common.Player.COMMAND_PLAY_PAUSE)
+            .add(androidx.media3.common.Player.COMMAND_GET_VOLUME).build()
+        val native = java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)) { _, method, args -> when (method.name) {
+                "getApplicationLooper" -> android.os.Looper.getMainLooper()
+                "getAvailableCommands" -> available; "isCommandAvailable" -> available.contains(args!![0] as Int)
+                "getVolume" -> 1f; "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> 700L; "getDuration" -> 1000L; "isPlaying", "getPlayWhenReady" -> playing
+                "getCurrentMediaItemIndex" -> 0
+                "setPlayWhenReady", "pause", "play" -> { setters++; playing = if (method.name == "setPlayWhenReady") args!![0] as Boolean else method.name == "play"; null }
+                else -> null
+            } } as androidx.media3.common.Player
+        val f = Fixture(this, StandardTestDispatcher(testScheduler), native = native)
+        f.transport.answer = { mutation ->
+            val result = (f.transport.acknowledge(mutation, directive = mutation.commandKind == "resume") as ChannelResult.Success).value as ChannelMutationValue.Command
+            if (mutation.commandKind == "resume") {
+                val session = (result.value.session as ChannelSessionDocument.Personal).session
+                val ticket = session.ticket!!.copy(ticket = session.ticket!!.ticket.copy(directive_id = mutation.operationId))
+                ChannelResult.Success(result.copy(value = result.value.copy(session = ChannelSessionDocument.Personal(session.copy(ticket = ticket)), directive = ChannelDirective.Personal(ticket))))
+            } else ChannelResult.Success(result)
+        }
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+            val generation = f.host.nativeGeneration; val before = f.transport.mutations.size
+            assertFalse(f.host.dispatchControl(PlaybackControl.SetPlaying(false), generation - 1))
+            assertFalse(f.host.dispatchControl(PlaybackControl.SetPlaying(false), generation, stillCurrent = { false }))
+            val outcomes = mutableListOf<PlaybackControlResult>(); var admitted = true
+            assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(false), generation, stillCurrent = { admitted }, completed = outcomes::add))
+            admitted = false; runCurrent()
+            assertEquals(listOf(PlaybackControlResult.Rejected), outcomes); assertEquals(before, f.transport.mutations.size); assertEquals(0, setters)
+            outcomes.clear()
+            assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(false), generation, completed = outcomes::add)); runCurrent()
+            assertEquals(listOf(PlaybackControlResult.Applied), outcomes); assertFalse(playing); assertTrue(f.kinds().contains("pause"))
+            var localSelections = 0; f.host.onOrdinarySourceSelection = { localSelections++ }
+            outcomes.clear()
+            assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(true), f.host.nativeGeneration, origin = PlaybackInputOrigin.Receiver, completed = outcomes::add)); runCurrent()
+            assertEquals(listOf(PlaybackControlResult.Applied), outcomes); assertEquals(0, localSelections)
+            assertFalse(f.host.dispatchControl(PlaybackControl.SetPlaying(false), generation)) // same media, new launch
+        } finally { f.close() }
+    }
+
+    @Test fun finiteAndPersonalNeedsAttentionRetainRecoveryWithoutRenderingPermitAndUseNewTicketForSkipExit() = runTest(dispatcher) {
+        for (personal in listOf(false, true)) {
+            val oldTicket = finiteTicket()
+            val newTicket = oldTicket.copy(directive_id = CH_SOURCE, server_generation = 4)
+            val wrapped = personalTicket().copy(ticket = newTicket)
+            val entry = FiniteEntry(CH_OCCURRENCE, oldTicket.media_id, "Unavailable next", 1000, 0, oldTicket.media_id)
+            val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite recovery", CH_CHANNEL,
+                source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+            val definition = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false))
+            var finiteSession = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", listOf(entry)), 0, true, 700, 1000, FiniteSessionStatus.Playing, oldTicket)
+            var advanced = false
+            val f = Fixture(this, StandardTestDispatcher(testScheduler), transportPort = { delegate -> object : ChannelTransport by delegate {
+                override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = if (personal) delegate.list(binding, negotiation) else ChannelResult.Success(listOf(definition))
+                override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = if (personal) delegate.definition(binding, channelId, negotiation) else ChannelResult.Success(definition)
+                override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = if (personal) delegate.mode(binding, negotiation) else ChannelResult.Success(ChannelModeResponse(
+                    ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Finite(finiteSession))))
+                override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = if (personal) delegate.session(binding, channelId, negotiation) else ChannelResult.Success(ChannelSessionDocument.Finite(finiteSession))
+                override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+                    if (personal && mutation.commandKind !in setOf("complete_item", "skip_turn")) return delegate.mutate(binding, mutation)
+                    delegate.mutations += mutation
+                    val modeRevision = mutation.expectedModeRevision!! + 1
+                    if (mutation.commandKind == "skip_turn" || mutation.commandKind == "advance" && advanced)
+                        return ChannelResult.Failure(ChannelFailure("channel_retry", 503, ChannelDelivery.Rejected, mutation.operationId))
+                    if (personal) {
+                        val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
+                        val session = personalSession(binding, wrapped, request.expected_session_revision!! + 1).copy(status = PersonalSessionStatus.NeedsAttention,
+                            future = channelForecast(binding).copy(notices = emptyList()))
+                        return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(modeRevision, CH_CHANNEL, CH_DEVICE, 4),
+                            ChannelSessionDocument.Personal(session), null, ChannelCommandReceipt(mutation.operationId, modeRevision, session.revision, false, true))))
+                    }
+                    val request = channelJson.decodeFromString<FiniteCommandRequest>(mutation.body)
+                    val exit = request.command is FiniteCommand.Exit
+                    if (request.command is FiniteCommand.Advance) advanced = true
+                    finiteSession = finiteSession.copy(revision = request.expected_session_revision!! + 1, status = if (exit) FiniteSessionStatus.Paused else if (advanced) FiniteSessionStatus.NeedsAttention else FiniteSessionStatus.Playing,
+                        ticket = if (exit) null else if (advanced) newTicket else oldTicket)
+                    return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(modeRevision, CH_CHANNEL.takeUnless { exit }, CH_DEVICE.takeUnless { exit }, if (advanced) 4 else 3),
+                        ChannelSessionDocument.Finite(finiteSession), if (!advanced && !exit) ChannelDirective.Finite(oldTicket) else null,
+                        ChannelCommandReceipt(mutation.operationId, modeRevision, finiteSession.revision, false, true))))
+                }
+            } })
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)) else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL))); runCurrent()
+                f.events.ended(); runCurrent()
+                assertNotNull(f.host.activeRoute); assertNotNull(f.host.context); assertEquals(1, f.preparations); assertTrue(f.releases > 0)
+                assertTrue(f.host.state.value is PlaybackPlayerState.Error); assertFalse(f.host.channelStatus.value!!.problem.isNullOrBlank())
+                val skipped = backgroundScope.async { f.binding.skipCurrent() }; runCurrent(); advanceTimeBy(7_001); runCurrent()
+                assertTrue(skipped.await() is ApiResult.HttpError)
+                val skip = if (personal) f.transport.mutations.first { it.commandKind == "skip_turn" } else f.transport.mutations.filter { it.commandKind == "advance" }[1]
+                val sentTicket = if (personal) (channelJson.decodeFromString<PersonalCommandRequest>(skip.body).command as PersonalCommand.SkipTurn).ticket.ticket else (channelJson.decodeFromString<FiniteCommandRequest>(skip.body).command as FiniteCommand.Advance).ticket
+                assertEquals(newTicket, sentTicket)
+                f.host.finish(); runCurrent(); assertTrue(f.kinds().contains("exit")); assertNull(f.host.activeRoute)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun cancellationCleanupWaitsForOriginalHttpAndAcknowledgedExitAndReusesBothOperations() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            val loadReply = CompletableDeferred<Unit>(); val exitReply = CompletableDeferred<Unit>()
+            f.transport.answer = { mutation ->
+                if (mutation.commandKind == "resume") loadReply.await()
+                if (mutation.commandKind == "exit") exitReply.await()
+                f.transport.acknowledge(mutation, directive = mutation.commandKind == "resume")
+            }
+            val loaded = backgroundScope.async { f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) }; runCurrent()
+            val cleanup = backgroundScope.async { f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE) }; runCurrent()
+            assertFalse(cleanup.isCompleted); assertFalse(f.kinds().contains("exit"))
+            loadReply.complete(Unit); runCurrent()
+            assertTrue(loaded.await() is ApiResult.HttpError); assertFalse(cleanup.isCompleted)
+            assertEquals(1, f.kinds().count { it == "exit" }); assertEquals(0, f.preparations)
+            exitReply.complete(Unit); runCurrent()
+            assertEquals(ApiResult.Success(ChannelCancellationDisposition.Released), cleanup.await())
+            val count = f.transport.mutations.size
+            assertEquals(ApiResult.Success(ChannelCancellationDisposition.Released), f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE))
+            assertEquals(count, f.transport.mutations.size); assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+        } finally { f.close() }
+    }
+
+    @Test fun unknownCancelledResumeCannotBeCalledExitedFromAnUnchangedRead() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            f.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+            assertTrue(f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) is ApiResult.HttpError)
+            assertTrue(f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE) is ApiResult.NetworkError)
+            assertEquals(1, f.transport.mutations.map { it.operationId }.distinct().size)
+            assertEquals(1, f.transport.mutations.map { it.body }.distinct().size)
+            assertFalse(f.kinds().contains("exit")); assertNotNull(f.binding.controller.admittedState().pending)
+        } finally { f.close() }
+    }
+
+    @Test fun cleanupOfCommittedRemoteResumePreservesANewerExplicitLocalChannelTicket() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            f.transport.answer = { mutation ->
+                val result = (f.transport.acknowledge(mutation, directive = mutation.commandKind == "resume") as ChannelResult.Success).value as ChannelMutationValue.Command
+                if (mutation.commandKind == "resume") {
+                    val session = (result.value.session as ChannelSessionDocument.Personal).session
+                    val ticket = session.ticket!!.copy(ticket = session.ticket!!.ticket.copy(directive_id = mutation.operationId))
+                    ChannelResult.Success(result.copy(value = result.value.copy(session = ChannelSessionDocument.Personal(session.copy(ticket = ticket)), directive = ChannelDirective.Personal(ticket))))
+                } else ChannelResult.Success(result)
+            }
+            assertTrue(f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) is ApiResult.Success); runCurrent()
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+            val newer = f.host.context; val newerLaunch = f.host.launchId
+            assertEquals(ApiResult.Success(ChannelCancellationDisposition.Superseded), f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE)); runCurrent()
+            assertFalse(f.kinds().contains("exit")); assertSame(newer, f.host.context); assertEquals(newerLaunch, f.host.launchId)
+        } finally { f.close() }
+    }
+
+    @Test fun cleanupReadbackCannotExitANewerOwnerInstalledWhileThatReadWasHeld() = runTest(dispatcher) {
+        var block = false; val read = CompletableDeferred<Unit>(); val entered = CompletableDeferred<Unit>()
+        val f = Fixture(this, transportPort = { delegate -> object : ChannelTransport by delegate {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> {
+                if (block) { entered.complete(Unit); read.await() }
+                return delegate.mode(binding, negotiation)
+            }
+        } })
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            var resumes = 0
+            f.transport.answer = { mutation ->
+                val result = (f.transport.acknowledge(mutation, directive = mutation.commandKind == "resume") as ChannelResult.Success).value as ChannelMutationValue.Command
+                if (mutation.commandKind == "resume") {
+                    val session = (result.value.session as ChannelSessionDocument.Personal).session
+                    val generation = if (++resumes == 1) 3L else 4L
+                    val ticket = session.ticket!!.copy(ticket = session.ticket!!.ticket.copy(directive_id = mutation.operationId, server_generation = generation))
+                    ChannelResult.Success(result.copy(value = result.value.copy(mode = result.value.mode.copy(generation = generation),
+                        session = ChannelSessionDocument.Personal(session.copy(ticket = ticket)), directive = ChannelDirective.Personal(ticket))))
+                } else ChannelResult.Success(result)
+            }
+            assertTrue(f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) is ApiResult.Success); runCurrent()
+            val old = (f.host.context as ChannelExecutionContext).channel as ChannelPlaybackContext.Personal
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Checkpoint(PersonalObservation(old.ticket, 7, 1, 701, 1000)))); runCurrent()
+            block = true
+            val cleanup = backgroundScope.async { f.binding.cancelAndExitChannel(CH_CHANNEL, CH_OPERATION, CH_SOURCE) }; runCurrent()
+            assertTrue(entered.isCompleted); assertFalse(cleanup.isCompleted)
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+            val newer = f.host.context; val launch = f.host.launchId
+            read.complete(Unit); runCurrent()
+            assertEquals(ApiResult.Success(ChannelCancellationDisposition.Superseded), cleanup.await())
+            assertFalse(f.kinds().contains("exit")); assertSame(newer, f.host.context); assertEquals(launch, f.host.launchId)
         } finally { f.close() }
     }
 

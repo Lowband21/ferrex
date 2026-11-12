@@ -93,6 +93,31 @@ pub fn controller_input(
     });
     DomainUpdateResult::task(task)
 }
+/// The player recovery overlay uses the same measured actions on desktop and ten-foot.
+/// Header/background focus is excluded; Back belongs to the channel owner.
+pub fn player_recovery<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+    preferred: Id,
+    back: DomainMessage,
+) -> Element<'a, DomainMessage> {
+    let mut native = scope_widget(
+        state,
+        content,
+        format!(
+            "channel-player-recovery:{}",
+            state.domains.player.state.playback_attempt
+        ),
+        Some(preferred),
+        false,
+    );
+    native.header = false;
+    native.allow_header = false;
+    native.modal = true;
+    native.recovery = true;
+    native.back = back;
+    Element::new(native)
+}
 fn scope_widget<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
@@ -211,6 +236,7 @@ fn scope_widget<'a>(
         epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
         session: search
             .then_some(state.domains.ui.state.search_sessions.active),
+        recovery: false,
         modal: search && state.domains.ui.state.search_sessions.confirm_clear,
         back: if search && state.domains.ui.state.search_sessions.confirm_clear
         {
@@ -434,6 +460,7 @@ struct RemoteScope<'a> {
     reveal_on_reflow: bool,
     session: Option<uuid::Uuid>,
     modal: bool,
+    recovery: bool,
     back: DomainMessage,
     authority: Option<crate::common::messages::ContentTaskAuthority>,
     detail: Option<DetailControls>,
@@ -630,6 +657,13 @@ struct NativeOperation {
     result: Option<NativeOutcome>,
 }
 pub fn current_scene(state: &State) -> Option<String> {
+    if crate::domains::ui::channels::player_recovery_visible(state) {
+        return Some(format!(
+            "channel-player-recovery:{}",
+            state.domains.player.state.playback_attempt
+        ));
+    }
+
     if crate::domains::ui::collections::authoring::browse_save_visible(state) {
         return crate::domains::ui::collections::collections_tab(state)
             .and_then(|t| t.browse_save.as_ref())
@@ -1538,6 +1572,37 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             && !modifiers.logo()
             && !tree.state.downcast_ref::<Local>().composing
         {
+            if self.recovery && matches!(key, Key::Named(Named::Tab)) {
+                if !*repeat {
+                    let measured = self.measure(tree, layout, renderer);
+                    if !measured.nodes.is_empty() {
+                        let current = measured
+                            .nodes
+                            .iter()
+                            .position(|node| node.focused)
+                            .unwrap_or(0);
+                        let next = if modifiers.shift() {
+                            (current + measured.nodes.len() - 1)
+                                % measured.nodes.len()
+                        } else {
+                            (current + 1) % measured.nodes.len()
+                        };
+                        let id = measured.nodes[next].id.clone();
+                        self.focus(tree, layout, renderer, id.clone());
+                        tree.state.downcast_mut::<Local>().focus.focus(id);
+                        shell.request_redraw();
+                    }
+                }
+                shell.capture_event();
+                return;
+            }
+            if self.recovery && matches!(key, Key::Named(Named::Escape)) {
+                if !*repeat {
+                    shell.publish(self.back.clone());
+                }
+                shell.capture_event();
+                return;
+            }
             let direction = match key {
                 Key::Named(Named::ArrowUp) => Some(SpatialDirection::Up),
                 Key::Named(Named::ArrowDown) => Some(SpatialDirection::Down),

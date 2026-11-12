@@ -955,10 +955,10 @@ internal fun PhoneHomeScreen(
         if (selectedDestination == PhoneShellDestination.Libraries) gridDemandIndex.window(libraryGridVisibleKeys) else emptyList()
     }
     var stagedCollectionImageKeys by remember(collectionAuthoringBinding) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
-    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
+    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, watchState, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
         // Phone Home draws backdrops only on Continue Watching cards and its theater-plate stage.
         (HomeImageDemand.keys(homeFeature, includeStageCandidates = true) + BrowseViewportDemand.imageKeys(activeGridCardsForImages) +
-            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys).toSet()
+            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys).toSet()
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,

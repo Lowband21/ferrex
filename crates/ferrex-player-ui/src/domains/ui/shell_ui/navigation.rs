@@ -1079,7 +1079,21 @@ fn navigate_series(
     action: SeriesNavigation,
 ) -> Task<DomainMessage> {
     let caller = state.domains.ui.state.navigation.caller();
-    leave_top(state);
+    let anchor = leave_top(state);
+    // Selection changes restore the same series frame immediately. Record
+    // its current viewport before that restore, just as an ordinary Open
+    // does. A playing caller keeps the anchor captured when Play began.
+    if !state.domains.ui.state.navigation.playing() {
+        let focus = state.domains.ui.state.navigation.view.top.focus.clone();
+        drop(step(
+            state,
+            NavEvent::Observe {
+                caller,
+                anchor,
+                focus,
+            },
+        ));
+    }
     let Surface::Detail { item: series } =
         surface_of(state, &ViewState::SeriesDetail { series_id })
     else {

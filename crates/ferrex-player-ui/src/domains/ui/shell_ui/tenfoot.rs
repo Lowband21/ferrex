@@ -1370,6 +1370,23 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     UiShellMessage::NavigateBack,
                 );
             }
+            if crate::domains::ui::channels::player_recovery_visible(state) {
+                if action == SpatialAction::Back {
+                    let personal = crate::domains::ui::channels::remote_playback::descriptor(state)
+                        .is_some_and(|(_, personal, _)| personal);
+                    let message = if personal {
+                        crate::domains::ui::channels::ChannelsMessage::PersonalPlayback(
+                            crate::domains::ui::channels::personal_playback::Message::RecoverControl { skip: false })
+                    } else {
+                        crate::domains::ui::channels::ChannelsMessage::RecoverControl { skip: false }
+                    };
+                    return crate::domains::ui::channels::update(
+                        state, message,
+                    );
+                }
+                return super::remote_scope::input(state, action)
+                    .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            }
             if matches!(tenfoot::route(state), Some(Route::Playback)) {
                 return tenfoot::player_overlay::input(state, action);
             }

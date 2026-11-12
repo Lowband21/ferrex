@@ -187,9 +187,12 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
     if matches!(case, Case::Continuation) {
         let fence = ContinuationFence::capture(&state);
         let c = &mut state.domains.ui.state.channels.personal_playback;
-        c.transition = Some(Transition::Finite(ChannelCommand::Start {
-            channel_id: channel,
-        }));
+        c.transition = Some(Transition::Finite(
+            ChannelCommand::Start {
+                channel_id: channel,
+            },
+            None,
+        ));
         c.continuation_fence = Some(fence);
     }
     if matches!(case, Case::StaleAttempt) {
@@ -512,6 +515,7 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
             checkpoint: true,
             ticket: Some(ticket.clone()),
             intent: None,
+            receiver: false,
         });
         c.sending = true;
 
@@ -779,6 +783,8 @@ async fn cancelled_remote_advance_receipt_cannot_install_after_back_or_new_local
                 start_paused: false,
                 settled: false,
                 cancelled: false,
+                submitted: true,
+                ..Default::default()
             });
         drop(super::super::remote_playback::cancel(&mut state, operation));
         if replace {
@@ -838,39 +844,7 @@ async fn nonapplicable_acknowledgement_updates_the_next_control_revisions() {
 #[tokio::test]
 async fn cancelled_personal_receipt_uses_personal_cleanup_before_native_install()
  {
-    let (mut state, completion, channel) = pending(Case::Pause).await;
-    drop(complete(&mut state, completion));
-    state.domains.player.state.playback_context = PlaybackContext::Ordinary;
-    state.domains.player.state.identified_playback = None;
-    let operation = Uuid::new_v4();
-    state.domains.ui.state.channels.remote_operation =
-        Some(super::super::remote_playback::Operation {
-            id: operation,
-            channel,
-            personal: true,
-            exiting: false,
-            start_paused: false,
-            settled: true,
-            cancelled: false,
-        });
-    let before = state.domains.player.state.playback_attempt;
-    drop(super::super::remote_playback::cancel(&mut state, operation));
-    assert!(state.domains.ui.state.channels.commands.pending.is_none());
-    assert!(
-        state
-            .domains
-            .ui
-            .state
-            .channels
-            .personal_playback
-            .preparing
-            .is_some()
-    );
-    assert_eq!(state.domains.player.state.playback_attempt, before);
-    assert!(matches!(
-        state.domains.player.state.playback_context,
-        PlaybackContext::Ordinary
-    ));
+    super::super::desktop_rework_tests::personal_cancelled_cleanup_executes_http().await;
 }
 
 #[tokio::test]
@@ -889,6 +863,8 @@ async fn cancelled_context_read_does_not_admit_or_dispatch_a_resume() {
                 start_paused: false,
                 settled: false,
                 cancelled: false,
+                submitted: false,
+                ..Default::default()
             });
         if cancel {
             drop(super::super::remote_playback::cancel(&mut state, operation));
@@ -920,4 +896,51 @@ async fn cancelled_context_read_does_not_admit_or_dispatch_a_resume() {
             if cancel { 0 } else { 17 }
         );
     }
+}
+
+#[tokio::test]
+async fn cancellation_never_reports_exited_from_an_inactive_read_before_its_receipt()
+ {
+    let mut state = State::new("http://127.0.0.1:9".into());
+    let channel = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    let cleanup = Uuid::new_v4();
+    state.domains.ui.state.channels.remote_operation =
+        Some(super::super::remote_playback::Operation {
+            id: operation,
+            channel,
+            submitted: true,
+            ..Default::default()
+        });
+    drop(super::super::remote_playback::cancel_and_exit(
+        &mut state, channel, operation, cleanup,
+    ));
+    assert_eq!(
+        super::super::remote_playback::status(&state, channel),
+        Ok(super::super::remote_playback::ChannelRemoteStatus::Pending)
+    );
+    // No unrelated helper, cleanup dispatch or mode snapshot can stand in for
+    // the original receipt. The HTTP ordering regression drives both responses.
+    state.domains.ui.state.channels.mode.mode.active_channel_id = Some(channel);
+    assert_eq!(
+        super::super::remote_playback::status(&state, channel),
+        Ok(super::super::remote_playback::ChannelRemoteStatus::Pending)
+    );
+    state.domains.ui.state.channels.mode.mode.active_channel_id = None;
+    assert_eq!(
+        super::super::remote_playback::status(&state, channel),
+        Ok(super::super::remote_playback::ChannelRemoteStatus::Pending)
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .remote_operation
+            .as_ref()
+            .unwrap()
+            .id,
+        operation
+    );
 }

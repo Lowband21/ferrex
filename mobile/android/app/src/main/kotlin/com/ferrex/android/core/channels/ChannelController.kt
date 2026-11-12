@@ -877,12 +877,18 @@ internal class ChannelController(
                 if (!mutation.checkpoint) pendingStore.write(original.copy(hadUncertainDelivery = true))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { persistenceFailure(admission); return@launch }
+            var hadUncertainty = original.hadUncertainDelivery || admission.pending?.hadUncertainDelivery == true
             suspend fun send(): ChannelResult<ChannelMutationValue> {
-                val result = try { transport.mutate(binding, mutation) }
+                val received = try { transport.mutate(binding, mutation) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId)) }
-                if (result is ChannelResult.Failure) com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
-                    "Channel command failed: code=${result.error.code}, status=${result.error.httpStatus}, delivery=${result.error.delivery}")
+                val result = if (received is ChannelResult.Success && !validAcknowledgement(binding, mutation, received.value))
+                    ChannelResult.Failure(ChannelFailure("channel_response_invalid", null, ChannelDelivery.Uncertain, mutation.operationId)) else received
+                if (result is ChannelResult.Failure) {
+                    hadUncertainty = hadUncertainty || result.error.delivery == ChannelDelivery.Uncertain
+                    com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
+                        "Channel command failed: code=${result.error.code}, status=${result.error.httpStatus}, delivery=${result.error.delivery}")
+                }
                 return result
             }
             var result = send()
@@ -893,7 +899,7 @@ internal class ChannelController(
                 result = send() // identical command ID and bytes, even after a lost ACK
             }
             if (result is ChannelResult.Failure) {
-                val failure = result.error
+                val failure = result.error.let { if (hadUncertainty) it.copy(delivery = ChannelDelivery.Uncertain) else it }
                 if (failure.code == "channel_playback_owned_by_another_device") mutation.channelId?.let { refreshRuntime(it) }
                 if (mutation.checkpoint) {
                     synchronized(lock) {
@@ -907,7 +913,7 @@ internal class ChannelController(
                     return@launch
                 }
                 val learned = synchronized(lock) {
-                    val uncertain = original.hadUncertainDelivery || admission.pending?.hadUncertainDelivery == true || failure.delivery == ChannelDelivery.Uncertain
+                    val uncertain = hadUncertainty || admission.pending?.hadUncertainDelivery == true || failure.delivery == ChannelDelivery.Uncertain
                     original.copy(hadUncertainDelivery = uncertain).also {
                         admission.pending = it
                         admission.settled = if (!uncertain && failure.delivery in setOf(ChannelDelivery.NotDispatched, ChannelDelivery.Rejected)) SettledOutcome.Rejected(failure) else null
@@ -929,13 +935,6 @@ internal class ChannelController(
                 }; return@launch
             }
             val value = (result as ChannelResult.Success).value
-            if (!validAcknowledgement(binding, mutation, value)) {
-                synchronized(lock) {
-                    admission.pending = original.copy(hadUncertainDelivery = true)
-                    publishJournal(admission, sending = false)
-                    if (current(binding)) change { it.copy(failure = ChannelFailure("channel_response_invalid", null, ChannelDelivery.Uncertain, mutation.operationId), status = ChannelFeatureStatus.RecoveryRequired) }
-                }; return@launch
-            }
             val settled = SettledOutcome.Accepted(binding, submission, value)
             synchronized(lock) { admission.settled = settled; publishJournal(admission) }
             clearSettlement(admission, admission.pending ?: original, settled)

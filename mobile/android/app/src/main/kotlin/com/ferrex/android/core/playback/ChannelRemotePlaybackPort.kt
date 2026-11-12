@@ -3,9 +3,11 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 
 internal data class ChannelRemoteDescriptor(val channelId: String, val personal: Boolean, val title: String)
+internal enum class ChannelCancellationDisposition { NoEffect, Released, Superseded }
 internal interface ChannelRemotePlaybackPort {
     fun currentChannel(): ChannelRemoteDescriptor?
     fun cancelRemoteCommand(commandId: String)
+    suspend fun cancelAndExitChannel(channelId: String, originalCommandId: String, cleanupCommandId: String): ApiResult<ChannelCancellationDisposition>
     suspend fun exitChannel(channelId: String, commandId: String): ApiResult<Unit>
     suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String): ApiResult<Unit>
 }

@@ -78,6 +78,20 @@ pub struct PersonalChannelError {
 
 pub type PersonalResult<T> = Result<T, PersonalChannelError>;
 
+/// Delivery belongs to the whole immutable operation, including automatic retries.
+/// A rejected later attempt says nothing about an earlier response that was lost.
+pub fn retain_delivery_history<T>(
+    result: &mut PersonalResult<T>,
+    uncertain: &mut bool,
+) {
+    if let Err(error) = result {
+        *uncertain |= error.delivery == PersonalDelivery::Uncertain;
+        if *uncertain {
+            error.delivery = PersonalDelivery::Uncertain;
+        }
+    }
+}
+
 pub const STANDARD_DESKTOP_CHANNELS_VERSION: u16 = 1;
 pub const HOME_CHANNEL_SUMMARIES_MAX: usize = 20;
 
@@ -607,11 +621,19 @@ impl PersonalChannelError {
                 .or_else(|| v.get("error").and_then(|v| v.as_str()))
         });
         if let Some(code) = code {
-            let rejected = envelope
-                .as_ref()
-                .and_then(|v| v.pointer("/error/delivery"))
-                .and_then(|v| v.as_str())
-                == Some("rejected")
+            let rejected = ((400..500).contains(&status)
+                || status == 503
+                    && matches!(code, "channel_retry" | "watch_retry"))
+                && envelope
+                    .as_ref()
+                    .and_then(|v| v.pointer("/error/status"))
+                    .and_then(|v| v.as_u64())
+                    == Some(u64::from(status))
+                && envelope
+                    .as_ref()
+                    .and_then(|v| v.pointer("/error/delivery"))
+                    .and_then(|v| v.as_str())
+                    == Some("rejected")
                 || (matches!(
                     code,
                     "channel_preview_stale"
@@ -906,6 +928,7 @@ impl ApiClient {
 #[derive(Debug, Default)]
 pub struct ChannelCommandPort {
     pub pending: Option<ChannelCommandRequest>,
+    was_uncertain: bool,
     delivered: std::collections::HashSet<uuid::Uuid>,
     directive: Option<ChannelPlaybackTicket>,
 }
@@ -918,7 +941,28 @@ impl ChannelCommandPort {
             return Err("Retry or resolve the pending command first");
         }
         self.pending = Some(request);
+        self.was_uncertain = false;
         Ok(())
+    }
+    /// Retire only positive no-effect failures. Checkpoints remain droppable.
+    pub fn observe_failure(&mut self, error: &PersonalChannelError) -> bool {
+        if self.pending.as_ref().is_some_and(|r| {
+            matches!(r.command, ChannelCommand::Checkpoint { .. })
+        }) {
+            self.pending = None;
+            self.was_uncertain = false;
+            return false;
+        }
+        self.was_uncertain |= error.delivery == PersonalDelivery::Uncertain;
+        if !self.was_uncertain
+            && matches!(
+                error.delivery,
+                PersonalDelivery::Rejected | PersonalDelivery::NotDispatched
+            )
+        {
+            self.pending = None;
+        }
+        self.pending.is_some()
     }
     pub fn acknowledge(
         &mut self,

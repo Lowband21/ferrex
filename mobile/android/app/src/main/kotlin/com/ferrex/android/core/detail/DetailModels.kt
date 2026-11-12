@@ -450,7 +450,8 @@ object DetailCache {
         clearSelectedCache = route.libraryId != null,
     )
 
-    fun imageKeys(result: DetailLoadResult?): Set<ImageRequestKey> = DetailPageMapper.imageKeys(result)
+    fun imageKeys(result: DetailLoadResult?, watchState: WatchRepositoryState = WatchRepositoryState()): Set<ImageRequestKey> =
+        DetailPageMapper.imageKeys(result, watchState = watchState)
 
     private fun resolveMovie(state: LibraryRepositoryState, route: MediaRouteArgs): DetailLoadResult {
         matchingMovieLibraries(state, route.libraryId).forEach { cached ->

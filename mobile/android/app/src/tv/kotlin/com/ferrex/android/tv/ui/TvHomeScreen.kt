@@ -660,10 +660,10 @@ internal fun TvHomeScreen(
         onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } })
     // Posters mode draws grid cells as posters alone, and TV Home draws backdrops only on its
     // Continue Watching rows; keys for artwork that is never drawn are not requested.
-    val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
+    val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, watchState, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
         HomeImageDemand.keys(homeFeature, includeStageCandidates = false) +
             BrowseViewportDemand.imageKeys(gridCardsForImages, includeBackdrops = browseMode == BrowseViewMode.Wide) +
-            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys
+            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult, watchState) + channelImageKeys + homeChannelImageKeys + artworkImageKeys
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,

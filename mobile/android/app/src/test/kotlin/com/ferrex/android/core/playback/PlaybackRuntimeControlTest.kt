@@ -272,7 +272,7 @@ class PlaybackRuntimeControlTest {
         assertEquals(listOf(1L to 0, 2L to 1), fences)
         assertEquals(PlaybackParameters(2f), parameters)
         assertEquals(generation, host.nativeGeneration)
-        screen.playbackParameters = PlaybackParameters(3f)
+        screen.playbackParameters = PlaybackParameters(9f)
         screen.playbackParameters = PlaybackParameters(1f, 1.1f)
         assertEquals(2, setters); assertEquals(2L, host.localMutationSequence)
         val token = host.beginNativeObservation(host.launchId, context)!!

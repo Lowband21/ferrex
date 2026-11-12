@@ -38,7 +38,8 @@ internal class PlaybackSessionHost(
     var onPlaybackChanged: () -> Unit = {}
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
-    internal var channelControl: (PlaybackControl) -> Boolean? = { null }
+    internal var channelControl: ((PlaybackControl, ChannelExecutionContext, PlaybackInputOrigin, () -> Boolean, (PlaybackControlResult) -> Unit) -> Boolean)? = null
+    internal var channelRecoveryCurrent: (ChannelExecutionContext) -> Boolean = { false }
     internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
     internal var channelDeviceName: (String) -> String? = { null }
     internal var retryChannel: () -> Unit = {}
@@ -335,9 +336,11 @@ internal class PlaybackSessionHost(
                 if (live?.id != id) return@collectLatest
                 val loss = definiteAuthorityLoss(route)
                 if (loss != null) finish(id, authorized = false, reason = loss)
-                else if (!dependencies.isCurrent() && context is ChannelExecutionContext)
-                    finish(id, authorized = false, reason = PlaybackEndReason.AuthorityLost)
-                else awaitCancellation()
+                else if (!dependencies.isCurrent()) {
+                    val channel = session.context as? ChannelExecutionContext
+                    if (channel != null && channelRecoveryCurrent(channel)) channelNeedsAttention("The next item could not start. Retry, skip, or exit this channel.")
+                    else if (channel != null) finish(id, authorized = false, reason = PlaybackEndReason.AuthorityLost)
+                } else awaitCancellation()
             }
         }
         scope.launch {
@@ -501,14 +504,16 @@ internal class PlaybackSessionHost(
     }
     internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
 
-    internal fun channelMoved(message: String) {
+    internal fun channelMoved(message: String) = retireChannelPicture(message, retryable = false)
+    internal fun channelNeedsAttention(message: String) = retireChannelPicture(message, retryable = true)
+    private fun retireChannelPicture(message: String, retryable: Boolean) {
         val session = live?.takeIf { it.context is ChannelExecutionContext } ?: return
         if (state.value is PlaybackPlayerState.Error && session.player == null) return
         session.controller.close(); session.scope.cancel()
         session.player?.release(); session.player = null
         onLocalPlayerChanged(null); rotateNativeOwnership()
         _controlProblem.value = message
-        _state.value = PlaybackPlayerState.Error(PlaybackFailure(PlaybackFailureKind.Unavailable, message, userRetryable = false))
+        _state.value = PlaybackPlayerState.Error(PlaybackFailure(PlaybackFailureKind.Unavailable, message, userRetryable = retryable))
         onPlaybackChanged()
     }
 
@@ -618,12 +623,19 @@ internal class PlaybackSessionHost(
             if (!current()) { completed(PlaybackControlResult.Rejected); return false }
             return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
         }
-        if (context is ChannelExecutionContext) channelControl(control)?.let { accepted ->
-            completed(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
-            return accepted
-        }
 
         val captured = player
+        val capturedSession = live
+        val channel = context as? ChannelExecutionContext
+        if (channel != null && control is PlaybackControl.SetPlaying) {
+            fun admitted() = !cleared && !remoteSelected && captured != null && player === captured && live === capturedSession &&
+                nativeGeneration == expectedGeneration && stillCurrent() && context === channel &&
+                capturedSession != null && acceptsExecution(capturedSession.id, channel) && control.supportedBy(captured)
+            if (!admitted()) { completed(PlaybackControlResult.Rejected); return false }
+            val handler = channelControl ?: run { completed(PlaybackControlResult.Rejected); return false }
+            if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
+            return handler(control, channel, origin, ::admitted, completed)
+        }
         if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
         var delivered = false
         return dispatchOrdinary(expectedGeneration, control.changesSource,

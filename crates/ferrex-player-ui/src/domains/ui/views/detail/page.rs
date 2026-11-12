@@ -45,6 +45,8 @@ pub(crate) enum DetailSite {
     SeasonSelector,
     /// The ten-foot detail's action shelf.
     TenFoot,
+    /// The ten-foot selected season's playback controls.
+    TenFootSeason,
 }
 
 /// One drawn press: the controller, and the view revision it was drawn in.

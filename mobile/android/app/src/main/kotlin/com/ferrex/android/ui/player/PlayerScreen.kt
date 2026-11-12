@@ -394,7 +394,7 @@ fun PlayerScreen(
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
         }
-        ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart))
+        ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart), tv = chrome == PlayerChrome.Tv)
         if (playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
             PlaybackStatus(feedback, chrome, onBack = ::exitPlayback, onRetry = { session.retry(launchId) }, onSignOut = onSignOut)
         }

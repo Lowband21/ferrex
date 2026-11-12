@@ -142,8 +142,12 @@ enum Deferred {
         authority: channels::authoring::personal::model::Authority,
         id: Uuid,
         intent: channels::authoring::personal::PlaybackIntent,
+        receiver: bool,
     },
-    Finite(ferrex_core::api::types::channels::ChannelCommand),
+    Finite(
+        ferrex_core::api::types::channels::ChannelCommand,
+        Option<Uuid>,
+    ),
 }
 #[derive(Debug, Default)]
 pub(crate) struct Controller {
@@ -441,7 +445,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
                         state, *id,
                     )
                 }
-                Deferred::Finite(command) => {
+                Deferred::Finite(command, _) => {
                     channels::retire_home_transition(state, command)
                 }
             }
@@ -452,11 +456,21 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
                 authority,
                 id,
                 intent,
-            } => channels::personal_playback::control(
-                state, authority, id, intent,
+                receiver,
+            } => channels::personal_playback::control_with_origin(
+                state, authority, id, intent, receiver,
             ),
-            Deferred::Finite(command) => Task::done(DomainMessage::Ui(
-                channels::ChannelsMessage::Command(command).into(),
+            Deferred::Finite(command, id) => Task::done(DomainMessage::Ui(
+                id.map_or_else(
+                    || channels::ChannelsMessage::Command(command.clone()),
+                    |id| {
+                        channels::ChannelsMessage::CommandWithId(
+                            id,
+                            command.clone(),
+                        )
+                    },
+                )
+                .into(),
             )),
         };
     }
@@ -1018,12 +1032,22 @@ pub(crate) fn before_personal(
     id: Uuid,
     intent: channels::authoring::personal::PlaybackIntent,
 ) -> Option<Task<DomainMessage>> {
+    before_personal_with_origin(state, authority, id, intent, false)
+}
+pub(crate) fn before_personal_with_origin(
+    state: &mut State,
+    authority: channels::authoring::personal::model::Authority,
+    id: Uuid,
+    intent: channels::authoring::personal::PlaybackIntent,
+    receiver: bool,
+) -> Option<Task<DomainMessage>> {
     stage_admitted(
         state,
         Deferred::Personal {
             authority,
             id,
             intent,
+            receiver,
         },
     )
     .legacy()
@@ -1032,7 +1056,14 @@ pub(crate) fn before_finite(
     state: &mut State,
     command: ferrex_core::api::types::channels::ChannelCommand,
 ) -> Option<Task<DomainMessage>> {
-    stage_admitted(state, Deferred::Finite(command)).legacy()
+    before_finite_with_id(state, command, None)
+}
+pub(crate) fn before_finite_with_id(
+    state: &mut State,
+    command: ferrex_core::api::types::channels::ChannelCommand,
+    id: Option<Uuid>,
+) -> Option<Task<DomainMessage>> {
+    stage_admitted(state, Deferred::Finite(command, id)).legacy()
 }
 
 pub(crate) fn before_personal_admitted(
@@ -1056,6 +1087,7 @@ pub(crate) fn before_personal_admitted(
             authority,
             id,
             intent,
+            receiver: false,
         },
     )
 }
@@ -1072,7 +1104,7 @@ pub(crate) fn before_finite_admitted(
         return TransitionAdmission::Refused(None);
     }
 
-    stage_admitted(state, Deferred::Finite(command))
+    stage_admitted(state, Deferred::Finite(command, None))
 }
 /// Compatibility progress messages have no attempt or viewing identity. Once
 /// an identified delivery owns an item, a queued unkeyed write cannot be

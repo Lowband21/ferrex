@@ -1,18 +1,56 @@
 package com.ferrex.android.ui.player
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.*
+import com.ferrex.android.core.playback.ChannelPlayerStatus
 import androidx.compose.ui.unit.dp
 
 /** Shared phone/TV channel identity and recoverable actions, above the native picture. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ChannelPlayerChrome(session: PlaybackSessionViewModel, onExit: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ChannelPlayerChrome(session: PlaybackSessionViewModel, onExit: () -> Unit, modifier: Modifier = Modifier, tv: Boolean = false) {
     val status by session.host.channelStatus.collectAsState()
     val channel = status ?: return
-    Surface(modifier.padding(16.dp).widthIn(max = 640.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .96f)) {
+    ChannelStatusChrome(channel, session.host.retryChannel, session.host.skipChannel, onExit, session.host.discardChannel, modifier, tv)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChannelStatusChrome(channel: ChannelPlayerStatus, onRetry: () -> Unit, onSkip: () -> Unit, onExit: () -> Unit,
+    onDiscard: () -> Unit, modifier: Modifier = Modifier, tv: Boolean = false) {
+    val recoveryFocus = remember { FocusRequester() }
+    var focused by remember { mutableIntStateOf(0) }
+    val count = if (channel.pending && !channel.sending) 4 else 3
+    BackHandler(enabled = channel.problem != null) { onExit() }
+    LaunchedEffect(tv, channel.problem != null, channel.sending) {
+        if (tv && channel.problem != null) { focused = if (channel.sending) 2 else 0; withFrameNanos { }; recoveryFocus.requestFocus() }
+    }
+    val focusColor = MaterialTheme.colorScheme.primary
+    fun actionFocus(index: Int) = if (!tv) Modifier else Modifier.focusProperties { canFocus = false }
+        .border(2.dp, if (focused == index) focusColor else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(24.dp))
+    val input = if (!tv || channel.problem == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+            Key.DirectionLeft, Key.DirectionUp -> { focused = (focused + count - 1) % count; true }
+            Key.DirectionRight, Key.DirectionDown -> { focused = (focused + 1) % count; true }
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                when (focused) { 0 -> if (!channel.sending) onRetry(); 1 -> if (!channel.sending) onSkip(); 2 -> onExit(); 3 -> if (!channel.sending) onDiscard() }
+                true
+            }
+            else -> false
+        }
+    }.focusRequester(recoveryFocus).focusable()
+    Surface(modifier.then(input).padding(16.dp).widthIn(max = 640.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .96f)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(channel.title, style = MaterialTheme.typography.titleMedium)
             channel.position?.let { position ->
@@ -26,11 +64,11 @@ internal fun ChannelPlayerChrome(session: PlaybackSessionViewModel, onExit: () -
             channel.problem?.let { problem ->
                 Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(onClick = session.host.retryChannel, enabled = !channel.sending) { Text("Retry") }
-                    TextButton(onClick = session.host.skipChannel, enabled = !channel.sending) { Text("Skip") }
-                    TextButton(onClick = onExit) { Text("Exit channel") }
+                    Button(onClick = onRetry, enabled = !channel.sending, modifier = actionFocus(0)) { Text("Retry") }
+                    TextButton(onClick = onSkip, enabled = !channel.sending, modifier = actionFocus(1)) { Text("Skip") }
+                    TextButton(onClick = onExit, modifier = actionFocus(2)) { Text("Exit channel") }
                 }
-                if (channel.pending && !channel.sending) TextButton(onClick = session.host.discardChannel) { Text("Discard and reload") }
+                if (channel.pending && !channel.sending) TextButton(onClick = onDiscard, modifier = actionFocus(3)) { Text("Discard and reload") }
             }
             if (channel.sending && channel.problem != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         }

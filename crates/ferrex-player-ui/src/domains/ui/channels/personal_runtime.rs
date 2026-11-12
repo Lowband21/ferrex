@@ -166,20 +166,41 @@ impl Runtime {
         });
         async move {
             let mut result = api.execute_personal_command(&prepared).await;
+            let mut uncertain = false;
+            ferrex_player_api::channels::retain_delivery_history(
+                &mut result,
+                &mut uncertain,
+            );
             if critical {
                 for seconds in [1, 2, 4] {
                     if result.is_ok() {
                         break;
                     }
-                    if result.as_ref().err().is_some_and(|e| matches!(e.code,
+                    if result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403)) || matches!(e.code,
                         ferrex_player_api::channels::PersonalChannelCode::Authentication | ferrex_player_api::channels::PersonalChannelCode::AccessDenied)) { break; }
                     tokio::time::sleep(std::time::Duration::from_secs(seconds))
                         .await;
                     result = api.execute_personal_command(&prepared).await;
+                    ferrex_player_api::channels::retain_delivery_history(
+                        &mut result,
+                        &mut uncertain,
+                    );
                 }
             }
             result
         }
+    }
+    pub fn retained_request(
+        &self,
+        id: Uuid,
+    ) -> Option<(
+        PersonalChannelApi,
+        PreparedPersonal<NegotiatedChannelCommandResponse>,
+    )> {
+        self.pending
+            .as_ref()
+            .filter(|(pending, _)| *pending == id)
+            .map(|(_, prepared)| (self.api.clone(), prepared.clone()))
     }
     pub fn discard_pending(&mut self) {
         self.pending = None;
@@ -505,5 +526,203 @@ mod tests {
             control_command(PlaybackIntent::Play(target), &finite).unwrap(),
             PersonalChannelCommand::Start { channel_id: target }
         );
+    }
+}
+
+#[cfg(test)]
+mod retry_history_tests {
+    use super::*;
+    use ferrex_core::player_prelude::AuthToken;
+    use ferrex_player_api::{ApiClient, channels::PersonalChannelCode};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Executes Runtime::submit and the prepared HTTP transport. Every attempt
+    /// must carry identical bytes, including the original ID and revisions.
+    #[tokio::test]
+    async fn automatic_critical_retry_retains_original_delivery_history() {
+        for case in ["uncertain_rejected", "uncertain_accepted", "all_rejected"]
+        {
+            let listener =
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = ApiClient::new(format!(
+                "http://{}",
+                listener.local_addr().unwrap()
+            ));
+            client
+                .set_token(Some(AuthToken {
+                    access_token: "runtime-fixture".into(),
+                    refresh_token: "fixture".into(),
+                    expires_in: 900,
+                    session_id: None,
+                    device_session_id: None,
+                    user_id: None,
+                    scope: Default::default(),
+                }))
+                .await;
+            let mut runtime =
+                Runtime::new(client.personal_channel_api().unwrap());
+            let id = Uuid::new_v4();
+            let prepared = runtime
+                .prepare(
+                    id,
+                    PlaybackIntent::Exit(Uuid::new_v4()),
+                    RuntimeInput {
+                        device_id: Uuid::new_v4(),
+                        mode: ChannelMode {
+                            revision: 13,
+                            ..Default::default()
+                        },
+                        session_revision: Some(7),
+                        definition_revision: Some(3),
+                        ticket: None,
+                        observation: None,
+                    },
+                )
+                .unwrap();
+            let original = runtime.commands.pending.clone().unwrap();
+            let expected = prepared.body().to_vec();
+            let response = NegotiatedChannelCommandResponse {
+                mode: ChannelMode {
+                    revision: 14,
+                    ..Default::default()
+                },
+                session: None,
+                directive: None,
+                receipt: ChannelCommandReceipt {
+                    command_id: id,
+                    mode_revision: 14,
+                    session_revision: None,
+                    replayed: true,
+                    directive_current: false,
+                },
+            };
+            let accepted = serde_json::to_string(
+                &ferrex_core::api::types::ApiResponse::success(response),
+            )
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let statuses: &[u16] = match case {
+                    "uncertain_rejected" => &[500, 401],
+                    "uncertain_accepted" => &[500, 200],
+                    _ => &[503, 503, 503, 503],
+                };
+                for status in statuses {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut bytes = vec![];
+                    let start = loop {
+                        let mut chunk = [0; 4096];
+                        let count = stream.read(&mut chunk).await.unwrap();
+                        assert!(count > 0 && bytes.len() < 65536);
+                        bytes.extend_from_slice(&chunk[..count]);
+                        if let Some(end) =
+                            bytes.windows(4).position(|v| v == b"\r\n\r\n")
+                        {
+                            let header = String::from_utf8_lossy(&bytes[..end]);
+                            assert!(header.starts_with("POST /api/v1/channel-mode/commands?personal_channels_version=1 "));
+                            let length = header
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|n| {
+                                            n.trim().parse::<usize>().unwrap()
+                                        })
+                                })
+                                .unwrap();
+                            if bytes.len() >= end + 4 + length {
+                                break end + 4;
+                            }
+                        }
+                    };
+                    assert_eq!(&bytes[start..], expected.as_slice());
+                    let code = if *status == 503 {
+                        "channel_retry"
+                    } else if *status == 401 {
+                        "authentication_required"
+                    } else {
+                        "unknown_failure"
+                    };
+                    let body = if *status == 200 {
+                        accepted.clone()
+                    } else {
+                        serde_json::json!({"error":{"code":code,"message":"fixture failure","status":status,"delivery":"rejected"}}).to_string()
+                    };
+                    stream.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                runtime.submit(prepared.clone()),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            if case == "uncertain_accepted" {
+                assert!(
+                    runtime.acknowledge(result.unwrap(), 13).unwrap().is_some()
+                );
+                assert!(runtime.commands.pending.is_none());
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.delivery,
+                    if case == "all_rejected" {
+                        PersonalDelivery::Rejected
+                    } else {
+                        PersonalDelivery::Uncertain
+                    }
+                );
+                runtime.failed(&error);
+                if case == "all_rejected" {
+                    assert!(runtime.commands.pending.is_none());
+                } else {
+                    assert_eq!(
+                        runtime.commands.pending.as_ref(),
+                        Some(&original)
+                    );
+                    let retained = runtime
+                        .prepare(
+                            id,
+                            PlaybackIntent::Exit(Uuid::new_v4()),
+                            RuntimeInput {
+                                device_id: Uuid::new_v4(),
+                                mode: ChannelMode::default(),
+                                session_revision: None,
+                                definition_revision: None,
+                                ticket: None,
+                                observation: None,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(retained.command_id(), id);
+                    assert_eq!(retained.body(), prepared.body());
+                    // A later canonical receipt resolves this original logical command.
+                    let receipt = PersonalChannelCommandResponse {
+                        mode: ChannelMode {
+                            revision: 14,
+                            ..Default::default()
+                        },
+                        session: None,
+                        directive: None,
+                        receipt: ChannelCommandReceipt {
+                            command_id: id,
+                            mode_revision: 14,
+                            session_revision: None,
+                            replayed: true,
+                            directive_current: false,
+                        },
+                    };
+                    assert!(
+                        runtime.acknowledge(receipt, 13).unwrap().is_some()
+                    );
+                    assert!(runtime.commands.pending.is_none());
+                    assert!(matches!(
+                        error.code,
+                        PersonalChannelCode::Authentication
+                            | PersonalChannelCode::OtherServer(_)
+                    ));
+                }
+            }
+        }
     }
 }

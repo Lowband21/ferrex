@@ -134,9 +134,13 @@ impl Capture {
                     | Command::Engine(PersonalChannelCommand::Exit { .. })
             )
     }
-    pub(crate) fn quiet_exit(state: &State, channel: Uuid) -> Self {
+    pub(crate) fn quiet_exit(
+        state: &State,
+        channel: Uuid,
+        command_id: Uuid,
+    ) -> Self {
         Self {
-            command_id: Uuid::new_v4(),
+            command_id,
             command: Command::Intent(PlaybackIntent::Exit(channel)),
             ticket: None,
             observation: None,
@@ -236,7 +240,8 @@ impl Capture {
         })
     }
     pub fn is_current(&self, state: &State) -> bool {
-        self.fence.matches(state)
+        !super::remote_playback::cancelled(state, self.command_id)
+            && self.fence.matches(state)
     }
     pub fn channel_id(&self) -> Uuid {
         match self.command {
@@ -551,10 +556,7 @@ impl Acknowledged {
                     _ => None,
                 });
             if let Some(media) = media {
-                super::remote_playback::prepare_native(
-                    state,
-                    ticket.ticket.channel_id,
-                );
+                super::remote_playback::prepare_native(state, &ticket.ticket);
                 return (crate::domains::player::update::update_player(state, crate::domains::player::messages::PlayerMessage::PlayPersonalChannelDirective { ticket, media }), None);
             }
             // This accepted target replaces the outgoing decoder even when its
