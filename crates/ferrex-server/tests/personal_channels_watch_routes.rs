@@ -959,3 +959,93 @@ async fn precondition_errors_keep_distinct_codes_and_command_reuse_is_canonical(
     assert_eq!(f.count().await?, 0);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn explicit_takeover_http_preserves_cursor_and_fences_previous_device(
+    pool: PgPool,
+) -> Result<()> {
+    let f = Fixture::new(pool, 3, TurnLength::OneItem, false).await?;
+    let capabilities: ChannelCapabilities = data(
+        f.server
+            .get("/api/v1/channels/capabilities")
+            .add_header("authorization", format!("Bearer {}", f.token))
+            .await,
+    )?;
+    assert!(capabilities.takeover_supported);
+    let started = f.start().await?;
+    let previous = started.directive.clone().unwrap();
+    let saved = f
+        .command(
+            &started,
+            PersonalChannelCommand::Checkpoint {
+                observation: sample(previous.clone(), 123_000, 1),
+            },
+        )
+        .await?;
+    let next_device = Uuid::now_v7();
+    let device_session = Uuid::now_v7();
+    let next_token = Uuid::now_v7().to_string();
+    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,trusted_until,metadata) VALUES($1,$2,$3,'Takeover destination','trusted',$2,now()+interval '1 day',$4)")
+        .bind(device_session).bind(f.owner).bind(device_session.simple().to_string().repeat(2))
+        .bind(json!({"device_id":next_device})).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO auth_sessions(id,user_id,device_session_id,session_token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour')")
+        .bind(Uuid::now_v7()).bind(f.owner).bind(device_session).bind(f._state.auth_crypto().hash_token(&next_token)).execute(&f.pool).await?;
+    let mut request = f.request(
+        &saved,
+        PersonalChannelCommand::Resume {
+            channel_id: f.definition.id,
+        },
+    );
+    request.device_id = next_device;
+    let refused = f
+        .server
+        .post(COMMAND)
+        .add_header("authorization", format!("Bearer {next_token}"))
+        .json(&request)
+        .await;
+    assert_eq!(refused.status_code(), StatusCode::CONFLICT);
+    assert_eq!(
+        refused.json::<Value>()["error"]["code"],
+        "channel_playback_owned_by_another_device"
+    );
+    request.command_id = Uuid::now_v7();
+    request.command = PersonalChannelCommand::TakeOver {
+        channel_id: f.definition.id,
+    };
+    let moved = personal(
+        f.server
+            .post(COMMAND)
+            .add_header("authorization", format!("Bearer {next_token}"))
+            .json(&request)
+            .await,
+    )?;
+    let ticket = moved.directive.as_ref().unwrap();
+    assert_eq!(moved.mode.device_id, Some(next_device));
+    assert_eq!(ticket.ticket.resume_position_ms, 123_000);
+    assert_eq!(ticket.viewing_binding, previous.viewing_binding);
+    assert_eq!(ticket.ticket.occurrence_id, previous.ticket.occurrence_id);
+    assert_ne!(ticket.ticket.directive_id, previous.ticket.directive_id);
+    let replay = personal(
+        f.server
+            .post(COMMAND)
+            .add_header("authorization", format!("Bearer {next_token}"))
+            .json(&request)
+            .await,
+    )?;
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.directive, moved.directive);
+    let old = f
+        .send(&f.request(
+            &moved,
+            PersonalChannelCommand::Checkpoint {
+                observation: sample(previous, 124_000, 2),
+            },
+        ))
+        .await;
+    assert_eq!(old.status_code(), StatusCode::CONFLICT);
+    assert_eq!(
+        old.json::<Value>()["error"]["code"],
+        "channel_playback_owned_by_another_device"
+    );
+    Ok(())
+}

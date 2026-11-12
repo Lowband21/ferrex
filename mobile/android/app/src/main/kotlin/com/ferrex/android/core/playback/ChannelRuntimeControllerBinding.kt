@@ -346,27 +346,29 @@ internal class ChannelRuntimeControllerBinding(
         val definition = pair.first
         return ChannelRemoteDescriptor(pair.second.channelId, pair.second is ChannelSessionDocument.Personal, definition?.title ?: "Channel")
     }
-    private suspend fun awaitCommand(accepted: Boolean): ApiResult<Unit> {
+    private suspend fun awaitCommand(accepted: Boolean, commandId: String? = null): ApiResult<Unit> {
         if (!accepted) return stale()
-        val operation = controller.admittedState().pending?.mutation?.operationId ?: return stale()
+        val operation = commandId ?: controller.admittedState().pending?.mutation?.operationId ?: controller.settlement.value?.operationId ?: return stale()
         return when (val result = controller.settlement.first { it?.operationId == operation }!!.result) {
             is ChannelResult.Success -> ApiResult.Success(Unit)
             is ChannelResult.Failure -> ApiResult.HttpError(result.error.httpStatus ?: 503, result.error.displayMessage)
         }
     }
     override suspend fun exitChannel(channelId: String, commandId: String): ApiResult<Unit> = remoteOperation(commandId) {
+        val capturedLaunch = host.launchId
         val context = (host.context as? ChannelExecutionContext)?.channel
         val sample = context?.let(adapter::capturedObservation)
-        when (val refresh = controller.refreshRuntime(channelId)) { is ChannelResult.Failure -> return@remoteOperation ApiResult.HttpError(refresh.error.httpStatus ?: 503, refresh.error.displayMessage); else -> Unit }
+        when (val refresh = controller.prepareExit(channelId)) { is ChannelResult.Failure -> return@remoteOperation ApiResult.HttpError(refresh.error.httpStatus ?: 503, refresh.error.displayMessage); else -> Unit }
         val state = controller.admittedState()
         val binding = state.binding ?: return@remoteOperation stale()
-        if (state.mode?.active_channel_id != channelId || state.mode.device_id != binding.deviceId) return@remoteOperation stale()
+        if (state.mode?.active_channel_id == null) return@remoteOperation ApiResult.Success(Unit)
+        if (state.mode.active_channel_id != channelId || state.mode.device_id != binding.deviceId) return@remoteOperation stale()
         val accepted = when (controller.retainedSession(channelId)) {
             is ChannelSessionDocument.Finite -> controller.finite(binding, channelId, FiniteCommand.Exit((sample as? ChannelSourceSample.Finite)?.observation), commandId = commandId)
             is ChannelSessionDocument.Personal -> controller.personal(binding, channelId, PersonalCommand.Exit((sample as? ChannelSourceSample.Personal)?.observation), commandId = commandId)
             null -> false
         }
-        awaitCommand(accepted).also { if (it is ApiResult.Success) host.finish(authorized = false, priorityStop = true) }
+        awaitCommand(accepted, commandId).also { if (it is ApiResult.Success && context != null && host.launchId == capturedLaunch && (host.context as? ChannelExecutionContext)?.channel == context) host.finish(authorized = false, priorityStop = true) }
     }
     override suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String): ApiResult<Unit> = remoteOperation(commandId) {
         when (val refresh = controller.refreshRuntime(channelId)) { is ChannelResult.Failure -> return@remoteOperation ApiResult.HttpError(refresh.error.httpStatus ?: 503, refresh.error.displayMessage); else -> Unit }
@@ -374,7 +376,7 @@ internal class ChannelRuntimeControllerBinding(
         if (!controller.remotePlaybackAllowed(commandId)) return@remoteOperation ApiResult.HttpError(409, "Playback was closed on this device.")
         val accepted = if (personal) controller.personal(binding, channelId, PersonalCommand.Resume(channelId), commandId = commandId, startPaused = startPaused, remoteOrigin = true)
             else controller.finite(binding, channelId, FiniteCommand.Resume(channelId), commandId = commandId, startPaused = startPaused, remoteOrigin = true)
-        awaitCommand(accepted)
+        awaitCommand(accepted, commandId)
     }
 
     private suspend fun resumeChannelLocal(context: ChannelPlaybackContext): ApiResult<Unit> {

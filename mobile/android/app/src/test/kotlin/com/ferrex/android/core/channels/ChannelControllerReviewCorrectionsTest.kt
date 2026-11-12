@@ -55,7 +55,7 @@ class ChannelControllerReviewCorrectionsTest {
         assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
         assertNotNull(controller.state.value.pending); assertTrue(effects.playback.isEmpty()); assertEquals(1, effects.acknowledgements.size)
     }
-    @Test fun delayedPreseededRestoreSurvivesImmediateNavigationAndGatesEveryNewMutation() = runTest {
+    @Test fun delayedRestoreGatesNewMutationsThenAutomaticallyReconcilesWithoutNativeEffect() = runTest {
         val transport = FakeChannelTransport(); val store = ReviewChannelStore(); val effects = RecordingChannelEffects(); val binding = channelBinding()
         val pending = ChannelPendingRecord(ChannelJournalScope.from(binding), 1, 2, personalSkip(), true)
         store.records[pending.scope] = pending; store.readGate = CompletableDeferred()
@@ -67,14 +67,13 @@ class ChannelControllerReviewCorrectionsTest {
         assertFalse(controller.beginAuthoring(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
         assertTrue(transport.mutations.isEmpty())
         store.readGate!!.complete(Unit); runCurrent()
-        assertTrue(controller.state.value.recoveryRestored); assertEquals(CH_OPERATION, controller.state.value.pending!!.mutation.operationId)
-        assertEquals(ChannelFeatureStatus.RecoveryRequired, controller.state.value.status)
+        assertTrue(controller.state.value.recoveryRestored); assertNull(controller.state.value.pending)
+        assertEquals(ChannelFeatureStatus.Ready, controller.state.value.status)
         controller.showDirectory(); controller.open(CH_CHANNEL); controller.reload(readJournal = true); runCurrent()
-        assertEquals(1, store.reads); assertEquals(CH_OPERATION, controller.state.value.pending!!.mutation.operationId)
-        assertFalse(controller.personal(binding, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)))
-        assertTrue(controller.retryPending()); runCurrent()
-        assertEquals(pending.mutation.body, transport.mutations.single().body); assertNull(controller.state.value.pending)
-        assertEquals(ChannelFeatureStatus.Ready, controller.state.value.status); assertTrue(effects.playback.isEmpty())
+        assertEquals(1, store.reads); assertNull(controller.state.value.pending)
+        assertEquals(pending.mutation.body, transport.mutations.single().body)
+        assertEquals(pending.mutation.operationId, transport.mutations.single().operationId)
+        assertTrue(store.records.isEmpty()); assertTrue(effects.playback.isEmpty())
     }
     @Test fun uncertaintyIsRememberedBeforeItsJournalRewriteFailsAndLaterRejectionCannotEraseIt() = runTest {
         val transport = FakeChannelTransport(); val store = ReviewChannelStore(); val effects = RecordingChannelEffects(); var attempt = 0

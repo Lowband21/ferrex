@@ -1264,8 +1264,10 @@ fn complete(
     match acknowledged {
         Err(error) => {
             log::warn!(
-                "Channel control {}: completion failed, delivery={:?}, retained={still_pending}",
+                "Channel control {}: completion failed, code={:?}, status={:?}, delivery={:?}, retained={still_pending}",
                 completion.command_id,
+                error.code,
+                error.status,
                 error.delivery
             );
             c.error = Some(error.clone());

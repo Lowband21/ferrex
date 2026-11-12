@@ -844,7 +844,7 @@ internal class ChannelController(
     private suspend fun clearSettlement(admission: JournalAdmission, pending: ChannelPendingRecord, settled: SettledOutcome) {
         // A canonical external receipt must be forced before the Runtime owner may continue its native transaction.
         if (settled is SettledOutcome.SourceCanonical && !forceSourceRecord(admission, pending)) return
-        try { if (!pending.mutation.checkpoint) pendingStore.clear(pending.scope, pending.mutation.operationId) }
+        try { if (!pending.mutation.checkpoint || pending.source != null) pendingStore.clear(pending.scope, pending.mutation.operationId) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { persistenceFailure(admission); return }
         synchronized(lock) {
@@ -877,9 +877,14 @@ internal class ChannelController(
                 if (!mutation.checkpoint) pendingStore.write(original.copy(hadUncertainDelivery = true))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { persistenceFailure(admission); return@launch }
-            suspend fun send(): ChannelResult<ChannelMutationValue> = try { transport.mutate(binding, mutation) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId)) }
+            suspend fun send(): ChannelResult<ChannelMutationValue> {
+                val result = try { transport.mutate(binding, mutation) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId)) }
+                if (result is ChannelResult.Failure) com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
+                    "Channel command failed: code=${result.error.code}, status=${result.error.httpStatus}, delivery=${result.error.delivery}")
+                return result
+            }
             var result = send()
             if (mutation.critical) for (waitMs in listOf(1_000L, 2_000L, 4_000L)) {
                 val failure = (result as? ChannelResult.Failure)?.error ?: break

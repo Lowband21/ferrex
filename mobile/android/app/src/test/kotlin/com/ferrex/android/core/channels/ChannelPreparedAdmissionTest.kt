@@ -61,7 +61,7 @@ class ChannelPreparedAdmissionTest {
         delegate.answer = { ChannelResult.Failure(ChannelFailure("uncertain", null, ChannelDelivery.Uncertain, it.operationId)) }
         val controller = ChannelController(delegate, store, backgroundScope, { true }, effects)
         controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
-        assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.Checkpoint(PersonalObservation(personalTicket(), 1, 1, 710, 1000)))); runCurrent()
+        assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
         val original = controller.admittedState().pending!!
         val issued = ChannelPreparedPlayback(ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket()), 31, 700)
         assertTrue(controller.admitPrepared(issued) is ChannelResult.Failure); assertFalse(controller.preparedCurrent(issued))

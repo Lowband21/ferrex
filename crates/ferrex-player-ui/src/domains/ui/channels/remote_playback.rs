@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct Operation {
     pub id: Uuid,
     pub channel: Uuid,
+    pub personal: bool,
     pub exiting: bool,
     pub start_paused: bool,
     pub settled: bool,
@@ -119,6 +120,7 @@ fn begin(
     state.domains.ui.state.channels.remote_operation = Some(Operation {
         id,
         channel,
+        personal,
         exiting,
         start_paused,
         settled: false,
@@ -360,11 +362,12 @@ pub(crate) fn cancel(
     op.cancelled = true;
     let channel = op.channel;
     let settled = op.settled;
+    let personal = op.personal;
     if settled
         && state.domains.ui.state.channels.mode.mode.active_channel_id
             == Some(channel)
     {
-        if playback_bridge::personal::retained_ticket(state).is_some() {
+        if personal {
             return personal_playback::cancelled_cleanup(state, channel);
         }
         return send_command(state, ChannelCommand::Exit { observation: None });

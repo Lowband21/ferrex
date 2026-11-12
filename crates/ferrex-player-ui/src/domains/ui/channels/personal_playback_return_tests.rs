@@ -774,6 +774,7 @@ async fn cancelled_remote_advance_receipt_cannot_install_after_back_or_new_local
             Some(super::super::remote_playback::Operation {
                 id: operation,
                 channel,
+                personal: true,
                 exiting: false,
                 start_paused: false,
                 settled: false,
@@ -832,4 +833,42 @@ async fn nonapplicable_acknowledgement_updates_the_next_control_revisions() {
             .pending
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn cancelled_personal_receipt_uses_personal_cleanup_before_native_install()
+ {
+    let (mut state, completion, channel) = pending(Case::Pause).await;
+    drop(complete(&mut state, completion));
+    state.domains.player.state.playback_context = PlaybackContext::Ordinary;
+    state.domains.player.state.identified_playback = None;
+    let operation = Uuid::new_v4();
+    state.domains.ui.state.channels.remote_operation =
+        Some(super::super::remote_playback::Operation {
+            id: operation,
+            channel,
+            personal: true,
+            exiting: false,
+            start_paused: false,
+            settled: true,
+            cancelled: false,
+        });
+    let before = state.domains.player.state.playback_attempt;
+    drop(super::super::remote_playback::cancel(&mut state, operation));
+    assert!(state.domains.ui.state.channels.commands.pending.is_none());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .preparing
+            .is_some()
+    );
+    assert_eq!(state.domains.player.state.playback_attempt, before);
+    assert!(matches!(
+        state.domains.player.state.playback_context,
+        PlaybackContext::Ordinary
+    ));
 }

@@ -54,13 +54,25 @@ internal class FakeChannelTransport : ChannelTransport {
     }
     fun acknowledge(mutation: ChannelMutation, directive: Boolean = false, receiptId: String = mutation.operationId): ChannelResult<ChannelMutationValue> {
         val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
-        val initial = personalSession(binding, revision = (request.expected_session_revision ?: 0) + 1)
+        val boundTicket = when (val command = request.command) {
+            is PersonalCommand.Checkpoint -> command.observation.ticket
+            is PersonalCommand.Pause -> command.observation.ticket
+            is PersonalCommand.CompleteItem -> command.ticket
+            is PersonalCommand.SkipTurn -> command.ticket
+            is PersonalCommand.RetryCurrent -> command.ticket
+            is PersonalCommand.LoadFailed -> command.ticket
+            is PersonalCommand.Exit -> command.observation?.ticket
+            else -> null
+        } ?: personalTicket()
+        val initial = personalSession(binding, ticket = boundTicket, revision = (request.expected_session_revision ?: 0) + 1)
         val session = when (request.command) {
             is PersonalCommand.LoadFailed -> initial.copy(status = PersonalSessionStatus.NeedsAttention)
+            is PersonalCommand.Exit -> initial.copy(status = PersonalSessionStatus.Paused, ticket = null)
             is PersonalCommand.RetryCurrent -> initial.copy(ticket = initial.ticket!!.copy(ticket = initial.ticket!!.ticket.copy(directive_id = mutation.operationId)))
             else -> initial
         }
-        return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(request.expected_mode_revision + 1, CH_CHANNEL, CH_DEVICE, 3),
+        val mode = if (request.command is PersonalCommand.Exit) ChannelMode(request.expected_mode_revision + 1, null, null, 4) else ChannelMode(request.expected_mode_revision + 1, CH_CHANNEL, CH_DEVICE, 3)
+        return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(mode,
             ChannelSessionDocument.Personal(session), if (directive) ChannelDirective.Personal(session.ticket!!) else null,
             ChannelCommandReceipt(receiptId, request.expected_mode_revision + 1, session.revision, false, true))))
     }
@@ -212,12 +224,13 @@ class ChannelControllerTest {
         transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
         controller.delegateSourceEof(original, """{"version":1,"operation_id":"$CH_SOURCE"}""", { true }, { true }); runCurrent()
         assertTrue(outcomes.isEmpty()); assertEquals(original.mutation.operationId, controller.admittedState().pending!!.mutation.operationId)
+        advanceTimeBy(7_001); runCurrent()
         transport.answer = { command ->
             val value = (transport.acknowledge(command, directive = true) as ChannelResult.Success).value as ChannelMutationValue.Command
             ChannelResult.Success(value.copy(value = value.value.copy(receipt = value.value.receipt!!.copy(replayed = true))))
         }
         assertTrue(controller.retryPending()); runCurrent()
-        assertEquals(2, transport.mutations.size); assertEquals(original.mutation.operationId, transport.mutations.last().operationId)
+        assertEquals(5, transport.mutations.size); assertEquals(original.mutation.operationId, transport.mutations.last().operationId)
         assertEquals(original.mutation.body, transport.mutations.last().body)
         val replay = outcomes.single() as ChannelSourceOutcome.NormalAcknowledged
         assertTrue(replay.response.receipt!!.replayed); assertNull(replay.continuation); assertNull(replay.original.context)
@@ -329,8 +342,8 @@ class ChannelControllerTest {
         first.forceSourceDispatched(captured)
         transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
         val decision = """{"version":1,"operation_id":"$CH_SOURCE"}"""
-        first.delegateSourceEof(captured, decision, { true }, { true }); runCurrent()
-        val original = transport.mutations.single(); assertEquals(ChannelSourcePhase.NormalDelegated, store.records.values.single().source!!.phase)
+        first.delegateSourceEof(captured, decision, { true }, { true }); runCurrent(); advanceTimeBy(7_001); runCurrent()
+        val original = transport.mutations.first(); assertEquals(ChannelSourcePhase.NormalDelegated, store.records.values.single().source!!.phase)
         val restored = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { true })
         val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { restored.sourceOutcomes.collect { outcomes += it } }
         restored.bind(binding); runCurrent(); restored.open(CH_CHANNEL); runCurrent()
@@ -338,8 +351,8 @@ class ChannelControllerTest {
         assertNull(recovered.context); assertEquals(original.body, recovered.mutation.body); assertEquals(captured.key, recovered.key)
         assertTrue(restored.delegateSourceEof(recovered, decision, { error("Cold read cannot claim a first decision") }, { true }) is ChannelResult.Failure)
         transport.answer = { transport.acknowledge(it, directive = true) }
-        assertTrue(restored.retryPending()); runCurrent()
-        assertEquals(2, transport.mutations.size); assertEquals(original.operationId, transport.mutations.last().operationId); assertEquals(original.body, transport.mutations.last().body)
+        advanceTimeBy(1_001); runCurrent()
+        assertEquals(6, transport.mutations.size); assertEquals(original.operationId, transport.mutations.last().operationId); assertEquals(original.body, transport.mutations.last().body)
         val settled = outcomes.single() as ChannelSourceOutcome.NormalAcknowledged
         assertNull(settled.continuation); assertNull(settled.original.context); assertTrue(effects.playback.isEmpty()); assertTrue(store.records.isEmpty())
     }
@@ -409,9 +422,10 @@ class ChannelControllerTest {
         store.records[pending.scope] = pending
         val recoveredEffects = RecordingChannelEffects(); val recovered = ChannelController(transport, store, backgroundScope, { true }, recoveredEffects)
         val before = transport.mutations.size; recovered.bind(binding); runCurrent()
-        assertEquals(before, transport.mutations.size); assertEquals(ChannelFeatureStatus.RecoveryRequired, recovered.state.value.status)
-        assertTrue(recovered.retryPending()); runCurrent()
-        assertTrue(recoveredEffects.playback.isEmpty()); assertNull(recovered.state.value.pending)
+        assertEquals(before + 1, transport.mutations.size)
+        assertEquals(pending.mutation.operationId, transport.mutations.last().operationId)
+        assertEquals(pending.mutation.body, transport.mutations.last().body)
+        assertFalse(recovered.retryPending()); assertTrue(recoveredEffects.playback.isEmpty()); assertNull(recovered.state.value.pending)
     }
     @Test fun readinessRejectionClearsFreshActionAndExposesReloadWithoutOrdinaryFallback() = runTest {
         val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()

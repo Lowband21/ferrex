@@ -863,12 +863,20 @@ pub fn update(
             ));
         }
         ChannelsMessage::CommandFailed(id, error) => {
+            let displaced = matches!(&error.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device");
             state.domains.ui.state.channels.command_failure =
                 Some(error.clone());
-            return update(
+            let mut result = update(
                 state,
                 ChannelsMessage::CommandCompleted(*id, Err(error.to_string())),
             );
+            if displaced {
+                result.task = Task::batch([
+                    result.task,
+                    remote_playback::displaced(state),
+                ]);
+            }
+            return result;
         }
         ChannelsMessage::OwnershipRead { attempt, response } => {
             if *attempt == state.domains.player.state.playback_attempt {

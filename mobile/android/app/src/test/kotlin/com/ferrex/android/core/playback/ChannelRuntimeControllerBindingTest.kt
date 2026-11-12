@@ -119,6 +119,26 @@ class ChannelRuntimeControllerBindingTest {
         } finally { f.close() }
     }
 
+    @Test fun channelExitCancelsAndSettlesThePendingLoadBeforeAnyNativeRouteExists() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            val reply = CompletableDeferred<Unit>()
+            f.transport.answer = { mutation ->
+                if (mutation.commandKind == "resume") { reply.await(); f.transport.acknowledge(mutation, directive = true) }
+                else f.transport.acknowledge(mutation)
+            }
+            val resumed = backgroundScope.async { f.binding.resumeChannel(CH_CHANNEL, true, false, CH_OPERATION) }
+            runCurrent(); f.binding.cancelRemoteCommand(CH_OPERATION)
+            val exited = backgroundScope.async { f.binding.exitChannel(CH_CHANNEL, CH_SOURCE) }
+            runCurrent(); assertFalse(exited.isCompleted); assertNull(f.host.activeRoute)
+            reply.complete(Unit); runCurrent()
+            assertTrue(resumed.await() is ApiResult.HttpError)
+            assertTrue(exited.await() is ApiResult.Success)
+            assertEquals(0, f.preparations); assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
+        } finally { f.close() }
+    }
+
     @Test fun queuedEofSettlesAfterCheckpointButCannotAutoplayAfterExplicitBack() = runTest(dispatcher) {
         val f = Fixture(this)
         try {
@@ -258,7 +278,7 @@ class ChannelRuntimeControllerBindingTest {
         }
     }
 
-    @Test fun laterAcknowledgedSessionRetiresTheEarlierColdTicket() = runTest(dispatcher) {
+    @Test fun newerAcknowledgementOfTheSameTicketKeepsOneColdPreparation() = runTest(dispatcher) {
         val f = Fixture(this)
         try {
             val gate = CompletableDeferred<Unit>()
@@ -269,8 +289,8 @@ class ChannelRuntimeControllerBindingTest {
             runCurrent()
             gate.complete(Unit); runCurrent()
             assertEquals(listOf("resume", "resume"), f.kinds())
-            assertEquals(0, f.preparations)
-            assertNull(f.host.activeRoute)
+            assertEquals(1, f.preparations)
+            assertNotNull(f.host.activeRoute)
         } finally { f.close() }
     }
 

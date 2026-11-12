@@ -357,7 +357,7 @@ class ChannelFeatureAdapterTest {
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
 
-    @Test fun directoryRefreshPreservesRestoredUnknownCommandWithoutReplayOrJournalRescan() = runTest {
+    @Test fun directoryRefreshPreservesReconciledColdRecoveryWithoutJournalRescanOrAutoplay() = runTest {
         val rig = FeatureRig(backgroundScope)
         val pending = ChannelPendingRecord(ChannelJournalScope.from(rig.active), 1, 2,
             ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE,
@@ -368,11 +368,12 @@ class ChannelFeatureAdapterTest {
         val directory = rig.fence()
         val visit = rig.adapter.directoryReadVisit()
         visit.bind(rig.active); visit.setForeground(true); runCurrent()
-        assertEquals(pending, rig.controller.admittedState().pending)
-        assertEquals(ChannelFeatureStatus.RecoveryRequired, rig.controller.admittedState().status)
-        assertEquals(mapOf(pending.scope to pending), rig.store.records)
-        assertEquals(directory, rig.fence())
-        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.events.isEmpty()); assertNull(rig.runtime.owned)
+        assertNull(rig.controller.admittedState().pending)
+        assertEquals(ChannelFeatureStatus.Ready, rig.controller.admittedState().status)
+        assertTrue(rig.store.records.isEmpty()); assertEquals(directory, rig.fence())
+        assertEquals(pending.mutation.operationId, rig.transport.mutations.single().operationId)
+        assertEquals(pending.mutation.body, rig.transport.mutations.single().body)
+        assertTrue(rig.events.isEmpty()); assertNull(rig.runtime.owned)
     }
 
     @Test fun collectionSourceArtworkKeepsEntityPresentationWithoutChangingTheRetainedFormOrCrossingAuthority() = runTest {
@@ -863,6 +864,39 @@ class ChannelFeatureAdapterTest {
         val conflict = state.copy(mode = ChannelMode(3, CH_SOURCE, CH_DEVICE, 3))
         assertEquals("channel_cross_kind_switch_unavailable", channelFeatureReadModel(conflict, null, emptyList(), ChannelRuntimeReadState(true), { _, _, _ -> null }, 100).board!!.localPlay.reason)
     }
+    @Test fun applyUpcomingRetainsProtectedOccurrencesAndSendsOneOrderedCommandWithCurrentCas() = runTest {
+        val current = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Current", 1000, 0, finiteTicket().media_id)
+        val locked = current.copy(occurrence_id = CH_SOURCE, title = "Protected", locked = true)
+        val removed = current.copy(occurrence_id = CH_VIEWING, title = "Remove")
+        val moved = current.copy(occurrence_id = CH_OPERATION, title = "Move")
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,
+            source = FiniteSource.Manual(listOf(current.source_media_id))), listOf(current, locked, removed, moved), emptyList())
+        val definition = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", preview.entries), 0,
+            false, 0, 1000, FiniteSessionStatus.Playing, finiteTicket())
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(definition))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(definition)
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(
+                ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Finite(session))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Finite(session))
+            override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+                delegate.mutations += mutation
+                return ChannelResult.Failure(ChannelFailure("channel_reconcile_required", 409, ChannelDelivery.Rejected, mutation.operationId))
+            }
+        } }
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_OPERATION))) // cannot remove protected
+        assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_OCCURRENCE))) // current is immutable
+        assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_SOURCE)))
+        assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_SESSION, listOf(CH_SOURCE))) // stale lineup
+        assertTrue(rig.transport.mutations.isEmpty())
+        assertTrue(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_OPERATION, CH_SOURCE))); runCurrent()
+        val request = channelRequestJson.decodeFromString<FiniteCommandRequest>(rig.transport.mutations.single().body)
+        assertEquals(FiniteCommand.ApplyUpcoming(CH_CHANNEL, listOf(CH_OPERATION, CH_SOURCE)), request.command)
+        assertEquals(3L, request.expected_mode_revision); assertEquals(2L, request.expected_session_revision)
+        assertNull(rig.runtime.owned)
+    }
     @Test fun onlyCorrelatedDefinitionAcknowledgementCompletesSaveNotAnEqualRead() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft())))
@@ -1055,7 +1089,7 @@ class ChannelFeatureAdapterTest {
     @Test fun nextTurnUsesTheCapturedActualRuntimeContextWithoutCreatingAnotherCommand() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
         val expected = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())
-        assertFalse(rig.adapter.snapshot().board!!.canNextTurn)
+        assertTrue(rig.adapter.snapshot().board!!.canNextTurn)
         rig.runtime.owned = expected; assertTrue(rig.adapter.snapshot().board!!.canNextTurn)
         rig.runtime.changeBeforeNext = { rig.runtime.owned = null }
         assertTrue(rig.adapter.nextTurn(rig.fence()) is ApiResult.HttpError)
