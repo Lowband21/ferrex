@@ -205,6 +205,14 @@ class ChannelRuntimeControllerBindingTest {
                 assertTrue(original.await() is ApiResult.Success); assertEquals(1, f.preparations)
                 val old = f.host.context as ChannelExecutionContext
                 assertTrue(f.host.retainsChannelExecution(old))
+                if (replacement == 0) {
+                    repeat(70) {
+                        val unrelated = backgroundScope.async { f.binding.exitChannel(CH_SOURCE, java.util.UUID.randomUUID().toString()) }; runCurrent()
+                        assertFalse(unrelated.await() is ApiResult.Success)
+                    }
+                    assertSame(old, f.host.context); assertTrue(f.host.retainsChannelExecution(old))
+                    assertEquals(1, f.preparations)
+                }
                 var newer: PlaybackContext? = null
                 if (replacement != 0) {
                     newer = if (replacement == 1) object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary } else ChannelExecutionContext(old.channel)

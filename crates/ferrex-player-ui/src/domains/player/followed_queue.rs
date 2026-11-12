@@ -226,9 +226,6 @@ pub(crate) fn panel(
 mod tests {
     use super::*;
     use ferrex_core::player_prelude::MediaIDLike;
-    use ferrex_player_api::{
-        services::api::ApiService, testing::TestApiService,
-    };
     use uuid::Uuid;
     fn session(item: Uuid, queue: &[Uuid]) -> Session {
         serde_json::from_value(serde_json::json!({
@@ -241,21 +238,15 @@ mod tests {
     #[tokio::test]
     async fn known_movie_and_missing_metadata_are_locked_one_offs_but_real_order_stays_playable()
      {
-        let api = TestApiService::new("http://127.0.0.1:9");
-        let libraries = api.fetch_libraries().await.unwrap();
-        let movie = libraries
-            .iter()
-            .flat_map(|library| library.media.iter().flatten())
-            .find_map(|media| {
-                if let Media::Movie(movie) = media {
-                    Some(movie.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-        let mut state = State::default();
-        *state.media_repo.write() = Some(
+        let (mut state, _, _, episodes) = crate::domains::ui::views::tenfoot::detail::tests::series_detail_state(1, 2, 0, false).await;
+        let mut libraries = state.api_service.fetch_libraries().await.unwrap();
+        let movie = ferrex_player_api::testing::media_fixtures::movie_reference(
+            libraries[0].id,
+            ferrex_core::player_prelude::MovieBatchId::new(1).unwrap(),
+            1,
+        );
+        libraries[0].media = Some(vec![Media::Movie(Box::new(movie.clone()))]);
+        let series_repo = state.media_repo.write().replace(
             crate::infra::repository::media_repo::MediaRepo::new(
                 rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
             )
@@ -266,8 +257,16 @@ mod tests {
             assert_eq!(queue.facts.source, QueueSource::OneOff);
             assert!(!queue.can_previous && !queue.can_next && !queue.can_jump);
             assert!(queue.entries[0].locked);
+            assert_eq!(
+                queue.entries[0].item.title,
+                if id == movie.id.to_uuid() {
+                    movie.title.to_string()
+                } else {
+                    "Title unavailable".into()
+                }
+            );
         }
-        let (state,_,_,episodes)=crate::domains::ui::views::tenfoot::detail::tests::series_detail_state(1,2,0,false).await;
+        *state.media_repo.write() = series_repo;
         let queue = projection(
             &state,
             &session(episodes[0].to_uuid(), &[episodes[1].to_uuid()]),

@@ -455,7 +455,15 @@ impl HttpFixture {
                         capability["personal_channels"] = serde_json::json!({"version":1,"definition_schema_version":2,"session_schema_version":2,"source_orders":[],"turn_lengths":[],"collection_processing":[],"progress_policies":[],"independent_start":[],"caught_up":[],"follow":false,"identified_ordinary_viewings":true,"manual_watch_commands":true,"bulk_watch_commands":true,"undo":true,"max_sources":50,"max_turn_items":50,"max_forecast_items":50,"refresh_after_ms":30000});
                         Some(capability)
                     }
-                    "/api/v1/watch/bulk/preview" | "/api/v1/watch/bulk" => {
+                    target
+                        if matches!(
+                            target.split('?').next(),
+                            Some(
+                                "/api/v1/watch/bulk/preview"
+                                    | "/api/v1/watch/bulk"
+                            )
+                        ) =>
+                    {
                         Some(
                             serde_json::json!({"resolved":1,"changed":1,"unchanged":0,"ordinary_watch_revision":9}),
                         )
@@ -1814,7 +1822,8 @@ async fn bulk_selection_cold_series_resolves_only_selected_metadata_and_confirms
             .lock()
             .unwrap()
             .iter()
-            .all(|(path, _)| path != "/api/v1/watch/bulk")
+            .all(|(path, _)| path.split('?').next()
+                != Some("/api/v1/watch/bulk"))
     );
     let applied =
         output(bulk_watch::update(&mut state, Message::Confirm).task).await;
@@ -1841,7 +1850,7 @@ async fn bulk_selection_cold_series_resolves_only_selected_metadata_and_confirms
     );
     let write = &calls
         .iter()
-        .find(|(path, _)| path == "/api/v1/watch/bulk")
+        .find(|(path, _)| path.split('?').next() == Some("/api/v1/watch/bulk"))
         .unwrap()
         .1;
     assert_eq!(

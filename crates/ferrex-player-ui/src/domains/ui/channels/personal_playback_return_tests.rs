@@ -1018,18 +1018,27 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             "local_resume",
         ] {
             let (mut state, response, channel) = pending(Case::Pause).await;
-            bridge::source_restore_test_port(&mut state, |player, paused| {
-                let snapshot = player.external_mpv_snapshot.as_mut().unwrap();
-                snapshot.state = if paused {
-                    PlaybackState::Paused
-                } else {
-                    PlaybackState::Playing
-                };
-                snapshot.last_sequence = Some(EventSequence::new(
-                    snapshot.last_sequence.map(|s| s.get()).unwrap_or(0) + 1,
-                ));
-                true
-            });
+            let native_commands =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let commands = native_commands.clone();
+            bridge::source_restore_test_port(
+                &mut state,
+                move |player, paused| {
+                    commands.lock().unwrap().push(paused);
+                    let snapshot =
+                        player.external_mpv_snapshot.as_mut().unwrap();
+                    snapshot.state = if paused {
+                        PlaybackState::Paused
+                    } else {
+                        PlaybackState::Playing
+                    };
+                    snapshot.last_sequence = Some(EventSequence::new(
+                        snapshot.last_sequence.map(|s| s.get()).unwrap_or(0)
+                            + 1,
+                    ));
+                    true
+                },
+            );
             state
                 .domains
                 .ui
@@ -1058,6 +1067,7 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             let id = Uuid::new_v4();
             drop(super::super::remote_playback::exit(&mut state, channel, id));
             assert!(state.domains.player.state.channel_suspended);
+            assert_eq!(*native_commands.lock().unwrap(), vec![true]);
             if case == "undispatched" {
                 drop(super::super::remote_playback::cancel(&mut state, id));
             } else {
@@ -1144,6 +1154,15 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 "{case}, paused={paused}"
             );
             assert_eq!(state.domains.player.state.playback_attempt, before);
+            assert_eq!(
+                *native_commands.lock().unwrap(),
+                if restored {
+                    vec![true, paused]
+                } else {
+                    vec![true]
+                },
+                "{case}, paused={paused}"
+            );
             if restored {
                 assert!(!state.domains.player.state.channel_suspended);
                 assert_eq!(

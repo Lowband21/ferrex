@@ -283,6 +283,30 @@ pub(super) fn exit(state: &mut State) -> Task<DomainMessage> {
     send_command(state, ChannelCommand::Exit { observation })
 }
 pub(super) fn pause_engine(state: &mut State) {
+    #[cfg(test)]
+    {
+        let player = &mut state.domains.player.state;
+        if player.video_opt.is_none()
+            && !player.channel_suspended
+            && matches!(
+                player.playback_context,
+                engine::PlaybackContext::Channel(_)
+            )
+        {
+            if let Some(port) = state
+                .domains
+                .ui
+                .state
+                .channels
+                .source_restore_test_port
+                .as_mut()
+            {
+                // Match suspend_channel_control's existing native setter boundary.
+                // Its suspension fence is retained even if the setter rejects.
+                (port.0)(player, true);
+            }
+        }
+    }
     ferrex_player_playback::update::suspend_channel_control(
         &mut state.domains.player.state,
     );

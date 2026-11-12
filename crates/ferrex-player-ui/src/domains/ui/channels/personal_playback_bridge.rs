@@ -245,12 +245,11 @@ impl SourceContinuation {
                             } else {
                                 PlaybackState::Playing
                             }
-                        && (expected.paused
-                            || snapshot.last_sequence.is_some_and(|sequence| {
-                                expected.after_sequence.is_none_or(|before| {
-                                    sequence.get() > before
-                                })
-                            }))
+                        && snapshot.last_sequence.is_some_and(|sequence| {
+                            expected
+                                .after_sequence
+                                .is_none_or(|before| sequence.get() > before)
+                        })
                 },
             );
         if observed {

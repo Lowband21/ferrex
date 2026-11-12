@@ -3472,6 +3472,9 @@ mod tests {
         // Play/Exit or replacing the retained command identity.
         state.domains.ui.state.view = ViewState::Player;
         state.domains.player.state.channel_suspended = true;
+        // This branch represents the retained request after a failed submission,
+        // rather than the still-sending task deliberately dropped above.
+        state.domains.ui.state.channels.busy = false;
         if let engine::PlaybackContext::Channel(ticket) =
             &state.domains.player.state.playback_context
         {

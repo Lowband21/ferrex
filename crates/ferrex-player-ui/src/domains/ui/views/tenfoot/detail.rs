@@ -10035,6 +10035,121 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn composed_partial_specials_keeps_its_own_playback_and_watch_actions()
+     {
+        use crate::domains::ui::{
+            bulk_watch, shell_ui::navigation, types::ViewState,
+        };
+        use ferrex_core::player_prelude::{InProgressItem, UserWatchState};
+        use ferrex_presentation::detail_page::{
+            DetailActionKind, WatchKnowledge,
+        };
+        use futures::StreamExt;
+
+        let (mut state, series, seasons, episodes) =
+            series_detail_state_with_seasons(&[1, 0], 2, 0, false).await;
+        let mut watch = UserWatchState::new();
+        watch
+            .completed
+            .extend(episodes[..2].iter().map(|id| id.to_uuid()));
+        watch.in_progress.insert(
+            episodes[2].to_uuid(),
+            InProgressItem {
+                media_id: episodes[2].to_uuid(),
+                position: 1.0,
+                duration: 3600.0,
+                last_watched: 1,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
+        assert!(matches!(
+            crate::domains::ui::views::detail::page::series_watch(
+                &state, series
+            )
+            .unwrap()
+            .facts
+            .knowledge,
+            WatchKnowledge::Partial {
+                watched: 2,
+                total: 2,
+                in_progress: 0
+            }
+        ));
+        assert!(matches!(
+            crate::domains::ui::views::detail::page::season_watch(
+                &state, seasons[1]
+            )
+            .unwrap()
+            .facts
+            .knowledge,
+            WatchKnowledge::Partial {
+                watched: 0,
+                total: 2,
+                in_progress: 1
+            }
+        ));
+        navigation::stack(
+            &mut state,
+            &[
+                ViewState::Library,
+                ViewState::SeriesDetail { series_id: series },
+            ],
+        );
+        drop(navigation::open(
+            &mut state,
+            ViewState::SeasonDetail {
+                series_id: series,
+                season_id: seasons[1],
+            },
+            None,
+        ));
+        let data = TenFootDetailData::from_state(&state);
+        let panel = &data.panels[0];
+        let playback = panel.season_playback.as_ref().unwrap();
+        assert_eq!(playback.season, seasons[1]);
+        assert!(
+            playback
+                .actions
+                .iter()
+                .any(|action| action.action == TenFootDetailAction::PlaySeason
+                    && action.activation != TenFootDetailActivation::Inspect)
+        );
+        assert!(
+            playback
+                .actions
+                .iter()
+                .all(|action| action.source != Some(DetailActionKind::Resume)),
+            "short saved progress does not borrow a Resume action from the completed series"
+        );
+        let focus = panel.season_watch_focus().unwrap();
+        let task = update_tenfoot_detail(
+            &mut state,
+            TenFootDetailMessage::Activate(focus),
+        )
+        .task;
+        let mut output = iced_runtime::task::into_stream(task)
+            .expect("Specials Watch emits its own scope");
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::BulkWatch(message),
+        ))) = output.next().await
+        else {
+            panic!("expected a scoped bulk action");
+        };
+        assert!(
+            matches!(message, bulk_watch::Message::Choose(MediaID::Season(id)) if id == seasons[1])
+        );
+        drop(bulk_watch::update(&mut state, message));
+        let mut native = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            state.window_size,
+            bulk_watch::dialog(&state)
+                .expect("the selected Specials actions are rendered"),
+        );
+        assert!(native.find("Mark season watched").is_ok());
+        assert!(native.find("Mark season unwatched").is_ok());
+    }
+
+    #[tokio::test]
     async fn usability_series_navigation_retains_native_viewport() {
         use crate::domains::ui::{shell_ui::navigation, types::ViewState};
         use crate::state::InterfaceMode;

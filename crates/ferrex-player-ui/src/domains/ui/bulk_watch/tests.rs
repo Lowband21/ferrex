@@ -288,7 +288,10 @@ async fn tenfoot_unknown_footer_focus_can_return_to_content_and_retry_the_origin
         if request.target == "/api/v1/watch/bulk/preview" {
             return Reply::data(response());
         }
-        assert_eq!(request.target, "/api/v1/watch/bulk");
+        assert_eq!(
+            request.target.split('?').next(),
+            Some("/api/v1/watch/bulk")
+        );
         if writes.fetch_add(1, Ordering::SeqCst) == 0 {
             Reply::hang_up()
         } else {
@@ -389,7 +392,10 @@ async fn root_authority_retirement_clears_unknown_bulk_state_before_another_ui_m
         if request.target == "/api/v1/watch/bulk/preview" {
             return Reply::data(response());
         }
-        assert_eq!(request.target, "/api/v1/watch/bulk");
+        assert_eq!(
+            request.target.split('?').next(),
+            Some("/api/v1/watch/bulk")
+        );
         Reply::hang_up()
     });
     let mut state = signed_in(&server).await;
