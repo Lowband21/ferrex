@@ -17,8 +17,8 @@ class ChannelRuntimeControllerBindingTest {
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { Dispatchers.resetMain() }
 
-    private inner class Fixture(val test: TestScope) {
-        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private inner class Fixture(val test: TestScope, dispatcher: CoroutineDispatcher = Dispatchers.Unconfined) {
+        val owner = CoroutineScope(SupervisorJob() + dispatcher)
         val changes = MutableStateFlow(0)
         var authority = true
         var serviceAccepted = true
@@ -137,6 +137,34 @@ class ChannelRuntimeControllerBindingTest {
             assertTrue(exited.await() is ApiResult.Success)
             assertEquals(0, f.preparations); assertNull(f.binding.controller.admittedState().mode!!.active_channel_id)
         } finally { f.close() }
+    }
+
+    @Test fun everyServerEofFailureLeavesVisibleRecoveryAndExitStillSendsAfterTerminal() = runTest(dispatcher) {
+        val errors = javaClass.classLoader!!.getResourceAsStream("channels/command-errors.json")!!.bufferedReader().use { channelJson.parseToJsonElement(it.readText()).jsonArray }
+        for (envelope in errors) {
+            val error = envelope.jsonObject.getValue("error").jsonObject
+            val code = error.getValue("code").jsonPrimitive.content
+            val f = Fixture(this, StandardTestDispatcher(testScheduler))
+            try {
+                f.start(); runCurrent(); assertEquals(1, f.preparations)
+                f.position = 1_123 // native overshoot is clamped on the command
+                f.transport.answer = { mutation -> if (mutation.commandKind == "complete_item") {
+                    ChannelResult.Failure(ChannelFailure(code, error.getValue("status").jsonPrimitive.int,
+                        if (error.getValue("delivery").jsonPrimitive.content == "rejected") ChannelDelivery.Rejected else ChannelDelivery.Uncertain,
+                        mutation.operationId, message = error.getValue("message").jsonPrimitive.content))
+                } else f.transport.acknowledge(mutation) }
+                f.events.ended(); runCurrent(); advanceTimeBy(7_001); runCurrent()
+                val status = f.host.channelStatus.value!!
+                assertFalse(code, status.sending); assertFalse(code, status.problem.isNullOrBlank())
+                assertNotNull(code, f.host.activeRoute); assertEquals(1, f.preparations)
+                val end = f.transport.mutations.first { it.commandKind == "complete_item" }
+                val request = channelJson.decodeFromString<PersonalCommandRequest>(end.body)
+                assertEquals(1000L, (request.command as PersonalCommand.CompleteItem).observation.position_ms)
+                f.host.finish(); runCurrent()
+                assertTrue(code, f.kinds().contains("exit")); assertNull(f.host.activeRoute)
+                assertEquals(0, f.ordinary)
+            } finally { f.close() }
+        }
     }
 
     @Test fun queuedEofSettlesAfterCheckpointButCannotAutoplayAfterExplicitBack() = runTest(dispatcher) {

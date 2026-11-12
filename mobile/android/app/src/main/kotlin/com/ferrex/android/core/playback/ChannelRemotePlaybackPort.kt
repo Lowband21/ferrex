@@ -10,4 +10,5 @@ internal interface ChannelRemotePlaybackPort {
     suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String): ApiResult<Unit>
 }
 internal data class ChannelPlayerStatus(val title: String, val problem: String?, val sending: Boolean,
-    val pending: Boolean, val moved: Boolean = false, val position: Int? = null)
+    val pending: Boolean, val moved: Boolean = false, val position: Int? = null,
+    val total: Int? = null, val upNext: String? = null, val nextIsPreview: Boolean = false)

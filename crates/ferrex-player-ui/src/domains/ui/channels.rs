@@ -498,6 +498,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) && let Some(task) =
         super::playback_ui::ordinary::before_finite(state, command.clone())
@@ -508,6 +509,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) && playback_bridge::personal::retained_ticket(state).is_some()
     {
@@ -556,6 +558,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
     ) {
         ordinary_transition::select_channels(s);
@@ -564,6 +567,7 @@ fn send_command_with_id(
         &command,
         ChannelCommand::Start { .. }
             | ChannelCommand::Resume { .. }
+            | ChannelCommand::TakeOver { .. }
             | ChannelCommand::Switch { .. }
             | ChannelCommand::Exit { .. }
             | ChannelCommand::Advance { .. }
@@ -2044,6 +2048,63 @@ pub(crate) fn with_player_recovery<'a>(
     let scale = sizes.scale;
     let mut status =
         column![text(title).size(sizes.scale_font(20.0))].spacing(10.0 * scale);
+    if let Some(session) = remote_playback::queue_session(state) {
+        let (position, next) = match session {
+            ChannelSessionDocument::Finite(session) => (
+                Some(format!(
+                    "Channel · Item {} of {}",
+                    session.cursor + 1,
+                    session.lineup.entries.len()
+                )),
+                session
+                    .lineup
+                    .entries
+                    .get(session.cursor as usize + 1)
+                    .map(|item| format!("Up next · {}", item.title)),
+            ),
+            ChannelSessionDocument::Personal(session) => (
+                session.current_turn.as_ref().map(|turn| {
+                    format!(
+                        "Channel · Item {} of {} in this turn",
+                        session.item_index + 1,
+                        turn.items.len()
+                    )
+                }),
+                session
+                    .current_turn
+                    .as_ref()
+                    .and_then(|turn| {
+                        turn.items.get(session.item_index as usize + 1)
+                    })
+                    .map(|item| {
+                        format!(
+                            "Up next · {}",
+                            if item.notice.is_some() {
+                                "Unavailable item"
+                            } else {
+                                item.title.as_str()
+                            }
+                        )
+                    })
+                    .or_else(|| {
+                        session
+                            .future
+                            .turns
+                            .first()
+                            .and_then(|turn| turn.items.first())
+                            .map(|item| {
+                                format!("Next turn preview · {}", item.title)
+                            })
+                    }),
+            ),
+        };
+        if let Some(position) = position {
+            status = status.push(text(position).size(sizes.scale_font(16.0)));
+        }
+        if let Some(next) = next {
+            status = status.push(text(next).size(sizes.scale_font(16.0)));
+        }
+    }
     if let Some(problem) = problem {
         let message = |kind| -> DomainMessage { UiMessage::from(kind).into() };
         let retry = message(if personal {

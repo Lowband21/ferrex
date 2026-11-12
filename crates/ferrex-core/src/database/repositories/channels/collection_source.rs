@@ -27,6 +27,8 @@ pub(super) fn negotiation_for(
     }
     Ok(())
 }
+// This deadline is for uncommitted source work only. Never wrap the outer
+// retry/COMMIT future: an elapsed deadline cannot prove COMMIT was rejected.
 pub(super) async fn bounded<T>(
     future: impl Future<Output = Result<T>>,
 ) -> Result<T> {
@@ -370,18 +372,40 @@ impl PostgresChannelRepository {
         owner: Uuid,
         version: Option<u16>,
     ) -> Result<Vec<ChannelDefinition>> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                Box::pin(async move {
+                    repository.list_qualified_on(tx, owner, version).await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn list_qualified_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        version: Option<u16>,
+    ) -> Result<Vec<ChannelDefinition>> {
         if version.is_some() {
             negotiated(version)?;
         }
         bounded(async {
-            let mut tx = self.source_transaction().await?;
-            let corpus = corpus_on(&mut tx, owner).await?;
-            let stored = self.load_all(owner, Some(&mut tx)).await?;
+            let corpus = corpus_on(tx, owner).await?;
+            let stored = self.load_all(owner, Some(tx)).await?;
             let mut result = Vec::with_capacity(stored.len());
             for item in stored {
                 result.push(
                     self.disclose_definition_on(
-                        &mut tx,
+                        tx,
                         &corpus,
                         item.definition,
                         version,
@@ -389,7 +413,7 @@ impl PostgresChannelRepository {
                     .await?,
                 );
             }
-            tx.commit().await?;
+
             Ok(result)
         })
         .await
@@ -400,27 +424,45 @@ impl PostgresChannelRepository {
         id: Uuid,
         version: Option<u16>,
     ) -> Result<ChannelDefinition> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                Box::pin(async move {
+                    repository.get_qualified_on(tx, owner, id, version).await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn get_qualified_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        id: Uuid,
+        version: Option<u16>,
+    ) -> Result<ChannelDefinition> {
         if version.is_some() {
             negotiated(version)?;
         }
         bounded(async {
-            let mut tx = self.source_transaction().await?;
-            let corpus = corpus_on(&mut tx, owner).await?;
+            let corpus = corpus_on(tx, owner).await?;
             let item = self
-                .load_all(owner, Some(&mut tx))
+                .load_all(owner, Some(tx))
                 .await?
                 .into_iter()
                 .find(|c| c.definition.id == id)
                 .ok_or_else(not_found)?;
             let definition = self
-                .disclose_definition_on(
-                    &mut tx,
-                    &corpus,
-                    item.definition,
-                    version,
-                )
+                .disclose_definition_on(tx, &corpus, item.definition, version)
                 .await?;
-            tx.commit().await?;
+
             Ok(definition)
         })
         .await
@@ -434,7 +476,7 @@ impl PostgresChannelRepository {
         if version.is_some() {
             negotiated(version)?;
         }
-        bounded(self.save_inner(
+        self.save_inner(
             owner,
             None,
             request.preview_id,
@@ -442,7 +484,7 @@ impl PostgresChannelRepository {
             None,
             json!({"save":request}),
             version,
-        ))
+        )
         .await
     }
     pub async fn update_qualified(
@@ -455,7 +497,7 @@ impl PostgresChannelRepository {
         if version.is_some() {
             negotiated(version)?;
         }
-        bounded(self.save_inner(
+        self.save_inner(
             owner,
             Some(id),
             request.preview_id,
@@ -463,7 +505,7 @@ impl PostgresChannelRepository {
             Some(request.expected_revision),
             json!({"update":request,"id":id}),
             version,
-        ))
+        )
         .await
     }
     pub async fn command_qualified(

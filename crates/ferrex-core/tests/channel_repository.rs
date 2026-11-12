@@ -1718,3 +1718,176 @@ async fn m2_finite_deliberate_restart_counts_new_lineup_but_retry_exit_and_resum
     assert_eq!(count, 2);
     Ok(())
 }
+
+#[cfg(unix)]
+#[path = "fixtures/delayed_commit.rs"]
+mod delayed_commit;
+
+#[cfg(unix)]
+async fn assert_commit_waits_for_reply(
+    pool: &PgPool,
+    proxy: &delayed_commit::CommitProxy,
+    command: Uuid,
+    mut task: tokio::task::JoinHandle<
+        ferrex_core::error::Result<ChannelDefinition>,
+    >,
+) -> Result<ChannelDefinition> {
+    use std::{sync::atomic::Ordering, time::Duration};
+    tokio::time::timeout(Duration::from_secs(3), proxy.committed.notified())
+        .await?;
+    let receipt: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE command_id=$1)",
+    )
+    .bind(command)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        receipt,
+        "the actual database already committed before the reply is delayed"
+    );
+    tokio::time::sleep(Duration::from_millis(SOURCE_TIMEOUT_SECS * 1000 + 100))
+        .await;
+    let source_deadline_cancelled_commit = task.is_finished();
+    proxy.release.notify_one();
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(3), &mut task).await??;
+    proxy.close().await;
+    assert!(
+        !source_deadline_cancelled_commit,
+        "source work timeout must never reject an in-flight COMMIT"
+    );
+    assert_eq!(
+        proxy.commits.load(Ordering::SeqCst),
+        1,
+        "must not replay a committed write"
+    );
+    Ok(outcome?)
+}
+
+#[cfg(unix)]
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn finite_save_and_update_keep_commit_outside_the_source_timeout(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let movie = media(&pool, false).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let draft = ChannelPreviewRequest {
+        title: "Delayed commit".into(),
+        library_id: library(),
+        additional_library_ids: vec![],
+        source: ChannelSource::Manual {
+            media_ids: vec![movie],
+        },
+        policy: Default::default(),
+    };
+    let preview = repo.preview(user, draft.clone()).await?;
+    let save = SaveChannelRequest {
+        preview_id: preview.preview_id,
+        command_id: Uuid::now_v7(),
+    };
+    let proxy = delayed_commit::CommitProxy::start(
+        &pool,
+        delayed_commit::CommitReply::Hold,
+    )
+    .await?;
+    let guarded = PostgresChannelRepository::new(proxy.pool.clone());
+    let command = save.command_id;
+    let task =
+        tokio::spawn(
+            async move { guarded.save_qualified(user, save, None).await },
+        );
+    let saved =
+        assert_commit_waits_for_reply(&pool, &proxy, command, task).await?;
+    let mut draft = draft;
+    draft.title = "Updated after delayed commit".into();
+    let preview = repo.preview(user, draft).await?;
+    let update = UpdateChannelRequest {
+        preview_id: preview.preview_id,
+        command_id: Uuid::now_v7(),
+        expected_revision: saved.revision,
+    };
+    let proxy = delayed_commit::CommitProxy::start(
+        &pool,
+        delayed_commit::CommitReply::Hold,
+    )
+    .await?;
+    let guarded = PostgresChannelRepository::new(proxy.pool.clone());
+    let command = update.command_id;
+    let id = saved.id;
+    let task = tokio::spawn(async move {
+        guarded.update_qualified(user, id, update, None).await
+    });
+    let updated =
+        assert_commit_waits_for_reply(&pool, &proxy, command, task).await?;
+    assert_eq!(updated.revision, saved.revision + 1);
+    assert_eq!(
+        updated.preview.request.title,
+        "Updated after delayed commit"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn finite_lost_commit_reply_remains_uncertain_and_same_id_reconciles(
+    pool: PgPool,
+) -> Result<()> {
+    use std::{sync::atomic::Ordering, time::Duration};
+    let user = owner(&pool).await?;
+    let movie = media(&pool, false).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .preview(
+            user,
+            ChannelPreviewRequest {
+                title: "Lost commit reply".into(),
+                library_id: library(),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![movie],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let save = SaveChannelRequest {
+        preview_id: preview.preview_id,
+        command_id: Uuid::now_v7(),
+    };
+    let proxy = delayed_commit::CommitProxy::start(
+        &pool,
+        delayed_commit::CommitReply::Drop,
+    )
+    .await?;
+    let guarded = PostgresChannelRepository::new(proxy.pool.clone());
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        guarded.save_qualified(user, save.clone(), None),
+    )
+    .await?;
+    assert!(
+        matches!(outcome, Err(ferrex_core::error::MediaError::Database(_))),
+        "lost COMMIT cannot be reclassified as rejected: {outcome:?}"
+    );
+    assert_eq!(proxy.commits.load(Ordering::SeqCst), 1);
+    proxy.close().await;
+    let saved = repo.save_qualified(user, save.clone(), None).await?;
+    assert_eq!(repo.save_qualified(user, save, None).await?, saved);
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM channels WHERE owner_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        count, 1,
+        "explicit same-ID retry returns the original result"
+    );
+    Ok(())
+}

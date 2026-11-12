@@ -872,3 +872,52 @@ async fn cancelled_personal_receipt_uses_personal_cleanup_before_native_install(
         PlaybackContext::Ordinary
     ));
 }
+
+#[tokio::test]
+async fn cancelled_context_read_does_not_admit_or_dispatch_a_resume() {
+    for cancel in [false, true] {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let channel = Uuid::new_v4();
+        let operation = Uuid::new_v4();
+        let device = Uuid::new_v4();
+        state.domains.ui.state.channels.remote_operation =
+            Some(super::super::remote_playback::Operation {
+                id: operation,
+                channel,
+                personal: false,
+                exiting: false,
+                start_paused: false,
+                settled: false,
+                cancelled: false,
+            });
+        if cancel {
+            drop(super::super::remote_playback::cancel(&mut state, operation));
+        }
+        let task = super::super::remote_playback::update(
+            &mut state,
+            super::super::remote_playback::Message::Context {
+                id: operation,
+                response: Ok((
+                    ChannelModeResponse {
+                        mode: ChannelMode {
+                            revision: 17,
+                            ..Default::default()
+                        },
+                        sessions: vec![],
+                    },
+                    vec![],
+                    device,
+                )),
+            },
+        );
+        assert_eq!(task.units() == 0, cancel);
+        assert_eq!(
+            state.domains.ui.state.channels.commands.pending.is_none(),
+            cancel
+        );
+        assert_eq!(
+            state.domains.ui.state.channels.mode.mode.revision,
+            if cancel { 0 } else { 17 }
+        );
+    }
+}

@@ -728,3 +728,203 @@ async fn collection_channel_http_negotiates_source_and_fences_disclosure(
     );
     Ok(())
 }
+
+async fn finite_review_fixture(
+    pool: &PgPool,
+) -> Result<(
+    TestServer,
+    AppState,
+    TempDir,
+    AccountFixture,
+    ChannelDefinition,
+)> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    use ferrex_core::database::repositories::channels::PostgresChannelRepository;
+    let movie = Uuid::now_v7();
+    seed_movie(
+        pool,
+        movie,
+        Uuid::now_v7(),
+        987_100,
+        "Finite review fixture",
+        true,
+    )
+    .await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
+    let account =
+        authenticated_account(pool, &state, "finite_review_owner").await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .preview(
+            account.user_id,
+            ChannelPreviewRequest {
+                title: "Finite review".into(),
+                library_id: LibraryId(Uuid::parse_str(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                )?),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![MediaID::Movie(MovieID(movie))],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let saved = repo
+        .save_qualified(
+            account.user_id,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            Some(1),
+        )
+        .await?;
+    Ok((server, state, tempdir, account, saved))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn finite_http_reads_retry_policy_conflicts_and_exhaust_as_rejected_503(
+    pool: PgPool,
+) -> Result<()> {
+    use std::time::Duration;
+    let (server, _state, _tempdir, account, saved) =
+        finite_review_fixture(&pool).await?;
+    let get_path =
+        format!("/api/v1/channels/{}?collection_source_version=1", saved.id);
+    let list_path = "/api/v1/channels?collection_source_version=1";
+    let mut writer = pool.begin().await?;
+    sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(account.user_id).execute(&mut *writer).await?;
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(3),async {
+            loop {
+                let blocked:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%account_content_policies%' AND query LIKE '%FOR SHARE OF p,u,s%'").fetch_one(&pool).await.unwrap();
+                if blocked>=2 {break;}
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await?;
+        writer.commit().await?;
+        Ok::<(), anyhow::Error>(())
+    };
+    let get = server
+        .get(&get_path)
+        .add_header("authorization", bearer(&account.token));
+    let list = server
+        .get(list_path)
+        .add_header("authorization", bearer(&account.token));
+    let (get, list, released) = tokio::join!(get, list, release);
+    released?;
+    get.assert_status_ok();
+    list.assert_status_ok();
+    let get: ChannelDefinition = serde_json::from_value(
+        get.json::<serde_json::Value>()["data"].clone(),
+    )?;
+    let list: Vec<ChannelDefinition> = serde_json::from_value(
+        list.json::<serde_json::Value>()["data"].clone(),
+    )?;
+    assert_eq!(get, saved);
+    assert_eq!(list, vec![saved]);
+    // PostgreSQL sequences survive rollback, exposing the exact attempt count.
+    sqlx::query("CREATE SEQUENCE finite_read_retry_attempts")
+        .execute(&pool)
+        .await?;
+    sqlx::query("CREATE OR REPLACE FUNCTION ferrex.content_account_can_read_channel_preview(p_account uuid,p_preview jsonb) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('finite_read_retry_attempts'); RAISE EXCEPTION 'finite read serialization fixture' USING ERRCODE='40001'; END $$").execute(&pool).await?;
+    let get = server
+        .get(&get_path)
+        .add_header("authorization", bearer(&account.token));
+    let list = server
+        .get(list_path)
+        .add_header("authorization", bearer(&account.token));
+    let (get, list) = tokio::join!(get, list);
+    for response in [get, list] {
+        response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        let value: serde_json::Value = response.json();
+        assert_eq!(value["error"]["code"], "channel_retry");
+        assert_eq!(value["error"]["delivery"], "rejected");
+    }
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT last_value FROM finite_read_retry_attempts")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        attempts, 6,
+        "exactly three complete attempts for each finite read"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn finite_http_source_timeout_confirms_rollback_before_rejection(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::repositories::channels::PostgresChannelRepository;
+    let (server, _state, _tempdir, account, saved) =
+        finite_review_fixture(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let mut draft = saved.preview.request.clone();
+    draft.title = "Timeout candidate".into();
+    let save_preview = repo.preview(account.user_id, draft.clone()).await?;
+    let update_preview = repo.preview(account.user_id, draft).await?;
+    sqlx::query("CREATE FUNCTION finite_source_timeout_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(10); RETURN NEW; END $$").execute(&pool).await?;
+    sqlx::query("CREATE TRIGGER finite_source_timeout_fixture BEFORE INSERT OR UPDATE ON channels FOR EACH ROW EXECUTE FUNCTION finite_source_timeout_fixture()").execute(&pool).await?;
+    let save = SaveChannelRequest {
+        preview_id: save_preview.preview_id,
+        command_id: Uuid::now_v7(),
+    };
+    let update = UpdateChannelRequest {
+        preview_id: update_preview.preview_id,
+        command_id: Uuid::now_v7(),
+        expected_revision: saved.revision,
+    };
+    let response = server
+        .post("/api/v1/channels?collection_source_version=1")
+        .add_header("authorization", bearer(&account.token))
+        .json(&save)
+        .await;
+    response.assert_status(StatusCode::CONFLICT);
+    let value: serde_json::Value = response.json();
+    assert_eq!(value["error"]["code"], "channel_source_timeout");
+    assert_eq!(value["error"]["delivery"], "rejected");
+    // A rejected result must already have released its account writer fence.
+    let mut unlocked = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='500ms'")
+        .execute(&mut *unlocked)
+        .await?;
+    sqlx::query("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1 FOR UPDATE").bind(account.user_id).fetch_one(&mut *unlocked).await?;
+    unlocked.rollback().await?;
+    let response = server
+        .put(&format!(
+            "/api/v1/channels/{}?collection_source_version=1",
+            saved.id
+        ))
+        .add_header("authorization", bearer(&account.token))
+        .json(&update)
+        .await;
+    response.assert_status(StatusCode::CONFLICT);
+    let value: serde_json::Value = response.json();
+    assert_eq!(value["error"]["code"], "channel_source_timeout");
+    assert_eq!(value["error"]["delivery"], "rejected");
+    let mut unlocked = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='500ms'")
+        .execute(&mut *unlocked)
+        .await?;
+    sqlx::query("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1 FOR UPDATE").bind(account.user_id).fetch_one(&mut *unlocked).await?;
+    unlocked.rollback().await?;
+    let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM channel_receipts WHERE owner_id=$1 AND command_id=ANY($2)").bind(account.user_id).bind(vec![save.command_id,update.command_id]).fetch_one(&pool).await?;
+    assert_eq!(receipts, 0);
+    let channels: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM channels WHERE owner_id=$1")
+            .bind(account.user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(channels, 1);
+    assert_eq!(
+        repo.get_qualified(account.user_id, saved.id, Some(1))
+            .await?,
+        saved,
+        "timed-out update leaves the accepted definition unchanged"
+    );
+    Ok(())
+}

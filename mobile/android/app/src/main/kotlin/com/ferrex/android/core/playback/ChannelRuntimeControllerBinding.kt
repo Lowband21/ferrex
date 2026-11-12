@@ -121,7 +121,15 @@ internal class ChannelRuntimeControllerBinding(
                 host.channelStatus.value = if (context == null) null else ChannelPlayerStatus(title,
                     state.failure?.displayMessage ?: (session as? ChannelSessionDocument.Personal)?.session?.takeIf { it.status == PersonalSessionStatus.NeedsAttention }?.future?.notices?.firstOrNull()?.message,
                     state.sending, state.pending != null, moved,
-                    when (session) { is ChannelSessionDocument.Finite -> session.session.cursor + 1; is ChannelSessionDocument.Personal -> session.session.item_index + 1; null -> null })
+                    when (session) { is ChannelSessionDocument.Finite -> session.session.cursor + 1; is ChannelSessionDocument.Personal -> session.session.current_turn?.let { session.session.item_index + 1 }; null -> null },
+                    when (session) { is ChannelSessionDocument.Finite -> session.session.lineup.entries.size; is ChannelSessionDocument.Personal -> session.session.current_turn?.items?.size; null -> null },
+                    when (session) {
+                        is ChannelSessionDocument.Finite -> session.session.lineup.entries.getOrNull(session.session.cursor + 1)?.title
+                        is ChannelSessionDocument.Personal -> session.session.current_turn?.items?.getOrNull(session.session.item_index + 1)?.let { if (it.notice != null) "Unavailable item" else it.title }
+                            ?: session.session.future.turns.firstOrNull()?.items?.firstOrNull()?.title
+                        null -> null
+                    },
+                    session is ChannelSessionDocument.Personal && session.session.current_turn?.items?.getOrNull(session.session.item_index + 1) == null)
                 if (moved) {
                     val device = state.mode?.device_id?.let(host.channelDeviceName) ?: "another device"
                     val message = "This channel is now playing on $device."

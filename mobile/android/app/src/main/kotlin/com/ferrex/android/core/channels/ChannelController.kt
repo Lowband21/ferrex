@@ -894,6 +894,7 @@ internal class ChannelController(
             }
             if (result is ChannelResult.Failure) {
                 val failure = result.error
+                if (failure.code == "channel_playback_owned_by_another_device") mutation.channelId?.let { refreshRuntime(it) }
                 if (mutation.checkpoint) {
                     synchronized(lock) {
                         if (admission.pending?.mutation?.operationId == mutation.operationId) {

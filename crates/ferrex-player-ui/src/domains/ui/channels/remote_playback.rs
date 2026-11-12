@@ -241,7 +241,7 @@ pub(crate) fn update(
         .channels
         .remote_operation
         .clone()
-        .filter(|op| op.id == id)
+        .filter(|op| op.id == id && !op.cancelled)
     else {
         return Task::none();
     };

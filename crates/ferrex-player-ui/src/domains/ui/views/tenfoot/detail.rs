@@ -5751,6 +5751,9 @@ fn action_tone(action: TenFootDetailAction) -> DetailTone {
         TenFootDetailAction::StartOver => DetailTone::Neutral,
         TenFootDetailAction::Retry => DetailTone::Neutral,
         TenFootDetailAction::Save => DetailTone::Neutral,
+        TenFootDetailAction::Series
+        | TenFootDetailAction::Season
+        | TenFootDetailAction::PlaySeason => DetailTone::Neutral,
         TenFootDetailAction::Back => DetailTone::Muted,
     }
 }

@@ -605,18 +605,17 @@ impl PostgresChannelRepository {
                 let repository = self.clone();
                 let request = request.clone();
                 Box::pin(async move {
-                    repository
-                        .save_inner_on(
-                            tx,
-                            owner,
-                            id,
-                            preview_id,
-                            command_id,
-                            expected,
-                            request,
-                            source_version,
-                        )
-                        .await
+                    collection_source::bounded(repository.save_inner_on(
+                        tx,
+                        owner,
+                        id,
+                        preview_id,
+                        command_id,
+                        expected,
+                        request,
+                        source_version,
+                    ))
+                    .await
                 })
             },
         )
