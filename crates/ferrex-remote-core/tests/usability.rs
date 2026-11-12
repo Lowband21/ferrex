@@ -261,3 +261,101 @@ fn channel_move_uses_exit_then_local_channel_load_and_preserves_identity() {
     assert_eq!(dest.id, SessionId(uuid(700)));
     assert_eq!(dest.channel.as_ref().unwrap().channel_id, uuid(900));
 }
+
+#[test]
+fn buffering_without_first_frame_cannot_complete_play_or_release_source() {
+    let mut s = setup();
+    s.intent(
+        1,
+        901,
+        Intent::Play {
+            to: key(3),
+            item: item(600),
+            from: From::Start,
+            mode: Mode::Now,
+            replace: false,
+        },
+    );
+    let (_, load) = take(&mut s, |b| matches!(b, CommandBody::Load { .. }));
+    let CommandBody::Load {
+        session: id,
+        owner_rev,
+        item: media,
+        ..
+    } = load.body
+    else {
+        panic!()
+    };
+    let mut actual = session(701, Rendering::Buffering);
+    actual.id = id;
+    actual.owner_rev = owner_rev;
+    actual.item = media;
+    s.players.get_mut(&link(3)).unwrap().state.session = Some(actual);
+    s.report(link(3));
+    assert!(s.outcomes.is_empty());
+    s.traffic.clear();
+    s.now.us = 20_000_001;
+    s.step(Event::Tick);
+    assert_eq!(
+        s.outcomes[&(link(1), uuid(901))],
+        Status::Failed {
+            reason: FailedReason::Timeout
+        }
+    );
+    assert_eq!(
+        s.players[&link(2)]
+            .state
+            .session
+            .as_ref()
+            .unwrap()
+            .rendering,
+        Rendering::Playing
+    );
+}
+#[test]
+fn closed_destination_with_no_result_still_has_a_bounded_failure() {
+    let mut s = setup();
+    s.intent(
+        1,
+        902,
+        Intent::Move {
+            session: SessionId(uuid(700)),
+            to: key(3),
+            replace: false,
+        },
+    );
+    let (target, load) =
+        take(&mut s, |b| matches!(b, CommandBody::Load { .. }));
+    s.begin_load(target, load);
+    s.players.get_mut(&target).unwrap().state.session = None;
+    s.report(target);
+    s.traffic.clear();
+    s.now.us = 20_000_001;
+    s.step(Event::Tick);
+    assert_eq!(
+        s.outcomes[&(link(1), uuid(902))],
+        Status::Failed {
+            reason: FailedReason::Timeout
+        }
+    );
+    assert_eq!(
+        s.players[&link(2)]
+            .state
+            .session
+            .as_ref()
+            .unwrap()
+            .rendering,
+        Rendering::Playing
+    );
+}
+#[test]
+fn offline_cache_expires_after_thirty_days_without_another_admission() {
+    let mut s = setup();
+    s.step(Event::Frame {
+        link: link(3),
+        frame: ClientFrame::Bye,
+    });
+    s.now.unix_ms += 30 * 24 * 60 * 60 * 1000;
+    s.step(Event::Tick);
+    assert!(s.rosters[&link(1)].devices.iter().all(|d| d.key != key(3)));
+}

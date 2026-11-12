@@ -554,6 +554,8 @@ internal class AndroidConnectedPlaybackRoot(
                     state is com.ferrex.presentation.core.ConnectionState.LoginExpired ||
                     state is com.ferrex.presentation.core.ConnectionState.NoServer
             },channels=channelRuntime)
+        host.channelDeviceName = { deviceId -> remote.roster.roster.value?.devices
+            ?.firstOrNull { it.key.client_device_id.value == deviceId }?.displayName }
         scope.launch { changes.collect {
             channels.bind(channelBinding())
             ordinaryPlayback.publicationChanged()

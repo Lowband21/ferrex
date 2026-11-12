@@ -221,6 +221,27 @@ impl HubCore {
                 {
                     self.close(link, ErrorCode::Revoked, now);
                 }
+                let pending = self
+                    .pending
+                    .iter()
+                    .filter_map(|(id, p)| {
+                        (id.controller == key
+                            || p.target == key
+                            || p.source
+                                .as_ref()
+                                .is_some_and(|source| source.key == key))
+                        .then_some(*id)
+                    })
+                    .collect::<Vec<_>>();
+                for id in pending {
+                    self.finish(
+                        id,
+                        IntentOutcome::Failed {
+                            reason: FailedReason::DeviceOffline,
+                        },
+                        now,
+                    );
+                }
                 if self.devices.remove(&key).is_some() {
                     self.changed();
                 }
@@ -1535,7 +1556,10 @@ impl HubCore {
                                 && s.owner_rev == owner_rev
                                 && s.item == *item
                                 && s.role == Role::Leader
-                                && s.rendering.steady()
+                                && matches!(
+                                    s.rendering,
+                                    Rendering::Playing | Rendering::Paused
+                                )
                         }) {
                             self.finish(key, IntentOutcome::Done, now);
                             continue;
@@ -1577,19 +1601,32 @@ impl HubCore {
                     now,
                 ),
                 Stage::LoadingChannel { command } => {
-                    let channel = p
-                        .source
-                        .as_ref()
-                        .and_then(|s| s.session.channel.as_ref());
-                    if self
-                        .devices
-                        .get(&p.target)
-                        .and_then(|d| d.state.session.as_ref())
-                        .is_some_and(|s| {
-                            s.channel.as_ref() == channel
-                                && s.rendering.steady()
-                        })
+                    let complete = if let CommandBody::LoadChannel {
+                        session,
+                        owner_rev,
+                        channel,
+                        start,
+                    } = &command.body
                     {
+                        self.devices
+                            .get(&p.target)
+                            .filter(|d| d.link.is_some())
+                            .and_then(|d| d.state.session.as_ref())
+                            .is_some_and(|s| {
+                                s.id == *session
+                                    && s.owner_rev >= *owner_rev
+                                    && s.channel.as_ref() == Some(channel)
+                                    && s.role == Role::Leader
+                                    && (if *start == Start::Paused {
+                                        s.rendering == Rendering::Paused
+                                    } else {
+                                        s.rendering == Rendering::Playing
+                                    })
+                            })
+                    } else {
+                        false
+                    };
+                    if complete {
                         self.finish(key, IntentOutcome::Done, now);
                     } else {
                         self.send_to(
@@ -1878,7 +1915,13 @@ impl HubCore {
                 d.state
                     .session
                     .as_ref()
-                    .filter(|s| s.role == Role::Leader && s.rendering.steady())
+                    .filter(|s| {
+                        s.role == Role::Leader
+                            && matches!(
+                                s.rendering,
+                                Rendering::Playing | Rendering::Paused
+                            )
+                    })
                     .map(|s| (*k, s.clone()))
             })
             .collect();

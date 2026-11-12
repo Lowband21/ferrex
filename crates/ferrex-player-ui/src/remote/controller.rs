@@ -335,18 +335,30 @@ pub(super) fn update(
                 return Task::none();
             };
             let api = state.companion_api.clone();
+            let run = state.remote.run;
             return Task::perform(
                 async move {
                     api.rename_device(device, name)
                         .await
                         .map_err(|e| e.to_string())
                 },
-                |result| msg(Message::DeviceNameSaved(result)),
+                move |result| {
+                    msg(Message::Transport {
+                        run,
+                        message: Box::new(Message::DeviceNameSaved {
+                            id: id.clone(),
+                            result,
+                        }),
+                    })
+                },
             );
         }
-        Message::DeviceNameSaved(result) => {
+        Message::DeviceNameSaved { id, result } => {
             state.remote.controller.notice = Some(match result {
-                Ok(name) => format!("Device renamed to {name}."),
+                Ok(name) => {
+                    state.remote.controller.names.insert(id, name.clone());
+                    format!("Device renamed to {name}.")
+                }
                 Err(error) => format!("Could not rename device: {error}"),
             });
             return Task::batch([
@@ -423,11 +435,11 @@ pub fn wrap<'a>(
     {
         return content;
     }
-    let mut entry = row![
-        button("Now Playing")
-            .on_press(msg(Message::OpenController))
-            .padding([8, 16])
-    ]
+    let mut entry = row![action(
+        "Now Playing",
+        Message::OpenController,
+        "remote-open"
+    )]
     .spacing(8);
     let item = match state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::MovieDetail { movie_id } => {
@@ -439,17 +451,17 @@ pub fn wrap<'a>(
         _ => None,
     };
     if let Some(id) = item {
-        entry = entry.push(
-            button("Play on…")
-                .on_press(msg(Message::PlayOn {
-                    item: Item {
-                        id,
-                        kind: Kind::Video,
-                    },
-                    from: From::Start,
-                }))
-                .padding([8, 16]),
-        );
+        entry = entry.push(action(
+            "Play on…",
+            Message::PlayOn {
+                item: Item {
+                    id,
+                    kind: Kind::Video,
+                },
+                from: From::Start,
+            },
+            "remote-play-on",
+        ));
     }
     let body = iced::widget::stack![
         content,
@@ -497,39 +509,44 @@ pub fn wrap<'a>(
             panel.push(text(format!("{}:{:02}", position / 60, position % 60)));
         panel = panel.push(
             row![
-                button("Back 10 s").on_press(msg(Message::SubmitIntent(
-                    Intent::Control {
+                action(
+                    "Back 10 s",
+                    Message::SubmitIntent(Intent::Control {
                         session: session.id,
                         action: Action::Seek {
                             item: session.item.id,
                             us: position.saturating_sub(10) * 1_000_000
                         }
-                    }
-                ))),
-                button(if session.rendering == Rendering::Playing {
-                    "Pause"
-                } else {
-                    "Play"
-                })
-                .on_press(msg(Message::SubmitIntent(
-                    Intent::Control {
+                    }),
+                    "remote-back"
+                ),
+                action(
+                    if session.rendering == Rendering::Playing {
+                        "Pause"
+                    } else {
+                        "Play"
+                    },
+                    Message::SubmitIntent(Intent::Control {
                         session: session.id,
                         action: if session.rendering == Rendering::Playing {
                             Action::Pause
                         } else {
                             Action::Play
                         }
-                    }
-                ))),
-                button("Forward 30 s").on_press(msg(Message::SubmitIntent(
-                    Intent::Control {
+                    }),
+                    "remote-toggle"
+                ),
+                action(
+                    "Forward 30 s",
+                    Message::SubmitIntent(Intent::Control {
                         session: session.id,
                         action: Action::Seek {
                             item: session.item.id,
                             us: (position + 30) * 1_000_000
                         }
-                    }
-                )))
+                    }),
+                    "remote-forward"
+                ),
             ]
             .spacing(8),
         );
@@ -577,10 +594,16 @@ pub fn wrap<'a>(
                     )))
                     .push(
                         row![
-                            button("Replace")
-                                .on_press(msg(Message::ConfirmIntent)),
-                            button("Cancel")
-                                .on_press(msg(Message::CancelIntent))
+                            action(
+                                "Replace",
+                                Message::ConfirmIntent,
+                                "remote-confirm"
+                            ),
+                            action(
+                                "Cancel",
+                                Message::CancelIntent,
+                                "remote-cancel"
+                            )
                         ]
                         .spacing(8),
                     );
@@ -621,26 +644,47 @@ pub fn wrap<'a>(
         .iter()
         .filter(|d| d.presence == Presence::Offline)
         .count();
+    let mut offline_started = false;
     for device in &devices {
+        if device.presence == Presence::Offline && !offline_started {
+            panel = panel.push(action(
+                format!(
+                    "Offline ({count}) · {}",
+                    if state.remote.controller.offline {
+                        "Hide"
+                    } else {
+                        "Show"
+                    }
+                ),
+                Message::ToggleOffline,
+                "remote-offline",
+            ));
+            offline_started = true;
+        }
         if device.presence == Presence::Offline
             && !state.remote.controller.offline
         {
             continue;
         }
-        let rendering =
-            device.state.session.as_ref().is_some_and(|s| {
-                Some(s.id) == followed && s.role == Role::Leader
-            }) && state.remote.controller.staged.is_none();
+        let rendering = device
+            .state
+            .session
+            .as_ref()
+            .is_some_and(|s| Some(s.id) == followed)
+            && state.remote.controller.staged.is_none();
         let enabled = device.presence == Presence::Online
             && device.state.accepts_remote_start
             && device.caps.video
-            && !rendering;
+            && !rendering
+            && (followed.is_some() || state.remote.controller.staged.is_some());
         let label = if rendering {
             "Playing here"
         } else if state.remote.controller.staged.is_some() {
             "Play here"
-        } else {
+        } else if followed.is_some() {
             "Move here"
+        } else {
+            "Choose a title"
         };
         let mut primary = button(text(label)).padding(12);
         if enabled
@@ -664,12 +708,13 @@ pub fn wrap<'a>(
         .spacing(4)
         .width(Length::Fill);
         if let Some(session) = &device.state.session {
-            details = details.push(
-                button("Show playback")
-                    .on_press(msg(Message::FollowSession(session.id))),
-            );
+            details = details.push(action(
+                "Show playback",
+                Message::FollowSession(session.id),
+                format!("remote-follow:{}", device.key.client_device_id),
+            ));
         }
-        panel = panel.push(
+        let card:Element<DomainMessage>=
             container(
                 row![
                     icon_text(match device.platform.as_str() {
@@ -684,21 +729,15 @@ pub fn wrap<'a>(
                 .align_y(Alignment::Center),
             )
             .padding(16)
-            .style(crate::domains::ui::theme::Container::Card.style()),
-        );
-    }
-    if count > 0 {
-        panel = panel.push(
-            button(text(format!(
-                "Offline ({count}) · {}",
-                if state.remote.controller.offline {
-                    "Hide"
-                } else {
-                    "Show"
-                }
-            )))
-            .on_press(msg(Message::ToggleOffline)),
-        );
+            .style(crate::domains::ui::theme::Container::Card.style())
+        .into();
+        panel = panel.push(if enabled {
+            iced::widget::mouse_area(card)
+                .on_press(msg(Message::ChooseDevice(device.key)))
+                .into()
+        } else {
+            card
+        });
     }
     if devices.is_empty() {
         panel =

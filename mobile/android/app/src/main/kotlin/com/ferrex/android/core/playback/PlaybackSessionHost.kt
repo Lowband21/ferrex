@@ -38,6 +38,13 @@ internal class PlaybackSessionHost(
     var onPlaybackChanged: () -> Unit = {}
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
+    internal var channelControl: (PlaybackControl) -> Boolean? = { null }
+    internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
+    internal var channelDeviceName: (String) -> String? = { null }
+    internal var retryChannel: () -> Unit = {}
+    internal var skipChannel: () -> Unit = {}
+    internal var discardChannel: () -> Unit = {}
+
     var definiteAuthorityLoss: (PlaybackRouteContract) -> PlaybackEndReason? = { null }
     var onPlaceChanged: (PlaybackRouteContract?, Long, Boolean, PlaybackEndReason?) -> Unit = { _, _, _, _ -> }
     var onRestoreRetained: () -> Unit = {}
@@ -88,13 +95,6 @@ internal class PlaybackSessionHost(
             finish(session.id, priorityStop = true, reason = PlaybackEndReason.PausedResourceRelease, keepPlace = true)
         }
     }
-    internal var channelControl: (PlaybackControl) -> Boolean? = { null }
-    internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
-    internal var channelDeviceName: (String) -> String? = { null }
-    internal var retryChannel: () -> Unit = {}
-    internal var skipChannel: () -> Unit = {}
-    internal var discardChannel: () -> Unit = {}
-
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
@@ -486,7 +486,8 @@ internal class PlaybackSessionHost(
         finish(authorized = true, priorityStop = true)
     }
     fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false,
-        reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost, keepPlace: Boolean = false, flushChannel: Boolean = true) {
+        reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost,
+        keepPlace: Boolean = false, flushChannel: Boolean = true) {
         if(!priorityStop && authorized) onOrdinarySourceSelection()
         val session = live?.takeIf { it.id == id }
         if (session == null) {

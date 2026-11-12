@@ -184,6 +184,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         adopted=newest; intents.followed=newest
     }
     private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
+    fun captureSeriesContinuation(expectedLaunch: Long, route: com.ferrex.android.core.playback.PlaybackRouteContract) = adapter.captureSeriesContinuation(expectedLaunch,route)
+    fun publishQueue(route: com.ferrex.android.core.playback.PlaybackRouteContract, items: List<Item>) = adapter.publishQueue(route,items)
     fun follow(session: Id) { intents.followed=session }
     /** This target belongs to this press only; ordinary Play is always local. */
     fun play(to: DeviceKey,item: Item,from: From=From.Start): Boolean =

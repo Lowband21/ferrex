@@ -38,6 +38,27 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var lastSample: Long?=null
     private var discontinuityAt: Long?=null
     fun discontinuity() { discontinuityAt=nowUs() }
+    /** A continuation consumes only the existing rendering owner, never a follower. */
+    fun captureSeriesContinuation(expectedLaunch: Long, route: PlaybackRouteContract): RemoteSeriesContinuation? {
+        val session=template?.takeIf {it.channel==null && it.role==Role.Leader && it.item.id.value==route.logicalMediaId} ?: return null
+        val localInput=host.localMutationSequence
+        fun sameOwner()=template?.let {it.id==session.id && it.owner_rev==session.owner_rev && it.item==session.item && it.role==Role.Leader}==true
+        fun current()=sameOwner() && host.localMutationSequence==localInput && host.launchId==expectedLaunch && host.activeRoute==route
+        if(!current())return null
+        return RemoteSeriesContinuation(::current) { next ->
+            if(sameOwner() && host.activeRoute==next && host.launchId!=expectedLaunch) {
+                template=session.copy(item=Item(Id(next.logicalMediaId),session.item.kind),queue=emptyList(),rendering=Rendering.Loading,
+                    timeline=Timeline(boot(),clock.server(nowUs())?.toULong() ?: 0u,(next.initialStartPositionMs*1000).toULong(),0),duration_us=null)
+                launched=host.launchId;state=state.copy(session=template);publish();discontinuity()
+            }
+        }
+    }
+    fun publishQueue(route: PlaybackRouteContract, items: List<Item>) {
+        val current=template?.takeIf {it.channel==null && it.role==Role.Leader && host.activeRoute==route && it.item.id.value==route.logicalMediaId} ?: return
+        val queue=items.take(64)
+        if(current.queue!=queue) {template=current.copy(queue=queue);state=state.copy(session=state.session?.takeIf {it.id==current.id}?.copy(queue=queue));publish()}
+    }
+
     private var lastPublished=initial
     var shared=false
         private set
@@ -103,6 +124,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             else { cancelUnpromoted(); overflow() }
             return
         }
+        if(command.body is CommandBody.Control) {
+            val following=(pending?.command?.body as? CommandBody.Follow)?.value
+            if(following!=null) host.setOrdinaryRate(following.timeline.rate_ppm.takeIf {it>0}?.div(1_000_000f) ?: 1f)
+        }
         when(val body=command.body) {
             is CommandBody.ExitChannel -> {
                 val loadingChannel=(pending?.command?.body as? CommandBody.LoadChannel)?.value
@@ -155,7 +180,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 if(state.session?.let { it.id==value.session && it.item==value.item }!=true ||
                     (pending?.command?.body is CommandBody.Load && state.session?.rendering !in setOf(Rendering.Playing,Rendering.Paused)) ||
                     template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value }!=true) { reject(command,"Playback changed"); return }
-                restoreOutput();host.setOrdinaryRate(1f)
+                restoreOutput()
                 template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
                 pending=Pending(command,nowUs())
             }
@@ -321,3 +346,5 @@ private fun channelFailure(value: ApiResult<*>): String = when(value) {
     is ApiResult.ParseError -> value.message
     else -> "Channel playback could not be confirmed."
 }
+
+internal class RemoteSeriesContinuation(val current: () -> Boolean, val installed: (PlaybackRouteContract) -> Unit)

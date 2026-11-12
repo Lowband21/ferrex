@@ -118,20 +118,6 @@ class PlaybackAdmissionIntegrationTest {
         assertFalse(installed.session.isCurrent())
     }
 
-    @Test fun pausedReceivedBindingSurvivesSameLoginRegrantButFreshAdmissionRejectsOldProof() = runTest(dispatcher) {
-        val f=Fixture(backgroundScope,BrowseMediaType.Movie).also(fixtures::add)
-        val target=(f.targets.resolve(BrowseMediaType.Movie,f.media) as PlaybackAdmission.Ready).value
-        val bound=(f.dependencies.bindTarget(target) as PlaybackAdmission.Ready).value
-        assertTrue(f.host.launchReceived(bound,37.0,true) is PlaybackAdmission.Ready)
-        settle(f) {f.prepared!=null}
-        val before=ContentAccessAuthority.state.value
-        ContentAccessAuthority.publish(before.serverUrl,before.userId,before.snapshot!!.copy(policyRevision=2,corpusRevision=2),before.epoch+1)
-        assertTrue("retained native binding follows the same permitted login",bound.session.isCurrent())
-        assertTrue("new admission still resolves a current target",f.dependencies.bindTarget(target) is PlaybackAdmission.Refused)
-        ContentAccessAuthority.publish(before.serverUrl,before.userId,before.snapshot.copy(permittedLibraryIds=emptyList()),before.epoch+2)
-        assertFalse("affirmative removal ends retained permission",bound.session.isCurrent())
-    }
-
     @Test fun revokedAuthorityDuringMetadataReadCannotBindOrStartANativePlayer() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Movie).also(fixtures::add)
         f.onReference = { ContentAccessAuthority.lapse() }

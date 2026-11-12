@@ -377,6 +377,7 @@ fun TvLoginScreen(
         scope.launch {
             busy = true
             message = null
+            onDeviceNameChanged(name.trim().ifEmpty {proposedDeviceName})
             val result = onLogin(username, password)
             when (result) {
                 is LoginResult.Success -> message = if (result.requiresPinSetup) {

@@ -1435,3 +1435,157 @@ async fn mounted_idle_image_sse_releases_real_http_drain_on_application_shutdown
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_row(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_remote_core::wire::*;
+    use futures_util::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let (server, state, _temp) = spawn(pool.clone()).await?;
+    let account = create_user(&state, "display_names", "Secret#123").await?;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let a = device_login(
+        &server,
+        "display_names",
+        "Secret#123",
+        test_device_info(first, "name-first"),
+        None,
+        false,
+    )
+    .await;
+    let b = device_login(
+        &server,
+        "display_names",
+        "Secret#123",
+        test_device_info(second, "name-second"),
+        None,
+        false,
+    )
+    .await;
+    let names:Vec<String>=sqlx::query_scalar("SELECT device_name FROM auth_device_sessions WHERE user_id=$1 ORDER BY device_name").bind(account).fetch_all(&pool).await?;
+    assert_eq!(names, vec!["Living Room TV", "Living Room TV (2)"]);
+    let mut url = server.server_address().unwrap();
+    url.set_scheme("ws").unwrap();
+    url.set_path("/api/v1/remote");
+    let request = |token: &str| {
+        let mut r = url.as_str().into_client_request().unwrap();
+        r.headers_mut()
+            .insert("Authorization", bearer(token).parse().unwrap());
+        r
+    };
+    let (mut target, _) =
+        connect_async(request(b["access_token"].as_str().unwrap())).await?;
+    let renamed=server.patch(v1::auth::device::LIST).add_header("Authorization",bearer(a["access_token"].as_str().unwrap())).json(&json!({"device_id":b["device_session_id"],"device_name":"Bedroom"})).await;
+    renamed.assert_status_ok();
+    let hello = |platform: &str| {
+        ClientFrame::Hello(Hello {
+            protocol: PROTOCOL,
+            run: Uuid::new_v4(),
+            roles: Limited::new(vec![LinkRole::Output, LinkRole::Controller])
+                .unwrap(),
+            platform: Text::new(platform).unwrap(),
+            caps: Caps {
+                video: true,
+                audio: false,
+            },
+            state: DeviceState {
+                name: Text::new("Client cannot clobber stored name").unwrap(),
+                accepts_remote_start: true,
+                background: false,
+                volume_ppm: 1_000_000,
+                session: None,
+                last_intents: Limited::default(),
+            },
+        })
+    };
+    target
+        .send(Message::Text(
+            serde_json::to_string(&hello("android-tv"))?.into(),
+        ))
+        .await?;
+    let (mut controller, _) =
+        connect_async(request(a["access_token"].as_str().unwrap())).await?;
+    controller
+        .send(Message::Text(
+            serde_json::to_string(&hello("desktop"))?.into(),
+        ))
+        .await?;
+    let frame = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(Ok(Message::Text(raw))) = controller.next().await {
+                if let ServerFrame::Roster(roster) =
+                    serde_json::from_str::<ServerFrame>(&raw).unwrap()
+                {
+                    if roster.devices.len() == 2 {
+                        break roster;
+                    }
+                }
+            }
+        }
+    })
+    .await?;
+    let device = frame
+        .devices
+        .iter()
+        .find(|d| d.key.client_device_id == second)
+        .unwrap();
+    assert_eq!(device.display_name.as_ref().unwrap().as_str(), "Bedroom");
+    assert_eq!(device.platform.as_str(), "android-tv");
+    target
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Bye)?.into(),
+        ))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(Ok(Message::Text(raw))) = controller.next().await {
+                if let ServerFrame::Roster(roster) =
+                    serde_json::from_str::<ServerFrame>(&raw).unwrap()
+                {
+                    if roster.devices.iter().any(|d| {
+                        d.key.client_device_id == second
+                            && d.presence == Presence::Offline
+                    }) {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await?;
+    let revoked = server
+        .post(v1::auth::device::REVOKE)
+        .add_header(
+            "Authorization",
+            bearer(a["access_token"].as_str().unwrap()),
+        )
+        .json(&json!({"device_id":b["device_session_id"]}))
+        .await;
+    revoked.assert_status_ok();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(Ok(Message::Text(raw))) = controller.next().await {
+                if let ServerFrame::Roster(roster) =
+                    serde_json::from_str::<ServerFrame>(&raw).unwrap()
+                {
+                    if roster
+                        .devices
+                        .iter()
+                        .all(|d| d.key.client_device_id != second)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await?;
+    Ok(())
+}
