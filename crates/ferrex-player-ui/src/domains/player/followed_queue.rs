@@ -221,3 +221,113 @@ pub(crate) fn panel(
         .height(Length::Fill)
         .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::player_prelude::MediaIDLike;
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use uuid::Uuid;
+    fn session(item: Uuid, queue: &[Uuid]) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "id":Uuid::from_u128(900),"owner_rev":1,
+            "item":{"id":item,"kind":"Video"},"rendering":"Playing",
+            "timeline":{"clock_id":Uuid::from_u128(901),"anchor_us":0,"position_us":0,"rate_ppm":0},
+            "queue":queue.iter().map(|id|serde_json::json!({"id":id,"kind":"Video"})).collect::<Vec<_>>()
+        })).unwrap()
+    }
+    #[tokio::test]
+    async fn known_movie_and_missing_metadata_are_locked_one_offs_but_real_order_stays_playable()
+     {
+        let api = TestApiService::new("http://127.0.0.1:9");
+        let libraries = api.fetch_libraries().await.unwrap();
+        let movie = libraries
+            .iter()
+            .flat_map(|library| library.media.iter().flatten())
+            .find_map(|media| {
+                if let Media::Movie(movie) = media {
+                    Some(movie.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let mut state = State::default();
+        *state.media_repo.write() = Some(
+            crate::infra::repository::media_repo::MediaRepo::new(
+                rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+            )
+            .unwrap(),
+        );
+        for id in [movie.id.to_uuid(), Uuid::from_u128(999_999)] {
+            let queue = projection(&state, &session(id, &[]), 0, 0);
+            assert_eq!(queue.facts.source, QueueSource::OneOff);
+            assert!(!queue.can_previous && !queue.can_next && !queue.can_jump);
+            assert!(queue.entries[0].locked);
+        }
+        let (state,_,_,episodes)=crate::domains::ui::views::tenfoot::detail::tests::series_detail_state(1,2,0,false).await;
+        let queue = projection(
+            &state,
+            &session(episodes[0].to_uuid(), &[episodes[1].to_uuid()]),
+            0,
+            0,
+        );
+        assert_eq!(queue.facts.source, QueueSource::Series);
+        assert!(queue.can_next && queue.can_jump);
+        assert_eq!(
+            queue.facts.next.unwrap().media_id,
+            Some(MediaKey(episodes[1].to_uuid()))
+        );
+    }
+    #[tokio::test]
+    async fn personal_host_projection_separates_natural_next_from_skip_turn_target()
+     {
+        let state = State::default();
+        let id = |n| Uuid::from_u128(n);
+        let item = |n, title: &str| {
+            serde_json::json!({
+                "occurrence_id":id(n),"viewing_id":id(n+10),"media_id":MediaID::Episode(EpisodeID(id(n+20))),
+                "canonical_media_key":{"kind":"episode","provider":"tmdb","series_id":999,"season_number":1,"episode_number":n},
+                "title":title,"duration_ms":1000,"initial_position_ms":0,"progress_policy":"independent"
+            })
+        };
+        for index in 0..2 {
+            let document:ferrex_core::api::types::channels::ChannelSessionDocument=serde_json::from_value(serde_json::json!({
+                "kind":"personal","session":{"id":id(100),"channel_id":id(101),"schema_version":2,"revision":1,
+                    "definition_revision":1,"scheduler_revision":1,"status":"playing",
+                    "round":{"round_id":id(102),"number":1,"source_ids":[id(103)],"next_index":1,"visited_source_ids":[id(103)]},
+                    "current_turn":{"turn_id":id(104),"source_id":id(103),"round_id_at_commit":id(102),"definition_revision":1,
+                        "source_revision":1,"committed_at":0,"progress_policy":"independent","turn_length":{"kind":"episode_count","episodes":2},
+                        "collection_processing":"after_turn","caught_up":"wait","content_hash":"turn","items":[item(1,"A1"),item(2,"A2")]},
+                    "item_index":index,"position_ms":0,"duration_ms":1000,"ticket":null,"source_states":[],
+                    "future":{"forecast_revision":"next","definition_revision":1,"scheduler_revision":1,"watch_revision":1,"policy_revision":1,
+                        "corpus_revision":1,"evaluated_at":0,"refresh_after_ms":30000,"stale":false,"notices":[],"has_more":true,
+                        "turns":[{"preview_turn_key":"next-turn","source_id":id(103),"progress_policy":"independent","partial":false,
+                            "items":[{"media_id":MediaID::Episode(EpisodeID(id(23))),
+                                "canonical_media_key":{"kind":"episode","provider":"tmdb","series_id":999,"season_number":1,"episode_number":3},
+                                "title":"B1","duration_ms":1000,"resume_position_ms":0}]}]}}
+            })).unwrap();
+            let (facts, items) = super::super::queue::channel_document_queue(
+                &state,
+                document,
+                "Channel".into(),
+                Some(id(index + 1).to_string()),
+                true,
+            )
+            .unwrap();
+            let queue = queue_window(facts, 0, &items);
+            assert!(
+                queue.next_label.starts_with("Next turn:")
+                    && queue.next_label.ends_with("B1")
+            );
+            assert!(queue.up_next_label.ends_with(if index == 0 {
+                "A2"
+            } else {
+                "B1"
+            }));
+            assert!(queue.can_next && !queue.can_jump);
+        }
+    }
+}

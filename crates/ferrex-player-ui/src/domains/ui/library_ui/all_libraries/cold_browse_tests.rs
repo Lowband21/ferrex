@@ -1908,3 +1908,42 @@ async fn bulk_selection_queued_resolution_cannot_retarget_a_reselected_series_or
         );
     }
 }
+
+#[tokio::test]
+async fn bulk_selection_reuses_a_valid_retained_series_bundle_without_rich_reads()
+ {
+    use crate::domains::ui::bulk_watch::{self, Message};
+    let (mut state, server, key) = bulk_cold_entry().await;
+    let MediaID::Series(series_id) = key.media_id else {
+        unreachable!()
+    };
+    let series =
+        series(key.library_id, (series_id.0.as_u128() - 10_000) as u64);
+    let bytes =
+        rkyv::to_bytes::<rkyv::rancor::Error>(&series_bundle(&series)).unwrap();
+    state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .install_series_bundle(key.library_id, series_id, bytes)
+        .unwrap();
+    let resolved = output(
+        bulk_watch::update(&mut state, Message::MarkSelection(true)).task,
+    )
+    .await;
+    assert!(
+        matches!(&resolved,DomainMessage::Ui(UiMessage::BulkWatch(Message::SelectionResolved(_,_,_,_,Ok(ids)))) if ids.len()==1)
+    );
+    let preview = output(apply_bulk(&mut state, resolved).task).await;
+    drop(apply_bulk(&mut state, preview));
+    assert!(
+        server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.contains("references:resolve")
+                && !path.contains("series-bundles"))
+    );
+}

@@ -500,12 +500,7 @@ internal fun PhoneHomeScreen(
     LaunchedEffect(queueReturn, queueReturnOrigin) {
         val request = queueReturn ?: return@LaunchedEffect
         val host = playbackSession?.host ?: return@LaunchedEffect
-        val origin = queueReturnOrigin?.takeIf { it.launchId == request.launchId } ?: return@LaunchedEffect
-        if (host.launchId == request.launchId && (host.activeRoute == request.route || host.activeRoute == null)) {
-            val target = request.target
-            routes.navigation.returnToSeriesFrom(origin.caller, origin.layer, target.seriesId, target.seasonId, target.episodeId, target.libraryId)
-        }
-        host.consumeQueueReturn()
+        com.ferrex.android.ui.player.completeQueueReturn(routes.navigation,queueReturnOrigin,request,host)
     }
     val endedLayer = if (activePlaybackContract == null && queueReturn == null) routes.navigation.installedLayer else null
     LaunchedEffect(activePlaybackContract == null, queueReturn) {

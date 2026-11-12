@@ -4491,6 +4491,7 @@ mod tests {
 
     #[test]
     fn runtime_mpv_failure_reload_keeps_the_final_resume_position() {
+        let _serial = RECORDING_TEST.lock().unwrap();
         let media_id = MediaID::Movie(MovieID::new_uuid());
         let mut state = PlayerDomainState {
             current_media_id: Some(media_id),
@@ -5753,6 +5754,7 @@ mod tests {
 
     #[test]
     fn selected_terminal_waits_for_started_binding_before_normal_eof() {
+        let _serial = RECORDING_TEST.lock().unwrap();
         let mut snapshot = m1_snapshot(300_000, Some(300_000));
         snapshot.state = PlaybackState::Ended;
         snapshot.end_reason = Some(EndReason::Eof);

@@ -47,3 +47,7 @@ internal suspend fun refreshFollowedPlaybackQueue(controller: ChannelController,
     val document = controller.retainedSession(descriptor.channel_id.value) ?: return unknownFollowedChannelQueue(session)
     return followedPlaybackQueue(session, null, display, controller.retainedDefinition(descriptor.channel_id.value) to document)
 }
+
+/** Initial presentation page for a hydrated current occurrence; manual paging stays with the view. */
+internal fun followedQueueWindowOffset(snapshot: PlaybackQueueSnapshot): Int =
+    com.ferrex.presentation.ffi.queueWindowOffset(snapshot.items.indexOfFirst {it.key==snapshot.facts.currentKey}.coerceAtLeast(0).toUInt()).toInt()

@@ -272,3 +272,109 @@ async fn desktop_bulk_unsupported_capability_never_previews_or_mutates() {
         assert!(write_bodies(&server).is_empty());
     }
 }
+
+#[tokio::test]
+async fn tenfoot_unknown_footer_focus_can_return_to_content_and_retry_the_original_body()
+ {
+    use crate::common::focus::{SpatialAction, SpatialDirection};
+    use crate::domains::ui::shell_ui::tenfoot::{
+        self, HeaderTarget, Message as Shell,
+    };
+    let writes = AtomicUsize::new(0);
+    let server = Http::new(move |request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        if request.target == "/api/v1/watch/bulk/preview" {
+            return Reply::data(response());
+        }
+        assert_eq!(request.target, "/api/v1/watch/bulk");
+        if writes.fetch_add(1, Ordering::SeqCst) == 0 {
+            Reply::hang_up()
+        } else {
+            Reply::data(response())
+        }
+    });
+    let mut state = signed_in(&server).await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    open(&mut state).await;
+    let task = update(&mut state, Message::Confirm).task;
+    deliver(&mut state, task).await;
+    let original = state.domains.ui.state.bulk_watch.request.clone().unwrap();
+    let view = format!("{:?}", state.domains.ui.state.view);
+    drop(tenfoot::update(
+        &mut state,
+        Shell::Input(SpatialAction::Back),
+    ));
+    assert!(recovery_footer_visible(&state));
+    assert_eq!(
+        state.domains.ui.state.tenfoot_shell.header_focus,
+        Some(HeaderTarget::WatchRecovery)
+    );
+    let size = iced::Size::new(1280.0, 720.0);
+    let mut native = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        compose(
+            &state,
+            button("Underlying action")
+                .on_press(DomainMessage::NoOp)
+                .into(),
+        ),
+    );
+    let retry = native
+        .find("Watch update unconfirmed · Retry same action")
+        .unwrap()
+        .bounds();
+    assert!(
+        retry.y >= 0.0
+            && retry.y + retry.height <= size.height
+            && retry.width > 0.0
+    );
+    assert!(native.find("Back or Down to return to content").is_ok());
+    drop(native);
+    drop(tenfoot::update(
+        &mut state,
+        Shell::Input(SpatialAction::Move(SpatialDirection::Down)),
+    ));
+    assert_eq!(state.domains.ui.state.tenfoot_shell.header_focus, None);
+    assert_eq!(format!("{:?}", state.domains.ui.state.view), view);
+    // The normal header graph exposes the retained footer after Account.
+    state.domains.ui.state.tenfoot_shell.header_focus =
+        Some(HeaderTarget::Account);
+    drop(tenfoot::update(
+        &mut state,
+        Shell::Input(SpatialAction::Move(SpatialDirection::Right)),
+    ));
+    assert_eq!(
+        state.domains.ui.state.tenfoot_shell.header_focus,
+        Some(HeaderTarget::WatchRecovery)
+    );
+    let task =
+        tenfoot::update(&mut state, Shell::Input(SpatialAction::Activate)).task;
+    deliver(&mut state, task).await;
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Result
+    ));
+    assert_eq!(
+        state.domains.ui.state.bulk_watch.request.as_ref(),
+        Some(&original)
+    );
+    assert_eq!(
+        format!("{:?}", state.domains.ui.state.view),
+        view,
+        "recovery Activate must not fire the underlying owner"
+    );
+    let bodies = write_bodies(&server);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(
+        server
+            .seen()
+            .iter()
+            .filter(|r| r.target == "/api/v1/watch/bulk/preview")
+            .count(),
+        1
+    );
+}

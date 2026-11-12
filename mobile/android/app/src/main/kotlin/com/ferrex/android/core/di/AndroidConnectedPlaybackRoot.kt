@@ -77,38 +77,19 @@ internal class AndroidConnectedPlaybackRoot(
     private lateinit var playerQueue: PlaybackQueueBinding
     private val seriesQueueSource = SeriesPlaybackQueueSource()
     private val emptyQueueWatch = com.ferrex.android.core.watch.WatchRepositoryState()
-    private var queueSeriesDemand: Pair<ChannelBinding, PlaybackRouteContract>? = null
-    private var queueSeriesHydration: Job? = null
-    private var queueSeriesAttemptState: LibraryRepositoryState? = null
-
-    private fun ensureQueueSeries(force: Boolean = false) {
-        val route = host.activeRoute?.takeIf { it.mediaType == BrowseMediaType.Episode && host.context !is ChannelExecutionContext }
-        val binding = channelBinding()
-        if (route == null || binding == null) {
-            queueSeriesHydration?.cancel(); queueSeriesHydration = null; queueSeriesDemand = null; queueSeriesAttemptState = null
-            return
-        }
-        val demand = binding to route
-        if (queueSeriesHydration?.isActive == true ||
-            !force && queueSeriesDemand == demand && queueSeriesAttemptState === library.state.value ||
-            playerQueue.state.value?.facts?.source == com.ferrex.presentation.core.QueueSource.SERIES) return
-        val owner = playbackTargets.find(route.mediaType, route.logicalMediaId)?.identity?.libraryId
+    private val queueSeriesHydration=SeriesQueueHydration()
+    private fun ensureQueueSeries(force: Boolean=false) {
+        val route=host.activeRoute?.takeIf {it.mediaType==BrowseMediaType.Episode && host.context !is ChannelExecutionContext}
+        val binding=channelBinding()
+        if(route==null || binding==null) {queueSeriesHydration.cancel();return}
+        if(playerQueue.state.value?.facts?.source==com.ferrex.presentation.core.QueueSource.SERIES) return
+        val owner=playbackTargets.find(route.mediaType,route.logicalMediaId)?.identity?.libraryId
             ?: ordinaryPlaybackTarget(route)?.libraryId ?: return
-        queueSeriesHydration?.cancel()
-        queueSeriesHydration = scope.launch {
-            // Received single-item admission does not fill the browse archive. Reuse the
-            // existing authorized series-cache sync for queue metadata only.
-            try {
-                prepareChannelSourceSeries(binding, owner)
-                if (current(binding) && host.activeRoute == route) { playerQueue.refresh(); publishPlayerQueue() }
-            } finally {
-                if (current(binding) && host.activeRoute == route) {
-                    queueSeriesDemand = demand; queueSeriesAttemptState = library.state.value
-                }
-            }
-        }
+        queueSeriesHydration.request(scope,binding,route,{library.state.value},
+            current={current(binding) && host.activeRoute==route},force=force,
+            load={prepareChannelSourceSeries(binding,owner)},
+            loaded={playerQueue.refresh();publishPlayerQueue()})
     }
-
     private val ordinaryStore = OrdinaryViewingFileStore(directory = {
         context.noBackupFilesDir.toPath().resolve("ferrex/ordinary-viewings/v1")
     })

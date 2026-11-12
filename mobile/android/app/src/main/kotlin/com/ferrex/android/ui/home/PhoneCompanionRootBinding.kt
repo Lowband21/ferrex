@@ -63,6 +63,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     LaunchedEffect(root?.host?.launchId) { if(root?.host?.activeRoute!=null) nowPlaying=false }
     val leader=roster?.followedLeader(followed)
     val session=leader?.state?.session
+    var queuePaged by remember(runtime,origin,session?.id,session?.channel?.channel_id) { mutableStateOf(false) }
     val remotePlaying=session!=null && leader.key!=you
     fun stage(item: Item,from: From=From.Start): Boolean {
         if(!originCurrent() || runtime==null) return false
@@ -113,6 +114,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             val snapshot = root.refreshFollowedQueue(current)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             refreshedChannelQueue = snapshot
+            if (!queuePaged) queueOffset=com.ferrex.android.core.playback.followedQueueWindowOffset(snapshot)
             // Repeated occurrences share media IDs and do not add an occurrence to
             // the link protocol. Refresh the open read-only lineup from its owner.
             delay(2_000)
@@ -125,9 +127,13 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     val queueSnapshot = baseQueueSnapshot?.let { snapshot -> snapshot.copy(items = snapshot.items.map { item ->
         if (item.key == snapshot.facts.currentKey) item.copy(positionMs=(position ?: 0).coerceAtLeast(0).toULong()/1000uL) else item
     }) }
-    LaunchedEffect(session?.id, session?.item, session?.channel) { queueOffset=0 }
+    LaunchedEffect(session?.id, session?.channel?.channel_id) {
+        queuePaged=false
+        queueOffset=queueSnapshot?.let {com.ferrex.android.core.playback.followedQueueWindowOffset(it)} ?: 0
+    }
     val followedQueue = queueSnapshot?.let {
-        val offset=queueOffset.coerceIn(0,it.items.lastIndex.coerceAtLeast(0))
+        val lastPage=com.ferrex.presentation.ffi.queueWindowOffset(it.items.lastIndex.coerceAtLeast(0).toUInt()).toInt()
+        val offset=queueOffset.coerceIn(0,lastPage)
         com.ferrex.presentation.ffi.queueWindow(it.facts,offset.toUInt(),it.items.drop(offset).take(256))
     }
     val display=session?.item?.let { root?.remoteMediaDisplay(it) }
@@ -157,11 +163,11 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         else { nowPlaying=true }
     }, { value,_ -> stageTarget(value) },PhonePlaybackDestination.capture(CompanionState(),true),
         originCurrent,{ _,_,_ -> null },{nowPlaying=false},{nowPlaying=false;chooser=false;request=null},strip,
-        content={PhoneRemoteNowPlayingPanel(ui,actions,onCollapse={nowPlaying=false},queue=followedQueue,onOpenQueue={queueOpen=true})},
+        content={PhoneRemoteNowPlayingPanel(ui,actions,onCollapse={nowPlaying=false},queue=followedQueue,onOpenQueue={queuePaged=false;queueOpen=true})},
         sheets={
             if (queueOpen) followedQueue?.let { queue ->
                 com.ferrex.android.ui.player.PlaybackQueueSheet(queue, false,
-                    onDismiss = { queueOpen=false }, onPage = { queueOffset=it },
+                    onDismiss = { queueOpen=false }, onPage = { queuePaged=true;queueOffset=it },
                     onJump = { key ->
                         val index = queueSnapshot?.items?.indexOfFirst { it.key==key } ?: -1
                         if (index>=0 && session?.channel==null && leader!=null) {

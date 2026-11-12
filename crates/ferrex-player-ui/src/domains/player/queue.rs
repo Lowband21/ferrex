@@ -435,6 +435,8 @@ fn patch_progress(state: &mut State) {
                             ms_from_seconds(f64::from(progress.duration))
                                 .filter(|value| *value > 0)
                                 .or(item.duration_ms);
+                    } else {
+                        item.position_ms = 0;
                     }
                 }
             }
@@ -470,5 +472,113 @@ fn patch_progress(state: &mut State) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_presentation::queue::{QueueEntryStatus, QueueSource};
+    #[tokio::test]
+    async fn current_queue_recovers_after_late_bundle_and_reflects_watch_changes_at_page_boundaries()
+     {
+        let (mut state,_,_,episodes)=crate::domains::ui::views::tenfoot::detail::tests::series_detail_state(3,257,0,false).await;
+        let repo = state.media_repo.write().take().unwrap();
+        state.domains.player.state.current_media_id =
+            Some(MediaID::Episode(episodes[256]));
+        state.domains.player.state.playback_attempt = 1;
+        refresh(&mut state);
+        assert_eq!(
+            state
+                .domains
+                .player
+                .state
+                .queue
+                .as_ref()
+                .unwrap()
+                .facts
+                .source,
+            QueueSource::OneOff
+        );
+        *state.media_repo.write() = Some(repo);
+        refresh(&mut state);
+        let recovered = state.domains.player.state.queue.as_ref().unwrap();
+        assert_eq!(recovered.facts.source, QueueSource::Series);
+        assert_eq!(
+            recovered.entries.iter().find(|row| row.is_current).unwrap().item.media_id,
+            Some(MediaKey(episodes[256].to_uuid()))
+        );
+        assert_eq!(recovered.offset, 256);
+        for cursor in [255usize, 256, 257, 511, 512, 513, 770] {
+            state.domains.player.state.current_media_id =
+                Some(MediaID::Episode(episodes[cursor]));
+            refresh(&mut state);
+            let queue = state.domains.player.state.queue.as_ref().unwrap();
+            assert_eq!(queue.facts.source, QueueSource::Series);
+            assert_eq!(
+                queue.entries.iter().filter(|row| row.is_current).count(),
+                1
+            );
+            assert_eq!(
+                queue
+                    .entries
+                    .iter()
+                    .find(|row| row.is_current)
+                    .unwrap()
+                    .item
+                    .media_id,
+                Some(MediaKey(episodes[cursor].to_uuid()))
+            );
+            assert_eq!(queue.offset, queue_window_offset(cursor as u32));
+            assert_eq!(queue.can_previous, cursor > 0);
+            assert_eq!(queue.can_next, cursor < 770);
+        }
+        state.domains.player.state.current_media_id =
+            Some(MediaID::Episode(episodes[256]));
+        let next = episodes[257].to_uuid();
+        state.domains.media.state.user_watch_state =
+            Some(ferrex_core::domain::watch::UserWatchState {
+                in_progress: Default::default(),
+                completed: std::collections::HashSet::from([next]),
+            });
+        refresh(&mut state);
+        assert_eq!(
+            state.domains.player.state.queue.as_ref().unwrap().entries[1]
+                .status,
+            QueueEntryStatus::Played
+        );
+        let watch =
+            state.domains.media.state.user_watch_state.as_mut().unwrap();
+        watch.completed.clear();
+        watch.in_progress.insert(
+            next,
+            ferrex_core::domain::watch::InProgressItem {
+                media_id: next,
+                position: 70.0,
+                duration: 100.0,
+                last_watched: 0,
+            },
+        );
+        refresh(&mut state);
+        assert_eq!(
+            state.domains.player.state.queue.as_ref().unwrap().entries[1]
+                .item
+                .position_ms,
+            70_000
+        );
+        state
+            .domains
+            .media
+            .state
+            .user_watch_state
+            .as_mut()
+            .unwrap()
+            .in_progress
+            .clear();
+        refresh(&mut state);
+        let entry =
+            &state.domains.player.state.queue.as_ref().unwrap().entries[1];
+        assert_eq!(entry.status, QueueEntryStatus::Upcoming);
+        assert_eq!(entry.item.position_ms, 0);
     }
 }

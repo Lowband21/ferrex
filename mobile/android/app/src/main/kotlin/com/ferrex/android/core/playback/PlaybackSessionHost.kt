@@ -112,7 +112,9 @@ internal class PlaybackSessionHost(
     internal fun requestQueueReturn(route: PlaybackRouteContract, target: QueueSeriesReturn) {
         _queueReturnRequest.value = QueueReturnRequest(route, launchId, target)
     }
-    internal fun consumeQueueReturn() { _queueReturnRequest.value = null }
+    internal fun consumeQueueReturn(expected: QueueReturnRequest? = null) {
+        if (expected == null || _queueReturnRequest.value == expected) _queueReturnRequest.value = null
+    }
     internal var queueReturnOriginLaunch: Long? = null
     internal fun captureQueueInput(binding: BoundPlaybackSession): QueueInputCapture? {
         val original = live?.takeIf { it.dependencies === binding && accepts(it.id) } ?: return null

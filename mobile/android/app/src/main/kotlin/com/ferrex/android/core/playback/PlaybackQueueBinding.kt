@@ -157,7 +157,10 @@ internal class PlaybackQueueBinding(
         }
         val result = CompletableDeferred<PlaybackControlResult>()
         val launch = host.launchId
-        val accepted = submit(PlaybackControl.Next, { host.activeRoute == route && host.launchId == launch && stillCurrent() }) { result.complete(it) }
+        val generation = host.nativeGeneration
+        val input = host.localMutationSequence
+        val accepted = submit(PlaybackControl.Next, { host.activeRoute == route && host.launchId == launch &&
+            host.nativeGeneration == generation && host.localMutationSequence == input && stillCurrent() }) { result.complete(it) }
         if (!accepted) { host.queueProblem("The next episode could not start. Retry Next or go back to the series."); return false }
         return coroutineScope {
             val cancelled = launch {

@@ -8,6 +8,7 @@ import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
 import com.ferrex.presentation.core.QueueSource
 import com.ferrex.presentation.ffi.seriesEpisodeOrderKey
+import kotlinx.coroutines.launch
 
 /** Reuse the archive projection between source/watch publications; ticks patch only native progress. */
 internal class SeriesPlaybackQueueSource {
@@ -63,4 +64,23 @@ internal fun seriesPlaybackQueue(route: PlaybackRouteContract, library: LibraryR
         progress?.durationSeconds?.takeIf { it > 0 }?.let { (it * 1000).toULong() },
         ((progress?.positionSeconds ?: 0.0).coerceAtLeast(0.0) * 1000).toULong(), progress?.isCompleted == true, false, true)
     return PlaybackQueueSnapshot(QueueFacts(QueueSource.ONE_OFF, title, entry.key, 1u, null, null, false, upNext = null, channelNextTurn = false), listOf(entry))
+}
+
+/** Coalesces only presentation reads, keyed by the actual source and library publication. */
+internal class SeriesQueueHydration {
+    private var job: kotlinx.coroutines.Job? = null
+    private var attempted: Pair<com.ferrex.android.core.channels.ChannelBinding,PlaybackRouteContract>? = null
+    private var publication: LibraryRepositoryState? = null
+    fun cancel() { job?.cancel();job=null;attempted=null;publication=null }
+    fun request(scope: kotlinx.coroutines.CoroutineScope, binding: com.ferrex.android.core.channels.ChannelBinding,
+        route: PlaybackRouteContract, read: () -> LibraryRepositoryState, current: () -> Boolean,
+        force: Boolean=false, load: suspend () -> Unit, loaded: () -> Unit): Boolean {
+        val demand=binding to route
+        if (job?.isActive==true || !force && attempted==demand && publication===read()) return false
+        job=scope.launch {
+            try { load();if(current()) loaded() }
+            finally { if(current()) {attempted=demand;publication=read()} }
+        }
+        return true
+    }
 }

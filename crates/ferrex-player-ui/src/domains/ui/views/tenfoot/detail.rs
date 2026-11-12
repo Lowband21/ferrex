@@ -6365,7 +6365,7 @@ fn tenfoot_button_style(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::infra::{
         constants::layout::{calculations::ScaledLayout, grid},
@@ -8444,7 +8444,7 @@ mod tests {
     /// browse profile uses), with a current authority and focused main window.
     /// With `tied`, each season's second episode reuses episode number 1, so
     /// ordering ties are resolved by the repository's stable order.
-    async fn series_detail_state(
+    pub(crate) async fn series_detail_state(
         seasons: u16,
         episodes: u16,
         cast: usize,

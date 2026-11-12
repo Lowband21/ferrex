@@ -835,12 +835,7 @@ internal fun TvHomeScreen(
     LaunchedEffect(queueReturn, queueReturnOrigin) {
         val request = queueReturn ?: return@LaunchedEffect
         val host = playbackSession?.host ?: return@LaunchedEffect
-        val origin = queueReturnOrigin?.takeIf { it.launchId == request.launchId } ?: return@LaunchedEffect
-        if (host.launchId == request.launchId && (host.activeRoute == request.route || host.activeRoute == null)) {
-            val target = request.target
-            nav.returnToSeriesFrom(origin.caller, origin.layer, target.seriesId, target.seasonId, target.episodeId, target.libraryId)
-        }
-        host.consumeQueueReturn()
+        com.ferrex.android.ui.player.completeQueueReturn(nav,queueReturnOrigin,request,host)
     }
     val endedLayer = if (activePlaybackContract == null && queueReturn == null) nav.installedLayer else null
     LaunchedEffect(activePlaybackContract, playbackLaunchId, restoredPlayerPlace, restoringPlayerPlace, nav.restore, queueReturn) {

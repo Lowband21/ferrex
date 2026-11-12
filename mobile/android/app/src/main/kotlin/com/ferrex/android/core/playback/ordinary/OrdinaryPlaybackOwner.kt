@@ -371,10 +371,10 @@ internal class OrdinaryPlaybackOwner(
                 session.record.phase == OrdinaryJournalPhase.Installed && session.record.lastReceipt != null -> ApiResult.Success(Unit)
                 else -> stale()
             }
-        } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
+        } } catch (_: Exception) { mutable.value = session.staged ?: session.record; queueEofFailed(session); storageFailure() }
     }
     private fun queueEofFailed(session: Session) {
-        if (session.record.terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
+        if ((session.staged ?: session.record).terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
             session.writer.current() && authorized(session.issued.route)) onQueueEofFailed?.invoke(session.issued.route)
     }
     private suspend fun sendPending(session: Session): ApiResult<Unit> {

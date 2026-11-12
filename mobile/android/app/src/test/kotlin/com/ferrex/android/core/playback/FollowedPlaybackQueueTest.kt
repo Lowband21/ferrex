@@ -1,3 +1,4 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.channels.*
@@ -31,13 +32,13 @@ class FollowedPlaybackQueueTest {
             var document:ChannelSessionDocument=if(personal) ChannelSessionDocument.Personal(base) else
                 ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION,CH_CHANNEL,2,
                     ChannelLineup(CH_TURN,1,"hash",entries),0,true,0,1000,FiniteSessionStatus.Playing))
-            var sessionReads=0
+            var sessionReads=0;var failRead=false
             val transport=object:ChannelTransport by delegate {
                 override suspend fun definition(binding:ChannelBinding,channelId:String,negotiation:ChannelNegotiation)=ChannelResult.Success(definition)
                 override suspend fun mode(binding:ChannelBinding,negotiation:ChannelNegotiation)=
                     ChannelResult.Success(ChannelModeResponse(ChannelMode(document.revision,CH_CHANNEL,CH_DEVICE,3),listOf(document)))
                 override suspend fun session(binding:ChannelBinding,channelId:String,negotiation:ChannelNegotiation):ChannelResult<ChannelSessionDocument> {
-                    sessionReads++;return ChannelResult.Success(document)
+                    sessionReads++;return if(failRead) ChannelResult.Failure(ChannelFailure("channel_temporarily_unavailable",503,ChannelDelivery.ReadOnly)) else ChannelResult.Success(document)
                 }
             }
             val effects=RecordingChannelEffects()
@@ -60,6 +61,39 @@ class FollowedPlaybackQueueTest {
             assertEquals(scene,controller.admittedState().scene)
             assertTrue(effects.playback.isEmpty());assertTrue(delegate.mutations.isEmpty())
             assertTrue(queueWindow(advanced.facts,0u,advanced.items).entries.all {it.locked})
+            document=when(val value=document) {
+                is ChannelSessionDocument.Finite -> ChannelSessionDocument.Finite(value.session.copy(revision=4,status=FiniteSessionStatus.NeedsAttention))
+                is ChannelSessionDocument.Personal -> ChannelSessionDocument.Personal(value.session.copy(revision=4,status=PersonalSessionStatus.NeedsAttention))
+            }
+            val attention=refreshFollowedPlaybackQueue(controller,session) {null}
+            val current=queueWindow(attention.facts,0u,attention.items).entries.single {it.isCurrent}
+            assertEquals(second,current.item.key);assertTrue(current.locked)
+            assertEquals(com.ferrex.presentation.core.QueueEntryStatus.NEEDS_ATTENTION,current.status)
+            failRead=true
+            val unavailable=refreshFollowedPlaybackQueue(controller,session) {null}
+            assertTrue(unavailable.items.isEmpty());assertNull(unavailable.facts.currentKey)
+            assertFalse(queueWindow(unavailable.facts,0u,unavailable.items).canNext)
+            failRead=false
+            val recovered=refreshFollowedPlaybackQueue(controller,session) {null}
+            assertEquals(second,recovered.facts.currentKey)
+            assertEquals(scene,controller.admittedState().scene)
+            assertTrue(effects.playback.isEmpty());assertTrue(delegate.mutations.isEmpty())
+        }
+    }
+
+    @Test fun hydratedRepeatedMediaProjectionSelectsPageContaining255Then256() {
+        val session=pushed(false)
+        val entries=(0..299).map { index -> FiniteEntry("90000000-0000-0000-0000-${index.toString().padStart(12,'0')}",
+            CollectionMediaId("episode",CH_MEDIA),"Repeat $index",1000,0,CollectionMediaId("series",CH_SOURCE)) }
+        for(cursor in listOf(255,256)) {
+            val document=ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION,CH_CHANNEL,2,
+                ChannelLineup(CH_TURN,1,"hash",entries),cursor,true,500,1000,FiniteSessionStatus.Playing))
+            val snapshot=followedPlaybackQueue(session,null,{null},null to document)
+            val offset=followedQueueWindowOffset(snapshot)
+            val queue=queueWindow(snapshot.facts,offset.toUInt(),snapshot.items.drop(offset).take(256))
+            assertEquals(if(cursor==255) 0 else 256,offset)
+            assertEquals(1,queue.entries.count {it.isCurrent})
+            assertEquals(entries[cursor].occurrence_id,queue.entries.single {it.isCurrent}.item.key)
         }
     }
 

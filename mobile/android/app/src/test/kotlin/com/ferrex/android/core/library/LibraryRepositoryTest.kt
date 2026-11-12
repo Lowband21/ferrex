@@ -137,6 +137,52 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun queueHydrationCoalescesFailureThenRecoversThroughRealLibraryOwnerWithoutNewSource() = runTest {
+        val fixture=Fixture(StandardTestDispatcher(testScheduler));val library=seriesLibrary()
+        val series=uuid(41).toString();val season=uuid(42).toString();val first=uuid(43).toString();val next=uuid(44).toString()
+        fixture.transport.libraries=LibrarySyncResult.Success(libraryListBytes(library))
+        fixture.repository.refreshLibraries(fixture.scope,library.id,syncSelected=false,syncSeriesSelected=false)
+        val release=CompletableDeferred<Unit>();var syncs=0
+        fixture.transport.seriesSync={
+            syncs++
+            if(syncs<=2) {if(syncs==1) release.await();LibrarySyncResult.Failure(LibrarySyncFailure.Network("first queue sync"))}
+            else LibrarySyncResult.Success(SeriesBundleSyncPlan(listOf(series),emptyList(),mapOf(series to 1L)))
+        }
+        fixture.transport.seriesFetches[series]=LibrarySyncResult.Success(queueEpisodeBundle(library.id,series,season,listOf(first,next)))
+        val route=com.ferrex.android.core.playback.PlaybackRouteContract(uuid(143).toString(),first,
+            com.ferrex.android.core.browse.BrowseMediaType.Episode,0.0,false,
+            com.ferrex.android.core.browse.MediaRouteArgs(com.ferrex.android.core.browse.BrowseMediaType.Episode,first,library.id,
+                com.ferrex.android.core.browse.BrowseSourceSurface.HomeContinueWatching).toRouteString())
+        val source=com.ferrex.android.core.playback.SeriesPlaybackQueueSource()
+        var snapshot=source.read(route,fixture.repository.state.value,com.ferrex.android.core.watch.WatchRepositoryState())
+        assertEquals(com.ferrex.presentation.core.QueueSource.ONE_OFF,snapshot!!.facts.source)
+        val hydration=com.ferrex.android.core.playback.SeriesQueueHydration()
+        fun request(force:Boolean=false)=hydration.request(backgroundScope,
+            com.ferrex.android.core.channels.channelBinding(fixture.scope.canonicalServerUrl),route,{fixture.repository.state.value},
+            current={com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(fixture.scope)},force=force,
+            load={fixture.repository.syncSeriesLibrary(fixture.scope,library,listOf(library))},
+            loaded={snapshot=source.read(route,fixture.repository.state.value,com.ferrex.android.core.watch.WatchRepositoryState())})
+        assertTrue(request());runCurrent();assertEquals(1,syncs)
+        assertFalse(request());assertEquals(1,syncs)
+        release.complete(Unit);runCurrent()
+        assertEquals(com.ferrex.presentation.core.QueueSource.ONE_OFF,snapshot!!.facts.source)
+        assertFalse(request());assertEquals(1,syncs)
+        assertTrue(request(force=true));runCurrent()
+        assertEquals(2,syncs);assertFalse(request())
+        fixture.repository.refreshLibraries(fixture.scope,library.id,syncSelected=false,syncSeriesSelected=false)
+        assertTrue(request());runCurrent();assertEquals(3,syncs)
+        val hydrated=fixture.repository.state.value
+        assertTrue(hydrated.freshness.toString(),hydrated.freshness is LibraryFreshness.Fresh)
+        val resolved=com.ferrex.android.core.detail.DetailCache.resolve(hydrated,
+            requireNotNull(com.ferrex.android.core.playback.ordinaryPlaybackTarget(route)))
+        assertTrue(resolved.toString(),resolved is com.ferrex.android.core.detail.DetailLoadResult.Episode)
+        assertEquals(resolved.toString(),com.ferrex.presentation.core.QueueSource.SERIES,snapshot!!.facts.source)
+        assertEquals(first,snapshot!!.facts.currentKey);assertEquals(next,snapshot!!.facts.next!!.mediaId)
+        assertTrue(com.ferrex.presentation.ffi.queueWindow(snapshot!!.facts,0u,snapshot!!.items).canNext)
+        assertEquals(route.targetMediaId,snapshot!!.routes[first]!!.targetMediaId)
+    }
+
+    @Test
     fun largeSeriesSyncFetchesBundlesInBoundedMultiFetchChunks() = runTest {
         val fixture = Fixture()
         val library = seriesLibrary()
@@ -901,6 +947,35 @@ class LibraryRepositoryTest {
             val root = SeriesBundleData.endSeriesBundleData(builder)
             builder.finish(root)
             return builder.sizedByteArray()
+        }
+
+        private fun queueEpisodeBundle(library:String,series:String,season:String,episodes:List<String>):ByteArray {
+            val b=FlatBufferBuilder(2048);val title=b.createString("Queue series")
+            SeriesReference.startSeriesReference(b);SeriesReference.addTitle(b,title)
+            SeriesReference.addLibraryId(b,UUID.fromString(library).toFlatBufferUuid(b));SeriesReference.addId(b,UUID.fromString(series).toFlatBufferUuid(b))
+            val parent=Media.createMedia(b,MediaVariant.SeriesReference,SeriesReference.endSeriesReference(b))
+            ferrex.media.SeasonReference.startSeasonReference(b);ferrex.media.SeasonReference.addSeasonNumber(b,1u)
+            ferrex.media.SeasonReference.addLibraryId(b,UUID.fromString(library).toFlatBufferUuid(b));ferrex.media.SeasonReference.addSeriesId(b,UUID.fromString(series).toFlatBufferUuid(b))
+            ferrex.media.SeasonReference.addId(b,UUID.fromString(season).toFlatBufferUuid(b))
+            val seasonMedia=Media.createMedia(b,MediaVariant.SeasonReference,ferrex.media.SeasonReference.endSeasonReference(b))
+            val episodeMedia=episodes.mapIndexed {index,id ->
+                val name=b.createString("Episode ${index+1}")
+                ferrex.details.EpisodeDetails.startEpisodeDetails(b);ferrex.details.EpisodeDetails.addName(b,name)
+                val details=ferrex.details.EpisodeDetails.endEpisodeDetails(b)
+                val filename=b.createString("episode-${index+1}.mkv")
+                ferrex.files.MediaFile.startMediaFile(b);ferrex.files.MediaFile.addFilename(b,filename)
+                ferrex.files.MediaFile.addId(b,uuid(143+index).toFlatBufferUuid(b))
+                val file=ferrex.files.MediaFile.endMediaFile(b)
+                ferrex.media.EpisodeReference.startEpisodeReference(b);ferrex.media.EpisodeReference.addDetails(b,details);ferrex.media.EpisodeReference.addFile(b,file)
+                ferrex.media.EpisodeReference.addSeasonNumber(b,1u);ferrex.media.EpisodeReference.addEpisodeNumber(b,(index+1).toUShort())
+                ferrex.media.EpisodeReference.addLibraryId(b,UUID.fromString(library).toFlatBufferUuid(b));ferrex.media.EpisodeReference.addSeriesId(b,UUID.fromString(series).toFlatBufferUuid(b))
+                ferrex.media.EpisodeReference.addSeasonId(b,UUID.fromString(season).toFlatBufferUuid(b));ferrex.media.EpisodeReference.addId(b,UUID.fromString(id).toFlatBufferUuid(b))
+                Media.createMedia(b,MediaVariant.EpisodeReference,ferrex.media.EpisodeReference.endEpisodeReference(b))
+            }
+            val items=SeriesBundleData.createItemsVector(b,(listOf(parent,seasonMedia)+episodeMedia).toIntArray())
+            SeriesBundleData.startSeriesBundleData(b);SeriesBundleData.addItems(b,items);SeriesBundleData.addVersion(b,1uL)
+            SeriesBundleData.addSeriesId(b,UUID.fromString(series).toFlatBufferUuid(b));b.finish(SeriesBundleData.endSeriesBundleData(b))
+            return b.sizedByteArray()
         }
 
         private data class SeriesBundleSpec(val seriesId: String, val version: Long, val itemCount: Int)

@@ -115,6 +115,10 @@ fn kind(scope: &BulkWatchScope) -> WatchScopeKind {
         BulkWatchScope::Items { .. } => WatchScopeKind::Items,
     }
 }
+pub(crate) fn recovery_footer_visible(state: &State) -> bool {
+    let b = &state.domains.ui.state.bulk_watch;
+    b.hidden && matches!(b.phase, Phase::Unknown)
+}
 pub fn synchronize(state: &mut State) {
     let stale = state
         .domains
@@ -126,6 +130,16 @@ pub fn synchronize(state: &mut State) {
         .is_some_and(|a| !a.is_current(state));
     if stale {
         state.domains.ui.state.bulk_watch = BulkWatchState::default();
+    }
+    if !recovery_footer_visible(state) {
+        use super::shell_ui::tenfoot::HeaderTarget;
+        let shell = &mut state.domains.ui.state.tenfoot_shell;
+        if shell.header_focus == Some(HeaderTarget::WatchRecovery) {
+            shell.header_focus = None;
+        }
+        if shell.remembered_header == Some(HeaderTarget::WatchRecovery) {
+            shell.remembered_header = Some(HeaderTarget::Home);
+        }
     }
     let context = format!(
         "{:?}:{:?}:{:?}:{:?}",
@@ -286,6 +300,15 @@ fn ordered(state: &State, clicked: MediaID) -> Vec<MediaID> {
     }
     vec![clicked]
 }
+fn push_selected_id(ids: &mut Vec<MediaID>, id: MediaID) -> Result<(), String> {
+    if !ids.contains(&id) {
+        if ids.len() == MAX_BULK_WATCH_ITEMS {
+            return Err("Select at most 500 playable items. Mark a whole series from its detail page.".into());
+        }
+        ids.push(id);
+    }
+    Ok(())
+}
 fn resolve_selection(
     state: &State,
     watched: bool,
@@ -311,6 +334,41 @@ fn resolve_selection(
             .ok_or("Selection changed. Select the items again.")?;
         match media {
             MediaID::Series(series) => {
+                let cache = &state.domains.ui.state.repo_accessor;
+                let retained = cache
+                    .is_series_backed_by_bundle(&series)
+                    .unwrap_or(false)
+                    && cache
+                        .qualified_media(
+                            &grant,
+                            None,
+                            &[ferrex_player_repository::QualifiedMediaQuery {
+                                media_id: media,
+                                expected_library: None,
+                            }],
+                        )
+                        .ok()
+                        .is_some_and(|value| value.records[0].is_some());
+                if retained {
+                    for season in cache
+                        .get_series_seasons(&series)
+                        .map_err(|_| "Reload the selected series' episodes.")?
+                        .into_iter()
+                        .filter(|s| s.season_number.value() > 0)
+                    {
+                        for episode in
+                            cache.get_season_episodes(&season.id).map_err(
+                                |_| "Reload the selected series' episodes.",
+                            )?
+                        {
+                            push_selected_id(
+                                &mut ids,
+                                MediaID::Episode(episode.id),
+                            )?;
+                        }
+                    }
+                    continue;
+                }
                 let request = ReferenceHydrationRequest {
                     request_id: Uuid::new_v4(),
                     authority: grant.clone(),
@@ -322,19 +380,20 @@ fn resolve_selection(
                 reads.push((series, request, read));
             }
             MediaID::Season(season) => {
-                ids.extend(
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .repo_accessor
-                        .get_season_episodes(&season)
-                        .map_err(|_| "Reload the selected season's episodes.")?
-                        .into_iter()
-                        .map(|episode| MediaID::Episode(episode.id)),
-                );
+                for episode in state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get_season_episodes(&season)
+                    .map_err(|_| "Reload the selected season's episodes.")?
+                {
+                    push_selected_id(&mut ids, MediaID::Episode(episode.id))?;
+                }
             }
-            MediaID::Movie(_) | MediaID::Episode(_) => ids.push(media),
+            MediaID::Movie(_) | MediaID::Episode(_) => {
+                push_selected_id(&mut ids, media)?
+            }
         }
     }
     let api = state.api_service.clone();
@@ -770,6 +829,18 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if !busy {
                 if matches!(b.phase, Phase::Unknown) {
                     b.hidden = true;
+                    if state.interface_mode.is_tenfoot() {
+                        use super::shell_ui::tenfoot::HeaderTarget;
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HeaderTarget::WatchRecovery);
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .tenfoot_shell
+                            .remembered_header =
+                            Some(HeaderTarget::WatchRecovery);
+                    }
                 } else {
                     b.phase = Phase::Idle;
                     b.request = None;
@@ -920,14 +991,27 @@ pub fn dialog(state: &State) -> Option<Element<'_, UiMessage>> {
         return None;
     }
     if b.hidden {
-        return Some(
-            container(
-                button("Watch update unconfirmed · Retry")
-                    .on_press(Message::Retry.into()),
-            )
-            .padding(12)
-            .into(),
-        );
+        let sizes = &state.domains.ui.state.size_provider;
+        let couch = state.interface_mode.is_tenfoot();
+        let focused = state.domains.ui.state.tenfoot_shell.header_focus
+            == Some(super::shell_ui::tenfoot::HeaderTarget::WatchRecovery);
+        let mut retry = button(
+            text("Watch update unconfirmed · Retry same action")
+                .size(sizes.scale_font(if couch { 24.0 } else { 16.0 })),
+        )
+        .padding(sizes.scale(if couch { 16.0 } else { 8.0 }))
+        .on_press(Message::Retry.into());
+        if focused {
+            retry = retry.style(iced::widget::button::primary);
+        }
+        let mut footer = column![retry].spacing(sizes.scale(8.0));
+        if couch && focused {
+            footer = footer.push(
+                text("Back or Down to return to content")
+                    .size(sizes.scale_font(18.0)),
+            );
+        }
+        return Some(container(footer).padding(sizes.scale(12.0)).into());
     }
     let mut body = column![].spacing(16);
     match &b.phase {

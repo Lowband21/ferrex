@@ -186,6 +186,33 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { f.host.close();f.server.shutdown();Dispatchers.resetMain() }
     }
 
+    @Test fun uncertainIdentifiedEofRetriesOnlyTheOriginalBodyThenAdvancesOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f=Fixture(backgroundScope,false,episode=true)
+        try {
+            f.release.countDown()
+            val next=f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0)
+            f.installQueue(listOf(f.route,next))
+            val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
+            val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+            assertTrue(owner.launch(issued));settle {f.host.state.value is PlaybackPlayerState.Ready};f.queue!!.refresh()
+            val retained=requireNotNull(f.host.screenPlayer)
+            f.observationStatus=503
+            f.events.ended();settle {owner.state.value?.pending?.uncertain==true && f.host.controlProblem.value!=null}
+            val original=requireNotNull(owner.state.value!!.pending).body
+            f.events.ended();runCurrent()
+            assertEquals(1,f.begins.size);assertTrue(f.observations.all {it==original})
+            f.observationStatus=200
+            assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
+            settle {f.prepared.size==2}
+            assertTrue(f.observations.size>=2);assertTrue(f.observations.all {it==original})
+            assertEquals(OrdinaryTerminal.Eof,connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(original).terminal)
+            assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
+            assertEquals(2,f.begins.size);assertEquals(next,f.host.activeRoute)
+            retained.seekToNextMediaItem();runCurrent();assertEquals(2,f.begins.size)
+        } finally {f.host.close();f.server.shutdown();Dispatchers.resetMain()}
+    }
+
     private suspend fun TestScope.settle(done: () -> Boolean) {
         repeat(400) { runCurrent();if(done()) return;withContext(Dispatchers.IO) {Thread.sleep(5)} }
         fail("Identified queue transition did not settle")
@@ -203,7 +230,7 @@ class AndroidOrdinaryPlaybackRootTest {
                     val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
                     val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
                     assertTrue(owner.launch(issued));settle { f.host.state.value is PlaybackPlayerState.Ready }
-                    adapter.sample(null)
+                    f.sample(adapter)
                     val session=requireNotNull(adapter.state.session)
                     f.queue!!.refresh()
                     if(phase=="begin") { f.release.countDown();f.blockBegin=true }
@@ -225,6 +252,7 @@ class AndroidOrdinaryPlaybackRootTest {
                     assertEquals(f.route,f.host.activeRoute)
                     assertEquals(if(phase=="ack") 1 else 2,f.begins.size)
                     assertEquals(1,f.prepared.size)
+                    assertNull("old auto-next failure cannot overwrite accepted input",f.host.controlProblem.value)
                     assertEquals(1,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
                 } finally { f.release.countDown();f.beginRelease.countDown();f.host.close();f.server.shutdown() }
             }
@@ -234,22 +262,22 @@ class AndroidOrdinaryPlaybackRootTest {
     @Test fun twoActualOrdinarySuccessorsKeepOptionalRemoteSessionAndIndependentPlayRemainsIndependent() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
-            for(remote in listOf(false,true)) {
+            for(remote in 0..2) {
                 val f=Fixture(backgroundScope,false,episode=true)
                 try {
                     f.release.countDown()
                     val routes=listOf(f.route,f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0),
                         f.route.copy(targetMediaId=rxId(99).value,logicalMediaId=rxId(98).value,startOver=true,startPositionSeconds=0.0))
-                    val adapter=if(remote) f.adapter() else null
+                    val adapter=if(remote>0) f.adapter() else null
                     f.installQueue(routes,adapter)
                     val started=CompletableDeferred<OrdinaryLaunchResult>()
                     assertTrue(f.root.request(f.route,callerCurrent={true}) {started.complete(it)})
                     assertEquals(OrdinaryLaunchResult.Started,started.await());settle { f.prepared.size==1 }
-                    f.queue!!.refresh();org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
+                    f.queue!!.refresh();adapter?.let { f.sample(it,withRoster=remote==2) }
                     val original=adapter?.state?.session
                     for(index in 1..2) {
                         f.events.ended();settle { f.host.activeRoute?.logicalMediaId==routes[index].logicalMediaId && f.prepared.size==index+1 }
-                        f.queue!!.refresh();org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
+                        f.queue!!.refresh();adapter?.let { f.sample(it,withRoster=remote==2) }
                         assertEquals(routes[index],f.host.activeRoute)
                         assertEquals(index+1,f.begins.size)
                         if(adapter!=null) {
@@ -257,16 +285,63 @@ class AndroidOrdinaryPlaybackRootTest {
                             assertEquals(original!!.id,current.id);assertEquals(original.owner_rev,current.owner_rev)
                             assertEquals(routes[index].logicalMediaId,current.item.id.value)
                             assertEquals(routes.drop(index+1).map {it.logicalMediaId},current.queue.map {it.id.value})
+                            if(remote==2) {
+                                assertEquals(2,current.outputs.size)
+                                assertTrue(current.outputs.any {it.role==com.ferrex.android.core.remote.Role.Follower})
+                            }
                         }
                     }
                     assertEquals(2,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
                     val independent=CompletableDeferred<OrdinaryLaunchResult>()
                     assertTrue(f.root.request(f.route,callerCurrent={true}) {independent.complete(it)})
-                    assertEquals(OrdinaryLaunchResult.Started,independent.await());settle {f.prepared.size==4};org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));adapter?.sample(null)
+                    assertEquals(OrdinaryLaunchResult.Started,independent.await());settle {f.prepared.size==4};adapter?.let { f.sample(it,withRoster=remote==2) }
                     if(adapter!=null) assertNotEquals(original!!.id,adapter.state.session!!.id)
                 } finally { f.host.close();f.server.shutdown() }
             }
         } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun stagedEofStorageFailureIsVisibleAndRecoveryKeepsOneOriginalTerminalBody() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for(back in listOf(false,true)) {
+                val f=Fixture(backgroundScope,false,episode=true)
+                try {
+                    f.release.countDown()
+                    val next=f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0)
+                    f.installQueue(listOf(f.route,next))
+                    val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
+                    val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+                    assertTrue(owner.launch(issued));settle {f.host.state.value is PlaybackPlayerState.Ready};f.queue!!.refresh()
+                    var notified=0;val notify=owner.onQueueEofFailed
+                    owner.onQueueEofFailed={notified++;notify?.invoke(it)}
+                    f.failedTerminalWrites=2
+                    f.events.ended();runCurrent()
+                    val original=requireNotNull(owner.state.value!!.terminalIntent).commandId
+                    assertNotNull(f.host.controlProblem.value)
+                    assertEquals(1,notified);assertEquals(0,f.observations.size)
+                    assertTrue(f.queue!!.canSubmit(PlaybackControl.Next))
+                    if(back) {
+                        f.host.stopImmediately();assertNull(f.host.activeRoute)
+                        f.failedTerminalWrites=0
+                        owner.retryObservation(issued.operationId);runCurrent()
+                        val eof=f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}
+                        assertEquals(1,eof.size);assertEquals(original,eof.single().commandId)
+                        assertEquals(OrdinaryTerminal.Eof,eof.single().terminal)
+                        assertEquals(1,f.begins.size);assertNull(f.host.activeRoute)
+                    } else {
+                        assertFalse(owner.retryObservation(issued.operationId) is ApiResult.Success)
+                        assertEquals(2,notified);assertEquals(0,f.observations.size)
+                        assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
+                        settle {f.prepared.size==2}
+                        val eof=f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.filter {it.terminal==OrdinaryTerminal.Eof}
+                        assertEquals(1,eof.size);assertEquals(original,eof.single().commandId)
+                        assertEquals(2,f.begins.size)
+                        assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
+                    }
+                } finally {f.host.close();f.server.shutdown()}
+            }
+        } finally {Dispatchers.resetMain()}
     }
 
     @Test fun coldPlayerPlaceRestoresThroughFreshOrdinaryAdmissionPausedAtExactPosition() = runTest {
@@ -375,6 +450,7 @@ class AndroidOrdinaryPlaybackRootTest {
         @Volatile var nextBeginFailures = 0
         @Volatile var observationStatus = 200
         var queue: PlaybackQueueBinding? = null
+        var failedTerminalWrites=0
         val records = mutableMapOf<WireUuid, OrdinaryViewingRecord>()
 
         val entered = CountDownLatch(1)
@@ -452,7 +528,13 @@ class AndroidOrdinaryPlaybackRootTest {
             val channels = ChannelController(unused(), unused(), scope, { false }, unused())
             val store = object : OrdinaryViewingStore {
                 override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = records[id]
-                override suspend fun write(record: OrdinaryViewingRecord) { record.validate(); records[record.operationId] = record }
+                override suspend fun write(record: OrdinaryViewingRecord) {
+                    record.validate()
+                    if(record.terminalIntent!=null && record.pending==null && failedTerminalWrites>0) {
+                        failedTerminalWrites--;throw java.io.IOException("Injected EOF intent persistence failure")
+                    }
+                    records[record.operationId]=record
+                }
             }
             val place = if (restore) PlaybackPlaceStore(placeFile).also { slot -> slot.write(PlaybackPlace(
                 serverUrl = endpoint.serverOrigin, accountId = endpoint.accountId.value,
@@ -484,6 +566,24 @@ class AndroidOrdinaryPlaybackRootTest {
                 },complete=complete)
             })
             host.queueBinding=queue
+        }
+        suspend fun sample(adapter:com.ferrex.android.core.remote.RemoteAdapter,withRoster:Boolean=false) {
+            // Fresh native observations must have distinct monotonic timestamps;
+            // Robolectric's device clock does not move when JVM IO waits finish.
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+            adapter.sample(null)
+            if(withRoster) {
+                val session=requireNotNull(adapter.state.session)
+                val own=com.ferrex.android.core.remote.DeviceKey(com.ferrex.android.core.remote.Id(endpoint.accountId.value),
+                    com.ferrex.android.core.remote.Id(endpoint.clientDeviceId.value))
+                val follower=own.copy(client_device_id=com.ferrex.android.core.remote.Id(rxId(95).value))
+                fun device(key:com.ferrex.android.core.remote.DeviceKey,role:com.ferrex.android.core.remote.Role)=
+                    com.ferrex.android.core.remote.Device(key,com.ferrex.android.core.remote.Presence.Online,
+                        com.ferrex.android.core.remote.Caps(true,false),adapter.state.copy(session=session.copy(role=role)))
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+                adapter.sample(com.ferrex.android.core.remote.RosterPayload(com.ferrex.android.core.remote.Id(CH_CHANNEL),1u,
+                    listOf(device(own,com.ferrex.android.core.remote.Role.Leader),device(follower,com.ferrex.android.core.remote.Role.Follower))))
+            }
         }
         fun adapter():com.ferrex.android.core.remote.RemoteAdapter {
             val boot=com.ferrex.android.core.remote.Id(CH_CHANNEL)

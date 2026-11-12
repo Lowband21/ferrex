@@ -641,7 +641,15 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             },
         ),
     };
-    let focused = state.domains.ui.state.tenfoot_shell.header_focus;
+    // Retained watch recovery uses the shell's chrome focus owner, but draws
+    // its focus on the pinned footer rather than a second header control.
+    let focused = state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .header_focus
+        .filter(|target| *target != HeaderTarget::WatchRecovery);
     let control = |target: HeaderTarget, label: &'static str| {
         let selected = active == Some(target);
         let has_focus = focused == Some(target);

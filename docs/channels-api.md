@@ -72,3 +72,16 @@ original ID/body. Known rollback retry exhaustion returns `watch_retry`, HTTP
 unwatched clears progress/completion and preserves lifetime counts. Bulk has no
 Undo. Legacy series routes use the same atomic resolver. System shelves become
 stale after the commit; other devices update on their next fetch.
+
+Fresh native bulk actions require the capability for the current account/server
+binding. An already-dispatched unconfirmed command keeps its exact recovery
+request if capability information is temporarily absent. Aggregate Mark unwatched
+remains available even when stored positions fall below Resume eligibility;
+preview supplies the actual changed/no-op counts without changing Resume policy.
+Desktop Ctrl/Shift and phone long-press selections resolve only their selected
+Series through bounded authorized metadata/bundle reads, or current qualified
+retained details, before preview. Expansion is complete, deduplicated and capped
+at 500 concrete Items; selection/account changes discard delayed results. No
+whole-library sync is required. Ten-foot unconfirmed recovery has a pinned footer
+focus target reachable after Account in the top navigation; Back/Down returns to
+content and Activate retries the retained request.

@@ -56,6 +56,7 @@ pub enum HeaderTarget {
     Search,
     NowPlaying,
     Account,
+    WatchRecovery,
 }
 
 impl HeaderTarget {
@@ -68,6 +69,7 @@ impl HeaderTarget {
             Self::Search => "Search",
             Self::NowPlaying => "Now Playing",
             Self::Account => "Account",
+            Self::WatchRecovery => "Retry watch update",
         }
     }
     pub fn message(self) -> UiShellMessage {
@@ -87,6 +89,9 @@ impl HeaderTarget {
                 UiShellMessage::TenFoot(Message::OpenRemoteController)
             }
             Self::Account => UiShellMessage::OpenAccount,
+            Self::WatchRecovery => {
+                UiShellMessage::TenFoot(Message::RetryBulkWatch)
+            }
         }
     }
 }
@@ -105,6 +110,7 @@ pub const HEADER_TARGETS: [HeaderTarget; 7] = [
 pub enum Message {
     OpenRemoteController,
     Input(SpatialAction),
+    RetryBulkWatch,
     WidgetInput {
         action: SpatialAction,
         repeat: bool,
@@ -1313,6 +1319,14 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     .unwrap_or(HeaderTarget::Home),
             );
         }
+        Message::RetryBulkWatch => {
+            if super::super::bulk_watch::recovery_footer_visible(state) {
+                return super::super::bulk_watch::update(
+                    state,
+                    super::super::bulk_watch::Message::Retry,
+                );
+            }
+        }
         Message::FocusContent => {
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             return DomainUpdateResult::task(tenfoot::prepare_library(state));
@@ -1392,6 +1406,37 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 return super::remote_scope::input(state, action)
                     .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
             }
+            if state.domains.ui.state.tenfoot_shell.header_focus
+                == Some(HeaderTarget::WatchRecovery)
+            {
+                let target = HeaderTarget::WatchRecovery;
+                if !super::super::bulk_watch::recovery_footer_visible(state) {
+                    state.domains.ui.state.tenfoot_shell.header_focus = None;
+                    return DomainUpdateResult::task(Task::none());
+                }
+                return match action {
+                    SpatialAction::Activate => {
+                        update(state, Message::ActivateHeader(target))
+                    }
+                    SpatialAction::Back
+                    | SpatialAction::Move(SpatialDirection::Down) => {
+                        update(state, Message::FocusContent)
+                    }
+                    SpatialAction::Move(
+                        SpatialDirection::Up | SpatialDirection::Left,
+                    ) => {
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HeaderTarget::Account);
+                        DomainUpdateResult::task(Task::none())
+                    }
+                    SpatialAction::Move(SpatialDirection::Right) => {
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HeaderTarget::Home);
+                        DomainUpdateResult::task(Task::none())
+                    }
+                    _ => DomainUpdateResult::task(Task::none()),
+                };
+            }
             if matches!(tenfoot::route(state), Some(Route::Playback)) {
                 return tenfoot::player_overlay::input(state, action);
             }
@@ -1403,6 +1448,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     .position(|item| *item == target)
                     .unwrap_or(0);
                 match action {
+                    SpatialAction::Move(SpatialDirection::Right) if target==HeaderTarget::Account && super::super::bulk_watch::recovery_footer_visible(state) => {
+                        state.domains.ui.state.tenfoot_shell.header_focus=Some(HeaderTarget::WatchRecovery);
+                    }
                     SpatialAction::Move(SpatialDirection::Down)
                         if tenfoot::header_wraps(state) && header_index < 3 =>
                     {
