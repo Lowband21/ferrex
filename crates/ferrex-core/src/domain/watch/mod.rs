@@ -4,6 +4,9 @@
 //! so downstream crates can import via `crate::domain::watch::*` while legacy
 //! paths continue to work through compatibility shims.
 
+mod bulk;
+pub use bulk::*;
+
 // Re-export identity types from model for convenience
 pub use crate::types::watch::{
     EpisodeKey, EpisodeStatus, NextEpisode, NextReason, SeasonKey,

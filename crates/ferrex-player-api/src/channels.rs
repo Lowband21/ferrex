@@ -1921,6 +1921,37 @@ impl PersonalChannelApi {
             )
             .await
     }
+    pub async fn preview_bulk_watch(
+        &self,
+        request: &ferrex_core::domain::watch::BulkWatchPreviewRequest,
+    ) -> PersonalResult<ferrex_core::domain::watch::BulkWatchResponse> {
+        let bytes = serde_json::to_vec(request).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        self.client
+            .personal_request(
+                &self.lineage,
+                reqwest::Method::POST,
+                "/api/v1/watch/bulk/preview",
+                &[],
+                Some(&bytes),
+                false,
+            )
+            .await
+    }
+    pub fn prepare_bulk_watch(
+        &self,
+        request: &ferrex_core::domain::watch::BulkWatchRequest,
+    ) -> PersonalResult<
+        PreparedPersonal<ferrex_core::domain::watch::BulkWatchResponse>,
+    > {
+        self.prepare(
+            request.command_id,
+            reqwest::Method::POST,
+            "/api/v1/watch/bulk".into(),
+            request,
+        )
+    }
     pub fn prepare_watch(
         &self,
         request: &ferrex_core::domain::watch::WatchCommandRequest,

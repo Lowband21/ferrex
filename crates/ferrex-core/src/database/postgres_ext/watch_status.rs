@@ -249,4 +249,22 @@ impl PostgresDatabase {
             .apply_watch_command_authorized(corpus, request)
             .await
     }
+    pub async fn preview_bulk_watch_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: &crate::domain::watch::BulkWatchPreviewRequest,
+    ) -> Result<crate::domain::watch::BulkWatchResponse> {
+        self.watch_status_repository()
+            .preview_bulk_watch_authorized(corpus, request)
+            .await
+    }
+    pub async fn apply_bulk_watch_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: &crate::domain::watch::BulkWatchRequest,
+    ) -> Result<crate::domain::watch::BulkWatchResponse> {
+        self.watch_status_repository()
+            .apply_bulk_watch_authorized(corpus, request)
+            .await
+    }
 }

@@ -239,6 +239,8 @@ pub mod v1 {
     pub mod watch {
         pub const GLOBAL_QUERY: &str = v1_path!("/watch/global/query");
         pub const COMMANDS: &str = v1_path!("/watch/commands");
+        pub const BULK: &str = v1_path!("/watch/bulk");
+        pub const BULK_PREVIEW: &str = v1_path!("/watch/bulk/preview");
         pub const VIEWINGS: &str = v1_path!("/watch/viewings");
         pub const VIEWING_OBSERVATIONS: &str =
             v1_path!("/watch/viewings/{viewing_id}/observations");

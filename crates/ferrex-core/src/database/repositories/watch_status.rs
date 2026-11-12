@@ -1,3 +1,4 @@
+mod bulk;
 pub(crate) mod ledger;
 mod progress;
 
@@ -22,6 +23,16 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tracing::info;
 use uuid::Uuid;
+
+#[derive(sqlx::FromRow)]
+struct AuthorizedEpisodeStatusRow {
+    id: Uuid,
+    season_number: i16,
+    episode_number: i16,
+    position: f32,
+    duration: f32,
+    is_completed: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct PostgresWatchStatusRepository {
@@ -825,7 +836,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
             corpus.library_ids().iter().map(|id| id.0).collect();
         // Only available episode references participate in counts and next-up;
         // hidden copies of the same TMDB identity cannot expand this catalog.
-        let rows = sqlx::query!(r#"SELECT DISTINCT ON (er.season_number, er.episode_number) er.id, er.season_number, er.episode_number, COALESCE(w.position, 0)::real AS "position!", COALESCE(w.duration, 0)::real AS "duration!", COALESCE(w.is_completed, false) AS "is_completed!" FROM episode_references er JOIN series s ON s.id = er.series_id JOIN media_files f ON f.id = er.file_id LEFT JOIN user_episode_state w ON w.user_id = $1 AND w.tmdb_series_id = er.tmdb_series_id AND w.season_number = er.season_number AND w.episode_number = er.episode_number WHERE er.tmdb_series_id = $2 AND s.library_id = ANY($3) AND f.library_id = s.library_id AND f.is_available ORDER BY er.season_number, er.episode_number, er.id"#, corpus.account_id(), tmdb_series_id as i64, &ids).fetch_all(self.pool()).await?;
+        let rows = sqlx::query_as!(AuthorizedEpisodeStatusRow,r#"SELECT DISTINCT ON (er.season_number, er.episode_number) er.id, er.season_number, er.episode_number, COALESCE(w.position, 0)::real AS "position!", COALESCE(w.duration, 0)::real AS "duration!", COALESCE(w.is_completed, false) AS "is_completed!" FROM episode_references er JOIN series s ON s.id = er.series_id JOIN media_files f ON f.id = er.file_id LEFT JOIN user_episode_state w ON w.user_id = $1 AND w.tmdb_series_id = er.tmdb_series_id AND w.season_number = er.season_number AND w.episode_number = er.episode_number WHERE er.tmdb_series_id = $2 AND s.library_id = ANY($3) AND f.library_id = s.library_id AND f.media_id=er.id AND f.media_type='episode' AND f.is_available AND er.tmdb_series_id=s.tmdb_id AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0 ORDER BY er.season_number, er.episode_number, er.id"#,corpus.account_id(),tmdb_series_id as i64,&ids).fetch_all(self.pool()).await?;
         if rows.is_empty() {
             return Err(MediaError::NotFound("Series not found".into()));
         }
@@ -870,17 +881,23 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                     }
                 });
             season.total += 1;
-            result.total_episodes += 1;
+            if season_number > 0 {
+                result.total_episodes += 1;
+            }
             if completed {
                 season.watched += 1;
-                result.watched += 1;
+                if season_number > 0 {
+                    result.watched += 1;
+                }
             } else if matches!(status, EpisodeStatus::InProgress { .. }) {
                 season.in_progress += 1;
-                result.in_progress += 1;
+                if season_number > 0 {
+                    result.in_progress += 1;
+                }
             }
             season.episodes.insert(episode_number, status);
             season.is_completed = season.total == season.watched;
-            if !completed {
+            if !completed && season_number > 0 {
                 let reason =
                     if matches!(status, EpisodeStatus::InProgress { .. }) {
                         NextReason::ResumeInProgress

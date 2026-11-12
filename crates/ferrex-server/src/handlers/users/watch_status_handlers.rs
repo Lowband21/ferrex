@@ -428,61 +428,51 @@ pub async fn mark_episode_unwatched_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Explicitly mark all known episodes in a series as watched.
+/// Legacy entry points use the same atomic set resolver as identified bulk marks.
 pub async fn mark_series_watched_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let ids: Vec<Uuid> = corpus.library_ids().iter().map(|id| id.0).collect();
-    let episodes = sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er JOIN series s ON s.id = er.series_id WHERE er.tmdb_series_id = $1 AND s.library_id = ANY($2)"#, tmdb_series_id as i64, &ids).fetch_all(state.postgres().pool()).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Content access unavailable".to_string()))?;
-    if episodes.is_empty() {
-        return Err((StatusCode::NOT_FOUND, "Series not found".to_string()));
-    }
-    for id in episodes {
-        state
-            .unit_of_work()
-            .watch_status
-            .mark_media_watched(user.id, id, VideoMediaType::Episode, None)
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Watch state update failed".to_string(),
-                )
-            })?;
-    }
-    mark_system_discovery_watch_state_stale(&state, user.id).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<StatusCode, crate::handlers::channels::ChannelTransportError> {
+    legacy_series_mark(&state, &corpus, tmdb_series_id, true).await
 }
-
-/// Explicitly clear all known watch state for a series.
 pub async fn mark_series_unwatched_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let ids: Vec<Uuid> = corpus.library_ids().iter().map(|id| id.0).collect();
-    let episodes = sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er JOIN series s ON s.id = er.series_id WHERE er.tmdb_series_id = $1 AND s.library_id = ANY($2)"#, tmdb_series_id as i64, &ids).fetch_all(state.postgres().pool()).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Content access unavailable".to_string()))?;
-    if episodes.is_empty() {
-        return Err((StatusCode::NOT_FOUND, "Series not found".to_string()));
-    }
-    for id in episodes {
-        state
-            .unit_of_work()
-            .watch_status
-            .mark_media_unwatched(user.id, id, VideoMediaType::Episode)
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Watch state update failed".to_string(),
-                )
-            })?;
-    }
-    mark_system_discovery_watch_state_stale(&state, user.id).await?;
+) -> Result<StatusCode, crate::handlers::channels::ChannelTransportError> {
+    legacy_series_mark(&state, &corpus, tmdb_series_id, false).await
+}
+async fn legacy_series_mark(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    tmdb: u64,
+    watched: bool,
+) -> Result<StatusCode, crate::handlers::channels::ChannelTransportError> {
+    use ferrex_core::{domain::watch::*, error::MediaError};
+    let libraries =
+        corpus.library_ids().iter().map(|l| l.0).collect::<Vec<_>>();
+    let provider_id = i64::try_from(tmdb)
+        .map_err(|_| MediaError::InvalidMedia("watch_invalid_series".into()))?;
+    let id=sqlx::query_scalar!("SELECT id FROM series WHERE tmdb_id=$1 AND library_id=ANY($2) ORDER BY id LIMIT 1",provider_id,&libraries)
+        .fetch_optional(state.postgres().pool()).await.map_err(MediaError::from)?
+        .ok_or_else(||MediaError::NotFound("watch_bulk_target_unavailable".into()))?;
+    state
+        .postgres()
+        .apply_bulk_watch_authorized(
+            corpus,
+            &BulkWatchRequest {
+                version: BULK_WATCH_VERSION,
+                command_id: Uuid::now_v7(),
+                watched,
+                scope: BulkWatchScope::Series { id },
+                expected_resolved: None,
+            },
+        )
+        .await?;
+    stale_after_identified_commit(state, corpus.account_id()).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -709,13 +699,53 @@ pub async fn watch_command_handler(
     Json<ApiResponse<ferrex_core::domain::watch::WatchCommandResponse>>,
     crate::handlers::channels::ChannelTransportError,
 > {
+    let response = state
+        .postgres()
+        .apply_watch_command_authorized(&corpus, &request)
+        .await?;
+    stale_after_identified_commit(&state, corpus.account_id()).await;
+    Ok(Json(ApiResponse::success(response)))
+}
+/// A failed cache invalidation cannot change an already committed command into
+/// a rejected write. The watch sequence also invalidates indexed readers.
+async fn stale_after_identified_commit(state: &AppState, owner: Uuid) {
+    if let Err((_, detail)) =
+        mark_system_discovery_watch_state_stale(state, owner).await
+    {
+        tracing::error!(%owner,%detail,"Committed watch command: shelf invalidation failed");
+    }
+}
+pub async fn bulk_watch_preview_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<ferrex_core::domain::watch::BulkWatchPreviewRequest>,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::BulkWatchResponse>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
     Ok(Json(ApiResponse::success(
         state
             .postgres()
-            .apply_watch_command_authorized(&corpus, &request)
+            .preview_bulk_watch_authorized(&corpus, &request)
             .await?,
     )))
 }
+pub async fn bulk_watch_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<ferrex_core::domain::watch::BulkWatchRequest>,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::BulkWatchResponse>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
+    let response = state
+        .postgres()
+        .apply_bulk_watch_authorized(&corpus, &request)
+        .await?;
+    stale_after_identified_commit(&state, corpus.account_id()).await;
+    Ok(Json(ApiResponse::success(response)))
+}
+
 pub async fn ordinary_viewing_begin_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,

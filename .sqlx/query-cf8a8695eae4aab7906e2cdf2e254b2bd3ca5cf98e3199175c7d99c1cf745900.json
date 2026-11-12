@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_episode_state p USING jsonb_to_recordset($2) t(media_type smallint,provider_id bigint,season smallint,episode smallint) WHERE p.user_id=$1 AND t.media_type=3 AND p.tmdb_series_id=t.provider_id AND p.season_number=t.season AND p.episode_number=t.episode",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf8a8695eae4aab7906e2cdf2e254b2bd3ca5cf98e3199175c7d99c1cf745900"
+}

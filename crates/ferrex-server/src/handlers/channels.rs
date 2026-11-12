@@ -60,6 +60,7 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
             follow: true,
             identified_ordinary_viewings: true,
             manual_watch_commands: true,
+            bulk_watch_commands: true,
             undo: true,
             max_sources: PERSONAL_MAX_SOURCES as u16,
             max_turn_items: PERSONAL_MAX_TURN_ITEMS as u16,

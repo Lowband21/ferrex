@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_ordinary_mutations(owner_id,canonical_media_key,revision,last_action_id,last_viewing_id) SELECT $1,key,1,NULL,NULL FROM jsonb_to_recordset($2) t(key text) ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET revision=watch_ordinary_mutations.revision+1,last_action_id=NULL,last_viewing_id=NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7cce2fffab750b3672f07fdd21f01f12f0527e110018f4b8d79e7d3e05ea7f40"
+}

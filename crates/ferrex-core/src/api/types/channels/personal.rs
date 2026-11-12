@@ -42,6 +42,8 @@ pub struct PersonalChannelsCapability {
     pub follow: bool,
     pub identified_ordinary_viewings: bool,
     pub manual_watch_commands: bool,
+    #[serde(default)]
+    pub bulk_watch_commands: bool,
     pub undo: bool,
     pub max_sources: u16,
     pub max_turn_items: u16,

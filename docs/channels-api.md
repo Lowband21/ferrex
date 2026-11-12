@@ -48,3 +48,27 @@ Focused acceptance sources are `crates/ferrex-core/tests/channel_runtime.rs` (ex
 Playing checkpoints are throttled to ten seconds, with an additional confirmed sample on pause and completed seek. A failed Checkpoint is droppable and never reserves the next control. CompleteItem, SkipTurn, finite Advance and Exit retry the exact command ID and immutable payload after 1, 2 and 4 seconds; a final failure exposes Retry / Skip / Exit inside the player. Error envelopes preserve `error.code`, `message`, HTTP `status` and `delivery`. `channel_retry` / `watch_retry` are rejected HTTP 503; an unconfirmed transport/commit remains uncertain. Android reconciles uncertain or restored records against mode/session revisions, and provides Discard and reload.
 
 A remote Move of a channel carries `Session.channel {channel_id,kind,title}`. The source executes Exit with its last captured observation, then the destination executes its own local channel Resume, preserving paused/playing intent and obtaining a fresh ticket. The remote wire never carries a ticket or turns the current item into ordinary playback. Cancellation suppresses the exact remote command's late native install; any committed cancelled channel is released without stopping a newer unrelated local player. Ordinary playback remains independent of channel ownership.
+
+
+## Confirmed bulk watch marks (usability pass 2026-11-11)
+
+The personal capability advertises `bulk_watch_commands: true` beside
+`manual_watch_commands`. `POST /api/v1/watch/bulk/preview` resolves
+`{version:1,watched,scope}` without a watch mutation. `POST /api/v1/watch/bulk`
+accepts `{version:1,command_id,watched,scope,expected_resolved}` and returns
+`{resolved,changed,unchanged,ordinary_watch_revision}`. Scope uses `kind` plus
+`id` for `series`/`season`, or `ids:[MediaID]` for `items` (1–500 input items).
+Only permitted, available targets participate; episode copies are deduplicated.
+Series excludes Specials; an explicitly selected Specials season includes its
+available episodes. A changed resolved count rejects with
+`watch_bulk_scope_changed`, requiring a new preview and confirmation. The count
+binds cardinality, not immutable catalog membership. Every native bulk action
+confirms that count, and unwatched explains that saved progress is cleared.
+
+The whole target set, ordinary writes, canonical events/projection and exact
+request/result receipt share one transaction and command ID. Retry preserves the
+original ID/body. Known rollback retry exhaustion returns `watch_retry`, HTTP
+503, delivery `rejected`. Bulk watched skips ordinary completed targets;
+unwatched clears progress/completion and preserves lifetime counts. Bulk has no
+Undo. Legacy series routes use the same atomic resolver. System shelves become
+stale after the commit; other devices update on their next fetch.

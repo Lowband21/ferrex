@@ -344,6 +344,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::watch::GLOBAL_QUERY,
             post(watch_status_handlers::watch_global_query_handler),
         )
+        .route(v1::watch::BULK, post(watch_status_handlers::bulk_watch_handler))
+        .route(v1::watch::BULK_PREVIEW, post(watch_status_handlers::bulk_watch_preview_handler))
         .route(
             v1::watch::COMMANDS,
             post(watch_status_handlers::watch_command_handler),

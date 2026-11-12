@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) SELECT $1,id,media_type,$3 FROM jsonb_to_recordset($2) t(id uuid,media_type smallint)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "189ca40379093aba3cdaa3611cdfea0410d1d6cb6424c6bc716c0cb13616a479"
+}

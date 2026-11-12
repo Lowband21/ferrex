@@ -238,6 +238,7 @@ fn modern_capabilities() -> ChannelCapabilities {
             follow: true,
             identified_ordinary_viewings: true,
             manual_watch_commands: true,
+            bulk_watch_commands: true,
             undo: true,
             max_sources: 50,
             max_turn_items: 50,
@@ -617,4 +618,60 @@ async fn finite_command_keeps_original_identity_and_body_with_collection_negotia
         response
     );
     assert_eq!(bounded(server).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn bulk_watch_preview_and_retry_keep_scope_count_id_and_body() {
+    use ferrex_core::domain::watch::*;
+    let scope = BulkWatchScope::Season {
+        id: Uuid::from_u128(70),
+    };
+    let preview = BulkWatchPreviewRequest {
+        version: 1,
+        watched: false,
+        scope: scope.clone(),
+    };
+    let request = BulkWatchRequest {
+        version: 1,
+        command_id: Uuid::from_u128(71),
+        watched: false,
+        scope,
+        expected_resolved: Some(18),
+    };
+    let receipt = BulkWatchResponse {
+        resolved: 18,
+        changed: 14,
+        unchanged: 4,
+        ordinary_watch_revision: 90,
+    };
+    let (client, server) = fixture(vec![
+        Exchange::write(
+            "POST",
+            "/api/v1/watch/bulk/preview",
+            &preview,
+            &receipt,
+        ),
+        Exchange::write("POST", "/api/v1/watch/bulk", &request, &receipt)
+            .personal()
+            .collection(),
+        Exchange::write("POST", "/api/v1/watch/bulk", &request, &receipt)
+            .personal()
+            .collection(),
+    ])
+    .await;
+    let api = client.personal_channel_api().unwrap();
+    assert_eq!(
+        bounded(api.preview_bulk_watch(&preview)).await.unwrap(),
+        receipt
+    );
+    let prepared = api.prepare_bulk_watch(&request).unwrap();
+    let body = prepared.body().to_vec();
+    assert_eq!(
+        serde_json::from_slice::<BulkWatchRequest>(&body).unwrap(),
+        request
+    );
+    assert_eq!(bounded(api.execute(&prepared)).await.unwrap(), receipt);
+    assert_eq!(bounded(api.execute(&prepared)).await.unwrap(), receipt);
+    assert_eq!(prepared.body(), body);
+    assert_eq!(bounded(server).await.unwrap(), 3);
 }

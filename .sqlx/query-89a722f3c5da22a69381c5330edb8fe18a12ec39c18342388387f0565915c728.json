@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,command_id) SELECT $1,gen_random_uuid(),key,media,CASE WHEN $3 THEN 'legacy_watched' ELSE 'legacy_unwatched' END,CASE WHEN $3 AND NOT global_watched THEN 1 ELSE 0 END,$3,$4 FROM jsonb_to_recordset($2) t(key text,media jsonb,global_watched boolean)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89a722f3c5da22a69381c5330edb8fe18a12ec39c18342388387f0565915c728"
+}

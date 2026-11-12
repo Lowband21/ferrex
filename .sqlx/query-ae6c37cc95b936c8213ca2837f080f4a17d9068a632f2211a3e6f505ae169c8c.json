@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_completed_media p USING jsonb_to_recordset($2) t(aliases uuid[]) WHERE p.user_id=$1 AND p.media_uuid=ANY(t.aliases)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae6c37cc95b936c8213ca2837f080f4a17d9068a632f2211a3e6f505ae169c8c"
+}
