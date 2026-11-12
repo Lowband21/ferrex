@@ -12,6 +12,7 @@ import com.ferrex.presentation.core.CallerToken
 import com.ferrex.presentation.core.NavDestination
 import com.ferrex.presentation.core.ViewportAnchor
 
+import com.ferrex.android.navigation.restorePlaybackCallerFrame
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -226,6 +227,8 @@ internal fun TvHomeScreen(
     var browseSelections by rememberSaveable(routePersistenceScope, indexAuthority.epoch) { mutableStateOf(hashMapOf<String, String>()) }
     val activePlaybackContract = playbackSession?.activeRoute
     val playbackLaunchId = playbackSession?.launchId
+    val restoredPlayerPlace = ordinaryPlayback?.restored?.collectAsState()?.value
+    val restoringPlayerPlace = ordinaryPlayback?.restoringPlace?.collectAsState()?.value
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var homePlayRequest by remember(scope.directoryName) { mutableStateOf<String?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi()
@@ -838,9 +841,14 @@ internal fun TvHomeScreen(
         host.consumeQueueReturn()
     }
     val endedLayer = if (activePlaybackContract == null && queueReturn == null) nav.installedLayer else null
-    LaunchedEffect(activePlaybackContract == null, queueReturn) {
+    LaunchedEffect(activePlaybackContract, playbackLaunchId, restoredPlayerPlace, restoringPlayerPlace, nav.restore, queueReturn) {
         if (activePlaybackContract == null) endedLayer?.let(nav::installedPlaybackEnded)
-        else nav.playbackInstalledHere()
+        else if (restoredPlayerPlace != null && restoredPlayerPlace.first == playbackLaunchId) {
+            if (nav.restorePlaybackCallerFrame(restoredPlayerPlace.second, activePlaybackContract) { tab, library ->
+                    selectedTab = tab
+                    if (tab == HomeLibraryTab.Movies) selectedMovieLibraryId = library else selectedSeriesLibraryId = library
+                }) nav.playbackInstalledHere()
+        } else if (restoringPlayerPlace == null) nav.playbackInstalledHere()
     }
     // A returning root's Rust anchor and focus key, mapped onto that root's native state once it is
     // shown (I6): the grid's or collection's lazy grid, Home's stage scroll, and the root's focus.
@@ -945,7 +953,18 @@ internal fun TvHomeScreen(
                     }
                 } else {
                     val current = { pressedSurface() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
-                    if (!ordinaryPlayback.request(resolved, callerCurrent = current) { result ->
+                    if (!ordinaryPlayback.request(resolved,
+                            caller = when (nav.destination) {
+                                com.ferrex.android.core.browse.PhoneShellDestination.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
+                                com.ferrex.android.core.browse.PhoneShellDestination.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
+                                com.ferrex.android.core.browse.PhoneShellDestination.Libraries -> if (originatingTab == HomeLibraryTab.Movies)
+                                    com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
+                                else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
+                            }, frame = detailCaller?.route?.let { detail ->
+                                detail.copy(libraryId = detail.libraryId ?: com.ferrex.android.core.playback.MediaRoutePersistence
+                                    .decodeRouteString(resolved.sourceDetailRoute)?.libraryId).toRouteString()
+                            }.orEmpty(), callerLibraryId = if (originatingTab == HomeLibraryTab.Movies) originatingMovieLibrary else originatingSeriesLibrary,
+                            callerCurrent = current) { result ->
                             when (result) {
                                 com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> nav.playStarted(pressedCaller)?.let(nav::playbackInstalled)
                                 is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> if (current()) playbackNotice = result.message

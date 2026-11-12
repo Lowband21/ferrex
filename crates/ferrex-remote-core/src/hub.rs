@@ -142,6 +142,12 @@ enum Stage {
     LoadingChannel {
         command: Command,
     },
+    CancellingChannel {
+        command: Command,
+    },
+    RestoringChannel {
+        command: Command,
+    },
 }
 #[derive(Clone, Debug)]
 struct Convergence {
@@ -161,6 +167,8 @@ struct Pending {
     deadline: u64,
     stage: Stage,
     convergence: Option<Convergence>,
+    /// Failure cleanup remains part of this same bounded Move, never a new intent.
+    failure: Option<IntentOutcome>,
 }
 #[derive(Clone, Debug)]
 struct Completed {
@@ -664,7 +672,10 @@ impl HubCore {
     }
     fn intent(&mut self, key: IntentKey, intent: Intent, now: Now) {
         if let Some(outcome) = self.controller_outcome(key) {
-            if self.pending.contains_key(&key) {
+            if self.pending.get(&key).is_some_and(|p| p.failure.is_some()) {
+                // A delayed duplicate cannot abandon this same Move's cleanup.
+                return;
+            } else if self.pending.contains_key(&key) {
                 self.finish(key, outcome, now);
             } else {
                 self.remember(key, outcome.clone());
@@ -792,6 +803,7 @@ impl HubCore {
                 deadline: now.us.saturating_add(duration * SECOND),
                 stage: Stage::Waiting,
                 convergence: None,
+                failure: None,
             },
         );
         for old in earlier {
@@ -835,9 +847,51 @@ impl HubCore {
         self.status(key, outcome.into(), now);
     }
     fn finish(&mut self, key: IntentKey, outcome: IntentOutcome, now: Now) {
-        let Some(p) = self.pending.remove(&key) else {
+        let Some(mut p) = self.pending.remove(&key) else {
             return;
         };
+        let mut outcome = outcome;
+        if let Some(original) = p.failure.clone() {
+            outcome = if matches!(outcome, IntentOutcome::Done) {
+                original
+            } else {
+                Self::restoration_failed(
+                    original,
+                    "The original device could not resume before this request ended.",
+                )
+            };
+        } else if !matches!(outcome, IntentOutcome::Done)
+            && matches!(
+                p.stage,
+                Stage::ExitingChannel { .. } | Stage::LoadingChannel { .. }
+            )
+            && now.us < p.deadline
+        {
+            p.failure = Some(outcome);
+            if matches!(p.stage, Stage::LoadingChannel { .. }) {
+                let source = p.source.as_ref().unwrap();
+                let mut command = self.command(
+                    key,
+                    b"cancel-channel",
+                    CommandBody::ExitChannel {
+                        session: source.session.id,
+                        channel: source.session.channel.clone().unwrap(),
+                    },
+                );
+                command.intent = None;
+                p.stage = Stage::CancellingChannel {
+                    command: command.clone(),
+                };
+                let target = p.target;
+                self.pending.insert(key, p);
+                self.send_to(target, ServerFrame::Command(command), now);
+            } else {
+                // Source Exit was already issued. Its matching settlement must
+                // arrive before a source Resume can be admitted.
+                self.pending.insert(key, p);
+            }
+            return;
+        }
         if !matches!(outcome, IntentOutcome::Done)
             && matches!(
                 p.stage,
@@ -862,41 +916,42 @@ impl HubCore {
             );
             command.intent = None;
             self.send_to(p.target, ServerFrame::Command(command), now);
-            // The fallback's Pause is reversible. Restore only the same natural
-            // source; a newer local selection always wins. Adopt restores P9 if
-            // a destination promotion raced with this failure.
+            // An issued promotion may have executed while its State/Result is
+            // delayed. Restore the still-current natural source above that
+            // already-issued revision; P9 retires the destination only after the
+            // source actually reports the higher revision. Reuse the existing
+            // retained Adopt correction, including its normal resend policy.
+            if let Stage::Promoting { command } = &p.stage
+                && let CommandBody::Adopt {
+                    owner_rev: issued, ..
+                } = command.body
+                && self
+                    .current_source(&p)
+                    .is_some_and(|s| s.owner_rev <= issued)
+                && let Some(owner_rev) =
+                    self.mint(key.controller.account_id, source.session.id, now)
+            {
+                let mut adopt = self.command(
+                    key,
+                    b"restore-source",
+                    CommandBody::Adopt {
+                        session: source.session.id,
+                        item: source.session.item.clone(),
+                        owner_rev,
+                    },
+                );
+                adopt.intent = None;
+                self.devices.get_mut(&source.key).unwrap().tie_adopt =
+                    Some(adopt.clone());
+                self.send_to(source.key, ServerFrame::Command(adopt), now);
+            }
+            // Only a fallback that paused this same source needs a Play. A new
+            // independent local selection never inherits the old move's inputs.
             if p.convergence
                 .as_ref()
                 .is_some_and(|c| c.fallback && c.source_playing)
                 && self.current_source(&p).is_some()
             {
-                if self
-                    .devices
-                    .get(&p.target)
-                    .and_then(|d| d.state.session.as_ref())
-                    .is_some_and(|s| {
-                        s.id == source.session.id
-                            && s.role == Role::Leader
-                            && s.owner_rev > source.session.owner_rev
-                    })
-                    && let Some(owner_rev) = self.mint(
-                        key.controller.account_id,
-                        source.session.id,
-                        now,
-                    )
-                {
-                    let mut adopt = self.command(
-                        key,
-                        b"restore-source",
-                        CommandBody::Adopt {
-                            session: source.session.id,
-                            item: source.session.item.clone(),
-                            owner_rev,
-                        },
-                    );
-                    adopt.intent = None;
-                    self.send_to(source.key, ServerFrame::Command(adopt), now);
-                }
                 let mut resume = self.command(
                     key,
                     b"resume-source",
@@ -912,60 +967,122 @@ impl HubCore {
         if !matches!(outcome, IntentOutcome::Done)
             && matches!(
                 p.stage,
-                Stage::ExitingChannel { .. } | Stage::LoadingChannel { .. }
+                Stage::ExitingChannel { .. }
+                    | Stage::LoadingChannel { .. }
+                    | Stage::CancellingChannel { .. }
+                    | Stage::RestoringChannel { .. }
             )
+            && now.us >= p.deadline
         {
-            if let Some(source) = &p.source
-                && let Some(channel) = &source.session.channel
-            {
-                let mut exit = self.command(
+            // The original bound is final. Revoke an in-flight destination load
+            // once; its adapter's cached cancellation owns any late HTTP/native
+            // completion. No new recovery lifetime or deadline is created.
+            if !matches!(p.stage, Stage::ExitingChannel { .. }) {
+                let source = p.source.as_ref().unwrap();
+                let mut command = self.command(
                     key,
                     b"cancel-channel",
                     CommandBody::ExitChannel {
                         session: source.session.id,
-                        channel: channel.clone(),
+                        channel: source.session.channel.clone().unwrap(),
                     },
                 );
-                exit.intent = None;
-                self.send_to(p.target, ServerFrame::Command(exit), now);
-                // Restore only after this move exited the source. A different local
-                // session must never be replaced by cleanup.
-                if self.devices.get(&source.key).is_some_and(|d| {
-                    d.link.is_some() && d.state.session.is_none()
-                }) {
-                    if let Some(owner_rev) = self.mint(
-                        key.controller.account_id,
-                        source.session.id,
-                        now,
-                    ) {
-                        let mut resume = self.command(
-                            key,
-                            b"restore-channel",
-                            CommandBody::LoadChannel {
-                                session: source.session.id,
-                                owner_rev,
-                                channel: channel.clone(),
-                                start: if source.session.rendering
-                                    == Rendering::Paused
-                                {
-                                    Start::Paused
-                                } else {
-                                    Start::Playing
-                                },
-                            },
-                        );
-                        resume.intent = None;
-                        self.send_to(
-                            source.key,
-                            ServerFrame::Command(resume),
-                            now,
-                        );
-                    }
-                }
+                command.intent = None;
+                self.send_to(p.target, ServerFrame::Command(command), now);
             }
+            outcome = Self::restoration_failed(
+                outcome,
+                "The original device could not be restored before the playback request timed out.",
+            );
         }
         self.remember(key, outcome.clone());
         self.status(key, outcome.into(), now);
+    }
+    fn restoration_failed(
+        original: IntentOutcome,
+        detail: &str,
+    ) -> IntentOutcome {
+        if matches!(
+            original,
+            IntentOutcome::Failed {
+                reason: FailedReason::Superseded
+            }
+        ) {
+            return original;
+        }
+        let cause = match original {
+            IntentOutcome::Failed {
+                reason: FailedReason::LoadFailed { detail },
+            } => detail.as_str().to_owned(),
+            IntentOutcome::Failed {
+                reason: FailedReason::Timeout,
+            } => "Playback request timed out.".to_owned(),
+            _ => "Playback could not move.".to_owned(),
+        };
+        IntentOutcome::Failed {
+            reason: FailedReason::LoadFailed {
+                detail: Text::new(format!(
+                    "{} Could not resume on the original device: {}",
+                    cause.chars().take(100).collect::<String>(),
+                    detail.chars().take(100).collect::<String>()
+                ))
+                .unwrap(),
+            },
+        }
+    }
+    fn restore_channel(&mut self, key: IntentKey, now: Now) {
+        let p = self.pending[&key].clone();
+        let source = p.source.as_ref().unwrap();
+        let Some(device) =
+            self.devices.get(&source.key).filter(|d| d.link.is_some())
+        else {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::DeviceOffline,
+                },
+                now,
+            );
+            return;
+        };
+        if device.state.session.as_ref().is_some_and(|s| {
+            s.id != source.session.id || s.channel != source.session.channel
+        }) {
+            // A newer independent local selection wins over this failed Move.
+            self.finish(key, IntentOutcome::Done, now);
+            return;
+        }
+        let Some(owner_rev) =
+            self.mint(key.controller.account_id, source.session.id, now)
+        else {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::Timeout,
+                },
+                now,
+            );
+            return;
+        };
+        let mut command = self.command(
+            key,
+            b"restore-channel",
+            CommandBody::LoadChannel {
+                session: source.session.id,
+                owner_rev,
+                channel: source.session.channel.clone().unwrap(),
+                start: if source.session.rendering == Rendering::Paused {
+                    Start::Paused
+                } else {
+                    Start::Playing
+                },
+            },
+        );
+        command.intent = None;
+        self.pending.get_mut(&key).unwrap().stage = Stage::RestoringChannel {
+            command: command.clone(),
+        };
+        self.send_to(source.key, ServerFrame::Command(command), now);
     }
     fn result(
         &mut self,
@@ -985,12 +1102,16 @@ impl HubCore {
                 | Stage::Seeking { command }
                 | Stage::Resuming { command }
                 | Stage::ExitingChannel { command }
-                | Stage::LoadingChannel { command } => command,
+                | Stage::LoadingChannel { command }
+                | Stage::CancellingChannel { command }
+                | Stage::RestoringChannel { command } => command,
                 _ => return None,
             };
             let executor = if matches!(
                 p.stage,
-                Stage::PausingSource { .. } | Stage::ExitingChannel { .. }
+                Stage::PausingSource { .. }
+                    | Stage::ExitingChannel { .. }
+                    | Stage::RestoringChannel { .. }
             ) {
                 p.source.as_ref().map(|s| s.key).unwrap_or(p.target)
             } else {
@@ -1002,6 +1123,29 @@ impl HubCore {
             return;
         };
         if let CommandResult::Err { detail } = result {
+            if matches!(self.pending[&key].stage, Stage::ExitingChannel { .. })
+            {
+                let p = self.pending.get_mut(&key).unwrap();
+                if p.failure.is_none() {
+                    p.failure = Some(IntentOutcome::Failed {
+                        reason: FailedReason::LoadFailed { detail },
+                    });
+                }
+                self.restore_channel(key, now);
+                return;
+            }
+            if self.pending[&key].failure.is_some() {
+                let original = self.pending[&key].failure.clone().unwrap();
+                let outcome =
+                    Self::restoration_failed(original, detail.as_str());
+                // Finalize once, retaining the explicit restoration reason.
+                self.pending.get_mut(&key).unwrap().failure = None;
+                let p = self.pending.remove(&key).unwrap();
+                self.remember(key, outcome.clone());
+                self.status(key, outcome.into(), now);
+                drop(p);
+                return;
+            }
             self.finish(
                 key,
                 IntentOutcome::Failed {
@@ -1109,8 +1253,14 @@ impl HubCore {
                 }
             }
             Stage::Resuming { .. } => self.promote(key, &p, now),
+            Stage::ExitingChannel { .. } if p.failure.is_some() => {
+                self.restore_channel(key, now)
+            }
             Stage::ExitingChannel { .. } => {
                 self.load_channel(key, &p, p.target, now)
+            }
+            Stage::CancellingChannel { .. } => self.restore_channel(key, now),
+            Stage::RestoringChannel { .. } => { /* Native source report completes restoration. */
             }
             Stage::LoadingChannel { .. } => { /* A rendered matching channel report completes it. */
             }
@@ -1423,7 +1573,9 @@ impl HubCore {
             let Some(p) = self.pending.get(&key).cloned() else {
                 continue;
             };
-            if let Some(outcome) = self.controller_outcome(key) {
+            if p.failure.is_none()
+                && let Some(outcome) = self.controller_outcome(key)
+            {
                 self.finish(key, outcome, now);
                 continue;
             }
@@ -1600,6 +1752,46 @@ impl HubCore {
                     ServerFrame::Command(command),
                     now,
                 ),
+                Stage::CancellingChannel { command } => {
+                    self.send_to(p.target, ServerFrame::Command(command), now)
+                }
+                Stage::RestoringChannel { command } => {
+                    let source = p.source.as_ref().unwrap();
+                    let complete = if let CommandBody::LoadChannel {
+                        session,
+                        owner_rev,
+                        channel,
+                        start,
+                    } = &command.body
+                    {
+                        self.devices
+                            .get(&source.key)
+                            .filter(|d| d.link.is_some())
+                            .and_then(|d| d.state.session.as_ref())
+                            .is_some_and(|s| {
+                                s.id == *session
+                                    && s.owner_rev >= *owner_rev
+                                    && s.channel.as_ref() == Some(channel)
+                                    && s.role == Role::Leader
+                                    && if *start == Start::Paused {
+                                        s.rendering == Rendering::Paused
+                                    } else {
+                                        s.rendering == Rendering::Playing
+                                    }
+                            })
+                    } else {
+                        false
+                    };
+                    if complete {
+                        self.finish(key, IntentOutcome::Done, now);
+                    } else {
+                        self.send_to(
+                            source.key,
+                            ServerFrame::Command(command),
+                            now,
+                        );
+                    }
+                }
                 Stage::LoadingChannel { command } => {
                     let complete = if let CommandBody::LoadChannel {
                         session,

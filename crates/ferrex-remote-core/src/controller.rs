@@ -87,7 +87,8 @@ pub fn remember_execution(
             ..
         }
         | CommandBody::Follow { .. }
-        | CommandBody::Discard { .. } => return,
+        | CommandBody::Discard { .. }
+        | CommandBody::ExitChannel { .. } => return,
         CommandBody::Adopt {
             session,
             item,

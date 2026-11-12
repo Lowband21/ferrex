@@ -5,6 +5,18 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.remote.RemoteAdapter
+import com.ferrex.android.core.remote.RemoteClock
+import com.ferrex.android.core.remote.Id
+import com.ferrex.android.core.remote.DeviceState
+import com.ferrex.android.core.remote.CommandPayload
+import com.ferrex.android.core.remote.CommandBody
+import com.ferrex.android.core.remote.CommandResult
+import com.ferrex.android.core.remote.LoadChannel
+import com.ferrex.android.core.remote.ChannelSession
+import com.ferrex.android.core.remote.ChannelKind as RemoteChannelKind
+import com.ferrex.android.core.remote.OwnerRev
+import com.ferrex.android.core.remote.Start
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -28,11 +40,12 @@ class ChannelRuntimeControllerBindingTest {
         var preparations = 0
         val preparedStates = mutableListOf<PreparedPlayback>()
         var ordinary = 0
+        var ordinaryBinding: ((PlaybackRouteContract) -> BoundPlaybackSession?)? = null
         var position = 700L
         lateinit var events: SessionPlayer.Events
         val transport = FakeChannelTransport()
         val store = MemoryChannelStore()
-        val host = PlaybackSessionHost({ ordinary++; null }, changes, {
+        val host = PlaybackSessionHost({ route -> ordinary++; ordinaryBinding?.invoke(route) }, changes, {
             object : SessionPlayer {
                 override val media3: androidx.media3.common.Player? = null
                 override val positionMs get() = position
@@ -165,6 +178,45 @@ class ChannelRuntimeControllerBindingTest {
                 assertEquals(0, f.ordinary)
             } finally { f.close() }
         }
+    }
+
+    @Test fun remoteAdapterTimeoutCancelsRealPendingResumeAndLateResponseCannotReplaceNewLocalPlay() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            val reply = CompletableDeferred<Unit>()
+            f.transport.answer = { mutation ->
+                if (mutation.commandKind == "resume") { reply.await(); f.transport.acknowledge(mutation, directive = true) }
+                else f.transport.acknowledge(mutation)
+            }
+            val results = mutableListOf<CommandResult>()
+            val boot = Id(java.util.UUID.randomUUID().toString())
+            val adapter = RemoteAdapter(f.host, backgroundScope, RemoteClock(), { boot }, { testScheduler.currentTime * 1000 },
+                { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }, {}, { _, result -> results += result },
+                DeviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
+            f.host.onOrdinarySourceSelection = adapter::localSelection
+            val command = CommandPayload(Id(CH_OPERATION), null, CommandBody.LoadChannel(LoadChannel(
+                Id(java.util.UUID.randomUUID().toString()), OwnerRev(1u), ChannelSession(Id(CH_CHANNEL), RemoteChannelKind.Personal, "Evening films"), Start.Playing)))
+            adapter.command(command); runCurrent()
+            assertEquals(1, f.transport.mutations.count { it.commandKind == "resume" })
+            assertNull(f.host.activeRoute)
+            advanceTimeBy(21_000); adapter.tick(); runCurrent()
+            assertEquals("Playback request timed out.", (results.single() as CommandResult.Err).value.detail)
+            f.ordinaryBinding = { route -> BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+                preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/local", 0, 60)) }) }
+            val local = PlaybackRouteContract("local-file", java.util.UUID.randomUUID().toString(), BrowseMediaType.Movie, 0.0, false, "source")
+            assertTrue(f.host.launch(local)); runCurrent()
+            val launch = f.host.launchId
+            assertEquals(1, f.preparations)
+            reply.complete(Unit); runCurrent()
+            assertEquals(local, f.host.activeRoute); assertEquals(launch, f.host.launchId)
+            assertEquals(1, f.preparations)
+            val mutations = f.transport.mutations.size
+            adapter.command(command); runCurrent()
+            assertEquals(mutations, f.transport.mutations.size)
+            assertEquals(results.first(), results.last())
+            assertEquals(local, f.host.activeRoute); assertEquals(launch, f.host.launchId)
+        } finally { f.close() }
     }
 
     @Test fun queuedEofSettlesAfterCheckpointButCannotAutoplayAfterExplicitBack() = runTest(dispatcher) {

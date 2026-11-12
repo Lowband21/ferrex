@@ -91,6 +91,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     private var callerSurface: PlaybackReturnSurface? = null
     private var savedPlace: PlaybackPlace? = null
     private var callerFrame: String? = null
+    private var callerLibraryId: String? = null
     private var lastSavePosition = -1L
     private var lastSavePaused: Boolean? = null
     private var restoreInFlight = false
@@ -100,6 +101,8 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val writes = kotlinx.coroutines.channels.Channel<PlaybackPlace?>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val restoredMutable = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, PlaybackPlace>?>(null)
     val restored = restoredMutable.asStateFlow()
+    private val restoringMutable = kotlinx.coroutines.flow.MutableStateFlow<PlaybackPlace?>(null)
+    val restoringPlace = restoringMutable.asStateFlow()
     init {
         scope.launch {
             for (place in writes) try { withContext(Dispatchers.IO) { placeStore?.write(place) } }
@@ -132,7 +135,8 @@ internal class AndroidOrdinaryPlaybackRoot(
         val login = original?.loginGeneration ?: previous?.loginGeneration ?: current?.loginGeneration ?: return
         val place = PlaybackPlace(serverUrl = server, accountId = account, route = PlaybackRoutePersistence.encode(route),
             positionMs = positionMs.coerceAtLeast(0), paused = paused, caller = callerSurface?.name,
-            callerFrame = callerFrame ?: route.sourceDetailRoute, loginGeneration = login)
+            callerFrame = callerFrame ?: route.sourceDetailRoute, loginGeneration = login,
+            callerLibraryId = callerLibraryId)
         savedPlace = place
         if (lastSavePaused != paused || paused && positionMs != lastSavePosition || kotlin.math.abs(positionMs - lastSavePosition) >= 10_000) {
             lastSavePaused = paused; lastSavePosition = positionMs; writes.trySend(place)
@@ -163,9 +167,10 @@ internal class AndroidOrdinaryPlaybackRoot(
             savedPlace = null; writes.trySend(null); return
         }
         restoreInFlight = true
+        restoringMutable.value = place
         val generation = host.nativeGeneration
         val admitted = request(route, caller = place.caller?.let { runCatching { PlaybackReturnSurface.valueOf(it) }.getOrNull() },
-            startPaused = true, frame = place.callerFrame,
+            startPaused = true, frame = place.callerFrame, callerLibraryId = place.callerLibraryId,
             callerCurrent = { capture()?.key == authority.key && (host.nativeGeneration == generation || restoreInFlight && host.activeRoute == route) }) { result ->
             restoreInFlight = false
             if (result == OrdinaryLaunchResult.Started) {
@@ -173,11 +178,13 @@ internal class AndroidOrdinaryPlaybackRoot(
                 PlaybackDiagnosticLog.info("PlaybackRestore", "Player restored paused positionMs=${place.positionMs}")
             }
         }
-        if (!admitted) restoreInFlight = false else request?.invokeOnCompletion { restoreInFlight = false }
+        if (!admitted) { restoreInFlight = false; restoringMutable.value = null }
+        else request?.invokeOnCompletion { restoreInFlight = false; restoringMutable.value = null }
     }
 
     fun placeIdentity(): Triple<String, String, String>? = savedPlace?.let { Triple(it.serverUrl, it.accountId, it.loginGeneration) }
     fun queueCallerFrame(): String? = callerFrame
+    fun queueCallerLibraryId(): String? = callerLibraryId
     fun returnSurface(route: PlaybackRouteContract?): PlaybackReturnSurface? =
         callerSurface.takeIf { route != null && route == callerRoute && host.context == callerContext }
 
@@ -256,7 +263,7 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
-                startPaused: Boolean = false, frame: String? = null,
+                startPaused: Boolean = false, frame: String? = null, callerLibraryId: String? = null,
                 callerCurrent: () -> Boolean, completeWhenStale: Boolean = false,
                 origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, installed: (PlaybackRouteContract) -> Unit = {},
                 complete: (OrdinaryLaunchResult) -> Unit): Boolean {
@@ -367,6 +374,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                     if (launched) {
                         pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
                         callerRoute = route; callerContext = issued.context; callerSurface = caller; callerFrame = frame ?: route.sourceDetailRoute
+                        this@AndroidOrdinaryPlaybackRoot.callerLibraryId = callerLibraryId
                         retainPlace(route, route.initialStartPositionMs, startPaused, null)
                     }
                     deliver(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())

@@ -425,6 +425,65 @@ fn cancel_unpromoted(state: &mut State) -> Task<DomainMessage> {
         cancel_loads(state)
     }
 }
+
+/// A channel cancellation must overtake the very Load it cancels, including
+/// before its local Resume has installed a renderer or a remote template.
+fn cancel_channel_loads(
+    state: &mut State,
+    session: SessionId,
+    channel: Uuid,
+) -> Option<Task<DomainMessage>> {
+    let matches = |command: &Command| {
+        matches!(&command.body, CommandBody::LoadChannel { session: id, channel: target, .. }
+            if *id == session && target.channel_id == channel)
+    };
+    let mut cancelled = Vec::new();
+    let installed = state.remote.pending.as_ref().is_some_and(|p| {
+        matches(&p.command)
+            && channel_playback::descriptor(state)
+                .is_some_and(|(id, _, _)| id == channel)
+            && state.domains.player.state.playback_snapshot().is_some_and(
+                |native| Some(native.generation) != p.previous_native,
+            )
+    });
+    if state
+        .remote
+        .pending
+        .as_ref()
+        .is_some_and(|p| matches(&p.command))
+    {
+        cancelled.push(state.remote.pending.take().unwrap().command);
+    }
+    let queued = std::mem::take(&mut state.remote.queue);
+    for command in queued {
+        if matches(&command) {
+            cancelled.push(command);
+        } else {
+            state.remote.queue.push_back(command);
+        }
+    }
+    if cancelled.is_empty() {
+        return None;
+    }
+    let mut tasks = Vec::new();
+    for command in cancelled {
+        let id = command.id;
+        state.remote.finish(
+            command,
+            CommandResult::Err {
+                detail: Text::new("Playback was closed on this device.")
+                    .unwrap(),
+            },
+        );
+        tasks.push(channel_playback::cancel(state, id));
+    }
+    if installed {
+        // The matching Load replaced the previous native generation. B's quiet
+        // cleanup revokes its server continuation; the adapter releases its output.
+        tasks.push(stop(state));
+    }
+    Some(Task::batch(tasks))
+}
 /// Projection of the existing renderer role for C's ordinary queue controls.
 pub fn series_queue_follower(state: &State) -> bool {
     state
@@ -507,7 +566,8 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         Message::Connected => {
             let task = cancel_unpromoted(state);
             state.remote.linked = true;
-            state.remote.you = None;
+            // DeviceKey survives a transient socket loss. Account revocation
+            // clears it together with the controller outbox in revoke().
             state.remote.roster = None;
             state.remote.last_ping = None;
             let hello = Hello {
@@ -531,7 +591,6 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         }
         Message::Disconnected => {
             state.remote.linked = false;
-            state.remote.you = None;
             state.remote.roster = None;
             cancel_unpromoted(state)
         }
@@ -663,6 +722,17 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 {
                     return Task::none();
                 }
+                if let CommandBody::ExitChannel { session, channel } =
+                    &command.body
+                    && let Some(cancelled) = cancel_channel_loads(
+                        state,
+                        *session,
+                        channel.channel_id,
+                    )
+                {
+                    state.remote.finish(command, CommandResult::Ok);
+                    return cancelled;
+                }
                 if matches!(
                     command.body,
                     CommandBody::Discard { .. }
@@ -737,16 +807,46 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     }
 }
 fn fail(state: &mut State, detail: &str) -> Task<DomainMessage> {
-    if let Some(pending) = state.remote.pending.take() {
-        state.remote.finish(
-            pending.command,
-            CommandResult::Err {
-                detail: Text::new(detail.chars().take(256).collect::<String>())
-                    .unwrap(),
-            },
-        );
-    }
-    Task::none()
+    let Some(pending) = state.remote.pending.take() else {
+        return Task::none();
+    };
+    let channel_command = matches!(
+        pending.command.body,
+        CommandBody::LoadChannel { .. } | CommandBody::ExitChannel { .. }
+    );
+    let installed = match &pending.command.body {
+        CommandBody::LoadChannel {
+            session, channel, ..
+        } => {
+            state.remote.template.as_ref().is_some_and(|s| {
+                s.id == *session
+                    && s.channel
+                        .as_ref()
+                        .is_some_and(|c| c.channel_id == channel.channel_id)
+            }) && state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .is_some_and(|s| Some(s.generation) != pending.previous_native)
+        }
+        _ => false,
+    };
+    let id = pending.command.id;
+    state.remote.finish(
+        pending.command,
+        CommandResult::Err {
+            detail: Text::new(detail.chars().take(256).collect::<String>())
+                .unwrap(),
+        },
+    );
+    let cancelled = if channel_command {
+        channel_playback::cancel(state, id)
+    } else {
+        Task::none()
+    };
+    let stopped = if installed { stop(state) } else { Task::none() };
+    Task::batch([cancelled, stopped])
 }
 fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
     let CommandBody::Load {
@@ -819,6 +919,12 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
     match &command.body {
         CommandBody::ExitChannel { session, channel } => {
+            if let Some(cancelled) =
+                cancel_channel_loads(state, *session, channel.channel_id)
+            {
+                state.remote.finish(command, CommandResult::Ok);
+                return cancelled;
+            }
             if !state.remote.template.as_ref().is_some_and(|s| {
                 s.id == *session
                     && s.channel

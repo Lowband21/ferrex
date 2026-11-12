@@ -39,6 +39,7 @@ data class PlaybackFeedbackMemory(
     val slowSinceMs: Long? = null,
     val autoRecovered: Boolean = false,
     val lastByteAtRecoveryMs: Long? = null,
+    val readsExpectedSinceMs: Long? = null,
 )
 
 data class PlaybackFeedbackStep(
@@ -56,21 +57,24 @@ object PlaybackFeedbackReducer {
         val showBuffer = bufferingSince?.let { now - it >= 400 } == true
         val spinnerSince = if (showBuffer) previous.spinnerSinceMs ?: now
             else previous.spinnerSinceMs?.takeIf { now - it < 800 }
-        // No reads are expected when the buffer is full, playback is paused, or the item has ended.
-        val stalled = input.wanted && !input.ended && (input.loading || input.buffering) &&
-            now - (input.lastByteAtMs ?: previous.startedAtMs) >= 5_000
+        // A full buffer or pause can leave the last transfer arbitrarily old. A new refill
+        // starts its own read budget; bytes predating it cannot turn that refill into a stall.
+        val readsExpected = input.wanted && !input.ended && (input.loading || input.buffering)
+        val readsSince = if (readsExpected) previous.readsExpectedSinceMs ?: now else null
+        val byteBaseline = maxOf(input.lastByteAtMs ?: readsSince ?: now, readsSince ?: now)
+        val noBytesMs = if (readsExpected) now - byteBaseline else 0L
+        val stalled = readsExpected && noBytesMs >= 5_000
         val connectionSince = if (stalled || input.loadFailure != null) previous.connectionSinceMs ?: now else null
         val slow = input.wanted && input.loading && input.bitrateBps > 0 && input.throughputBps > 0 &&
             input.throughputBps < input.bitrateBps * 1.2
         val slowSince = if (slow) previous.slowSinceMs ?: now else null
         val memory = previous.copy(bufferingSinceMs = bufferingSince, spinnerSinceMs = spinnerSince,
-            connectionSinceMs = connectionSince, slowSinceMs = slowSince)
+            connectionSinceMs = connectionSince, slowSinceMs = slowSince, readsExpectedSinceMs = readsSince)
         input.failure?.let { failure ->
             return PlaybackFeedbackStep(memory, PlaybackFeedback(
                 kind = if (failure.isAuthFailure) PlaybackFeedbackKind.SignInExpired else PlaybackFeedbackKind.Failure,
                 text = failure.message, retry = failure.userRetryable, signOut = failure.isAuthFailure, panel = true))
         }
-        val noBytesMs = now - (input.lastByteAtMs ?: previous.startedAtMs)
         if (stalled && input.loadFailure == null && noBytesMs >= 30_000) {
             if (!previous.autoRecovered) return PlaybackFeedbackStep(
                 memory.copy(autoRecovered = true, lastByteAtRecoveryMs = now),

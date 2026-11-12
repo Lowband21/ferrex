@@ -50,6 +50,7 @@ pub fn controller_scope<'a>(
         false,
     );
     scope.modal = true;
+    scope.authority = None;
     scope.allow_header = false;
     scope.header = false;
     scope.reveal_on_layout = true;

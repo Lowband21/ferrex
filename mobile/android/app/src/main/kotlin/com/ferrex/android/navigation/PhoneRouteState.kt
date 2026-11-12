@@ -6,6 +6,7 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.playback.PlaybackPlace
 import com.ferrex.android.core.search.PhoneSearchResultTab
 import com.ferrex.presentation.core.Authority
 import com.ferrex.presentation.core.CallerToken
@@ -91,6 +92,18 @@ internal class PhoneRouteState(
         navigation.playbackInstalled(layer)
         if (!playbackAlreadyInstalled(value)) changePlayback(value)
         return true
+    }
+    /** Rehydrate a player over its logical caller after recents removal lost the shell envelope.
+     * Native playback was already admitted through the ordinary owner; opening this layer never
+     * launches it again. An admitted/restored navigation stack keeps its existing frames. */
+    fun restorePlayerCaller(place: PlaybackPlace, playback: PlaybackRouteContract): Boolean {
+        if (!playbackAllowed()) return false
+        if (navigation.installedLayer != null) return true
+        if (!navigation.restorePlaybackCallerFrame(place, playback) { tab, library ->
+                if (tab == HomeLibraryTab.Movies) selectMovieLibrary(library) else selectSeriesLibrary(library)
+                selectTab(tab)
+            }) return false
+        return startPlayback(playback, caller)
     }
     /** Ends the installed playback (the controller's StopPlayback, or leaving the session). */
     fun stopPlayback() = changePlayback(null)

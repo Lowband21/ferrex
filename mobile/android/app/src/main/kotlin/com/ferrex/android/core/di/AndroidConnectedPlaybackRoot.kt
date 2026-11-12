@@ -593,6 +593,7 @@ internal class AndroidConnectedPlaybackRoot(
             val actual = host.activeRoute
             val continuation = actual?.let { if (::remote.isInitialized) remote.captureSeriesContinuation(host.launchId, it) else null }
             ordinaryPlayback.request(route, caller = ordinaryPlayback.returnSurface(actual), frame = ordinaryPlayback.queueCallerFrame(),
+                callerLibraryId = ordinaryPlayback.queueCallerLibraryId(),
                 callerCurrent = { current() && (continuation?.current?.invoke() != false) }, completeWhenStale = true,
                 origin = if (continuation != null) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
                 installed = { next -> continuation?.installed?.invoke(next); playerQueue.refresh(); publishPlayerQueue() }) { result ->

@@ -684,7 +684,7 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let collapsed = crate::domains::ui::views::tenfoot::header_collapsed(state);
     let navigation: Element<'a, UiMessage> = if collapsed {
         // The existing semantic header focus chooses the visible destination.
-        // Left/Right keep traversing all six targets; OK/Back retain their usual
+        // Left/Right keep traversing all header targets; OK/Back retain their usual
         // command/return paths. Pointer arrows activate adjacent destinations.
         let current = focused.or(active).unwrap_or(HeaderTarget::Home);
         let index = HEADER_TARGETS

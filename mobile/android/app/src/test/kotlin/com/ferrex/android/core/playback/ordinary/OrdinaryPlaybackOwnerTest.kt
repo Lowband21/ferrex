@@ -33,6 +33,7 @@ class OrdinaryPlaybackOwnerTest {
         var nativeOwned = true
         var preparations = 0
         var position = 12000L
+        var playing = true
         lateinit var events: SessionPlayer.Events
         val beginBodies = mutableListOf<String>()
         val observations = mutableListOf<OrdinaryViewingObservationRequest>()
@@ -89,7 +90,7 @@ class OrdinaryPlaybackOwnerTest {
                 override val media3: androidx.media3.common.Player? = null
                 override val positionMs get() = position
                 override val durationMs = 100000L
-                override val playing = true
+                override val playing get() = this@Fixture.playing
                 override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { preparations++ }
                 override fun listen(value: SessionPlayer.Events) { events = value }
                 override fun release() {}
@@ -164,6 +165,58 @@ class OrdinaryPlaybackOwnerTest {
             receipt.complete(Unit); runCurrent()
             assertEquals(0, continued)
             assertEquals(1, f.observations.count { it.terminal == OrdinaryTerminal.Eof })
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun pausedBackgroundCheckpointCoalescesBehindUncertainHeartbeatAndDrainsWithoutPlay() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            f.loseObservation = true
+            f.events.paused(); runCurrent()
+            val original = f.observations.single()
+            assertNotNull(f.owner.state.value!!.pending)
+            f.playing = false; f.position = 55_000
+            f.events.paused(); runCurrent()
+            f.position = 63_000
+            f.host.checkpointBackground(); runCurrent()
+            assertEquals(1, f.observations.size)
+            advanceTimeBy(1000); runCurrent()
+            assertEquals(3, f.observations.size)
+            assertEquals(original, f.observations[1])
+            val latest = f.observations[2]
+            assertEquals(63_000L, latest.positionMs)
+            assertEquals(OrdinaryTerminal.Heartbeat, latest.terminal)
+            assertNotEquals(original.commandId, latest.commandId)
+            assertEquals(original.eventSequence + 1, latest.eventSequence)
+            assertEquals(original.expectedViewingRevision + 1, latest.expectedViewingRevision)
+            assertNull(f.owner.state.value!!.pending)
+            assertFalse(f.playing); assertEquals(1, f.preparations)
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals(3, f.observations.size)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun terminalObservationSupersedesQueuedCheckpointWithoutOvertakingOriginalHeartbeat() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.start(); runCurrent()
+            f.loseObservation = true
+            f.events.paused(); runCurrent()
+            val original = f.observations.single()
+            f.playing = false; f.position = 63_000
+            f.host.checkpointBackground(); runCurrent()
+            f.position = 100_000; f.events.ended(); runCurrent()
+            advanceTimeBy(1000); runCurrent()
+            assertEquals(3, f.observations.size)
+            assertEquals(original, f.observations[1])
+            val terminal = f.observations[2]
+            assertEquals(OrdinaryTerminal.Eof, terminal.terminal)
+            assertEquals(100_000L, terminal.positionMs)
+            assertEquals(original.eventSequence + 1, terminal.eventSequence)
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.state.value!!.phase)
         } finally { f.host.close(); process.cancel() }
     }
 

@@ -25,6 +25,7 @@ class PlaybackFeedbackReducerTest {
         fun sample(now: Long, wanted: Boolean = true, loading: Boolean = true): PlaybackFeedbackStep =
             PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(now, rendered = true, wanted = wanted,
                 buffering = loading, loading = loading, lastByteAtMs = 0)).also { memory = it.memory }
+        sample(0)
         assertEquals(PlaybackFeedbackKind.ConnectionProblem, sample(5000).feedback.kind)
         assertFalse(sample(19_999).feedback.retry)
         assertTrue(sample(20_000).feedback.retry)
@@ -33,6 +34,37 @@ class PlaybackFeedbackReducerTest {
         assertNotNull(sample(60_000).fail)
         assertNull(sample(61_000, wanted = false).fail)
         assertEquals(PlaybackFeedbackKind.None, sample(62_000, loading = false).feedback.kind)
+    }
+
+    @Test fun fullBufferRefillStartsANewReadBudgetInsteadOfReconnectingFromOldBytes() {
+        var memory = PlaybackFeedbackMemory(0)
+        fun sample(now: Long, loading: Boolean, lastByte: Long = 0) = PlaybackFeedbackReducer.reduce(memory,
+            PlaybackFeedbackSignals(now, rendered = true, wanted = true, loading = loading,
+                bufferedAheadMs = 30_000, lastByteAtMs = lastByte)).also { memory = it.memory }
+        sample(0, true)
+        assertEquals(PlaybackFeedbackKind.None, sample(89_999, false).feedback.kind)
+        val refill = sample(90_000, true)
+        assertEquals(PlaybackFeedbackKind.None, refill.feedback.kind)
+        assertFalse(refill.reconnect)
+        assertEquals(PlaybackFeedbackKind.None, sample(94_999, true).feedback.kind)
+        assertEquals(PlaybackFeedbackKind.ConnectionProblem, sample(95_000, true).feedback.kind)
+        assertFalse(sample(119_999, true).reconnect)
+        assertTrue(sample(120_000, true).reconnect)
+        assertFalse(sample(120_001, true).reconnect)
+        assertNotNull(sample(150_000, true).fail)
+    }
+
+    @Test fun pauseAndSeekAfterLongIdleResetReadWaitAndNewBytesAdvanceItsBaseline() {
+        var memory = PlaybackFeedbackMemory(0)
+        fun step(input: PlaybackFeedbackSignals) = PlaybackFeedbackReducer.reduce(memory, input).also { memory = it.memory }
+        step(PlaybackFeedbackSignals(0, rendered = true, wanted = true, loading = true, lastByteAtMs = 0))
+        step(PlaybackFeedbackSignals(90_000, rendered = true, wanted = false, lastByteAtMs = 0))
+        val seeking = PlaybackFeedbackSignals(150_000, rendered = true, wanted = true, loading = true, buffering = true, lastByteAtMs = 0)
+        assertFalse(step(seeking).reconnect)
+        assertNotEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 150_400)).feedback.kind)
+        assertNotEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 155_000, lastByteAtMs = 151_000)).feedback.kind)
+        assertEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 156_000, lastByteAtMs = 151_000)).feedback.kind)
+        assertFalse(step(seeking.copy(nowMs = 156_001, lastByteAtMs = 156_001)).reconnect)
     }
 
     @Test fun preparingDeadlinesAndSustainedBandwidthWarningUseMeasuredFacts() {

@@ -875,6 +875,7 @@ private fun PlayerContent(
     var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
     val exoPlayer = session.player ?: return
     val outputDiagnostics = remember { PlayerOutputDiagnostics() }
+    val phoneBuffering = remember { PhoneBufferingIndicator() }
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
     val audioTrackWarning by session.audioWarning.collectAsState()
     val controlProblem by session.controlProblem.collectAsState()
@@ -923,8 +924,9 @@ private fun PlayerContent(
                     }
                     view.bindPlaybackPlayer(exoPlayer, current)
                 }
-                view.setShowBuffering(if (chrome == PlayerChrome.Phone && feedback.kind == PlaybackFeedbackKind.Buffering && feedback.spinner)
-                    PlayerView.SHOW_BUFFERING_WHEN_PLAYING else PlayerView.SHOW_BUFFERING_NEVER)
+                if (chrome == PlayerChrome.Phone) phoneBuffering.bind(view, exoPlayer,
+                    feedback.kind == PlaybackFeedbackKind.Buffering && feedback.spinner)
+                else view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
@@ -942,6 +944,7 @@ private fun PlayerContent(
                 )
             },
             onRelease = { view ->
+                phoneBuffering.unbind(view)
                 outputDiagnostics.unbind(view)
                 view.player = null
             },

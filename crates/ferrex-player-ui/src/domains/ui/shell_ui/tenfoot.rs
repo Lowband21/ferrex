@@ -54,6 +54,7 @@ pub enum HeaderTarget {
     Collections,
     Channels,
     Search,
+    NowPlaying,
     Account,
 }
 
@@ -65,6 +66,7 @@ impl HeaderTarget {
             Self::Collections => "Collections",
             Self::Channels => "Channels",
             Self::Search => "Search",
+            Self::NowPlaying => "Now Playing",
             Self::Account => "Account",
         }
     }
@@ -81,22 +83,27 @@ impl HeaderTarget {
                 UiShellMessage::SelectDestination(Destination::Channels)
             }
             Self::Search => UiShellMessage::OpenSearchOverlay,
+            Self::NowPlaying => {
+                UiShellMessage::TenFoot(Message::OpenRemoteController)
+            }
             Self::Account => UiShellMessage::OpenAccount,
         }
     }
 }
 
-pub const HEADER_TARGETS: [HeaderTarget; 6] = [
+pub const HEADER_TARGETS: [HeaderTarget; 7] = [
     HeaderTarget::Home,
     HeaderTarget::Browse,
     HeaderTarget::Collections,
     HeaderTarget::Channels,
     HeaderTarget::Search,
+    HeaderTarget::NowPlaying,
     HeaderTarget::Account,
 ];
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    OpenRemoteController,
     Input(SpatialAction),
     WidgetInput {
         action: SpatialAction,
@@ -260,6 +267,8 @@ pub fn controller_binding(state: &State) -> Option<ControllerBinding> {
         return None;
     }
     if state.is_authenticated
+        && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+        && !crate::remote::controller::is_open(state)
         && !ContentTaskAuthority::capture(state)
             .is_some_and(|a| a.is_current(state))
     {
@@ -292,7 +301,7 @@ pub fn synchronize_controller(state: &mut State) {
         )
     });
     let signature = format!(
-        "{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}",
+        "{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}:{}",
         binding.map(|b| (b.window, b.generation)),
         tenfoot::route(state),
         super::remote_scope::current_scene(state),
@@ -300,6 +309,7 @@ pub fn synchronize_controller(state: &mut State) {
         state.domains.ui.state.collection_save.visible,
         state.domains.ui.state.tenfoot_shell.confirm_sign_out,
         state.domains.ui.state.poster_menu_open,
+        crate::remote::controller::is_open(state),
     );
     let shell = &mut state.domains.ui.state.tenfoot_shell;
     if shell.controller_signature.as_ref() != Some(&signature) {
@@ -1306,6 +1316,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::FocusContent => {
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             return DomainUpdateResult::task(tenfoot::prepare_library(state));
+        }
+        Message::OpenRemoteController => {
+            return DomainUpdateResult::task(crate::remote::update(
+                state,
+                crate::remote::Message::OpenController,
+            ));
         }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.remembered_header =

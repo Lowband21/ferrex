@@ -234,7 +234,9 @@ pub(super) fn tick(state: &mut State) {
             continue;
         }
         state.remote.controller.waits.get_mut(&id).unwrap().1 = wait;
-        if now.saturating_duration_since(sent) >= Duration::from_secs(1) {
+        if state.remote.linked
+            && now.saturating_duration_since(sent) >= Duration::from_secs(1)
+        {
             state.remote.controller.waits.get_mut(&id).unwrap().2 = now;
             state.remote.send(ClientFrame::Intent { id, intent });
         }
@@ -463,14 +465,20 @@ pub fn wrap<'a>(
             "remote-play-on",
         ));
     }
-    let body = iced::widget::stack![
-        content,
-        container(entry)
-            .padding(8)
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Right)
-    ]
-    .height(Length::Fill);
+    let body: Element<'a, DomainMessage> = if state.interface_mode.is_tenfoot()
+    {
+        content
+    } else {
+        iced::widget::stack![
+            content,
+            container(entry)
+                .padding(8)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+        ]
+        .height(Length::Fill)
+        .into()
+    };
     if !state.remote.controller.open {
         return body.into();
     }
@@ -752,4 +760,97 @@ pub fn wrap<'a>(
         .height(Length::Fill)
         .into();
     crate::domains::ui::shell_ui::remote_scope::controller_scope(state, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn disconnected_cancel_and_original_deadline_survive_late_welcome_and_status()
+     {
+        for cancel in [false, true] {
+            for loading in [false, true] {
+                let mut state =
+                    State::new("http://127.0.0.1:9/remote-controller".into());
+                let you = DeviceKey {
+                    account_id: Uuid::new_v4(),
+                    client_device_id: Uuid::new_v4(),
+                };
+                state.remote.you = Some(you);
+                state.remote.linked = true;
+                submit(
+                    &mut state,
+                    Intent::Move {
+                        session: SessionId(Uuid::new_v4()),
+                        to: DeviceKey {
+                            client_device_id: Uuid::new_v4(),
+                            ..you
+                        },
+                        replace: false,
+                    },
+                );
+                let id = state.remote.controller.operation.as_ref().unwrap().0;
+                if loading {
+                    state
+                        .remote
+                        .controller
+                        .waits
+                        .get_mut(&id)
+                        .unwrap()
+                        .1
+                        .loading(1);
+                }
+                drop(crate::remote::update(&mut state, Message::Disconnected));
+                while state.remote.rx.lock().await.try_recv().is_ok() {}
+                let reason = if cancel {
+                    drop(update(&mut state, Message::CancelIntent));
+                    FailedReason::Superseded
+                } else {
+                    state.remote.clock_start = Instant::now()
+                        - Duration::from_secs(if loading { 46 } else { 21 });
+                    tick(&mut state);
+                    FailedReason::Timeout
+                };
+                assert!(state.remote.controller.waits.is_empty());
+                let expected = Status::Failed { reason };
+                assert_eq!(
+                    state.remote.controller.operation.as_ref().unwrap().2,
+                    expected
+                );
+                assert!(state.remote.state.last_intents.iter().any(
+                    |receipt| receipt.intent
+                        == IntentKey {
+                            controller: you,
+                            id
+                        }
+                        && Status::from(receipt.outcome.clone()) == expected
+                ));
+                drop(crate::remote::update(&mut state, Message::Connected));
+                drop(crate::remote::update(
+                    &mut state,
+                    Message::Wire {
+                        frame: ServerFrame::Welcome {
+                            you,
+                            boot_id: Uuid::new_v4(),
+                            server_us: 0,
+                        },
+                        received: Instant::now(),
+                    },
+                ));
+                status(&mut state, id, Status::Done);
+                tick(&mut state);
+                assert!(state.remote.controller.waits.is_empty());
+                assert_eq!(
+                    state.remote.controller.operation.as_ref().unwrap().2,
+                    expected
+                );
+                while let Ok(frame) = state.remote.rx.lock().await.try_recv() {
+                    assert!(
+                        !matches!(frame,ClientFrame::Intent{id:sent,..} if sent==id),
+                        "a consumed disconnected wait must never resend"
+                    );
+                }
+            }
+        }
+    }
 }

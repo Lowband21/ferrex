@@ -193,3 +193,235 @@ async fn paused_follow_is_not_muted_and_discard_restores_output() {
         "a discarded follower is never left muted"
     );
 }
+
+#[tokio::test]
+async fn local_play_caches_cancelled_load_across_reconnect_and_resend() {
+    let (mut app, s) = fixture();
+    let load = incoming(&s);
+    let metadata = execute(&mut app, load.clone());
+    drop(local_start(&mut app));
+    let receipt = app
+        .remote
+        .completed
+        .iter()
+        .find(|(command, _)| command.id == load.id)
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        receipt,
+        CommandResult::Err {
+            detail: Text::new("Playback was closed on this device.").unwrap()
+        }
+    );
+    let attempt = app.domains.player.state.playback_attempt;
+    drop(update(&mut app, Message::Disconnected));
+    drop(update(&mut app, Message::Connected));
+    drop(update(
+        &mut app,
+        Message::Wire {
+            frame: ServerFrame::Command(load.clone()),
+            received: Instant::now(),
+        },
+    ));
+    assert!(app.remote.pending.is_none());
+    assert_eq!(app.domains.player.state.playback_attempt, attempt);
+    assert_eq!(
+        app.domains
+            .player
+            .state
+            .playback_snapshot()
+            .unwrap()
+            .generation,
+        SessionGeneration::new(7)
+    );
+    assert_eq!(
+        app.remote
+            .completed
+            .iter()
+            .find(|(c, _)| c.id == load.id)
+            .unwrap()
+            .1,
+        receipt
+    );
+    drop(metadata);
+}
+
+#[tokio::test]
+async fn accepted_series_continuation_waits_for_new_native_then_keeps_session()
+{
+    let (mut app, s) = fixture();
+    let target = MediaID::Episode(EpisodeID(Uuid::new_v4()));
+    let attempt = app.domains.player.state.playback_attempt;
+    assert!(begin_series_continuation(&mut app, target, attempt));
+    // Metadata can stage the next media ID while the previous renderer remains.
+    app.domains.player.state.current_media_id = Some(target);
+    drop(tick(&mut app));
+    assert!(app.remote.continuation.is_some());
+    assert_eq!(app.remote.template.as_ref().unwrap().id, s.id);
+    assert_eq!(app.remote.template.as_ref().unwrap().item, s.item);
+    native(&mut app, 8);
+    drop(tick(&mut app));
+    let current = app.remote.state.session.as_ref().unwrap();
+    assert_eq!(current.id, s.id);
+    assert_eq!(current.owner_rev, s.owner_rev);
+    assert_eq!(current.item.id, *target.as_uuid());
+    assert!(app.remote.continuation.is_none());
+}
+
+#[tokio::test]
+async fn follower_cannot_auto_advance_and_local_play_revokes_staged_continuity()
+{
+    let (mut app, s) = fixture();
+    let target = MediaID::Episode(EpisodeID(Uuid::new_v4()));
+    let attempt = app.domains.player.state.playback_attempt;
+    follower(&mut app, s.clone());
+    assert!(!begin_series_continuation(&mut app, target, attempt));
+    assert!(app.remote.continuation.is_none());
+    app.remote.template = Some(s.clone());
+    assert!(begin_series_continuation(&mut app, target, attempt));
+    drop(local_start(&mut app));
+    assert!(app.remote.continuation.is_none());
+    app.domains.player.state.current_media_id = Some(target);
+    native(&mut app, 8);
+    drop(tick(&mut app));
+    assert_ne!(app.remote.state.session.as_ref().unwrap().id, s.id);
+    assert!(!begin_series_continuation(
+        &mut app,
+        target,
+        attempt.wrapping_add(1)
+    ));
+}
+
+#[tokio::test]
+async fn channel_cancel_overtakes_resume_and_late_native_preparation_then_resend()
+ {
+    use crate::domains::ui::channels::{self, ChannelsMessage};
+    use ferrex_core::api::types::channels::ChannelPlaybackTicket;
+    for newer_local in [false, true] {
+        let (mut app, source) = fixture();
+        let session = SessionId(Uuid::new_v4());
+        let channel = ChannelSession {
+            channel_id: Uuid::new_v4(),
+            kind: ChannelKind::Finite,
+            title: Text::new("Evening films").unwrap(),
+        };
+        let load = tests::command(CommandBody::LoadChannel {
+            session,
+            owner_rev: OwnerRev::LOCAL,
+            channel: channel.clone(),
+            start: Start::Playing,
+        });
+        let dispatch = update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(load.clone()),
+                received: Instant::now(),
+            },
+        );
+        // The real B remote operation owns a delayed Resume/context/native load.
+        assert_eq!(
+            app.domains
+                .ui
+                .state
+                .channels
+                .remote_operation
+                .as_ref()
+                .unwrap()
+                .id,
+            load.id
+        );
+        let ticket = ChannelPlaybackTicket {
+            directive_id: Uuid::new_v4(),
+            channel_id: channel.channel_id,
+            session_id: Uuid::new_v4(),
+            occurrence_id: Uuid::new_v4(),
+            server_generation: 1,
+            lease_epoch: None,
+            media_id: MediaID::Movie(MovieID(Uuid::new_v4())),
+            resume_position_ms: 0,
+        };
+        let metadata = channels::update(
+            &mut app,
+            ChannelsMessage::PlayAcknowledged(ticket.clone()),
+        )
+        .task;
+        let cancel =
+            tests::command(CommandBody::ExitChannel { session, channel });
+        drop(update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(cancel.clone()),
+                received: Instant::now(),
+            },
+        ));
+        assert!(
+            app.remote.pending.is_none(),
+            "Cancel must overtake the unfinished Resume"
+        );
+        assert!(app.remote.queue.is_empty());
+        assert!(
+            app.domains
+                .ui
+                .state
+                .channels
+                .remote_operation
+                .as_ref()
+                .unwrap()
+                .cancelled
+        );
+        assert!(app.remote.completed.iter().any(|(c,r)| c.id==load.id && matches!(r,CommandResult::Err{detail} if detail.as_str()=="Playback was closed on this device.")));
+        assert!(
+            app.remote
+                .completed
+                .iter()
+                .any(|(c, r)| c.id == cancel.id && *r == CommandResult::Ok)
+        );
+        if newer_local {
+            drop(local_start(&mut app));
+            app.domains.player.state.begin_playback_attempt();
+            app.domains.player.state.current_media_id =
+                Some(MediaID::Movie(MovieID(Uuid::new_v4())));
+            native(&mut app, 8);
+        }
+        let expected = (
+            app.domains.player.state.playback_attempt,
+            app.domains.player.state.current_media_id,
+        );
+        let late = channels::update(
+            &mut app,
+            ChannelsMessage::MetadataReady(
+                ticket,
+                Err("delayed metadata".into()),
+            ),
+        )
+        .task;
+        assert_eq!(
+            late.units(),
+            0,
+            "B must suppress the cancelled pre-native continuation"
+        );
+        drop(update(
+            &mut app,
+            Message::Wire {
+                frame: ServerFrame::Command(load),
+                received: Instant::now(),
+            },
+        ));
+        assert!(app.remote.pending.is_none());
+        assert_eq!(
+            (
+                app.domains.player.state.playback_attempt,
+                app.domains.player.state.current_media_id
+            ),
+            expected
+        );
+        if !newer_local {
+            assert_eq!(
+                app.remote.state.session.as_ref().unwrap().id,
+                source.id
+            );
+        }
+        drop((dispatch, metadata));
+    }
+}

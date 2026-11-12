@@ -73,8 +73,11 @@ internal class OrdinaryPlaybackOwner(
     private var pendingStart: OrdinaryViewingRecord? = null
     private var pendingRoute: PlaybackRouteContract? = null
     private val sessions = mutableMapOf<WireUuid, Session>()
+    private data class Checkpoint(val positionMs: Long, val durationMs: Long)
     private inner class Session(val issued: IssuedOrdinaryPlayback, var record: OrdinaryViewingRecord) {
         val serial = Mutex()
+        // Intent only: no request ID/revision is issued until the original pending body settles.
+        val latestCheckpoint = java.util.concurrent.atomic.AtomicReference<Checkpoint?>(null)
         var staged: OrdinaryViewingRecord? = null
         var writer = transport
         var streamPreparation = prepareStream
@@ -89,7 +92,7 @@ internal class OrdinaryPlaybackOwner(
                 var failures = 0
                 while (isActive && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)) {
                     delay(if (failures == 0) 1_000 else (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000))
-                    if ((record.pending != null || staged != null || record.terminalIntent != null) && current()) {
+                    if ((record.pending != null || staged != null || record.terminalIntent != null || latestCheckpoint.get() != null) && current()) {
                         val result = retryObservation(issued.operationId)
                         failures = if (result is ApiResult.Success) 0 else failures + 1
                     }
@@ -291,6 +294,7 @@ internal class OrdinaryPlaybackOwner(
         processScope.launch(start = CoroutineStart.UNDISPATCHED) {
             session.serial.withLock {
                 if (!session.nativeCurrent() || session.record.terminalIntent != null || session.record.phase == OrdinaryJournalPhase.Closed) return@withLock
+                session.latestCheckpoint.set(null) // The terminal sample supersedes unsent checkpoints.
                 val basis = session.staged ?: session.record
                 val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, serviceOwner?.operationId)
                 session.capturedServiceEof = serviceOwner
@@ -302,14 +306,32 @@ internal class OrdinaryPlaybackOwner(
             }
         }
     }
-    private suspend fun observation(session: Session, position: Long, duration: Long, terminal: OrdinaryTerminal): ApiResult<Unit> = try { session.serial.withLock {
-        if (!session.current() || session.staged != null || session.record.pending != null || session.record.terminalIntent != null) return@withLock stale()
-        val generation = session.record.reporterGeneration ?: return@withLock stale()
+    private suspend fun observation(session: Session, position: Long, duration: Long, terminal: OrdinaryTerminal): ApiResult<Unit> {
+        if (terminal != OrdinaryTerminal.Heartbeat || !session.current()) return stale()
+        // Capture before waiting for in-flight HTTP, so pause/background callbacks coalesce even
+        // if their Live scope is later cancelled. The process owner drains this intent.
+        session.latestCheckpoint.set(Checkpoint(position.coerceAtLeast(0), duration))
+        return try { session.serial.withLock {
+            if (!session.current()) return@withLock stale()
+            if (session.record.terminalIntent != null || session.record.phase == OrdinaryJournalPhase.Closed) {
+                session.latestCheckpoint.set(null)
+                return@withLock stale()
+            }
+            if (session.staged != null || session.record.pending != null)
+                return@withLock ApiResult.NetworkError("Latest checkpoint queued behind the original observation")
+            sendLatestCheckpoint(session)
+        } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
+    }
+    private suspend fun sendLatestCheckpoint(session: Session): ApiResult<Unit> {
+        val generation = session.record.reporterGeneration ?: return stale()
+        val point = session.latestCheckpoint.getAndSet(null) ?: return ApiResult.Success(Unit)
         val request = OrdinaryViewingObservationRequest(newId(), requireNotNull(session.record.binding), generation,
-            session.record.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, requireNotNull(session.record.reporterRevision))
-        persist(session, session.record.copy(eventSequence = request.eventSequence, pending = OrdinaryPendingObservation(connectedJson.encodeToString(request))))
-        sendPending(session)
-    } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
+            session.record.eventSequence + 1, point.positionMs, point.durationMs.takeIf { it > 0 },
+            OrdinaryTerminal.Heartbeat, requireNotNull(session.record.reporterRevision))
+        persist(session, session.record.copy(eventSequence = request.eventSequence,
+            pending = OrdinaryPendingObservation(connectedJson.encodeToString(request))))
+        return sendPending(session)
+    }
     private suspend fun sendTerminal(session: Session): ApiResult<Unit> {
         val intent = session.record.terminalIntent ?: return stale()
         val request = OrdinaryViewingObservationRequest(intent.commandId, requireNotNull(session.record.binding), intent.generation,
@@ -329,14 +351,23 @@ internal class OrdinaryPlaybackOwner(
                 return@withLock ApiResult.Success(Unit)
             }
             session.staged?.let { persist(session, it) }
-            if (session.record.pending == null) return@withLock when {
-                session.record.phase == OrdinaryJournalPhase.Closed -> ApiResult.Success(Unit)
-                session.record.terminalIntent != null -> sendTerminal(session)
+            if (session.record.pending != null) {
+                val original = sendPending(session)
+                if (original !is ApiResult.Success) return@withLock original
+            }
+            when {
+                session.record.phase == OrdinaryJournalPhase.Closed -> {
+                    session.latestCheckpoint.set(null)
+                    ApiResult.Success(Unit)
+                }
+                session.record.terminalIntent != null -> {
+                    session.latestCheckpoint.set(null)
+                    sendTerminal(session)
+                }
+                session.latestCheckpoint.get() != null -> sendLatestCheckpoint(session)
                 session.record.phase == OrdinaryJournalPhase.Installed && session.record.lastReceipt != null -> ApiResult.Success(Unit)
                 else -> stale()
             }
-            val result = sendPending(session)
-            if (result is ApiResult.Success && session.record.terminalIntent != null && session.record.phase != OrdinaryJournalPhase.Closed) sendTerminal(session) else result
         } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
     }
     private suspend fun sendPending(session: Session): ApiResult<Unit> {

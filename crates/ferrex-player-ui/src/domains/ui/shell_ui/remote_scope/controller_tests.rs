@@ -3262,3 +3262,51 @@ async fn controller_quit_is_visible_during_connection_and_in_account_settings()
         assert!(frame.requested_quit.is_some());
     }
 }
+
+#[tokio::test]
+async fn remote_controller_native_entries_and_back_work_without_content_authority()
+ {
+    use crate::domains::ui::shell_ui::tenfoot::HeaderTarget;
+    for mode in [
+        crate::state::InterfaceMode::Desktop,
+        crate::state::InterfaceMode::TenFoot,
+    ] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.interface_mode = mode;
+        state.content_access = None;
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(1280.0, 800.0);
+        frame.state.window_size = frame.size;
+        let attempt = frame.state.domains.player.state.playback_attempt;
+        if mode.is_tenfoot() {
+            frame.state.domains.ui.state.tenfoot_shell.header_focus =
+                Some(HeaderTarget::Search);
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Right))
+                .await;
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.header_focus,
+                Some(HeaderTarget::NowPlaying)
+            );
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            frame.click_text("Now Playing").await;
+        }
+        assert!(crate::remote::controller::is_open(&frame.state));
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&Id::from("remote-close"));
+        if mode.is_tenfoot() {
+            frame.controller(SpatialAction::Back).await;
+        } else {
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+        }
+        assert!(!crate::remote::controller::is_open(&frame.state));
+        assert_eq!(frame.state.domains.player.state.playback_attempt, attempt);
+    }
+}

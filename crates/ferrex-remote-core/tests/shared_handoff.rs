@@ -395,8 +395,7 @@ fn target_loss_and_welcome_cancel_unpromoted_load_without_rollback() {
     }
 }
 #[test]
-fn executed_promotion_lost_report_times_out_without_discarding_leader_or_revising_failure()
- {
+fn executed_promotion_lost_report_times_out_and_restores_original_source() {
     let mut s = setup(Rendering::Playing);
     prepare(&mut s);
     let f = follow(&mut s);
@@ -407,29 +406,141 @@ fn executed_promotion_lost_report_times_out_without_discarding_leader_or_revisin
     for _ in 0..4 {
         s.ping_all();
         s.advance(5_000_000);
-        s.traffic
-            .retain(|(_, c)| matches!(c.body, CommandBody::Discard { .. }));
+        // Hold retries of the original promotion, not failure cleanup.
+        s.traffic.retain(|(_, c)| c.id != adopt.id);
     }
-    assert_eq!(
-        s.outcomes[&(link(1), uuid(800))],
-        Status::Failed {
-            reason: FailedReason::Timeout
-        }
-    );
+    let failure = Status::Failed {
+        reason: FailedReason::Timeout,
+    };
+    assert_eq!(s.outcomes[&(link(1), uuid(800))], failure);
     s.drain();
-    assert_eq!(
-        s.players[&link(3)].state.session.as_ref().unwrap().role,
-        Role::Leader
-    );
+    assert!(s.players[&link(3)].state.session.is_none());
+    let restored = s.players[&link(2)].state.session.as_ref().unwrap();
+    assert_eq!(restored.id, SessionId(uuid(700)));
+    assert_eq!(restored.rendering, Rendering::Playing);
+    let CommandBody::Adopt {
+        owner_rev: issued, ..
+    } = adopt.body
+    else {
+        panic!()
+    };
+    assert!(restored.owner_rev > issued);
     s.report(link(3));
     s.drain();
-    assert!(s.players[&link(2)].state.session.is_none());
-    assert_eq!(
-        s.outcomes[&(link(1), uuid(800))],
-        Status::Failed {
-            reason: FailedReason::Timeout
+    assert_eq!(s.outcomes[&(link(1), uuid(800))], failure);
+}
+
+#[test]
+fn held_preferred_and_fallback_promotion_cancel_or_timeout_restores_source() {
+    for fallback in [false, true] {
+        for cancel in [false, true] {
+            for target_replaced in [false, true] {
+                let mut s = setup(Rendering::Playing);
+                prepare(&mut s);
+                if fallback {
+                    s.now.us = 4_000_001;
+                    s.step(Event::Tick);
+                    s.traffic.retain(|(_, c)| {
+                        !matches!(c.body, CommandBody::Follow { .. })
+                    });
+                    for _ in 0..12 {
+                        if s.traffic.iter().any(|(_, c)| {
+                            matches!(c.body, CommandBody::Adopt { .. })
+                        }) {
+                            break;
+                        }
+                        let (l, c) = s.traffic.remove(0);
+                        s.execute(l, c);
+                    }
+                } else {
+                    let f = follow(&mut s);
+                    s.execute(link(3), f);
+                }
+                let (_, adopt) = take(&mut s, |body| {
+                    matches!(body, CommandBody::Adopt { .. })
+                });
+                s.traffic.clear();
+                s.apply_only(link(3), &adopt);
+                let held = s.players[&link(3)].state.clone();
+                if target_replaced {
+                    s.players.get_mut(&link(3)).unwrap().state.session =
+                        Some(session(999, Rendering::Playing));
+                }
+                let failure = if cancel {
+                    let reason = FailedReason::Superseded;
+                    s.players.get_mut(&link(1)).unwrap().state.remember(
+                        Remembered {
+                            intent: IntentKey {
+                                controller: key(1),
+                                id: uuid(800),
+                            },
+                            outcome: IntentOutcome::Failed {
+                                reason: reason.clone(),
+                            },
+                        },
+                    );
+                    s.report(link(1));
+                    Status::Failed { reason }
+                } else {
+                    while s.now.us < 20_000_000 {
+                        s.ping_all();
+                        s.advance(1_000_000);
+                        s.traffic.retain(|(_, c)| c.id != adopt.id);
+                    }
+                    Status::Failed {
+                        reason: FailedReason::Timeout,
+                    }
+                };
+                // Deliver the held promoted report after failure and before its
+                // cleanup. An unrelated local session instead reports its own key.
+                s.step(Event::Frame {
+                    link: link(3),
+                    frame: ClientFrame::State(if target_replaced {
+                        s.players[&link(3)].state.clone()
+                    } else {
+                        held
+                    }),
+                });
+                s.step(Event::Frame {
+                    link: link(3),
+                    frame: ClientFrame::Result {
+                        command: adopt.id,
+                        result: CommandResult::Ok,
+                    },
+                });
+                s.drain();
+                assert_eq!(
+                    s.outcomes[&(link(1), uuid(800))],
+                    failure,
+                    "fallback={fallback} cancel={cancel}"
+                );
+                let source =
+                    s.players[&link(2)].state.session.as_ref().unwrap();
+                assert_eq!(source.id, SessionId(uuid(700)));
+                assert_eq!(source.rendering, Rendering::Playing);
+                if target_replaced {
+                    assert_eq!(
+                        s.players[&link(3)].state.session.as_ref().unwrap().id,
+                        SessionId(uuid(999))
+                    );
+                } else {
+                    assert!(s.players[&link(3)].state.session.is_none());
+                }
+                s.apply_only(link(3), &adopt);
+                s.report(link(3));
+                s.drain();
+                assert_eq!(s.outcomes[&(link(1), uuid(800))], failure);
+                if target_replaced {
+                    assert_eq!(
+                        s.players[&link(3)].state.session.as_ref().unwrap().id,
+                        SessionId(uuid(999))
+                    );
+                } else {
+                    assert!(s.players[&link(3)].state.session.is_none());
+                }
+            }
         }
-    );
+    }
 }
 #[test]
 fn clock_reset_minimum_rtt_future_anchors_and_drift_policy_are_executable() {

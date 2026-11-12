@@ -10,9 +10,13 @@ import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.wire.CanonicalMediaKey
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.ordinary.*
 import com.ferrex.android.core.playback.receiver.*
+import com.ferrex.android.navigation.*
+import com.ferrex.android.core.browse.HomeLibraryTab
+import com.ferrex.android.core.browse.PhoneShellDestination
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -167,6 +171,53 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
     }
 
+    @Test fun coldOrdinaryPlayerWithoutShellEnvelopeReturnsThroughRealNavigationToSavedLibraryAndTab() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (caller in listOf("Series", "Movies", "Search", "Collections", "Home")) {
+                val scenarioScope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
+                val f = Fixture(scenarioScope, false, restore = true, restoreCaller = caller, restoreFrame = "",
+                    mediaType = if (caller == "Series") BrowseMediaType.Episode else BrowseMediaType.Movie)
+                try {
+                    repeat(200) { if (f.root.restored.value == null) { withContext(Dispatchers.IO) { Thread.sleep(10) }; runCurrent() } }
+                    assertNotNull("$caller restore: begins=${f.begins.size}, prepared=${f.prepared.size}, " +
+                        "route=${f.host.activeRoute}, place=${PlaybackPlaceStore(f.placeFile).read()}", f.root.restored.value)
+                    val place = requireNotNull(f.root.restored.value).second
+                    var envelope = PhoneShellRestoreEnvelope(RouteRestoreIdentity(f.endpoint.serverOrigin, f.endpoint.accountId.value, "login", "server-id"))
+                    val navigation = boundNavigation()
+                    val routes = PhoneRouteState({ envelope }, { envelope = it(envelope) }, navigation,
+                        readPlayback = { f.host.activeRoute },
+                        changePlayback = { selected -> if (selected == null) f.host.finish() else fail("Restored native player must not launch twice") },
+                        playbackAlreadyInstalled = { f.host.activeRoute == it && f.host.context != null })
+                    navigation.stopPlayback = { routes.stopPlayback() }
+                    assertEquals(HomeLibraryTab.Movies, routes.selectedTab) // Fresh, no SavedStateHandle/envelope.
+                    assertTrue(routes.restorePlayerCaller(place, requireNotNull(f.host.activeRoute)))
+                    assertFalse(f.prepared.single().playWhenReady)
+                    assertEquals(1, f.begins.size); assertEquals(1, f.prepared.size)
+                    f.release.countDown()
+                    navigation.back(com.ferrex.presentation.core.BackSource.SYSTEM)
+                    assertNull(f.host.activeRoute)
+                    val expected = when (caller) {
+                        "Series", "Movies" -> PhoneShellDestination.Libraries
+                        "Search" -> PhoneShellDestination.Search
+                        "Collections" -> PhoneShellDestination.Collections
+                        else -> PhoneShellDestination.Home
+                    }
+                    assertEquals(expected, routes.selectedDestination)
+                    if (caller == "Series") {
+                        assertEquals(HomeLibraryTab.Series, routes.selectedTab)
+                        assertEquals(CH_CHANNEL, routes.selectedSeriesLibraryId)
+                    } else if (caller == "Movies") {
+                        assertEquals(HomeLibraryTab.Movies, routes.selectedTab)
+                        assertEquals(CH_CHANNEL, routes.selectedMovieLibraryId)
+                    } else {
+                        assertNull(routes.selectedMovieLibraryId); assertNull(routes.selectedSeriesLibraryId)
+                    }
+                    runCurrent()
+                } finally { f.release.countDown(); f.host.close(); f.server.shutdown(); f.placeFile.delete() }
+            }
+        } finally { Dispatchers.resetMain() }
+    }
 
     private fun assertCapabilities(projection: ReceiverNativeSnapshotOwner, available: Boolean) {
         val snapshot = requireNotNull(projection.captureAllocation())
@@ -175,13 +226,20 @@ class AndroidOrdinaryPlaybackRootTest {
         assertEquals(available, ActionKind.Transfer in snapshot.capabilities.actions)
     }
 
-    private class Fixture(parent: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login") {
+    internal class Fixture(parent: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login",
+        restoreCaller: String = "Search", restoreFrame: String? = null,
+        mediaType: BrowseMediaType = BrowseMediaType.Movie) {
         private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
         val server = MockWebServer().apply { start() }
         val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
-        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
-        val route = PlaybackRouteContract(rxId(93).value, binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false,
-            com.ferrex.android.core.browse.MediaRouteArgs(BrowseMediaType.Movie, binding.mediaId.id.value,
+        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.let { original ->
+            original.copy(revision = 7,
+                mediaId = original.mediaId.copy(kind = if (mediaType == BrowseMediaType.Episode) MediaId.Kind.Episode else MediaId.Kind.Movie),
+                canonicalMediaKey = if (mediaType == BrowseMediaType.Episode)
+                    CanonicalMediaKey.Episode(CanonicalProvider.Tmdb, 99, 1, 1) else original.canonicalMediaKey)
+        }
+        val route = PlaybackRouteContract(rxId(93).value, binding.mediaId.id.value, mediaType, 12.0, false,
+            com.ferrex.android.core.browse.MediaRouteArgs(mediaType, binding.mediaId.id.value,
                 CH_CHANNEL, com.ferrex.android.core.browse.BrowseSourceSurface.LibraryGrid).toRouteString())
         @Volatile var blockBegin = false
         val beginEntered = CountDownLatch(1)
@@ -243,7 +301,7 @@ class AndroidOrdinaryPlaybackRootTest {
                     observations += body; entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
                     if (lost && observations.size == 1) return MockResponse().setResponseCode(503).setBody("""{"error":{"code":"fixture_lost_reply"}}""")
                     return reply(OrdinaryViewingReceipt(observation.commandId, binding.viewingId, observation.eventSequence,
-                        observation.expectedViewingRevision + 1, 40, 41, false, false))
+                        observation.expectedViewingRevision + 1, 40, 41, false, observation.terminal != OrdinaryTerminal.Heartbeat))
                 }
             }
             val channel = channelBinding(endpoint.serverOrigin)
@@ -261,12 +319,14 @@ class AndroidOrdinaryPlaybackRootTest {
             val place = if (restore) PlaybackPlaceStore(placeFile).also { slot -> slot.write(PlaybackPlace(
                 serverUrl = endpoint.serverOrigin, accountId = endpoint.accountId.value,
                 route = PlaybackRoutePersistence.encode(route), positionMs = 42_000, paused = false,
-                caller = "Search", callerFrame = route.sourceDetailRoute, loginGeneration = restoreLogin)) } else null
+                caller = restoreCaller, callerFrame = restoreFrame ?: route.sourceDetailRoute, loginGeneration = restoreLogin,
+                callerLibraryId = CH_CHANNEL.takeIf { restoreCaller in listOf("Movies", "Series") })) } else null
             root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
                     issued.route, "https://example.test/unused", position ?: issued.route.initialStartPositionMs, 60)) }, {}, { PlaybackAdmission.Ready(Unit) },
                 placeStore = place, installEof = { owner, _ -> retain(owner) })
-
+            host.onPlaceChanged = root::retainPlace
+            host.onRestoreRetained = root::restorePlace
         }
         fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {
             val execution = rxScope().copy(endpoint = endpoint, controlEpoch = 1)
