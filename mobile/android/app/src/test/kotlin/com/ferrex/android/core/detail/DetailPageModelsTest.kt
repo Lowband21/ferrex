@@ -707,6 +707,31 @@ class DetailPageModelsTest {
         similar = similar,
     )
 
+    @Test
+    fun explicitSpecialsSeasonPlayHasItsOwnGateAndCannotBecomeSeriesNextUp() {
+        val series = seriesDetail()
+        val regular = episodeDetail(id = "regular").copy(seasonId = "season-1")
+        val special = episodeDetail(id = "special").copy(seasonNumber = 0, seasonId = "specials")
+        val season = SeasonDetail("season-1", 1, "Season 1", null, null, 1, null, DetailImageSet())
+        val specials = season.copy(id = "specials", seasonNumber = 0, title = "Specials")
+        val result = DetailLoadResult.Series(route(BrowseMediaType.Series, series.id, series.libraryId).copy(selectedSeasonId = "specials"),
+            SeriesBundleDetail(series, listOf(specials, season), mapOf(0 to listOf(special), 1 to listOf(regular)), EpisodesAvailability.Available(2)))
+        val page = DetailPageMapper.toPage(result)
+        val selector = requireNotNull(page.seasonSelector)
+        assertEquals(listOf("season-1", "specials"), selector.entries.map { it.stableId })
+        assertEquals(listOf("special"), page.rail(DetailRailKind.Episodes)?.items?.map { it.stableId })
+        assertEquals("regular", page.actions.first { it.kind == DetailPageActionKind.Play }.playbackContract?.logicalMediaId)
+        val play = selector.actions.first { it.kind == DetailPageActionKind.Play }
+        assertEquals("special", play.playbackContract?.logicalMediaId)
+        val clock = com.ferrex.presentation.core.Now(0uL, 0L)
+        val seasonOwner = com.ferrex.presentation.ffi.DetailPageHandle()
+        val seasonRevision = seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(selector.playbackFacts)), clock).revision
+        assertTrue(play.effect in seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seasonRevision, requireNotNull(play.source)), clock).effects)
+        val seriesOwner = com.ferrex.presentation.ffi.DetailPageHandle()
+        val seriesRevision = seriesOwner.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(page.detailFacts)), clock).revision
+        assertFalse(play.effect in seriesOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seriesRevision, requireNotNull(play.source)), clock).effects)
+    }
+
     private fun seriesDetail(
         cast: List<DetailCastCredit> = emptyList(),
         crew: List<DetailCrewCredit> = emptyList(),

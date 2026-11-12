@@ -89,7 +89,7 @@ object PlaybackFeedbackReducer {
         if (slowSince != null && now - slowSince >= 10_000) return PlaybackFeedbackStep(memory, PlaybackFeedback(
             PlaybackFeedbackKind.TooSlow,
             "This file needs about ${mbps(input.bitrateBps)} Mbps; this connection is delivering ${mbps(input.throughputBps)} Mbps."))
-        if (!input.rendered && !input.ended) return PlaybackFeedbackStep(memory, PlaybackFeedback(
+        if (input.preparing || !input.rendered && !input.ended) return PlaybackFeedbackStep(memory, PlaybackFeedback(
             PlaybackFeedbackKind.Preparing,
             if (now - previous.startedAtMs >= 8_000) "Still connecting" else "Preparing playback",
             spinner = true, retry = now - previous.startedAtMs >= 20_000))

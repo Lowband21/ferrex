@@ -624,6 +624,9 @@ pub enum TenFootDetailAction {
     /// Retry watch state, beside Play from beginning (D12).
     Retry,
     Save,
+    Series,
+    Season,
+    PlaySeason,
     Back,
 }
 
@@ -646,7 +649,7 @@ pub enum CreditKind {
 impl TenFootDetailPanelId {
     fn title(&self) -> &'static str {
         match self {
-            Self::SeriesSeasons(_) => "Seasons",
+            Self::SeriesSeasons(_) => "Select season",
             Self::SeriesEpisodes(_) => "Episodes",
             Self::SeasonEpisodes(_) => "Episodes",
             Self::EpisodeSiblings(_) => "This Season",
@@ -1112,6 +1115,7 @@ enum TenFootDetailActivation {
     RefreshWatch,
     PlaySeriesNextEpisode(SeriesID),
     ViewSeason(SeriesID, SeasonID),
+    ViewSeries(SeriesID),
     ViewEpisode(EpisodeID),
     Save(MediaID),
     Back,
@@ -1262,7 +1266,11 @@ impl SeriesEpisodeWalk {
         let seasons_result = accessor.get_series_seasons(&series_id);
         let seasons_unavailable = seasons_result.is_err();
         let mut seasons = seasons_result.unwrap_or_default();
-        seasons.sort_by_key(|season| season.season_number.value());
+        seasons.sort_by_key(|season| {
+            ferrex_presentation::detail_page::season_order(u32::from(
+                season.season_number.value(),
+            ))
+        });
 
         let mut episode_fetch_failed = false;
         let mut episodes = Vec::new();
@@ -1421,6 +1429,129 @@ impl TenFootDetailData {
                     source: None,
                 },
             );
+        }
+        if let crate::domains::ui::types::ViewState::EpisodeDetail {
+            episode_id,
+        } = state.domains.ui.state.view
+        {
+            if let Ok(Media::Episode(episode)) = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&MediaID::Episode(episode_id))
+            {
+                let parents = ferrex_presentation::detail_page::DetailParents {
+                    series: ferrex_presentation::play_intent::MediaKey(
+                        episode.series_id.to_uuid(),
+                    ),
+                    series_title: parent_series_title(state, episode.series_id)
+                        .unwrap_or_else(|| "Series".into()),
+                    season: ferrex_presentation::play_intent::MediaKey(
+                        episode.season_id.to_uuid(),
+                    ),
+                    season_number: u32::from(episode.season_number.value()),
+                    episode: Some(ferrex_presentation::play_intent::MediaKey(
+                        episode.id.to_uuid(),
+                    )),
+                };
+                for (index, action) in
+                    ferrex_presentation::detail_page::parent_actions(&parents)
+                        .into_iter()
+                        .enumerate()
+                {
+                    data.actions.push(DetailActionSpec {
+                        action: if index == 0 {
+                            TenFootDetailAction::Series
+                        } else {
+                            TenFootDetailAction::Season
+                        },
+                        label: action.label.en,
+                        subtitle: String::new(),
+                        activation: if index == 0 {
+                            TenFootDetailActivation::ViewSeries(
+                                episode.series_id,
+                            )
+                        } else {
+                            TenFootDetailActivation::ViewSeason(
+                                episode.series_id,
+                                episode.season_id,
+                            )
+                        },
+                        source: None,
+                    });
+                }
+            }
+        }
+        if let crate::domains::ui::types::ViewState::SeasonDetail {
+            series_id,
+            season_id,
+        } = state.domains.ui.state.view
+            && let Ok(Media::Season(season)) = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&MediaID::Season(season_id))
+        {
+            let parents = ferrex_presentation::detail_page::DetailParents {
+                series: ferrex_presentation::play_intent::MediaKey(
+                    series_id.to_uuid(),
+                ),
+                series_title: parent_series_title(state, series_id)
+                    .unwrap_or_else(|| "Series".into()),
+                season: ferrex_presentation::play_intent::MediaKey(
+                    season_id.to_uuid(),
+                ),
+                season_number: u32::from(season.season_number.value()),
+                episode: None,
+            };
+            if let Some(action) =
+                ferrex_presentation::detail_page::parent_actions(&parents)
+                    .into_iter()
+                    .next()
+            {
+                data.actions.push(DetailActionSpec {
+                    action: TenFootDetailAction::Series,
+                    label: action.label.en,
+                    subtitle: String::new(),
+                    activation: TenFootDetailActivation::ViewSeries(series_id),
+                    source: None,
+                });
+            }
+        }
+        for action in &mut data.actions {
+            if action.action == TenFootDetailAction::Back {
+                action.label =
+                    crate::domains::ui::shell_ui::navigation::back_label(state);
+            }
+            let media = match action.activation {
+                TenFootDetailActivation::PlayMedia(id)
+                | TenFootDetailActivation::PlayMediaFromStart(id)
+                | TenFootDetailActivation::PlayMediaAt(id, _) => Some(id),
+                _ => None,
+            };
+            if action.action == TenFootDetailAction::Primary
+                && let Some(MediaID::Episode(id)) = media
+                && let Ok(Media::Episode(episode)) = state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get(&MediaID::Episode(id))
+            {
+                let position = match action.activation {
+                    TenFootDetailActivation::PlayMediaAt(_, ms) => Some(ms),
+                    _ => None,
+                };
+                action.label =
+                    ferrex_presentation::detail_page::episode_play_label(
+                        action.label.starts_with("Resume"),
+                        u32::from(episode.season_number.value()),
+                        u32::from(episode.episode_number.value()),
+                        position,
+                    );
+            }
         }
         data
     }
@@ -1659,7 +1790,22 @@ impl TenFootDetailData {
         // deserializing every season and episode again.
         let next_episode =
             selectors::select_next_episode_from_ordered(state, &episodes);
-        let first_episode = episodes.first().map(|episode| episode.id);
+        let first_episode = episodes
+            .iter()
+            .find(|episode| episode.season_number.value() != 0)
+            .map(|episode| episode.id);
+        let selected_season =
+            crate::domains::ui::shell_ui::navigation::selected_season(
+                state, series_id,
+            );
+        let selected_episode =
+            ferrex_presentation::navigation::series_selection(
+                &state.domains.ui.state.navigation.view().top,
+            )
+            .and_then(|selection| selection.episode)
+            .or(next_episode.map(|id| {
+                ferrex_presentation::play_intent::MediaKey(id.to_uuid())
+            }));
 
         let mut metadata = Vec::new();
         if let Some(first_air_date) = series.details.first_air_date.as_ref() {
@@ -1698,7 +1844,8 @@ impl TenFootDetailData {
         };
 
         let mut panels = Vec::new();
-        panels.push(TenFootDetailPanel {
+        if seasons.len() > 1 {
+            panels.push(TenFootDetailPanel {
             id: TenFootDetailPanelId::SeriesSeasons(series_id),
             empty_message: if seasons_unavailable {
                 "Seasons are unavailable right now.".into()
@@ -1719,8 +1866,21 @@ impl TenFootDetailData {
                         ),
                     )
                 })
-                .collect(),
+                .map(|mut item| {
+                    if let TenFootDetailItemId::Season(id) = item.id {
+                        if Some(id) == selected_season { item.rail_item.title = format!("Selected · {}", item.rail_item.title); }
+                        let season_episodes = episodes.iter().filter(|episode| episode.season_id == id).collect::<Vec<_>>();
+                        let watched = season_episodes.iter().filter(|episode| {
+                            crate::domains::ui::views::detail::page::verified_watch_item(state, MediaID::Episode(episode.id)).map(|item| item.watched)
+                                .unwrap_or_else(|| matches!(crate::domains::ui::views::detail::page::progress(state, MediaID::Episode(episode.id)), ferrex_presentation::play_intent::ProgressFact::Recorded { row } if ferrex_presentation::play_intent::counts_as_watched(&row, &ferrex_presentation::play_intent::ResumePolicy::SERVER_DEFAULT)))
+                        }).count() as u32;
+                        let in_progress = season_episodes.iter().filter(|episode| matches!(ferrex_presentation::play_intent::start_choice(&crate::domains::ui::views::detail::page::progress(state, MediaID::Episode(episode.id)), &ferrex_presentation::play_intent::ResumePolicy::SERVER_DEFAULT), ferrex_presentation::play_intent::StartChoice::Resume { .. })).count() as u32;
+                        item.rail_item.badge = ferrex_presentation::watch_actions::watch_badge(watched, season_episodes.len() as u32, in_progress);
+                    }
+                    item
+                }).collect(),
         });
+        }
 
         panels.push(TenFootDetailPanel {
             id: TenFootDetailPanelId::SeriesEpisodes(series_id),
@@ -1729,7 +1889,19 @@ impl TenFootDetailData {
             } else {
                 "No episodes to show.".into()
             },
-            items: episodes.iter().map(episode_panel_item).collect(),
+            items: episodes
+                .iter()
+                .filter(|episode| Some(episode.season_id) == selected_season)
+                .map(|episode| {
+                    let mut item =
+                        episode_panel_item_with_watch(state, episode);
+                    item.rail_item.selected = selected_episode
+                        == Some(ferrex_presentation::play_intent::MediaKey(
+                            episode.id.to_uuid(),
+                        ));
+                    item
+                })
+                .collect(),
         });
 
         panels.extend(credit_panels(
@@ -1738,7 +1910,7 @@ impl TenFootDetailData {
             &series.details.crew,
             &[],
         ));
-        let actions = tenfoot_actions(
+        let mut actions = tenfoot_actions(
             state,
             ferrex_presentation::detail_page::DetailKind::Series,
             episode_playback(state, next_episode, first_episode, false),
@@ -1749,6 +1921,52 @@ impl TenFootDetailData {
                 ..Default::default()
             },
         );
+
+        if let Some(season) = selected_season {
+            let episode = episodes
+                .iter()
+                .find(|episode| {
+                    Some(episode.id)
+                        == selectors::select_next_episode_for_season(
+                            state, season,
+                        )
+                })
+                .or_else(|| {
+                    episodes.iter().find(|episode| episode.season_id == season)
+                });
+            if let Some(episode) = episode {
+                let fact = crate::domains::ui::views::detail::page::progress(
+                    state,
+                    MediaID::Episode(episode.id),
+                );
+                let position = match ferrex_presentation::play_intent::start_choice(&fact, &ferrex_presentation::play_intent::ResumePolicy::SERVER_DEFAULT) {
+                    ferrex_presentation::play_intent::StartChoice::Resume { position_ms } => Some(position_ms), _ => None,
+                };
+                actions.push(DetailActionSpec {
+                    action: TenFootDetailAction::PlaySeason,
+                    label: ferrex_presentation::detail_page::episode_play_label(
+                        position.is_some(),
+                        u32::from(episode.season_number.value()),
+                        u32::from(episode.episode_number.value()),
+                        position,
+                    ),
+                    subtitle: ferrex_presentation::detail_page::season_label(
+                        u32::from(episode.season_number.value()),
+                    ),
+                    activation: position
+                        .map(|ms| {
+                            TenFootDetailActivation::PlayMediaAt(
+                                MediaID::Episode(episode.id),
+                                ms,
+                            )
+                        })
+                        .unwrap_or(TenFootDetailActivation::PlayMedia(
+                            MediaID::Episode(episode.id),
+                        )),
+                    source: None,
+                });
+            }
+        }
 
         let notice = if next_episode.is_none() {
             Some("No playable episodes are available.".into())
@@ -2013,7 +2231,15 @@ impl TenFootDetailData {
             panels: std::iter::once(TenFootDetailPanel {
                 id: TenFootDetailPanelId::EpisodeSiblings(episode.season_id),
                 empty_message: panel_empty,
-                items: siblings.iter().map(episode_panel_item).collect(),
+                items: siblings
+                    .iter()
+                    .map(|sibling| {
+                        let mut item =
+                            episode_panel_item_with_watch(state, sibling);
+                        item.rail_item.selected = sibling.id == episode_id;
+                        item
+                    })
+                    .collect(),
             })
             .chain(credit_panels(
                 media_id,
@@ -4169,7 +4395,9 @@ fn view_panel<'a>(
     });
     let start = bounded_panel_window_start(
         detail_state.panel_window_start(&panel.id, total, columns, rows),
-        focused_index,
+        focused_index.or_else(|| {
+            panel.items.iter().position(|item| item.rail_item.selected)
+        }),
         total,
         columns,
         rows,
@@ -4869,6 +5097,7 @@ fn task_for_activation(
                 UiShellMessage::ViewSeason(series_id, season_id).into(),
             ))
         }
+        Some(TenFootDetailActivation::ViewSeries(series_id)) => Task::done(DomainMessage::Ui(UiShellMessage::ViewTvShow(series_id).into())),
         Some(TenFootDetailActivation::ViewEpisode(episode_id)) => Task::done(
             DomainMessage::Ui(UiShellMessage::ViewEpisode(episode_id).into()),
         ),
@@ -5256,6 +5485,57 @@ fn season_panel_item(
         ),
         rail_item,
     }
+}
+
+fn episode_panel_item_with_watch(
+    state: &State,
+    episode: &ferrex_core::player_prelude::EpisodeReference,
+) -> TenFootDetailPanelItem {
+    let mut item = episode_panel_item(episode);
+    let fact = crate::domains::ui::views::detail::page::progress(
+        state,
+        MediaID::Episode(episode.id),
+    );
+    if let ferrex_presentation::play_intent::ProgressFact::Recorded { row } =
+        fact
+    {
+        let watched = ferrex_presentation::play_intent::counts_as_watched(
+            &row,
+            &ferrex_presentation::play_intent::ResumePolicy::SERVER_DEFAULT,
+        );
+        let badge_watched =
+            crate::domains::ui::views::detail::page::verified_watch_item(
+                state,
+                MediaID::Episode(episode.id),
+            )
+            .map(|item| item.watched)
+            .unwrap_or(watched);
+        item.rail_item.badge = ferrex_presentation::watch_actions::watch_badge(
+            u32::from(badge_watched),
+            1,
+            u32::from(!watched && row.position_ms > 0),
+        );
+        item.rail_item.progress = row
+            .duration_ms
+            .filter(|duration| *duration > 0)
+            .map(|duration| {
+                (row.position_ms as f32 / duration as f32).clamp(0.0, 1.0)
+            });
+    } else {
+        item.rail_item.badge =
+            crate::domains::ui::views::detail::page::verified_watch_item(
+                state,
+                MediaID::Episode(episode.id),
+            )
+            .and_then(|item| {
+                ferrex_presentation::watch_actions::watch_badge(
+                    u32::from(item.watched),
+                    1,
+                    0,
+                )
+            });
+    }
+    item
 }
 
 fn episode_panel_item(

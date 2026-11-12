@@ -48,8 +48,13 @@ data class MediaRouteArgs(
     val mediaId: String,
     val libraryId: String?,
     val sourceSurface: BrowseSourceSurface,
+    val seriesId: String? = null,
+    val selectedSeasonId: String? = null,
+    val selectedEpisodeId: String? = null,
+    val navigateUp: Boolean = false,
+    val replaceEpisode: Boolean = false,
 ) {
-    val stableKey: String = listOfNotNull(mediaType.routeValue, mediaId, libraryId, sourceSurface.routeValue).joinToString(":")
+    val stableKey: String = listOfNotNull(mediaType.routeValue, mediaId, libraryId, sourceSurface.routeValue, selectedSeasonId, selectedEpisodeId).joinToString(":")
 
     fun toRouteString(): String = buildString {
         append("media/")
@@ -58,10 +63,10 @@ data class MediaRouteArgs(
         append(mediaId)
         append("?source=")
         append(sourceSurface.routeValue)
-        libraryId?.let {
-            append("&libraryId=")
-            append(it)
-        }
+        libraryId?.let { append("&libraryId="); append(it) }
+        seriesId?.let { append("&seriesId="); append(it) }
+        selectedSeasonId?.let { append("&seasonId="); append(it) }
+        selectedEpisodeId?.let { append("&episodeId="); append(it) }
     }
 }
 

@@ -158,10 +158,10 @@ internal fun TvHomeContent(
                         row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                 } else if (row.kind == HomeRowKind.ContinueWatching) {
                     // Pure projection of the row items and action availability; equal inputs keep one list instance.
-                    val entries = remember(row.items, homeActions) { row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) } }
+                    val entries = remember(row.items) { row.items.map { it.toHomePosterEntry() } }
                     ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
                         focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
-                            if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey) else onDetails(entry)
+                            onDetails(entry)
                         }, listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
                         onBrowse = { onOpenGrid(selectedTab) })
                 } else {
@@ -483,7 +483,7 @@ internal fun TvLibraryRecoveryPanel(
 
 internal fun shelfSurfaceKey(shelf: HomeFeatureRow): String = shelf.surfaceKey
 
-/** Source 043 Continue cards activate the supplied playback action; ordinary posters open Details. */
+/** TV cards open details; Play/Resume is the initially focused detail action. */
 private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?): String? =
     if (playRoute != null && actions?.onPlay != null) {
         resumeLabel?.takeIf { it.isNotBlank() } ?: playLabel?.takeIf { it.isNotBlank() }

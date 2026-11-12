@@ -41,6 +41,8 @@ pub(crate) enum DetailSite {
     Movie,
     /// A standard series, season or episode detail.
     Episodes,
+    /// The selected season's playback controls.
+    SeasonSelector,
     /// The ten-foot detail's action shelf.
     TenFoot,
 }

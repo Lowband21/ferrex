@@ -111,7 +111,7 @@ pub fn view_series_detail(
         .state
         .repo_accessor
         .get_series_seasons(&series_id);
-    let (seasons, seasons_error) = match seasons_result {
+    let (mut seasons, seasons_error) = match seasons_result {
         Ok(seasons) => (seasons, None),
         Err(error) => {
             log::warn!(
@@ -123,6 +123,13 @@ pub fn view_series_detail(
         }
     };
 
+    seasons.sort_by_key(|season| {
+        detail_page::season_order(u32::from(season.season_number.value()))
+    });
+    let selected_season =
+        crate::domains::ui::shell_ui::navigation::selected_season(
+            state, series_id,
+        );
     let next_episode =
         selectors::select_next_episode_for_series(state, series_id)
             .and_then(|episode_id| episode_playback_target(state, episode_id))
@@ -239,9 +246,52 @@ pub fn view_series_detail(
         ));
         ensure_recovery_actions(&mut model.actions);
     } else {
-        model.sections.push(DetailSection::RelationshipRail(
-            seasons_relationship_rail(series_id, &seasons),
-        ));
+        if let Some(season_id) = selected_season {
+            model.season_selector = Some(crate::domains::ui::views::detail::model::DetailSeasonSelector {
+                selected_season_id: season_id,
+                entries: seasons.iter().map(|season| DetailAction::secondary(format!("season-{}", season.id),
+                    format!("{}{}{}", if season.id == season_id { "Selected · " } else { "" }, season_title(season.season_number.value()),
+                        season_entry_badge(state, season.id).map(|badge| format!(" · {badge}")).unwrap_or_default()),
+                    UiShellMessage::ViewSeason(series_id, season.id).into())).collect(), actions: Vec::new(),
+            });
+            let mut episodes = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get_season_episodes(&season_id)
+                .unwrap_or_default();
+            episodes.sort_by_key(|episode| episode.episode_number.value());
+            let mut rail = episodes_relationship_rail(season_id, &episodes);
+            decorate_episode_rail(state, &mut rail, &episodes);
+            let first = episodes.first().map(|episode| episode.id);
+            let target =
+                selectors::select_next_episode_for_season(state, season_id)
+                    .or_else(|| {
+                        episodes
+                            .first()
+                            .filter(|episode| {
+                                episode.season_number.value() == 0
+                            })
+                            .map(|episode| episode.id)
+                    })
+                    .and_then(|id| episode_playback_target(state, id));
+            let mut input = TvActionInput::new(
+                state,
+                DetailKind::Season,
+                target.as_ref(),
+                first,
+                "play-selected-season",
+            );
+            input.site = page::DetailSite::SeasonSelector;
+            if let Some(selector) = &mut model.season_selector {
+                selector.actions = tv_actions(input).0;
+            }
+
+            model
+                .sections
+                .insert(0, DetailSection::RelationshipRail(rail));
+        }
     }
 
     if next_episode.is_none() {
@@ -365,6 +415,25 @@ pub fn view_season_detail(
                 format!("{title} poster"),
             ));
     model.metadata = metadata;
+    let parents = detail_page::DetailParents {
+        series: play_intent::MediaKey(series_id.to_uuid()),
+        series_title: series_detail_subtitle(state, series_id),
+        season: play_intent::MediaKey(season_uuid),
+        season_number: u32::from(season.details.season_number),
+        episode: None,
+    };
+    model.parent_links = detail_page::parent_actions(&parents)
+        .into_iter()
+        .take(1)
+        .map(|action| {
+            DetailAction::secondary(
+                "parent-series",
+                action.label.en,
+                UiShellMessage::ViewTvShow(series_id).into(),
+            )
+        })
+        .collect();
+
     let (actions, context) = tv_actions(TvActionInput::new(
         state,
         DetailKind::Season,
@@ -504,13 +573,60 @@ pub fn view_episode_detail(
     let mut model =
         DetailPageModel::new(DetailContentKind::Episode, episode_title.clone())
             .with_eyebrow("Episode Details")
-            .with_subtitle(episode_code.clone())
+            .with_subtitle(format!(
+                "{} · {}",
+                state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get_series_yoke(&MediaID::Series(SeriesID(
+                        episode.series_id.0
+                    )))
+                    .ok()
+                    .map(|series| series.get().title.to_string())
+                    .unwrap_or_else(|| "Series".into()),
+                episode_code
+            ))
             .with_hero_art(DetailArtwork::still(
                 episode_uuid,
                 still_iid,
                 format!("{episode_title} still"),
             ));
     model.metadata = metadata;
+    let parent_series = SeriesID(episode.series_id.0);
+    let parent_season = SeasonID(episode.season_id.0);
+    let parents = detail_page::DetailParents {
+        series: play_intent::MediaKey(parent_series.to_uuid()),
+        series_title: state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_series_yoke(&MediaID::Series(parent_series))
+            .ok()
+            .map(|s| s.get().title.to_string())
+            .unwrap_or_else(|| "Series".into()),
+        season: play_intent::MediaKey(parent_season.to_uuid()),
+        season_number: u32::from(episode.details.season_number),
+        episode: Some(play_intent::MediaKey(episode_uuid)),
+    };
+    model.parent_links = detail_page::parent_actions(&parents)
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| {
+            DetailAction::secondary(
+                format!("parent-{index}"),
+                action.label.en,
+                if index == 0 {
+                    UiShellMessage::ViewTvShow(parent_series).into()
+                } else {
+                    UiShellMessage::ViewSeason(parent_series, parent_season)
+                        .into()
+                },
+            )
+        })
+        .collect();
     let playback_target = EpisodePlaybackTarget {
         id: *episode_id,
         series_id: SeriesID(episode.series_id.0),
@@ -570,13 +686,15 @@ pub fn view_episode_detail(
             model.sections.push(episode_siblings_empty_state(season_id));
         }
         Ok(episodes) => {
-            model.sections.push(DetailSection::RelationshipRail(
-                episode_siblings_relationship_rail(
-                    season_id,
-                    *episode_id,
-                    &episodes,
-                ),
-            ));
+            let mut rail = episode_siblings_relationship_rail(
+                season_id,
+                *episode_id,
+                &episodes,
+            );
+            decorate_episode_rail(state, &mut rail, &episodes);
+            model
+                .sections
+                .insert(0, DetailSection::RelationshipRail(rail));
         }
         Err(error) => {
             log::warn!(
@@ -667,6 +785,104 @@ fn view_repository_unavailable(
     view_adaptive_tv_detail(model, state)
 }
 
+fn season_entry_badge(state: &State, season: SeasonID) -> Option<String> {
+    let episodes = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_season_episodes(&season)
+        .unwrap_or_default();
+    let mut watched = 0;
+    let mut in_progress = 0;
+    for episode in &episodes {
+        let fact = page::progress(state, MediaID::Episode(episode.id));
+        let completed = page::verified_watch_item(state, MediaID::Episode(episode.id)).map(|item| item.watched)
+            .unwrap_or_else(|| matches!(fact, play_intent::ProgressFact::Recorded { row } if play_intent::counts_as_watched(&row, &play_intent::ResumePolicy::SERVER_DEFAULT)));
+        watched += u32::from(completed);
+        in_progress += u32::from(matches!(
+            play_intent::start_choice(
+                &fact,
+                &play_intent::ResumePolicy::SERVER_DEFAULT
+            ),
+            play_intent::StartChoice::Resume { .. }
+        ));
+    }
+    ferrex_presentation::watch_actions::watch_badge(
+        watched,
+        episodes.len() as u32,
+        in_progress,
+    )
+}
+
+fn decorate_episode_rail(
+    state: &State,
+    rail: &mut DetailRelationshipRail,
+    episodes: &[EpisodeReference],
+) {
+    let selected = ferrex_presentation::navigation::series_selection(
+        &state.domains.ui.state.navigation.view().top,
+    )
+    .and_then(|selection| selection.episode)
+    .or_else(|| {
+        match state.domains.ui.state.navigation.view().top.surface {
+            ferrex_presentation::navigation::Surface::Detail { item }
+                if item.kind
+                    == ferrex_presentation::navigation::ItemKind::Episode =>
+            {
+                Some(item.media)
+            }
+            _ => None,
+        }
+    });
+    for (item, episode) in rail.items.iter_mut().zip(episodes) {
+        let fact = page::progress(state, MediaID::Episode(episode.id));
+        let (watched, progress, position) = match fact {
+            play_intent::ProgressFact::Recorded { row } => (
+                play_intent::counts_as_watched(
+                    &row,
+                    &play_intent::ResumePolicy::SERVER_DEFAULT,
+                ),
+                row.duration_ms
+                    .filter(|d| *d > 0)
+                    .map(|d| row.position_ms as f32 / d as f32),
+                Some(row.position_ms),
+            ),
+            _ => (false, None, None),
+        };
+        let badge_watched =
+            page::verified_watch_item(state, MediaID::Episode(episode.id))
+                .map(|item| item.watched)
+                .unwrap_or(watched);
+        item.badge = ferrex_presentation::watch_actions::watch_badge(
+            u32::from(badge_watched),
+            1,
+            u32::from(!watched && position.unwrap_or(0) > 0),
+        );
+        item.progress = progress;
+        item.selected =
+            selected == Some(play_intent::MediaKey(episode.id.to_uuid()));
+        item.on_play = Some((
+            detail_page::episode_play_label(
+                matches!(
+                    play_intent::start_choice(
+                        &fact,
+                        &play_intent::ResumePolicy::SERVER_DEFAULT
+                    ),
+                    play_intent::StartChoice::Resume { .. }
+                ),
+                u32::from(episode.season_number.value()),
+                u32::from(episode.episode_number.value()),
+                position,
+            ),
+            crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithId(
+                MediaID::Episode(episode.id),
+            )
+            .into(),
+        ));
+    }
+}
+
 fn seasons_relationship_rail(
     series_id: SeriesID,
     seasons: &[SeasonReference],
@@ -688,6 +904,10 @@ fn seasons_relationship_rail(
             .map(|season| {
                 let title = season_title(season.season_number.value());
                 DetailRailItem {
+                    on_play: None,
+                    badge: None,
+                    progress: None,
+                    selected: false,
                     id: season.id.to_uuid().to_string(),
                     title: title.clone(),
                     subtitle: Some(plural_label(
@@ -731,6 +951,10 @@ fn episodes_relationship_rail(
             .map(|episode| {
                 let title = episode_code(episode);
                 DetailRailItem {
+                    on_play: None,
+                    badge: None,
+                    progress: None,
+                    selected: false,
                     id: episode.id.to_uuid().to_string(),
                     title,
                     subtitle: Some(episode.details.name.clone()),
@@ -770,6 +994,10 @@ fn episode_siblings_relationship_rail(
             .map(|episode| {
                 let title = episode_sibling_title(episode);
                 DetailRailItem {
+                    on_play: None,
+                    badge: None,
+                    progress: None,
+                    selected: false,
                     id: episode.id.to_uuid().to_string(),
                     title: title.clone(),
                     subtitle: Some(episode_sibling_subtitle(
@@ -929,6 +1157,7 @@ fn series_follow_action(
 
 /// What one standard TV detail's actions are built from.
 struct TvActionInput<'a> {
+    site: page::DetailSite,
     kind: DetailKind,
     /// The page's episode, or the series' or season's next episode.
     target: Option<&'a EpisodePlaybackTarget>,
@@ -957,6 +1186,7 @@ impl<'a> TvActionInput<'a> {
     ) -> Self {
         let target_media = target.map(|target| MediaID::Episode(target.id));
         Self {
+            site: page::DetailSite::Episodes,
             kind,
             target,
             target_progress: target_media
@@ -1034,8 +1264,7 @@ fn tv_actions(
     // The page's controller shows these facts; a press steps it (I2).
     let (view, gate) = match input.state {
         Some(state) => {
-            let (view, gate) =
-                page::shown(state, page::DetailSite::Episodes, &facts);
+            let (view, gate) = page::shown(state, input.site, &facts);
             (view, Some(gate))
         }
         None => (detail_page::project(&facts), None),
@@ -1048,7 +1277,7 @@ fn tv_actions(
         watch: input.watch_target,
         series: None,
     };
-    let (actions, playback_ids) = page::standard_actions(
+    let (mut actions, playback_ids) = page::standard_actions(
         &view,
         &targets,
         input.watch.as_ref(),
@@ -1059,6 +1288,34 @@ fn tv_actions(
         "episode-more",
         gate,
     );
+    if let (Some(state), Some(target)) = (input.state, input.target) {
+        if let Ok(ferrex_model::Media::Episode(episode)) = state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get(&MediaID::Episode(target.id))
+        {
+            for action in actions.iter_mut().filter(|a| a.id == input.primary) {
+                let resume = action.label.starts_with("Resume");
+                let position = match play_intent::start_choice(
+                    &input.target_progress,
+                    &policy,
+                ) {
+                    play_intent::StartChoice::Resume { position_ms } => {
+                        Some(position_ms)
+                    }
+                    _ => None,
+                };
+                action.label = detail_page::episode_play_label(
+                    resume,
+                    u32::from(episode.season_number.value()),
+                    u32::from(episode.episode_number.value()),
+                    position,
+                );
+            }
+        }
+    }
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
         action_ids: playback_ids,
@@ -1453,6 +1710,7 @@ mod tests {
         first: Option<EpisodeID>,
     ) -> TvActionInput<'a> {
         TvActionInput {
+            site: page::DetailSite::Episodes,
             kind,
             target: Some(target),
             target_progress: progress,

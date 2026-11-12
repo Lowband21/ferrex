@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
@@ -143,6 +142,7 @@ internal fun TvMediaDetailScreen(
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    backLabel: String = "Back to Home",
     onSave: (() -> Unit)? = null,
     retainedFocusRestorer: TvFocusRestorer? = null,
     retainedScrollState: ScrollState? = null,
@@ -193,6 +193,8 @@ internal fun TvMediaDetailScreen(
     val watchSession = remember { com.ferrex.android.core.detail.DetailPageSession() }
     val pageRevision = page?.detailFacts?.let(pageSession::show)
     val watchRevision = manual?.facts?.let(watchSession::show)
+    val seasonSession = remember(page?.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
+    val seasonRevision = page?.seasonSelector?.playbackFacts?.let(seasonSession::show)
     val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
     val railStates = retainedRailStates ?: localRailStates
     val stagePresentation = remember(page) { page?.let { DetailPrimitivePresenter.stage(it, DetailSurfaceInteractionMode.TvDpad) } }
@@ -203,11 +205,11 @@ internal fun TvMediaDetailScreen(
     }
     val backButton = TvDetailButton(
         key = initialBackTarget.item,
-        label = "Back",
+        label = backLabel,
         role = DetailActionRole.Back,
         enabled = true,
         testTag = FerrexQaTags.Tv.action(TvDetailFocusPolicy.SURFACE_BACK, TvDetailFocusPolicy.ITEM_BACK),
-        contentDescription = "Back to previous TV surface",
+        contentDescription = backLabel,
         onSelect = onBack,
     )
     val connectionButtons = buildList {
@@ -291,8 +293,9 @@ internal fun TvMediaDetailScreen(
                     // A tap steps Activate on the controller whose view showed it; only an effect
                     // Rust returns for that view's revision is carried out (a stale tap is dropped).
                     val record = manual?.actions?.any { it.first == action } == true
-                    val revision = if (record) watchRevision else pageRevision
-                    if (revision != null && (if (record) watchSession else pageSession).activate(revision, action)) action.dispatchDetailAction(
+                    val season = action.effect is com.ferrex.presentation.core.DetailEffect.Play && page?.seasonSelector?.actions?.contains(action) == true
+                    val revision = if (record) watchRevision else if (season) seasonRevision else pageRevision
+                    if (revision != null && (if (record) watchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchDetailAction(
                         page = page,
                         manualWatch = manual,
                         onManualWatch = onManualWatch,
@@ -502,7 +505,30 @@ private fun TvDetailPageContent(
                 onAction = onAction,
             )
         }
+        if (page.parentLinks.isNotEmpty()) {
+            TvDetailActionShelf(page.parentLinks.mapIndexed { index, link -> TvDetailButton("parent-$index", link.label,
+                DetailActionRole.Secondary, true, "detail-parent-$index", link.label, onSelect = {
+                    onRailItemActivated(DetailRail("parents", com.ferrex.android.core.detail.DetailRailKind.Seasons, "Parents",
+                        com.ferrex.android.core.detail.DetailRailState.Available, com.ferrex.android.core.detail.DetailRailCardKind.Text,
+                        DetailRailActivationPolicy.Navigate, emptyList()),
+                        DetailRailItem("parent-$index", link.label, null, null, null, page.hero.background, link.route))
+                }) }, "detail-parents", focusRestorer, false)
+        }
         page.rails.zip(presentation.rails).forEach { (rail, railPresentation) ->
+            if (rail.kind == com.ferrex.android.core.detail.DetailRailKind.Seasons && page.seasonSelector != null) {
+                val selector = page.seasonSelector
+                if (selector.entries.size > 1) TvDetailActionShelf(selector.entries.map { season ->
+                    TvDetailButton(season.stableId, (if (season.stableId == selector.selectedSeasonId) "Selected · " else "") +
+                        listOfNotNull(season.title, season.badge).joinToString(" · "), DetailActionRole.Secondary, true,
+                        "detail-season-${season.stableId}", season.title, onSelect = { onRailItemActivated(rail, season) })
+                }, TvDetailFocusPolicy.railSurface(rail.stableKey), focusRestorer, preferredSurface == TvDetailFocusPolicy.railSurface(rail.stableKey))
+                if (selector.actions.isNotEmpty()) TvDetailActionShelf(selector.actions.map { action ->
+                    TvDetailButton("season-${action.kind}-${action.targetId}", action.label, action.role, action.enabled,
+                        "detail-season-action-${action.kind}", action.label, disabledReason = action.disabledReason,
+                        onSelect = { onAction(action) })
+                }, "detail-season-actions", focusRestorer, false)
+                return@forEach
+            }
             val surfaceKey = TvDetailFocusPolicy.railSurface(rail.stableKey)
             TvDetailRail(
                 rail = rail,
@@ -523,7 +549,7 @@ private fun TvDetailPageContent(
 @Composable
 private fun TvDetailHero(page: DetailPageModel, presentation: DetailStagePresentation,
     images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?, scope: ServerCacheScope) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth()) {
         val art = page.hero.foreground ?: page.hero.background
         val media = if (page.hero.foreground != null) presentation.heroMedia.getOrElse(1) { presentation.heroMedia.first() } else presentation.heroMedia.first()
         val artWidth = if (art.role == com.ferrex.android.core.detail.DetailArtRole.Poster) 144.dp else 230.dp
@@ -670,6 +696,8 @@ private fun TvDetailRail(
                 )
             }
             if (rail.items.isNotEmpty()) {
+                val selected = rail.items.indexOfFirst { it.selected }
+                LaunchedEffect(rail.stableKey, selected) { if (selected >= 0) listState.scrollToItem(selected) }
                 val pairs = remember(rail.items, presentation.items) { rail.items.zip(presentation.items) }
                 val keys = pairs.map { (_, itemPresentation) -> itemPresentation.renderKey }
                 val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
@@ -738,12 +766,13 @@ private fun TvDetailRailItemCard(
         .detailRailItemSemantics(presentation, onActivate)
         .focusable(LocalTvFocusAllowed.current),
         shape = TvCompactGeometry.artShape, color = Color.Transparent,
-        border = if (focused) BorderStroke(1.5.dp, ModernBrowseTheme.Teal) else null) {
+        border = if (focused || item.selected) BorderStroke(if (focused) 2.dp else 1.dp, ModernBrowseTheme.Teal) else null) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             FerrexDetailMediaObject(item.art, media, imageResolutions, imageLoader, serverUrl,
                 showPlaceholderText = false)
             TvCompactText(item.title, TvCompactTextRole.CardTitle, maxLines = 2)
             item.subtitle?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
+            item.badge?.let { TvDetailTextBadge(it) }
             item.progress?.let { TvDetailProgressBar(it, presentation.progressLabel ?: "${item.title} progress") }
         }
     }

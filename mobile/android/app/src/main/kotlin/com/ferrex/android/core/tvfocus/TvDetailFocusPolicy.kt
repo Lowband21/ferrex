@@ -4,7 +4,7 @@ package com.ferrex.android.core.tvfocus
  * Deterministic focus surfaces for Android TV detail pages.
  *
  * Each detail page gets an isolated focus memory scope so opening a new movie/series/episode starts
- * on the safe Back target, while watch actions and media rails can restore their last focused item
+ * on enabled Play/Resume, falling back to Back, while watch actions and media rails can restore their last focused item
  * during state refreshes on the same page.
  */
 object TvDetailFocusPolicy {

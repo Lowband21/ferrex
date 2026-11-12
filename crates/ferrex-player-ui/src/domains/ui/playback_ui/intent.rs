@@ -346,6 +346,12 @@ fn next_up_task(
             async move {
                 match api.get_series_next_episode(tmdb_id).await {
                     Ok(next) => EffectResult::NextUp {
+                        season_number: next.as_ref().map_or(1, |next| {
+                            u32::from(next.key.season_number)
+                        }),
+                        episode_number: next.as_ref().map_or(0, |next| {
+                            u32::from(next.key.episode_number)
+                        }),
                         playable: next
                             .and_then(|next| next.playable_media_id)
                             .map(MediaKey),

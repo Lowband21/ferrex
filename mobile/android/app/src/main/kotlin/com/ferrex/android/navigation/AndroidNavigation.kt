@@ -103,7 +103,13 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
 
     fun route(frame: NavFrame?): MediaRouteArgs? {
         val item = (frame?.surface as? Surface.Detail)?.item ?: return null
-        return routes[frame.id] ?: item.route(frame.destination)
+        val route = routes[frame.id] ?: item.route(frame.destination)
+        val selection = com.ferrex.presentation.ffi.seriesSelection(frame)
+        return if (selection != null && item.kind == ItemKind.SERIES) route.copy(
+            mediaType = BrowseMediaType.Series, mediaId = item.media,
+            selectedSeasonId = selection.season, selectedEpisodeId = selection.episode,
+            navigateUp = false, replaceEpisode = false,
+        ) else route
     }
 
     fun title(frame: NavFrame?): String? = frame?.let { titles[it.id] }
@@ -156,8 +162,40 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
 
     /** Opens [route]'s detail over the frame [caller] names; a stale caller opens nothing (I2). */
     fun openDetail(caller: CallerToken, route: MediaRouteArgs): Boolean {
+        if (view.caller != caller) return false
         val item = route.itemKey() ?: return false
-        return open(caller, Surface.Detail(item), null, Opened(route, null))
+        val series = route.seriesId ?: route.mediaId.takeIf { route.mediaType == BrowseMediaType.Series }
+        val season = route.selectedSeasonId
+        if (series != null && season != null && isUuid(series) && isUuid(season) &&
+            (route.mediaType != BrowseMediaType.Episode || route.replaceEpisode)) {
+            val mode = when {
+                route.replaceEpisode -> com.ferrex.presentation.core.SeriesNavigation.SIBLING
+                route.navigateUp -> com.ferrex.presentation.core.SeriesNavigation.PARENT
+                else -> com.ferrex.presentation.core.SeriesNavigation.OPEN
+            }
+            step(NavEvent.SeriesNavigate(caller, ItemKey(ItemKind.SERIES, series, null, item.library),
+                com.ferrex.presentation.core.SeriesSelection(season, route.selectedEpisodeId), mode),
+                Opened(if (mode == com.ferrex.presentation.core.SeriesNavigation.SIBLING) route else route.copy(mediaType = BrowseMediaType.Series, mediaId = series), null))
+            return view.caller != caller || route.selectedSeasonId == com.ferrex.presentation.ffi.seriesSelection(view.top)?.season
+        }
+        if (route.mediaType == BrowseMediaType.Episode && series != null && season != null &&
+            (view.top.surface as? Surface.Detail)?.item?.kind == ItemKind.SERIES) {
+            step(NavEvent.SeriesNavigate(caller, ItemKey(ItemKind.SERIES, series, null, item.library),
+                com.ferrex.presentation.core.SeriesSelection(season, route.mediaId), com.ferrex.presentation.core.SeriesNavigation.OPEN))
+        }
+        return open(view.caller.takeIf { it.frame == caller.frame } ?: caller, Surface.Detail(item), null, Opened(route, null))
+    }
+
+    /** Return from ordinary auto-advance to the last played episode's series/season. */
+    fun returnToSeries(seriesId: String, seasonId: String, episodeId: String, libraryId: String?) {
+        openDetail(caller, MediaRouteArgs(BrowseMediaType.Series, seriesId, libraryId,
+            detailRoute?.sourceSurface ?: BrowseSourceSurface.HomeShelf, seriesId, seasonId, episodeId, navigateUp = true))
+    }
+
+    fun returnToSeriesFrom(caller: CallerToken, layer: ULong?, seriesId: String, seasonId: String, episodeId: String, libraryId: String?): Boolean {
+        if (view.caller != caller || view.playback != layer) return false
+        returnToSeries(seriesId, seasonId, episodeId, libraryId)
+        return true
     }
 
     /** Opens a collection's members under Collections, over the frame [caller] names. */
@@ -216,7 +254,7 @@ internal class AndroidNavigation(form: FormFactor = FormFactor.PHONE, private va
                 step.view?.let { published ->
                     this.published = published
                     // The frame an Open pushed shows the host route it was opened with.
-                    if (pushed != null && published.top.id !in known) {
+                    if (pushed != null && (published.top.id !in known || current is NavEvent.SeriesNavigate)) {
                         pushed.route?.let { remember(routes, published.top.id, it) }
                         pushed.title?.let { remember(titles, published.top.id, it) }
                     }

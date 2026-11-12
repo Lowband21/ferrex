@@ -158,7 +158,7 @@ class PresentationBridgeBenchmarkInstrumentation : Instrumentation() {
             )
             val facts = factsAt(row)
             val episodes = List(WINDOW_ROWS) { index ->
-                EpisodeRow(UUID(0L, index.toLong() + 1).toString(), EpisodeWatch.COMPLETED)
+                EpisodeRow(1u, index.toUInt(), UUID(0L, index.toLong() + 1).toString(), EpisodeWatch.COMPLETED)
             }
             val season = episodes.take(SEASON_ROWS)
             val emptyScan = EpisodeScan(server = null, inProgress = null, unwatched = null, first = null, read = 0u)

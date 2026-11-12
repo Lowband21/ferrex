@@ -1184,12 +1184,7 @@ fn layout_full_menu(state: &State, focus: &LayoutFocusId) -> bool {
 
 fn layout_primary(state: &State, focus: &LayoutFocusId) -> Option<UiMessage> {
     let data = LayoutHome::from_state(state)?;
-    let row = data.exact_row(focus)?;
-    if row.kind == HomeRowKind::ContinueWatching
-        && let Some(play) = layout_action_message(state, focus, Action::Play)
-    {
-        return Some(play);
-    }
+    data.exact_row(focus)?;
     layout_action_message(state, focus, Action::Details)
 }
 
@@ -1873,15 +1868,7 @@ fn view_layout_card<'a>(
         || focused == Some(&TenFootFocusId::Layout(secondary_focus.clone()));
     let mut commands = row![].spacing(6.0 * layout.scale);
     if primary_available {
-        let title = if wide && play_available {
-            match item.playback.map(|playback| playback.hint) {
-                Some(ferrex_core::api::types::discovery::DiscoveryPlaybackHint::Resume) => "Resume",
-                Some(ferrex_core::api::types::discovery::DiscoveryPlaybackHint::NextEpisode) => "Next episode",
-                _ => "Play",
-            }
-        } else {
-            "Details"
-        };
+        let title = "Details";
         let full = TenFootFocusId::Layout(focus.clone());
         commands = commands.push(
             container(action(

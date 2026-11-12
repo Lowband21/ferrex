@@ -23,7 +23,8 @@ use ferrex_presentation::{
     navigation::{
         BackContext, BackSource, CallerToken, FormFactor, FrameId, ItemKey,
         ItemKind, NavDestination, NavEffect, NavEvent, NavFrame, NavResult,
-        NavView, Navigation, Surface, ViewportAnchor,
+        NavView, Navigation, SeriesNavigation, SeriesSelection, Surface,
+        ViewportAnchor,
     },
     play_intent::MediaKey,
 };
@@ -603,7 +604,9 @@ fn restore(
         }
         // A fresh visit: the opener prepares the surface it opened.
         let view = opening.unwrap_or_else(|| view_of(&top));
-        return fresh(state, view, &top);
+        let task = fresh(state, view, &top);
+        crate::domains::ui::update_handlers::navigation_updates::prepare_series_selection(state, &top);
+        return task;
     };
     let ui = &mut state.domains.ui.state;
     ui.view = visual.view.clone();
@@ -629,7 +632,9 @@ fn restore(
     {
         return Task::none();
     }
-    redraw(state, &visual, y)
+    let task = redraw(state, &visual, y);
+    crate::domains::ui::update_handlers::navigation_updates::prepare_series_selection(state, &top);
+    task
 }
 
 /// A new visit of a frame: show the route its opener asked for. A new root
@@ -903,8 +908,294 @@ pub(crate) fn open_from(
     view: ViewState,
     destination: Option<NavDestination>,
 ) -> Option<Task<DomainMessage>> {
+    if state.domains.ui.state.navigation.caller() != caller {
+        return None;
+    }
+    match view {
+        ViewState::SeasonDetail {
+            series_id,
+            season_id,
+        } => {
+            let episode = current_episode(state)
+                .filter(|episode| episode.series_id == series_id)
+                .map(|episode| MediaKey(episode.id.to_uuid()));
+            return Some(navigate_series(
+                state,
+                series_id,
+                SeriesSelection {
+                    season: MediaKey(season_id.to_uuid()),
+                    episode,
+                },
+                if episode.is_some() {
+                    SeriesNavigation::Parent
+                } else {
+                    SeriesNavigation::Open
+                },
+            ));
+        }
+        ViewState::SeriesDetail { series_id } => {
+            if let Surface::Detail { item } =
+                state.domains.ui.state.navigation.view.top.surface
+                && item.kind == ItemKind::Season
+                && item.series == Some(MediaKey(series_id.to_uuid()))
+            {
+                return Some(navigate_series(
+                    state,
+                    series_id,
+                    SeriesSelection {
+                        season: item.media,
+                        episode: None,
+                    },
+                    SeriesNavigation::Parent,
+                ));
+            }
+            if let Some(episode) = current_episode(state)
+                .filter(|episode| episode.series_id == series_id)
+            {
+                return Some(navigate_series(
+                    state,
+                    series_id,
+                    SeriesSelection {
+                        season: MediaKey(episode.season_id.to_uuid()),
+                        episode: Some(MediaKey(episode.id.to_uuid())),
+                    },
+                    SeriesNavigation::Parent,
+                ));
+            }
+            if let Some(season) = selected_season(state, series_id) {
+                let episode = crate::domains::media::selectors::select_next_episode_for_series(state, series_id).map(|id| MediaKey(id.to_uuid()));
+                return Some(navigate_series(
+                    state,
+                    series_id,
+                    SeriesSelection {
+                        season: MediaKey(season.to_uuid()),
+                        episode,
+                    },
+                    SeriesNavigation::Open,
+                ));
+            }
+        }
+        ViewState::EpisodeDetail { episode_id } => {
+            if let Ok(ferrex_model::Media::Episode(episode)) = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&MediaID::Episode(episode_id))
+            {
+                let selection = SeriesSelection {
+                    season: MediaKey(episode.season_id.to_uuid()),
+                    episode: Some(MediaKey(episode_id.to_uuid())),
+                };
+                if current_episode(state).is_some_and(|current| {
+                    current.series_id == episode.series_id
+                }) {
+                    return Some(navigate_series(
+                        state,
+                        episode.series_id,
+                        selection,
+                        SeriesNavigation::Sibling,
+                    ));
+                }
+                if matches!(state.domains.ui.state.navigation.view.top.surface, Surface::Detail { item } if item.kind == ItemKind::Series && item.media.0 == episode.series_id.to_uuid())
+                {
+                    drop(navigate_series(
+                        state,
+                        episode.series_id,
+                        selection,
+                        SeriesNavigation::Open,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
     let surface = surface_of(state, &view);
+    let caller = state.domains.ui.state.navigation.caller();
     open_surface(state, caller, surface, view, destination)
+}
+
+/// Selected season on the series frame, or the next-up season on its first visit.
+pub fn selected_season(state: &State, series_id: SeriesID) -> Option<SeasonID> {
+    let top = &state.domains.ui.state.navigation.view.top;
+    if matches!(top.surface, Surface::Detail { item } if item.kind == ItemKind::Series && item.media.0 == series_id.to_uuid())
+        && let Some(selection) =
+            ferrex_presentation::navigation::series_selection(top)
+    {
+        let season = SeasonID(selection.season.0);
+        if matches!(state.domains.ui.state.repo_accessor.get(&MediaID::Season(season)), Ok(ferrex_model::Media::Season(row)) if row.series_id == series_id)
+        {
+            return Some(season);
+        }
+    }
+    let accessor = &state.domains.ui.state.repo_accessor;
+    if let Some(id) =
+        crate::domains::media::selectors::select_next_episode_for_series(
+            state, series_id,
+        )
+        && let Ok(ferrex_model::Media::Episode(episode)) =
+            accessor.get(&MediaID::Episode(id))
+    {
+        return Some(episode.season_id);
+    }
+    let mut seasons =
+        accessor.get_series_seasons(&series_id).unwrap_or_default();
+    seasons.sort_by_key(|season| {
+        ferrex_presentation::detail_page::season_order(u32::from(
+            season.season_number.value(),
+        ))
+    });
+    seasons.first().map(|season| season.id)
+}
+
+fn current_episode(
+    state: &State,
+) -> Option<Box<ferrex_model::EpisodeReference>> {
+    let Surface::Detail { item } =
+        state.domains.ui.state.navigation.view.top.surface
+    else {
+        return None;
+    };
+    if item.kind != ItemKind::Episode {
+        return None;
+    }
+    match state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&MediaID::Episode(EpisodeID(item.media.0)))
+        .ok()?
+    {
+        ferrex_model::Media::Episode(episode) => Some(episode),
+        _ => None,
+    }
+}
+
+fn navigate_series(
+    state: &mut State,
+    series_id: SeriesID,
+    selection: SeriesSelection,
+    action: SeriesNavigation,
+) -> Task<DomainMessage> {
+    let caller = state.domains.ui.state.navigation.caller();
+    leave_top(state);
+    let Surface::Detail { item: series } =
+        surface_of(state, &ViewState::SeriesDetail { series_id })
+    else {
+        return Task::none();
+    };
+    state.domains.ui.state.navigation.opening =
+        Some(if action == SeriesNavigation::Sibling {
+            ViewState::EpisodeDetail {
+                episode_id: EpisodeID(selection.episode.unwrap().0),
+            }
+        } else {
+            ViewState::SeriesDetail { series_id }
+        });
+    let task = step(
+        state,
+        NavEvent::SeriesNavigate {
+            caller,
+            series,
+            selection,
+            action,
+        },
+    );
+    state.domains.ui.state.navigation.opening = None;
+    task
+}
+
+/// C's ordinary queue return hook, after closing its player layer.
+pub fn return_to_series(
+    state: &mut State,
+    episode_id: EpisodeID,
+) -> Task<DomainMessage> {
+    let Ok(ferrex_model::Media::Episode(episode)) = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&MediaID::Episode(episode_id))
+    else {
+        return Task::none();
+    };
+    navigate_series(
+        state,
+        episode.series_id,
+        SeriesSelection {
+            season: MediaKey(episode.season_id.to_uuid()),
+            episode: Some(MediaKey(episode_id.to_uuid())),
+        },
+        SeriesNavigation::Parent,
+    )
+}
+
+/// Fenced queue exit: the captured caller and player layer must still be active.
+pub fn return_to_series_from(
+    state: &mut State,
+    episode_id: EpisodeID,
+    caller: CallerToken,
+    layer: Option<OpId>,
+) -> Task<DomainMessage> {
+    let view = state.domains.ui.state.navigation.view();
+    if view.caller != caller || view.playback != layer {
+        return Task::none();
+    }
+    return_to_series(state, episode_id)
+}
+
+/// Names the actual frame Back reveals, including direct Home/search entry.
+pub fn back_label(state: &State) -> String {
+    let below = state.domains.ui.state.navigation.view.below.as_ref();
+    let title = below
+        .map(|frame| match frame.surface {
+            Surface::Detail { item } => {
+                let media = match item.kind {
+                    ItemKind::Movie => MediaID::Movie(MovieID(item.media.0)),
+                    ItemKind::Series => MediaID::Series(SeriesID(item.media.0)),
+                    ItemKind::Season => MediaID::Season(SeasonID(item.media.0)),
+                    ItemKind::Episode => {
+                        MediaID::Episode(EpisodeID(item.media.0))
+                    }
+                };
+                state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get(&media)
+                    .ok()
+                    .map(|media| match media {
+                        ferrex_model::Media::Movie(movie) => {
+                            movie.title.to_string()
+                        }
+                        ferrex_model::Media::Series(series) => {
+                            series.title.to_string()
+                        }
+                        ferrex_model::Media::Season(season) => {
+                            season.details.name.clone()
+                        }
+                        ferrex_model::Media::Episode(episode) => {
+                            episode.details.name.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "details".into())
+            }
+            Surface::Search => "Search".into(),
+            Surface::CollectionMembers { .. } => "collection".into(),
+            _ => match frame.destination {
+                NavDestination::Home => "Home",
+                NavDestination::Libraries => "library",
+                NavDestination::Collections => "Collections",
+                NavDestination::Search => "Search",
+                NavDestination::Channels => "Channels",
+                NavDestination::Account => "Account",
+            }
+            .into(),
+        })
+        .unwrap_or_else(|| "Home".into());
+    format!("Back to {title}")
 }
 
 fn open_surface(

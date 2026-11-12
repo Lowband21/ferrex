@@ -51,7 +51,7 @@ class TvDetailFocusLifetimeTest {
         assertTrue(watch.actions.isEmpty())
         val retained = TvFocusRestorer("detail:original-visit")
         retained.record(TvDetailFocusPolicy.recoverySurface(watch.testTag), "retry-cache")
-        assertEquals(TvDetailFocusPolicy.SURFACE_BACK,
+        assertEquals(TvDetailFocusPolicy.SURFACE_ACTIONS,
             tvDetailPreferredSurface(loaded, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
 
         retained.record(TvDetailFocusPolicy.SURFACE_ACTIONS, presentation.actionShelf.actions.first().key)

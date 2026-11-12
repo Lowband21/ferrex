@@ -39,6 +39,12 @@ class PlaybackFeedbackReducerTest {
         val memory = PlaybackFeedbackMemory(0)
         assertEquals("Still connecting", PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(8000)).feedback.text)
         assertTrue(PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(20_000)).feedback.retry)
+        // Fresh-ticket Retry may retain the previous native first-frame fact until preparation
+        // completes. That old frame cannot hide a new ticket wait's deadlines.
+        val retryWait = PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(20_000, preparing = true, rendered = true))
+        assertEquals(PlaybackFeedbackKind.Preparing, retryWait.feedback.kind)
+        assertEquals("Still connecting", retryWait.feedback.text)
+        assertTrue(retryWait.feedback.retry)
         val input = PlaybackFeedbackSignals(0, rendered = true, wanted = true, loading = true, bitrateBps = 80_000_000, throughputBps = 45_000_000, lastByteAtMs = 0)
         val first = PlaybackFeedbackReducer.reduce(memory, input)
         val slow = PlaybackFeedbackReducer.reduce(first.memory, input.copy(nowMs = 10_000, lastByteAtMs = 10_000))

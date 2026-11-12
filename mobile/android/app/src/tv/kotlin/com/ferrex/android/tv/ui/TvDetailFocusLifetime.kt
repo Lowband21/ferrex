@@ -20,7 +20,7 @@ internal fun tvDetailPreferredSurface(page: DetailPageModel?, presentation: Deta
         }
         page?.rails?.filter { it.items.isNotEmpty() }?.forEach { add(TvDetailFocusPolicy.railSurface(it.stableKey)) }
     }
-    return last?.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_BACK
+    return last?.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_ACTIONS.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_BACK
 }
 
 /** Healthy local bookkeeping is not a recovery destination; real errors keep their actions. */

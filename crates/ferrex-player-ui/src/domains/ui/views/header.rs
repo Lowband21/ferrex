@@ -118,13 +118,12 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into(),
                 // Back button (always shown in detail views since we came from somewhere)
                 button(
-                    container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                        .center_x(Length::Fill)
+                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
                         .center_y(Length::Fill),
                 )
                 .on_press(UiShellMessage::NavigateBack.into())
                 .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
+                .width(Length::Shrink)
                 .height(HEIGHT)
                 .into(),
             ];
@@ -250,8 +249,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into(),
                 // Back button
                 button(
-                    container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                        .center_x(Length::Fill)
+                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
                         .center_y(Length::Fill),
                 )
                 .on_press(SettingsUiMessage::HideAdminDashboard.into())
@@ -401,13 +399,12 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .width(Length::Fixed(HEIGHT))
                 .height(HEIGHT),
                 button(
-                    container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                        .center_x(Length::Fill)
+                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
                         .center_y(Length::Fill),
                 )
                 .on_press(UiShellMessage::NavigateBack.into())
                 .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
+                .width(Length::Shrink)
                 .height(HEIGHT),
             ]
             .align_y(iced::Alignment::Center);
@@ -491,13 +488,12 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into(),
                 // Back button (always shown since we came from library)
                 button(
-                    container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                        .center_x(Length::Fill)
+                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
                         .center_y(Length::Fill),
                 )
                 .on_press(UiShellMessage::NavigateBack.into())
                 .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
+                .width(Length::Shrink)
                 .height(HEIGHT)
                 .into(),
             ];
@@ -560,13 +556,12 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into(),
                 // Back button
                 button(
-                    container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                        .center_x(Length::Fill)
+                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
                         .center_y(Length::Fill),
                 )
                 .on_press(UiShellMessage::NavigateBack.into())
                 .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
+                .width(Length::Shrink)
                 .height(HEIGHT)
                 .into(),
             ];

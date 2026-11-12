@@ -75,6 +75,8 @@ pub fn episode_rows(
     episodes
         .iter()
         .map(|episode| EpisodeRow {
+            season_number: u32::from(episode.season_number.value()),
+            episode_number: u32::from(episode.episode_number.value()),
             media: MediaKey(episode.id.to_uuid()),
             watch: play_intent::episode_watch(
                 &episode_progress(watch_state, episode),
@@ -134,13 +136,16 @@ fn resolve_episode_using_accessor(
     })
 }
 
-fn ordered_series_episodes(
+pub fn ordered_series_episodes(
     accessor: &Accessor<ReadOnly>,
     series_id: &SeriesID,
 ) -> Vec<ferrex_core::player_prelude::EpisodeReference> {
     let seasons = accessor.get_series_seasons(series_id).unwrap_or_default();
     let mut episodes = Vec::new();
-    for season in &seasons {
+    for season in seasons
+        .iter()
+        .filter(|season| season.season_number.value() != 0)
+    {
         let mut eps =
             accessor.get_season_episodes(&season.id).unwrap_or_default();
         eps.sort_by_key(|episode| episode.episode_number.value());

@@ -212,6 +212,7 @@ data class EpisodeDetail(
     val images: DetailImageSet,
     val guestStars: List<DetailCastCredit> = emptyList(),
     val crew: List<DetailCrewCredit> = emptyList(),
+    val seasonId: String? = null,
 ) {
     val episodeKey: String = "S$seasonNumber:E$episodeNumber"
 }
@@ -223,7 +224,7 @@ data class SeriesBundleDetail(
     val episodesAvailability: EpisodesAvailability,
 ) {
     val episodes: List<EpisodeDetail> = episodesBySeason.values.flatten()
-    val firstPlayableEpisode: EpisodeDetail? = episodes.firstOrNull { it.playbackTargetId != null }
+    val firstPlayableEpisode: EpisodeDetail? = episodes.firstOrNull { it.seasonNumber != 0 && it.playbackTargetId != null }
 }
 
 sealed interface EpisodesAvailability {
@@ -349,13 +350,14 @@ object DetailRouteContracts {
         fun progress(episode: EpisodeDetail) =
             read.resume?.takeIf { it.mediaId == episode.id } ?: watchState.mediaProgress(episode.id)?.takeIf { it.mediaId == episode.id }
         val rows = playable.mapIndexed { index, episode ->
-            EpisodeRow(episodeRowKey(index), progress(episode)?.episodeWatch ?: PlayIntentPolicy.unreadWatch)
+            EpisodeRow(episode.seasonNumber.toUInt(), episode.episodeNumber.toUInt(), episodeRowKey(index), progress(episode)?.episodeWatch ?: PlayIntentPolicy.unreadWatch)
         }
-        val chosen = episodeRowIndex(nextEpisodeOf(rows, null))?.let(playable::getOrNull) ?: return null
+        val chosen = episodeRowIndex(nextEpisodeOf(rows, null))?.let(playable::getOrNull)
+            ?: playable.firstOrNull { it.seasonNumber == 0 } ?: return null
         return chosen to progress(chosen)
     }
 
-    private fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->
+    fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->
         playbackRoute(target, episode.id, BrowseMediaType.Episode, sourceRoute, episode.libraryId, null, false)
     }
 
@@ -370,7 +372,7 @@ object DetailRouteContracts {
         sourceRoute: MediaRouteArgs,
         status: WatchSeriesStatus? = null,
     ): PlaybackRouteContract? {
-        val server = nextEpisode?.playableMediaId?.let { playable ->
+        val server = nextEpisode?.takeUnless { it.key?.seasonNumber == 0 }?.playableMediaId?.let { playable ->
             series.episodes.firstOrNull { it.id == playable || it.fileId == playable }
         } ?: nextEpisode?.key?.let { key ->
             series.episodes.firstOrNull {
@@ -379,18 +381,18 @@ object DetailRouteContracts {
         }
         // Rows are keyed by position in `series.episodes`. The server's pick needs no local
         // rows; only the fallback reads them.
-        val rows = if (server != null) emptyList() else series.episodes.mapIndexedNotNull { index, episode ->
+        val rows = series.episodes.mapIndexedNotNull { index, episode ->
             episode.takeIf { it.playbackTargetId != null }?.let {
-                EpisodeRow(episodeRowKey(index), when (status?.episodeStatus(it.seasonNumber, it.episodeNumber)?.state) {
+                EpisodeRow(it.seasonNumber.toUInt(), it.episodeNumber.toUInt(), episodeRowKey(index), when (status?.episodeStatus(it.seasonNumber, it.episodeNumber)?.state) {
                     WatchEpisodeState.InProgress -> EpisodeWatch.IN_PROGRESS
                     WatchEpisodeState.Completed -> EpisodeWatch.COMPLETED
                     WatchEpisodeState.Unwatched, null -> EpisodeWatch.UNWATCHED
                 })
             }
         }
-        val serverKey = server?.let { series.episodes.indexOf(it) }?.let(::episodeRowKey)
+        val serverKey = server?.takeIf { it.seasonNumber != 0 }?.let { series.episodes.indexOf(it) }?.let(::episodeRowKey)
         val episode = episodeRowIndex(nextEpisodeOf(rows, serverKey))?.let(series.episodes::getOrNull)
-        val shouldResumeServerProgress = nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
+        val shouldResumeServerProgress = server?.seasonNumber != 0 && server != null && nextEpisode?.reason.equals("resume_in_progress", ignoreCase = true)
         return if (shouldResumeServerProgress) {
             episode?.let { episodeServerResume(it, sourceRoute) }
         } else {
@@ -403,6 +405,17 @@ object DetailRouteContracts {
 }
 
 object DetailCache {
+    /** Normalize season links before opening a stack frame. */
+    fun seriesAtSeason(state: LibraryRepositoryState, route: MediaRouteArgs): MediaRouteArgs {
+        if (route.mediaType != BrowseMediaType.Season) return route
+        matchingSeriesLibraries(state, route.libraryId).forEach { cached ->
+            val season = cached.accessor.seasonById(route.mediaId) ?: return@forEach
+            return route.copy(mediaType = BrowseMediaType.Series, mediaId = season.seriesId.toUuidString(),
+                seriesId = season.seriesId.toUuidString(), selectedSeasonId = season.id.toUuidString())
+        }
+        return route
+    }
+
     /** Resolve ownership without hydrating descriptions, credits or episode lists.
      * Home needs this identity for admission, not a full detail-page model. */
     fun libraryId(state: LibraryRepositoryState, route: MediaRouteArgs): String? = when (route.mediaType) {
@@ -513,7 +526,7 @@ private fun SeriesBundleAccessor?.toDetail(series: SeriesReference): SeriesBundl
     val seriesDetail = series.toDetail()
     val seasonDetails = this?.seasons.orEmpty()
         .map(SeasonReference::toDetail)
-        .sortedBy { it.seasonNumber }
+        .sortedBy { com.ferrex.presentation.ffi.seasonOrder(it.seasonNumber.toUInt()) }
     val episodes = this?.episodes.orEmpty()
         .map(EpisodeReference::toDetail)
         .sortedWith(compareBy<EpisodeDetail> { it.seasonNumber }.thenBy { it.episodeNumber })
@@ -609,6 +622,7 @@ private fun EpisodeReference.toDetail(): EpisodeDetail {
     val fallbackTitle = "S${season} E${episode}"
     return EpisodeDetail(
         id = id.toUuidString(),
+        seasonId = seasonId.toUuidString(),
         libraryId = libraryId.toUuidString(),
         seriesId = seriesId.toUuidString(),
         seasonNumber = season,

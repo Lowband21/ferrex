@@ -88,8 +88,8 @@ internal fun PhoneCompactDetail(
         item(key = "caller") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 IconButton(onClick = composition.onBack, modifier = Modifier.size(48.dp).testTag("phone-detail-back")
-                    .semantics { contentDescription = "Back" }) { BrowseIcon("back") }
-                composition.callerLabel?.let { Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) }
+                    .semantics { contentDescription = "Back to ${composition.callerLabel ?: "Home"}" }) { BrowseIcon("back") }
+                composition.callerLabel?.let { Text("Back to $it", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) }
             }
         }
         item(key = "identity") {
@@ -141,8 +141,30 @@ internal fun PhoneCompactDetail(
         page.overview?.takeIf { it.isNotBlank() && !policy.inlineSynopsis }?.let { synopsis ->
             item(key = "synopsis") { Text(synopsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = 12.dp).testTag("phone-detail-synopsis")) }
         }
+        if (page.parentLinks.isNotEmpty()) item(key = "parents") {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                page.parentLinks.forEach { link -> TextButton(onClick = { callbacks.onOpenDetail(link.route) },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text(link.label) } }
+            }
+        }
+        page.seasonSelector?.let { selector ->
+            item(key = "season-selector") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(selector.entries.firstOrNull { it.stableId == selector.selectedSeasonId }?.title ?: "Episodes", style = MaterialTheme.typography.titleMedium)
+                        selector.actions.forEach { action -> TextButton(enabled = action.enabled, onClick = { callbacks.onAction(action) }) { Text(action.label) } }
+                    }
+                    if (selector.entries.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(selector.entries, key = { it.stableId }) { season ->
+                            FilterChip(selected = season.stableId == selector.selectedSeasonId, onClick = { season.route?.let(callbacks.onOpenDetail) },
+                                label = { Text(listOfNotNull(season.title, season.badge).joinToString(" · ")) })
+                        }
+                    }
+                }
+            }
+        }
         // Seasons, episodes and other media rails are user content, not diagnostics.
-        page.rails.filter { it.items.isNotEmpty() }.forEach { rail ->
+        page.rails.filter { it.items.isNotEmpty() && !(it.kind == DetailRailKind.Seasons && page.seasonSelector != null) }.forEach { rail ->
             item(key = "content-${rail.stableKey}") {
                 PhoneDetailRail(rail, presentation.rails.first { it.stableKey == rail.stableKey },
                     imageResolutions, imageLoader, serverUrl, callbacks)
@@ -274,14 +296,18 @@ private fun PhoneDetailRail(
         Text(presentation.title, Modifier.padding(horizontal = 12.dp),
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold))
         presentation.emptyOrUnavailableMessage?.let { Text(it, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall) }
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val railState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(rail.stableKey, rail.items.indexOfFirst { it.selected }) {
+            rail.items.indexOfFirst { it.selected }.takeIf { it >= 0 }?.let { railState.scrollToItem(it) }
+        }
+        LazyRow(state = railState, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rail.items.zip(presentation.items), key = { (_, itemPresentation) -> itemPresentation.renderKey }) { (item, view) ->
                 Surface(
                     modifier = Modifier.width(view.media.sizing.width).testTag(view.testTag)
                         .semantics(mergeDescendants = true) { contentDescription = view.contentDescription }
                         .then(if (view.activatable) Modifier.clickable(role = Role.Button) { callbacks.onRailItemActivated(rail, item) } else Modifier),
                     shape = RoundedCornerShape(10.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
-                    shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFF293C44)),
+                    shadowElevation = 2.dp, border = BorderStroke(if (item.selected) 2.dp else 1.dp, if (item.selected) ModernBrowseTheme.Teal else Color(0xFF293C44)),
                 ) {
                     Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
@@ -292,10 +318,9 @@ private fun PhoneDetailRail(
                             color = ModernBrowseTheme.Muted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showBadgeSlot) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
                             color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (rail.isAvailable && item.route != null && item.playbackContract != null &&
-                            rail.activationPolicy == DetailRailActivationPolicy.Play) {
-                            TextButton(onClick = { callbacks.onOpenDetail(item.route) }, modifier = Modifier.heightIn(min = 48.dp)
-                                .semantics { contentDescription = "Details for ${item.title}" }) { Text("Details") }
+                        item.playbackContract?.takeIf { rail.isAvailable }?.let { contract ->
+                            TextButton(onClick = { callbacks.onPlaybackContract(contract) }, modifier = Modifier.heightIn(min = 48.dp)
+                                .semantics { contentDescription = item.playLabel ?: "Play ${item.title}" }) { Text(item.playLabel ?: "Play") }
                         }
                         item.progress?.let { progress ->
                             LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) },

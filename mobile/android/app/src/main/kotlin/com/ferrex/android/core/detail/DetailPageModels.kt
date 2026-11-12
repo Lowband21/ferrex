@@ -62,6 +62,8 @@ data class DetailPageModel(
     val statusNote: String? = null,
     /** The facts behind its Rust actions: a host's DetailPage controller is shown them (I2). */
     val detailFacts: com.ferrex.presentation.core.DetailFacts? = null,
+    val seasonSelector: DetailSeasonSelector? = null,
+    val parentLinks: List<DetailParentLink> = emptyList(),
 ) {
     val imageKeys: Set<ImageRequestKey> get() = imagePrefetch.keys
 
@@ -70,6 +72,15 @@ data class DetailPageModel(
     fun actionsOf(kind: DetailPageActionKind): List<DetailPageAction> =
         (actions + recovery.actions).filter { it.kind == kind }
 }
+
+data class DetailSeasonSelector(
+    val selectedSeasonId: String,
+    val selectedEpisodeId: String?,
+    val entries: List<DetailRailItem>,
+    val actions: List<DetailPageAction> = emptyList(),
+    val playbackFacts: DetailFacts? = null,
+)
+data class DetailParentLink(val label: String, val route: MediaRouteArgs)
 
 enum class DetailPageKind {
     Movie,
@@ -325,6 +336,8 @@ data class DetailRailItem(
     val art: DetailPageArt,
     val route: MediaRouteArgs? = null,
     val playbackContract: PlaybackRouteContract? = null,
+    val playLabel: String? = null,
+    val selected: Boolean = false,
 )
 
 data class DetailImagePrefetchPolicy(
@@ -349,6 +362,10 @@ data class DetailImagePrefetchPlan(
 )
 
 object DetailPageMapper {
+    private fun presentationKey(id: String): String = runCatching { java.util.UUID.fromString(id) }.getOrElse {
+        java.util.UUID.nameUUIDFromBytes(id.toByteArray())
+    }.toString()
+
     fun toPage(
         result: DetailLoadResult,
         watchState: WatchRepositoryState = WatchRepositoryState(),
@@ -458,7 +475,11 @@ object DetailPageMapper {
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
             statusNote = plan.statusNote,
-        )
+        ).copy(parentLinks = series?.let { parent ->
+            com.ferrex.presentation.ffi.detailParentActions(com.ferrex.presentation.core.DetailParents(presentationKey(parent.id), parent.title, presentationKey(season.id), season.seasonNumber.toUInt(), null)).take(1).map { action ->
+                DetailParentLink(action.label.en, route.copy(mediaType = BrowseMediaType.Series, mediaId = parent.id,
+                    seriesId = parent.id, selectedSeasonId = season.id, navigateUp = true)) }
+        }.orEmpty())
     }
 
     /**
@@ -484,7 +505,12 @@ object DetailPageMapper {
                 val series = detail.series
                 keys.hero(series.images)
                 keys.rail(detail.seasons, ::seasonArtKey)
-                if (detail.episodesAvailability !is EpisodesAvailability.Unavailable) keys.rail(detail.episodes, ::episodeArtKey)
+                if (detail.episodesAvailability !is EpisodesAvailability.Unavailable) {
+                    val season = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
+                        ?: detail.seasons.firstOrNull { it.seasonNumber != 0 } ?: detail.seasons.firstOrNull()
+                    val number = season?.seasonNumber ?: detail.episodes.firstOrNull { it.seasonNumber != 0 }?.seasonNumber ?: detail.episodes.firstOrNull()?.seasonNumber
+                    keys.rail(detail.episodes.filter { it.seasonNumber == number }, ::episodeArtKey)
+                }
                 keys.rail(series.cast) { profileKey(it) }
                 keys.rail(guestStars(detail.episodes).asIterable()) { (_, credit) -> profileKey(credit) }
                 keys.rail(series.crew) { profileKey(it) }
@@ -627,8 +653,18 @@ object DetailPageMapper {
         val libraryId: String?,
         /** Rust's status note, where the host shows one: season progress unavailable (D12). */
         val statusNote: String? = null,
+        val playbackEpisode: EpisodeDetail? = null,
+        val playbackProgress: WatchMediaProgress? = null,
     ) {
-        val actions: List<DetailPageAction> get() = DetailPageActions.actions(view, contracts, watchTarget)
+        val actions: List<DetailPageAction> get() = DetailPageActions.actions(view, contracts, watchTarget).map { action ->
+            val episode = playbackEpisode
+            if (episode != null && (action.kind == DetailPageActionKind.Resume || action.kind == DetailPageActionKind.Play) &&
+                action.source != com.ferrex.presentation.core.DetailActionKind.PlayFromBeginning &&
+                (action.label.startsWith("Play") || action.label.startsWith("Resume"))) {
+                action.copy(label = com.ferrex.presentation.ffi.episodePlayLabel(action.kind == DetailPageActionKind.Resume,
+                    episode.seasonNumber.toUInt(), episode.episodeNumber.toUInt(), playbackProgress?.positionSeconds?.let { (it * 1000).toLong().toULong() }))
+            } else action
+        }
         /** Rails in Rust section order (D13), each with Rust's activation. */
         fun rails(rails: List<DetailRail>): List<DetailRail> = rails
             .map { it.copy(activationPolicy = DetailPageActions.railPolicy(view, it.kind, it.activationPolicy)) }
@@ -732,7 +768,9 @@ object DetailPageMapper {
         )
         val view = detailPageView(facts)
         return Plan(view, facts, { subject, _ -> if (subject == PlaySubject.NEXT) nextContract ?: startOver else startOver },
-            series.tmdbId?.toString(), result.route.libraryId)
+            series.tmdbId?.toString(), result.route.libraryId,
+            playbackEpisode = detail.episodes.firstOrNull { it.id == (nextContract ?: startOver)?.logicalMediaId },
+            playbackProgress = (nextContract ?: startOver)?.logicalMediaId?.let(watchState::mediaProgress))
     }
 
     private fun seasonPlan(
@@ -781,7 +819,8 @@ object DetailPageMapper {
                 else -> DetailRouteContracts.episodeStartOver(choice.first, route)
             }
         }, series?.tmdbId?.toString() ?: season.id, route.libraryId,
-            statusNote = view.status?.en?.takeIf { progress is EpisodeProgress.Unavailable })
+            statusNote = view.status?.en?.takeIf { progress is EpisodeProgress.Unavailable },
+            playbackEpisode = choice?.first ?: first, playbackProgress = choice?.second)
     }
 
     private fun episodeSeriesStatus(result: DetailLoadResult.Episode, watchState: WatchRepositoryState): WatchSeriesStatus? =
@@ -819,7 +858,8 @@ object DetailPageMapper {
             rails = rails,
         )
         val view = detailPageView(facts)
-        return Plan(view, facts, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, episode.id, result.route.libraryId)
+        return Plan(view, facts, { _, start -> if (start is StartRequest.At) resume ?: startOver else startOver }, episode.id, result.route.libraryId,
+            playbackEpisode = episode, playbackProgress = progress)
     }
 
     private fun moviePage(
@@ -876,6 +916,32 @@ object DetailPageMapper {
         val series = detail.series
         val seriesStatus = watchState.seriesStatus(series.tmdbId)
         val hero = heroFor("series:${series.id}", series.title, series.images, imageResolutions)
+        val nextContract = DetailRouteContracts.seriesNext(detail, seriesStatus?.nextEpisode ?: series.tmdbId?.let { watchState.nextEpisodes[it] }, result.route, seriesStatus)
+        val next = detail.episodes.firstOrNull { it.id == nextContract?.logicalMediaId }
+        val selectedSeason = detail.seasons.firstOrNull { it.id == result.route.selectedSeasonId }
+            ?: detail.seasons.firstOrNull { it.seasonNumber == next?.seasonNumber }
+            ?: detail.seasons.firstOrNull { it.seasonNumber != 0 } ?: detail.seasons.firstOrNull()
+        val selectedSeasonNumber = selectedSeason?.seasonNumber ?: next?.seasonNumber
+            ?: detail.episodes.firstOrNull { it.seasonNumber != 0 }?.seasonNumber ?: detail.episodes.firstOrNull()?.seasonNumber
+        val selectedEpisode = result.route.selectedEpisodeId ?: next?.takeIf { it.seasonNumber == selectedSeasonNumber }?.id
+        val selectedEpisodes = detail.episodes.filter { it.seasonNumber == selectedSeasonNumber && it.playbackTargetId != null }.sortedBy { it.episodeNumber }
+        val selectedRows = selectedEpisodes.mapIndexed { index, episode -> com.ferrex.presentation.core.EpisodeRow(episode.seasonNumber.toUInt(), episode.episodeNumber.toUInt(),
+            com.ferrex.android.core.playback.episodeRowKey(index), when (seriesStatus?.episodeStatus(episode.seasonNumber, episode.episodeNumber)?.state) {
+                WatchEpisodeState.Completed -> EpisodeWatch.COMPLETED
+                WatchEpisodeState.InProgress -> EpisodeWatch.IN_PROGRESS
+                else -> watchState.mediaProgress(episode.id)?.episodeWatch ?: EpisodeWatch.UNWATCHED
+            }) }
+        val seasonTarget = com.ferrex.android.core.playback.episodeRowIndex(com.ferrex.android.core.playback.nextEpisodeOf(selectedRows, null))?.let(selectedEpisodes::getOrNull)
+            ?: selectedEpisodes.firstOrNull { it.seasonNumber == 0 }
+        val seasonProgress = seasonTarget?.let { watchState.mediaProgress(it.id) }
+        val seasonFacts = DetailPageActions.facts(DetailKind.SEASON, PlaybackFacts.Item(seasonProgress.toProgressFact(), seasonTarget != null),
+            null, networkActionsEnabled, networkActionMessage, emptyList(), emptyList())
+        val seasonPlan = Plan(detailPageView(seasonFacts), seasonFacts, { _, start -> seasonTarget?.let { target -> when (start) {
+            is StartRequest.FromBeginning -> DetailRouteContracts.episodeStartOver(target, result.route)
+            is StartRequest.At -> DetailRouteContracts.episodeResume(target, seasonProgress, result.route)
+            else -> DetailRouteContracts.episodeServerResume(target, result.route)
+        } } }, null, result.route.libraryId, playbackEpisode = seasonTarget, playbackProgress = seasonProgress)
+
         // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
         val rails = listOf(
             seasonsRail("series:${series.id}:seasons", result.route, detail.seasons, seriesStatus, imageResolutions),
@@ -883,7 +949,7 @@ object DetailPageMapper {
                 stableKey = "series:${series.id}:episodes",
                 title = "Episodes",
                 route = result.route,
-                episodes = detail.episodes,
+                episodes = detail.episodes.filter { it.seasonNumber == selectedSeasonNumber },
                 availability = detail.episodesAvailability,
                 watchState = watchState,
                 seriesStatus = seriesStatus,
@@ -914,7 +980,10 @@ object DetailPageMapper {
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
-        )
+        ).copy(seasonSelector = selectedSeason?.let { DetailSeasonSelector(it.id, selectedEpisode, rails.first().items, seasonPlan.actions.filter { action -> action.effect is com.ferrex.presentation.core.DetailEffect.Play }, seasonFacts) },
+            rails = plan.rails(rails).map { rail -> if (rail.kind == DetailRailKind.Episodes)
+                rail.copy(items = rail.items.map { it.copy(selected = it.stableId == selectedEpisode) }) else rail },
+            actions = plan.actions)
     }
 
     private fun episodePage(
@@ -972,7 +1041,13 @@ object DetailPageMapper {
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
-        )
+        ).copy(parentLinks = episode.seasonId?.let { season ->
+            val parent = result.route.copy(mediaType = BrowseMediaType.Series, mediaId = episode.seriesId,
+                seriesId = episode.seriesId, selectedSeasonId = season, selectedEpisodeId = episode.id, navigateUp = true)
+            com.ferrex.presentation.ffi.detailParentActions(com.ferrex.presentation.core.DetailParents(
+                presentationKey(episode.seriesId), result.parentSeries?.title ?: "Series", presentationKey(season), episode.seasonNumber.toUInt(), presentationKey(episode.id)))
+                .map { action -> DetailParentLink(action.label.en, parent) }
+        }.orEmpty())
     }
 
     private fun missingPage(
@@ -1281,13 +1356,13 @@ object DetailPageMapper {
             state = DetailRailState.Available,
             cardKind = DetailRailCardKind.Poster,
             activationPolicy = DetailRailActivationPolicy.Navigate,
-            items = seasons.map { season ->
+            items = seasons.sortedBy { com.ferrex.presentation.ffi.seasonOrder(it.seasonNumber.toUInt()) }.map { season ->
                 val status = seriesStatus?.seasons?.get(season.seasonNumber)
                 DetailRailItem(
                     stableId = season.id,
-                    title = season.title,
+                    title = com.ferrex.presentation.ffi.seasonLabel(season.seasonNumber.toUInt()),
                     subtitle = seasonSubtitle(season, status),
-                    badge = status?.let(::seasonBadge),
+                    badge = status?.let { com.ferrex.presentation.ffi.watchBadge(it.watched.toUInt(), it.total.toUInt(), it.inProgress.toUInt()) },
                     progress = status?.let { if (it.total > 0) it.watched.toFloat() / it.total.toFloat() else 0f },
                     art = artFor(
                         key = seasonArtKey(season),
@@ -1302,6 +1377,8 @@ object DetailPageMapper {
                         mediaId = season.id,
                         libraryId = route.libraryId,
                         sourceSurface = route.sourceSurface,
+                        seriesId = route.seriesId ?: route.mediaId,
+                        selectedSeasonId = season.id,
                     ),
                 )
             },
@@ -1385,7 +1462,7 @@ object DetailPageMapper {
             cardKind = DetailRailCardKind.Still,
             activationPolicy = DetailRailActivationPolicy.Play,
             items = seasonSiblings.map { episode ->
-                episodeRailItem(stableKey, route, episode, watchState, seriesStatus, imageResolutions)
+                episodeRailItem(stableKey, route, episode, watchState, seriesStatus, imageResolutions).copy(selected = episode.id == currentEpisode.id)
             },
         )
     }
@@ -1407,16 +1484,16 @@ object DetailPageMapper {
             mediaId = episode.id,
             libraryId = episode.libraryId,
             sourceSurface = sourceRoute.sourceSurface,
+            seriesId = episode.seriesId,
+            selectedSeasonId = episode.seasonId,
+            selectedEpisodeId = episode.id,
+            replaceEpisode = stableKey.contains(":siblings"),
         )
         return DetailRailItem(
             stableId = episode.id,
             title = "S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.title}",
             subtitle = episode.overview ?: episode.airDate,
-            badge = when {
-                watched -> "Watched"
-                ratio != null && ratio > 0f -> "${detailProgressPercent(ratio)} watched"
-                else -> null
-            },
+            badge = com.ferrex.presentation.ffi.watchBadge(if (watched) 1u else 0u, 1u, if (ratio != null && ratio > 0f && !watched) 1u else 0u),
             progress = ratio,
             art = artFor(
                 key = episodeArtKey(episode),
@@ -1427,6 +1504,8 @@ object DetailPageMapper {
                 imageResolutions = imageResolutions,
             ),
             route = route,
+            playLabel = com.ferrex.presentation.ffi.episodePlayLabel(progress?.hasResumePosition == true, episode.seasonNumber.toUInt(),
+                episode.episodeNumber.toUInt(), progress?.positionSeconds?.let { (it * 1000).toLong().toULong() }),
             playbackContract = DetailRouteContracts.episodeResume(episode, progress, sourceRoute)
                 ?: DetailRouteContracts.episodeStartOver(episode, sourceRoute),
         )

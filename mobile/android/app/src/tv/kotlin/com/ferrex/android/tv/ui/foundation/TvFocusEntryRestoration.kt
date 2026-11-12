@@ -3,6 +3,7 @@ package com.ferrex.android.tv.ui.foundation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +57,7 @@ internal fun RememberTvFocusEntry(restorer: TvFocusRestorer) {
 @Composable
 internal fun RememberTvGridDisappearanceRecovery(restorer: TvFocusRestorer, hasCards: Boolean) {
     val allowed = LocalTvFocusAllowed.current
-    remember(restorer, hasCards, allowed) { restorer.gridCardPresenceChanged(hasCards, allowed) }
+    SideEffect { restorer.gridCardPresenceChanged(hasCards, allowed) }
 }
 
 internal fun TvFocusRestorer.observeNavigationKey(key: Key, type: KeyEventType) {

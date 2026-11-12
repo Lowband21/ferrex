@@ -356,6 +356,54 @@ pub fn view_detail_stage_with_registered_rails(
         body = body.push(view_empty_stage(empty, plan, sizes));
     } else {
         body = body.push(view_stage_hero(model, plan, sizes));
+        if !model.parent_links.is_empty() {
+            body = body.push(view_action_cluster(
+                &model.parent_links,
+                plan,
+                sizes,
+            ));
+        }
+        if let Some(selector) = &model.season_selector {
+            let mut choices = Row::new().spacing(sizes.spacing.sm);
+            for entry in &selector.entries {
+                let mut control =
+                    button(text(entry.label.clone()).size(sizes.font.body))
+                        .padding(sizes.spacing.sm);
+                if let Some(message) = &entry.on_press {
+                    control = control.on_press(message.clone());
+                }
+                choices = choices.push(control);
+            }
+            let mut season = Column::new().spacing(sizes.spacing.sm);
+            if let Some(selected) = selector.entries.iter().find(|entry| {
+                entry.id == format!("season-{}", selector.selected_season_id)
+            }) {
+                season = season.push(
+                    text(
+                        selected
+                            .label
+                            .trim_start_matches("Selected · ")
+                            .to_string(),
+                    )
+                    .size(sizes.font.body),
+                );
+            }
+            if selector.entries.len() > 1 {
+                season = season.push(scrollable(choices).direction(
+                    scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::default(),
+                    ),
+                ));
+            }
+            if !selector.actions.is_empty() {
+                season = season.push(view_action_cluster(
+                    &selector.actions,
+                    plan,
+                    sizes,
+                ));
+            }
+            body = body.push(season);
+        }
         body = body.push(view_stage_sections(
             &model.sections,
             plan,
@@ -2839,6 +2887,24 @@ fn media_rail_card_content(
         },
     );
 
+    let image: Element<'static, UiMessage> =
+        if let Some((label, play)) = &item.on_play {
+            iced::widget::stack![
+                image,
+                container(
+                    button(text(label.clone()).size(sizes.font.small))
+                        .padding(sizes.spacing.sm)
+                        .on_press(play.clone())
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_right(Length::Fill)
+                .align_bottom(Length::Fill)
+            ]
+            .into()
+        } else {
+            image
+        };
     let title_style = plan.typography.rail_title;
     let subtitle_style = plan.typography.rail_subtitle;
     let mut content = Column::new()
@@ -2902,7 +2968,24 @@ fn media_rail_card_content(
             ));
     }
 
-    content.into()
+    if let Some(progress) = item.progress {
+        content = content
+            .push(iced::widget::progress_bar(0.0..=1.0, progress).height(3));
+    }
+    if item.selected {
+        container(content)
+            .style(|_| container::Style {
+                border: Border {
+                    width: 2.0,
+                    color: Color::from_rgb(0.24, 0.75, 0.72),
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        content.into()
+    }
 }
 
 fn view_media_rail_item(
@@ -3781,6 +3864,10 @@ mod tests {
             empty_message: Some("No related titles".to_string()),
             items: (0..count)
                 .map(|index| DetailRailItem {
+                    on_play: None,
+                    badge: None,
+                    progress: None,
+                    selected: false,
                     id: format!("item-{index}"),
                     title: format!("Title {index}"),
                     subtitle: None,

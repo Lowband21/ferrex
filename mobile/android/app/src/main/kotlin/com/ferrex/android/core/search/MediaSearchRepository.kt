@@ -261,7 +261,7 @@ class MediaSearchRepository(
             libraryId = libraryId,
             imageKey = imageKey,
             publicFallbackPath = publicFallbackPath,
-            target = SearchDetailTarget(SearchMediaType.Series, seriesId, libraryId),
+            target = SearchDetailTarget(SearchMediaType.Series, seriesId, libraryId, selectedSeasonId = id),
         )
         is CachedMediaReference.Episode -> SearchResultRow.Resolved(
             sourceId = sourceId,
@@ -405,6 +405,7 @@ data class SearchDetailTarget(
     val mediaType: SearchMediaType,
     val mediaId: String,
     val libraryId: String?,
+    val selectedSeasonId: String? = null,
 )
 
 /** Fail before dispatch when a hard Search filter cannot be represented exactly. */

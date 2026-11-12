@@ -429,7 +429,7 @@ internal fun TvHomeScreen(
     }
     var browsePlayRequest by remember(browseBinding) { mutableStateOf<String?>(null) }
     val channelInvalidation by produceState(0L, channelFeature) {
-        channelFeature?.feature?.changes?.collect { value++ }
+        channelFeature?.feature?.changes?.collect { value = value + 1L }
     }
     val admittedChannels = remember(channelFeature, channelInvalidation) {
         channelFeature?.feature?.controller?.admittedState() ?: com.ferrex.android.core.channels.ChannelFeatureState()
@@ -440,7 +440,7 @@ internal fun TvHomeScreen(
     fun openDetail(route: MediaRouteArgs, caller: CallerToken = nav.caller) {
         browsePlayRequest = null
         playbackNotice = null
-        nav.openDetail(caller, route)
+        nav.openDetail(caller, repositoryState?.let { DetailCache.seriesAtSeason(it, route) } ?: route)
     }
 
     fun openChannelItem(intent: com.ferrex.android.tv.ui.channels.TvChannelItemIntent) {
@@ -595,6 +595,14 @@ internal fun TvHomeScreen(
         }
     }
     val detailResult = if (detailLoading) null else resolvedDetail
+    val seasonParentCaller = nav.caller
+    LaunchedEffect(detailResult, seasonParentCaller) {
+        val legacy = detailResult as? DetailLoadResult.Season ?: return@LaunchedEffect
+        val series = legacy.series ?: return@LaunchedEffect
+        if (nav.caller == seasonParentCaller && nav.playback == null) nav.openDetail(seasonParentCaller,
+            legacy.route.copy(mediaType = BrowseMediaType.Series, mediaId = series.id, seriesId = series.id,
+                selectedSeasonId = legacy.season.id, navigateUp = true))
+    }
     val watchDetailVisit = nav.caller
     val detailWatchAuthority = collectionAuthority
     fun watchReadAuthorityCurrent() = detailWatchAuthority != null &&
@@ -1328,6 +1336,18 @@ internal fun TvHomeScreen(
             scope = scope,
             playbackNotice = playbackNotice,
             connectionStatus = detailConnectionUi,
+            backLabel = "Back to " + (nav.belowRoute?.let { route -> repositoryState?.let { DetailCache.resolve(it, route) } }?.let { result -> when (result) {
+                is DetailLoadResult.Series -> result.detail.series.title
+                is DetailLoadResult.Movie -> result.detail.title
+                is DetailLoadResult.Episode -> result.detail.title
+                is DetailLoadResult.Season -> result.series?.title ?: result.season.title
+                else -> null
+            } } ?: nav.title(nav.view.below) ?: when (nav.view.below?.destination) {
+                NavDestination.LIBRARIES -> "library"
+                NavDestination.SEARCH -> "Search"
+                NavDestination.COLLECTIONS -> "Collections"
+                else -> "Home"
+            }),
             onBack = { handleBack(BackSource.EXPLICIT) },
             onRetryConnection = onRetryConnection,
             onRetryCacheSync = { if (needsDetailHydration) { detailHydrationFailed = false; detailHydrationRetry++ } else retryDetailCacheSync(screen.route) },

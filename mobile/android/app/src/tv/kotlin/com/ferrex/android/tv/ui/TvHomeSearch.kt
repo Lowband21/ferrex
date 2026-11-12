@@ -72,13 +72,14 @@ internal fun SearchDetailTarget.toMediaRouteArgs(): MediaRouteArgs? {
         SearchMediaType.Movie -> BrowseMediaType.Movie
         SearchMediaType.Series -> BrowseMediaType.Series
         SearchMediaType.Episode -> BrowseMediaType.Episode
-        SearchMediaType.Season -> return null
+        SearchMediaType.Season -> BrowseMediaType.Season
     }
     return MediaRouteArgs(
         mediaType = browseType,
         mediaId = mediaId,
         libraryId = libraryId,
         sourceSurface = BrowseSourceSurface.Search,
+        selectedSeasonId = selectedSeasonId,
     )
 }
 

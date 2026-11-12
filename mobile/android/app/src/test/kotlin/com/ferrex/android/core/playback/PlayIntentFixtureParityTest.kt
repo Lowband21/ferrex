@@ -178,10 +178,10 @@ class PlayIntentFixtureParityTest {
         var windowed = 0
         for ((name, fixture) in kind("next_episode")) {
             val rows = fixture.getValue("rows").jsonArray.map {
-                EpisodeRow(media = it.jsonObject.text("media"), watch = EpisodeWatch.valueOf(it.jsonObject.text("watch").uppercase()))
+                EpisodeRow(episodeNumber = it.jsonObject["episode_number"]?.jsonPrimitive?.content?.toUInt() ?: 0u, seasonNumber = it.jsonObject["season_number"]?.jsonPrimitive?.content?.toUInt() ?: 1u, media = it.jsonObject.text("media"), watch = EpisodeWatch.valueOf(it.jsonObject.text("watch").uppercase()))
             }
             val server = fixture.nullableText("server_playable")
-            var scan = EpisodeScan(server, null, null, null, 0u)
+            var scan = EpisodeScan(server?.let { id -> rows.firstOrNull { it.media == id } }, null, null, null, 0u)
             val windows = fixture.getValue("windows").jsonArray
             for ((index, window) in windows.withIndex()) {
                 val start = scan.read.toInt()
@@ -271,7 +271,7 @@ class PlayIntentFixtureParityTest {
         when (tag) {
             "progress" -> EffectResult.Progress(fact(body.getValue("fact")))
             "progress_failed" -> EffectResult.ProgressFailed(ReadFailure.valueOf(body.text("failure").uppercase()))
-            "next_up" -> EffectResult.NextUp(body.nullableText("playable"))
+            "next_up" -> EffectResult.NextUp(body.nullableText("playable"), body["season_number"]?.jsonPrimitive?.content?.toUInt() ?: 1u, body["episode_number"]?.jsonPrimitive?.content?.toUInt() ?: 0u)
             "next_up_failed" -> EffectResult.NextUpFailed
             else -> error(tag)
         }

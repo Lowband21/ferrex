@@ -134,6 +134,8 @@ internal fun PhoneDetailScreen(
         pageSession.show(facts)
     }
     val watchRevision = manual?.facts?.let(watchSession::show)
+    val seasonSession = remember(ordinaryPage.route, ordinaryPage.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
+    val seasonRevision = ordinaryPage.seasonSelector?.playbackFacts?.let(seasonSession::show)
     val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
         when (manualWatch?.operation?.phase) {
             // Pending shows Rust's disabled Updating…; an unknown result offers Rust's Retry watch action.
@@ -185,8 +187,9 @@ internal fun PhoneDetailScreen(
                         // A tap steps Activate on the controller whose view showed it; a tap on a
                         // stale view, or on an action Rust no longer enables, does nothing (I2).
                         val record = manual?.actions?.any { it.first == action } == true
-                        val revision = if (record) watchRevision else pageRevision
-                        if (revision != null && (if (record) watchSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
+                        val season = action.effect is com.ferrex.presentation.core.DetailEffect.Play && page.seasonSelector?.actions?.contains(action) == true
+                        val revision = if (record) watchRevision else if (season) seasonRevision else pageRevision
+                        if (revision != null && (if (record) watchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
                             page = page,
                             onBack = onBack,
                             onRetryCacheSync = onRetryCacheSync,

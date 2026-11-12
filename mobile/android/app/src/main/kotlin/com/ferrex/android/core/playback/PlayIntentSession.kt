@@ -50,7 +50,7 @@ object PlayIntentPolicy {
  * is settled (I3).
  */
 fun nextEpisodeOf(rows: List<EpisodeRow>, serverPlayable: String?): String? {
-    var scan = EpisodeScan(server = serverPlayable, inProgress = null, unwatched = null, first = null, read = 0u)
+    var scan = EpisodeScan(server = serverPlayable?.let { id -> rows.firstOrNull { it.media == id } }, inProgress = null, unwatched = null, first = null, read = 0u)
     while (true) {
         val start = scan.read.toInt()
         val step = nextEpisodeWindow(scan, rows.subList(start, minOf(rows.size, start + PlayIntentPolicy.window)))

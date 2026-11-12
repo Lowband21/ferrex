@@ -63,17 +63,18 @@ object MediaRoutePersistence {
         route.mediaId,
         route.libraryId,
         route.sourceSurface.routeValue,
+        route.seriesId, route.selectedSeasonId, route.selectedEpisodeId,
     )
 
     fun decode(encoded: String): MediaRouteArgs? {
         val fields = unpack(encoded) ?: return null
-        if (fields.size != 6 || fields[0] != PREFIX || fields[1] != VERSION) return null
+        if (fields.size !in setOf(6, 9) || fields[0] != PREFIX || fields[1] != VERSION) return null
         return buildRoute(
             mediaTypeValue = fields[2],
             mediaId = fields[3],
             libraryId = fields[4],
             sourceSurfaceValue = fields[5],
-        )
+        )?.copy(seriesId = fields.getOrNull(6), selectedSeasonId = fields.getOrNull(7), selectedEpisodeId = fields.getOrNull(8))
     }
 
     fun decodeRouteString(routeString: String): MediaRouteArgs? {
@@ -96,7 +97,7 @@ object MediaRoutePersistence {
             mediaId = pathSegments[2],
             libraryId = queryParameters["libraryId"],
             sourceSurfaceValue = queryParameters["source"],
-        )
+        )?.copy(seriesId = queryParameters["seriesId"], selectedSeasonId = queryParameters["seasonId"], selectedEpisodeId = queryParameters["episodeId"])
     }
 
     private fun buildRoute(

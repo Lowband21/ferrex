@@ -28,6 +28,16 @@ pub struct DetailPageModel {
     pub sections: Vec<DetailSection>,
     pub backdrop_controls: Vec<DetailBackdropControl>,
     pub empty_state: Option<DetailEmptyState>,
+    pub season_selector: Option<DetailSeasonSelector>,
+    pub parent_links: Vec<DetailAction>,
+}
+
+/// Season actions are scoped to selected_season_id; H supplies the bulk actions.
+#[derive(Debug, Clone)]
+pub struct DetailSeasonSelector {
+    pub selected_season_id: ferrex_model::SeasonID,
+    pub entries: Vec<DetailAction>,
+    pub actions: Vec<DetailAction>,
 }
 
 impl DetailPageModel {
@@ -49,6 +59,8 @@ impl DetailPageModel {
             sections: Vec::new(),
             backdrop_controls: Vec::new(),
             empty_state: None,
+            season_selector: None,
+            parent_links: Vec::new(),
         }
     }
 
@@ -617,6 +629,8 @@ pub struct DetailMediaRailItem {
     pub progress: Option<f32>,
     pub artwork: DetailArtwork,
     pub on_press: Option<UiMessage>,
+    pub on_play: Option<(String, UiMessage)>,
+    pub selected: bool,
 }
 
 impl DetailMediaRailItem {
@@ -634,6 +648,8 @@ impl DetailMediaRailItem {
             meta: None,
             badge: None,
             progress: None,
+            on_play: None,
+            selected: false,
             artwork,
             on_press: None,
         }
@@ -808,6 +824,10 @@ impl DetailRelationshipRail {
 
 #[derive(Debug, Clone)]
 pub struct DetailRailItem {
+    pub on_play: Option<(String, UiMessage)>,
+    pub badge: Option<String>,
+    pub progress: Option<f32>,
+    pub selected: bool,
     pub id: String,
     pub title: String,
     pub subtitle: Option<String>,
@@ -828,6 +848,10 @@ impl DetailRailItem {
         if let Some(on_press) = &self.on_press {
             item = item.with_activation(on_press.clone());
         }
+        item.on_play = self.on_play.clone();
+        item.badge = self.badge.clone();
+        item.progress = self.progress;
+        item.selected = self.selected;
         item
     }
 }
@@ -997,6 +1021,10 @@ mod tests {
             title: "Episodes".to_string(),
             empty_message: None,
             items: vec![DetailRailItem {
+                on_play: None,
+                badge: None,
+                progress: None,
+                selected: false,
                 id: "episode-1".to_string(),
                 title: "S01E01".to_string(),
                 subtitle: Some("Pilot".to_string()),

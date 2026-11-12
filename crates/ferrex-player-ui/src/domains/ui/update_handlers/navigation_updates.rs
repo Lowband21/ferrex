@@ -869,3 +869,48 @@ fn save_current_scroll_state(state: &mut State) {
         }
     }
 }
+
+/// Reveal the selected episode without moving the primary action's focus.
+/// Uses the same logical index on initial series entry, season change and Back.
+pub(crate) fn prepare_series_selection(
+    state: &mut State,
+    frame: &ferrex_presentation::navigation::NavFrame,
+) {
+    use ferrex_presentation::navigation::{
+        ItemKind, Surface, series_selection,
+    };
+    let Surface::Detail { item } = frame.surface else {
+        return;
+    };
+    if item.kind != ItemKind::Series {
+        return;
+    }
+    let Some(selection) = series_selection(frame) else {
+        return;
+    };
+    let season_id = SeasonID(selection.season.0);
+    let mut episodes = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_season_episodes(&season_id)
+        .unwrap_or_default();
+    episodes.sort_by_key(|episode| episode.episode_number.value());
+    let key = CarouselKey::SeasonEpisodes(season_id.to_uuid());
+    ensure_detail_rail_carousel(
+        state,
+        key.clone(),
+        episodes.len(),
+        DetailRailCardVariant::StillWide,
+    );
+    if let Some(index) = selection.episode.and_then(|selected| {
+        episodes
+            .iter()
+            .position(|episode| episode.id.to_uuid() == selected.0)
+    }) && let Some(carousel) =
+        state.domains.ui.state.carousel_registry.get_mut(&key)
+    {
+        carousel.set_index_position(index as f32);
+    }
+}

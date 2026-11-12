@@ -886,6 +886,13 @@ internal fun PhoneHomeScreen(
     val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, selectedDetailHydration) {
         selectedDetailRoute?.let { route -> selectedDetailHydration ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
     }
+    val seasonParentCaller = routes.caller
+    LaunchedEffect(detailResult, seasonParentCaller) {
+        val legacy = detailResult as? DetailLoadResult.Season ?: return@LaunchedEffect
+        val series = legacy.series ?: return@LaunchedEffect
+        if (routes.isCurrent(seasonParentCaller)) routes.openDetail(legacy.route.copy(mediaType = BrowseMediaType.Series,
+            mediaId = series.id, seriesId = series.id, selectedSeasonId = legacy.season.id, navigateUp = true), seasonParentCaller)
+    }
     val followDetailVisit = routes.caller
     val loadedSeriesFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature, detailResult, followDetailVisit,
         selectedDetailRoute != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled) {
@@ -1253,7 +1260,7 @@ internal fun PhoneHomeScreen(
     }
 
     fun openSearchResult(target: SearchDetailTarget) {
-        target.toMediaRouteArgs()?.let { routes.openDetail(it) }
+        target.toMediaRouteArgs()?.let { route -> routes.openDetail(repositoryState?.let { DetailCache.seriesAtSeason(it, route) } ?: route) }
     }
 
     fun inspectCollection(id: String, title: String) {
@@ -1959,13 +1966,14 @@ private fun SearchDetailTarget.toMediaRouteArgs(): MediaRouteArgs? {
         SearchMediaType.Movie -> BrowseMediaType.Movie
         SearchMediaType.Series -> BrowseMediaType.Series
         SearchMediaType.Episode -> BrowseMediaType.Episode
-        SearchMediaType.Season -> return null
+        SearchMediaType.Season -> BrowseMediaType.Season
     }
     return MediaRouteArgs(
         mediaType = browseType,
         mediaId = mediaId,
         libraryId = libraryId,
         sourceSurface = BrowseSourceSurface.Search,
+        selectedSeasonId = selectedSeasonId,
     )
 }
 

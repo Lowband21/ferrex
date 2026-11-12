@@ -608,6 +608,8 @@ async fn pending_launch_back_invalidates_lookup_then_restores_original_detail()
         PlaybackMessage::Intent {
             op: OpId(1),
             result: EffectResult::NextUp {
+                season_number: 1,
+                episode_number: 0,
                 playable: Some(MediaKey(EPISODE.to_uuid())),
             },
         },
@@ -693,7 +695,11 @@ async fn unavailable_media_and_empty_series_return_exactly_and_reject_late_empty
         drop(update_playback_ui(&mut state, intent));
         let no_playable = PlaybackMessage::Intent {
             op: OpId(1),
-            result: EffectResult::NextUp { playable: None },
+            result: EffectResult::NextUp {
+                playable: None,
+                season_number: 1,
+                episode_number: 0,
+            },
         };
         if empty_series {
             assert_inert(update_playback_ui(&mut state, no_playable.clone()));
@@ -724,6 +730,8 @@ async fn late_next_up_after_any_abandoning_transition_never_starts() {
     let late = || PlaybackMessage::Intent {
         op: OpId(1),
         result: EffectResult::NextUp {
+            season_number: 1,
+            episode_number: 0,
             playable: Some(MediaKey(EPISODE.to_uuid())),
         },
     };
