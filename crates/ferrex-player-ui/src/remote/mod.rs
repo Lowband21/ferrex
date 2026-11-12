@@ -98,6 +98,8 @@ struct Pending {
     acquisition: Option<Acquisition>,
     prepared: bool,
     channel_cleanup: Option<Uuid>,
+    /// Original source Exit error retained while its native state is restored.
+    source_error: Option<String>,
     previous_native:
         Option<ferrex_player_playback::contract::SessionGeneration>,
 }
@@ -1047,6 +1049,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                     acquisition: None,
                     prepared: false,
                     channel_cleanup: Some(original_id),
+                    source_error: None,
                     previous_native: None,
                 });
                 return Task::batch(
@@ -1086,6 +1089,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             channel_playback::exit(state, channel_id, id)
@@ -1142,6 +1146,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native,
             });
             channel_playback::resume(
@@ -1183,6 +1188,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             let ids =
@@ -1291,6 +1297,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             Task::none()
@@ -1350,6 +1357,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             Task::none()
@@ -1379,6 +1387,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                     acquisition: None,
                     prepared: false,
                     channel_cleanup: None,
+                    source_error: None,
                     previous_native: None,
                 });
                 return player(state, PlayerMessage::NextEpisode);
@@ -1451,6 +1460,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             let input = player(state, input);
@@ -1467,6 +1477,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 acquisition: None,
                 prepared: false,
                 channel_cleanup: None,
+                source_error: None,
                 previous_native: None,
             });
             task
@@ -1484,6 +1495,59 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
         }
     }
 }
+/// A no-effect source Exit can still have paused its native renderer. B owns
+/// that captured setter/continuation; D retains the original command and bound
+/// until the matching native result is factual, or human input supersedes it.
+fn source_failure(state: &mut State, detail: String) -> Task<DomainMessage> {
+    use crate::domains::ui::channels::playback_bridge::personal::SourceRestoreStatus;
+    let source = state.remote.pending.as_ref().is_some_and(|p| {
+        p.channel_cleanup.is_none()
+            && matches!(p.command.body, CommandBody::ExitChannel { .. })
+            && p.command.intent.is_some_and(|key| {
+                p.command.id
+                    == command_id(state.remote.boot, key, b"exit-channel")
+            })
+            && !state.remote.expired(&p.command, Instant::now())
+            && state
+                .remote
+                .source_exit
+                .as_ref()
+                .is_some_and(|exit| exit.command.id == p.command.id)
+    });
+    if source {
+        let id = state.remote.pending.as_ref().unwrap().command.id;
+        let admitted = Instant::now();
+        let status = channel_playback::restore_no_effect(state, id);
+        if let SourceRestoreStatus::Pending(expected)
+        | SourceRestoreStatus::Restored(expected) = &status
+        {
+            let pending = state.remote.pending.as_mut().unwrap();
+            if pending.source_error.is_none() {
+                pending.applied = admitted;
+                pending.source_error = Some(detail.clone());
+            }
+            let applied = pending.applied;
+            let fresh=state.domains.player.state.playback_snapshot().is_some_and(|snapshot|
+                snapshot.generation.get()==expected.generation
+                && snapshot.state==if expected.paused {ferrex_player_playback::contract::PlaybackState::Paused} else {ferrex_player_playback::contract::PlaybackState::Playing}
+                && snapshot.native_sample.as_ref().is_some_and(|sample|sample.requested_at>=applied));
+            if matches!(status, SourceRestoreStatus::Restored(_)) && fresh {
+                state.remote.source_exit = None;
+                return fail(state, &detail);
+            }
+            return Task::none();
+        }
+        return fail(
+            state,
+            &format!(
+                "{} Playback on the original device could not be confirmed.",
+                detail.chars().take(185).collect::<String>()
+            ),
+        );
+    }
+    fail(state, &detail)
+}
+
 fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     controller::tick(state);
@@ -1529,7 +1593,20 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             rtt_us: self::rtt(&state.remote),
         });
     }
-    if let Some(p) = state.remote.pending.as_ref() {
+    if let Some(detail) = state
+        .remote
+        .pending
+        .as_ref()
+        .and_then(|p| p.source_error.clone())
+    {
+        tasks.push(source_failure(state, detail));
+    }
+    if let Some(p) = state
+        .remote
+        .pending
+        .as_ref()
+        .filter(|p| p.source_error.is_none())
+    {
         let descriptor = match &p.command.body {
             CommandBody::ExitChannel { channel, .. }
             | CommandBody::LoadChannel { channel, .. } => Some(channel.clone()),
@@ -1564,7 +1641,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 )
             };
             match status {
-                Err(error) => tasks.push(fail(state, &error)),
+                Err(error) => tasks.push(source_failure(state, error)),
                 Ok(channel_playback::ChannelRemoteStatus::Exited)
                     if matches!(
                         p.command.body,
@@ -2138,14 +2215,17 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
 }
 
 #[cfg(test)]
+pub(crate) fn expire_test_command(state: &mut State, id: Uuid) {
+    state.remote.arrivals.get_mut(&id).unwrap().0 =
+        Instant::now() - Duration::from_secs(46);
+}
+#[cfg(test)]
 pub(crate) fn retain_test_source(
     state: &mut State,
     session: Session,
+    device: DeviceKey,
 ) -> Arc<Mutex<mpsc::Receiver<ClientFrame>>> {
-    state.remote.you = Some(DeviceKey {
-        account_id: Uuid::new_v4(),
-        client_device_id: Uuid::new_v4(),
-    });
+    state.remote.you = Some(device);
     state.remote.linked = true;
     state.remote.template = Some(session.clone());
     state.remote.state.session = Some(session);
@@ -2341,6 +2421,7 @@ mod tests {
             acquisition: None,
             prepared: false,
             channel_cleanup: None,
+            source_error: None,
             previous_native: None,
         });
         for _ in 0..300 {
@@ -2388,6 +2469,7 @@ mod tests {
             acquisition: None,
             prepared: true,
             channel_cleanup: None,
+            source_error: None,
             previous_native: None,
         });
         app.domains.player.state.is_loading_video = true;
@@ -2418,6 +2500,7 @@ mod tests {
             acquisition: None,
             prepared: false,
             channel_cleanup: None,
+            source_error: None,
             previous_native: None,
         });
         drop(tick(&mut app));

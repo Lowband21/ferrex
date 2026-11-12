@@ -1,17 +1,128 @@
-//! D→B source Exit settlement through the real personal port and controlled HTTP.
-//! Native snapshots are factual fixture samples; no physical output is claimed.
+//! D→B source Exit settlement through controlled HTTP and the native setter port.
+//! The fake acknowledges admitted setters through the real playback event reducer.
 use super::*;
 use crate::remote::{self, Message as RemoteMessage};
 use ferrex_core::player_prelude::MediaIDLike;
+use ferrex_player_playback::contract::{
+    EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+};
 use ferrex_remote_core::wire as remote_wire;
-use std::time::Instant;
-
+use std::{collections::VecDeque, time::Instant};
+type Controls = Arc<std::sync::Mutex<(Vec<bool>, VecDeque<bool>)>>;
+fn observe(
+    state: &mut State,
+    paused: bool,
+    sequence: u64,
+    generation: Option<u64>,
+) {
+    let snapshot = state
+        .domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap();
+    let generation = generation
+        .map(SessionGeneration::new)
+        .unwrap_or(snapshot.generation);
+    reduce_event(
+        snapshot,
+        PlaybackEventEnvelope {
+            generation,
+            sequence: EventSequence::new(sequence),
+            event: PlaybackEvent::StateChanged(if paused {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            }),
+        },
+    );
+}
+fn acknowledge(state: &mut State, controls: &Controls, sequence: u64) {
+    let paused = controls
+        .lock()
+        .unwrap()
+        .1
+        .pop_front()
+        .expect("actual native setter awaiting acknowledgement");
+    observe(state, paused, sequence, None);
+    let snapshot = state
+        .domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap();
+    let requested = Instant::now();
+    snapshot.native_sample =
+        Some(ferrex_player_playback::contract::NativePositionSample {
+            requested_at: requested,
+            sampled_at: requested,
+            position: snapshot.position,
+            uncertainty: std::time::Duration::ZERO,
+        });
+}
+async fn drain_actual(state: &mut State, task: Task<DomainMessage>) {
+    let mut tasks = vec![task];
+    let mut count = 0;
+    while let Some(task) = tasks.pop() {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            count += 1;
+            assert!(count < 128, "bounded real returned-Task drainage");
+            if let iced_runtime::Action::Output(message) = action {
+                tasks.push(match message {
+                    DomainMessage::Ui(UiMessage::Channels(message)) => {
+                        update(state, message).task
+                    }
+                    DomainMessage::Player(message) => {
+                        crate::domains::player::update::update_player(
+                            state, message,
+                        )
+                        .task
+                    }
+                    DomainMessage::Remote(message) => {
+                        remote::update(state, message)
+                    }
+                    DomainMessage::NoOp => Task::none(),
+                    other => crate::update::update(state, other),
+                });
+            }
+        }
+    }
+}
+async fn results(
+    frames: &Arc<tokio::sync::Mutex<mpsc::Receiver<remote_wire::ClientFrame>>>,
+    id: Uuid,
+) -> Vec<remote_wire::CommandResult> {
+    let mut frames = frames.lock().await;
+    let mut values = vec![];
+    while let Ok(frame) = frames.try_recv() {
+        if let remote_wire::ClientFrame::Result { command, result } = frame
+            && command == id
+        {
+            values.push(result)
+        }
+    }
+    values
+}
 #[tokio::test]
-async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_native_source()
+async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_uncertainty_and_deadline()
  {
     for paused in [false, true] {
-        for dispatched in [false, true] {
-            for replacement in ["none", "back", "ordinary", "same-channel"] {
+        for failure in ["not-dispatched", "rejected", "uncertain"] {
+            let dispatched = failure != "not-dispatched";
+            for replacement in [
+                "none",
+                "back",
+                "ordinary",
+                "same-channel",
+                "expired",
+                "remote-same-channel",
+                "remote-other-channel",
+            ] {
                 let mut wire: NegotiatedChannelCommandResponse = serde_json::from_value(
                     serde_json::from_str::<Value>(include_str!(concat!(
                         env!("CARGO_MANIFEST_DIR"),
@@ -53,19 +164,33 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                 };
                 let (release, gate) = oneshot::channel();
                 let exchanges = if dispatched {
-                    let mut reject =
-                        rejected("channel_session_revision_changed");
-                    reject.gate = Some(gate);
-                    let mut values = vec![reject];
-                    if replacement == "none" {
-                        values.push(ok(NegotiatedChannelModeResponse {
+                    let mut first = if failure == "uncertain" {
+                        Exchange {
+                            status: 500,
+                            response: json!({"error":{"code":"unknown_failure","status":500,"delivery":"uncertain"}}),
+                            gate: None,
+                        }
+                    } else {
+                        rejected("channel_session_revision_changed")
+                    };
+                    first.gate = Some(gate);
+                    let mut exchanges = vec![first];
+                    if failure == "uncertain" {
+                        exchanges
+                            .push(rejected("channel_session_revision_changed"));
+                    }
+                    if replacement == "none"
+                        || replacement == "expired"
+                        || replacement.starts_with("remote-")
+                    {
+                        exchanges.push(ok(NegotiatedChannelModeResponse {
                             mode: mode.clone(),
                             sessions: vec![ChannelSessionDocument::Personal(
                                 active.clone(),
                             )],
                         }));
                     }
-                    values
+                    exchanges
                 } else {
                     drop(gate);
                     vec![]
@@ -86,18 +211,7 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                             as usize,
                     });
                 native(&mut state, &installed.ticket);
-                state
-                    .domains
-                    .player
-                    .state
-                    .external_mpv_snapshot
-                    .as_mut()
-                    .unwrap()
-                    .state = if paused {
-                    PlaybackState::Paused
-                } else {
-                    PlaybackState::Playing
-                };
+                observe(&mut state, paused, 1, None);
                 state.domains.player.state.identified_playback=Some(ferrex_player_playback::channel_mode::IdentifiedPlaybackBinding::PersonalChannel(installed.clone()));
                 state.domains.ui.state.channels.mode.mode = mode.clone();
                 state.domains.ui.state.channels.device_id = device;
@@ -129,12 +243,54 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                     kind: remote_wire::ChannelKind::Personal,
                     title: remote_wire::Text::new("Personal fixture").unwrap(),
                 });
-                let frames =
-                    remote::retain_test_source(&mut state, source.clone());
-                let exit_id = Uuid::new_v4();
+                source.timeline.clock_id = Uuid::nil();
+                let account = state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .authority
+                    .as_ref()
+                    .unwrap()
+                    .account_id;
+                let frames = remote::retain_test_source(
+                    &mut state,
+                    source.clone(),
+                    remote_wire::DeviceKey {
+                        account_id: account,
+                        client_device_id: device,
+                    },
+                );
+                let controls = Arc::new(std::sync::Mutex::new((
+                    Vec::<bool>::new(),
+                    VecDeque::<bool>::new(),
+                )));
+                let port = controls.clone();
+                playback_bridge::personal::source_restore_test_port(
+                    &mut state,
+                    move |_, paused| {
+                        let mut port = port.lock().unwrap();
+                        port.0.push(paused);
+                        port.1.push_back(paused);
+                        true
+                    },
+                );
+                let intent = remote_wire::IntentKey {
+                    controller: remote_wire::DeviceKey {
+                        account_id: account,
+                        client_device_id: Uuid::new_v4(),
+                    },
+                    id: Uuid::new_v4(),
+                };
+                let exit_id = remote_wire::command_id(
+                    Uuid::nil(),
+                    intent,
+                    b"exit-channel",
+                );
                 let exit = remote_wire::Command {
                     id: exit_id,
-                    intent: None,
+                    intent: Some(intent),
                     body: remote_wire::CommandBody::ExitChannel {
                         session: source.id,
                         channel: source.channel.clone().unwrap(),
@@ -150,6 +306,13 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                     },
                 ));
                 assert!(state.domains.player.state.channel_suspended);
+                assert_eq!(
+                    controls.lock().unwrap().0,
+                    vec![true],
+                    "real source suspension setter admission"
+                );
+                acknowledge(&mut state, &controls, 2);
+
                 let task = if dispatched {
                     personal_playback::update(
                         &mut state,
@@ -181,15 +344,29 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                 } else {
                     None
                 };
-                if replacement != "none" {
-                    drop(remote::local_start(&mut state));
+                if replacement == "expired" {
+                    remote::expire_test_command(&mut state, exit_id);
+                } else if replacement.starts_with("remote-") {
+                    // Authoritative ownership can change before a displaced
+                    // native/input event. The captured native IDs stay identical.
+                    state.domains.ui.state.channels.mode.mode = ChannelMode {
+                        revision: mode.revision + 10,
+                        active_channel_id: Some(
+                            if replacement == "remote-same-channel" {
+                                channel
+                            } else {
+                                Uuid::new_v4()
+                            },
+                        ),
+                        device_id: Some(Uuid::new_v4()),
+                        generation: mode.generation + 2,
+                    };
+                } else if replacement != "none" {
+                    let task = remote::local_start(&mut state);
+                    drain_actual(&mut state, task).await;
                     if replacement == "back" {
-                        drop(crate::update::update(
-                            &mut state,
-                            DomainMessage::Player(
-                                crate::domains::player::messages::PlayerMessage::Stop,
-                            ),
-                        ));
+                        let task=crate::update::update(&mut state,DomainMessage::Player(crate::domains::player::messages::PlayerMessage::Stop));
+                        drain_actual(&mut state, task).await;
                     } else {
                         state.domains.player.state.begin_playback_attempt();
                         let mut ticket = installed.ticket.clone();
@@ -211,15 +388,14 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                     state.domains.player.state.current_media_id,
                     state.domains.player.state.playback_context.clone(),
                 );
+                let admitted_before = controls.lock().unwrap().0.len();
                 if let Some(response) = response {
                     release.send(()).unwrap();
                     let task = reduce(&mut state, response.await.unwrap());
-                    drain_http(&mut state, task).await;
+                    drain_actual(&mut state, task).await;
                 } else {
                     drop(release);
-                    let error = ferrex_player_api::channels::PersonalChannelError::protocol(
-                        ferrex_player_api::channels::PersonalDelivery::NotDispatched,
-                    );
+                    let error=ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::NotDispatched);
                     let task = personal_playback::update(
                         &mut state,
                         personal_playback::Message::Context(
@@ -227,36 +403,40 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                             Err(error),
                         ),
                     );
-                    drain_http(&mut state, task).await;
+                    drain_actual(&mut state, task).await;
                 }
-                drop(remote::update(&mut state, RemoteMessage::Tick));
+                let task = remote::update(&mut state, RemoteMessage::Tick);
+                drain_actual(&mut state, task).await;
                 server.await.unwrap();
-                let mut frames = frames.lock().await;
-                let mut rejected = false;
-                while let Ok(frame) = frames.try_recv() {
-                    if matches!(frame,remote_wire::ClientFrame::Result {command,result:remote_wire::CommandResult::Err {..}} if command==exit_id)
-                    {
-                        rejected = true;
-                    }
-                }
-                assert!(
-                    rejected,
-                    "D must report the exact failed source Exit: dispatched={dispatched}, replacement={replacement}"
-                );
-                assert_eq!(
-                    (
-                        state.domains.player.state.playback_attempt,
-                        state.domains.player.state.current_media_id,
-                        state.domains.player.state.playback_context.clone()
-                    ),
-                    expected,
-                    "replacement={replacement}"
-                );
-                if replacement == "none" {
+                if replacement == "none" && failure != "uncertain" {
                     assert!(
-                        !state.domains.player.state.channel_suspended,
-                        "unchanged source must resume its intended native state: paused={paused},dispatched={dispatched}"
+                        results(&frames, exit_id).await.is_empty(),
+                        "old Paused/Playing facts cannot finish the retained Exit error"
                     );
+                    assert_eq!(
+                        controls.lock().unwrap().0.len(),
+                        admitted_before + 1
+                    );
+                    assert_eq!(
+                        controls.lock().unwrap().1.front(),
+                        Some(&paused)
+                    );
+                    // A queued observation may have a later sequence while its
+                    // actual query predates restore admission. It is not proof.
+                    observe(&mut state, paused, 3, None);
+                    let task = remote::update(&mut state, RemoteMessage::Tick);
+                    drain_actual(&mut state, task).await;
+                    assert!(results(&frames, exit_id).await.is_empty());
+                    // Wrong generation and duplicate native sequence are real reducer negatives.
+                    observe(&mut state, paused, 4, Some(999));
+                    observe(&mut state, paused, 2, None);
+                    let task = remote::update(&mut state, RemoteMessage::Tick);
+                    drain_actual(&mut state, task).await;
+                    assert!(results(&frames, exit_id).await.is_empty());
+                    acknowledge(&mut state, &controls, 4);
+                    let task = remote::update(&mut state, RemoteMessage::Tick);
+                    drain_actual(&mut state, task).await;
+                    assert!(!state.domains.player.state.channel_suspended);
                     assert_eq!(
                         state
                             .domains
@@ -271,7 +451,30 @@ async fn rejected_or_not_dispatched_source_exit_preserves_only_the_current_nativ
                             PlaybackState::Playing
                         }
                     );
+                } else {
+                    assert_eq!(
+                        controls.lock().unwrap().0.len(),
+                        admitted_before,
+                        "no restore after {failure}/{replacement}"
+                    );
                 }
+                let receipt = results(&frames, exit_id).await;
+                assert!(
+                    receipt.iter().any(|result| matches!(
+                        result,
+                        remote_wire::CommandResult::Err { .. }
+                    )),
+                    "original Exit terminal Err: {failure}/{replacement}/paused={paused}"
+                );
+                assert_eq!(
+                    (
+                        state.domains.player.state.playback_attempt,
+                        state.domains.player.state.current_media_id,
+                        state.domains.player.state.playback_context.clone()
+                    ),
+                    expected,
+                    "newer native owner preserved: {replacement}"
+                );
             }
         }
     }

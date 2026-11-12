@@ -253,7 +253,7 @@ mod tests {
             .unwrap(),
         );
         for id in [movie.id.to_uuid(), Uuid::from_u128(999_999)] {
-            let queue = projection(&state, &session(id, &[]), 0, 0);
+            let queue = projection(&state, &session(id, &[]), 0, Some(0));
             assert_eq!(queue.facts.source, QueueSource::OneOff);
             assert!(!queue.can_previous && !queue.can_next && !queue.can_jump);
             assert!(queue.entries[0].locked);
@@ -271,7 +271,7 @@ mod tests {
             &state,
             &session(episodes[0].to_uuid(), &[episodes[1].to_uuid()]),
             0,
-            0,
+            Some(0),
         );
         assert_eq!(queue.facts.source, QueueSource::Series);
         assert!(queue.can_next && queue.can_jump);

@@ -227,12 +227,6 @@ pub fn update_player(
     state: &mut State,
     message: PlayerMessage,
 ) -> DomainUpdateResult {
-    if let PlayerMessage::StreamSourceResolved { attempt, .. } = &message {
-        crate::domains::ui::channels::remote_playback::native_completed(
-            &mut state.domains.ui.state.channels,
-            *attempt,
-        );
-    }
     if matches!(message, PlayerMessage::OpenOutputPicker) {
         return DomainUpdateResult::task(crate::remote::update(
             state,
@@ -254,6 +248,12 @@ pub fn update_player(
     {
         return DomainUpdateResult::task(
             crate::domains::ui::channels::remote_playback::queue_next(state),
+        );
+    }
+    if let PlayerMessage::StreamSourceResolved { attempt, .. } = &message {
+        crate::domains::ui::channels::remote_playback::native_completed(
+            &mut state.domains.ui.state.channels,
+            *attempt,
         );
     }
     if matches!(
