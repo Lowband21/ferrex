@@ -1365,7 +1365,16 @@ async fn finite_automatic_critical_retry_keeps_the_original_request_after_later_
 #[tokio::test]
 async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_receipt_stays_unknown()
  {
-    for case in ["same", "different", "inactive", "wrong"] {
+    for case in [
+        "same",
+        "different",
+        "inactive",
+        "wrong",
+        "held_same",
+        "held_different",
+        "after_same",
+        "after_different",
+    ] {
         let channel = Uuid::new_v4();
         let id = Uuid::new_v4();
         let cleanup = Uuid::new_v4();
@@ -1376,7 +1385,7 @@ async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_rece
             device_id: Some(device),
             generation: 2,
         };
-        let newer_channel = if case == "different" {
+        let newer_channel = if case.contains("different") {
             Uuid::new_v4()
         } else {
             channel
@@ -1397,7 +1406,10 @@ async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_rece
         };
         let receipt = || {
             ok(NegotiatedChannelCommandResponse {
-                mode: if case == "wrong" {
+                mode: if case == "wrong"
+                    || case.starts_with("held_")
+                    || case.starts_with("after_")
+                {
                     ChannelMode {
                         revision: 11,
                         generation: 3,
@@ -1416,7 +1428,8 @@ async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_rece
                     },
                     mode_revision: 11,
                     session_revision: None,
-                    replayed: true,
+                    replayed: !case.starts_with("held_")
+                        && !case.starts_with("after_"),
                     directive_current: false,
                 },
             })
@@ -1471,10 +1484,40 @@ async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_rece
         let newer_ticket = ticket(newer_channel, 4);
         native(&mut state, &newer_ticket);
         let before = state.domains.player.state.playback_attempt;
+        if case.starts_with("held_") {
+            drop(update(
+                &mut state,
+                ChannelsMessage::ModeLoaded(Ok(ChannelModeResponse {
+                    mode: current.clone(),
+                    sessions: vec![],
+                })),
+            ));
+        }
         release.send(()).unwrap();
         let task = reduce(&mut state, completion.await.unwrap());
         drain_http(&mut state, task).await;
         server.await.unwrap();
+        if case.starts_with("after_") {
+            // The release fact is already retained, but it has not been consumed.
+            assert!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .remote_operation
+                    .as_ref()
+                    .unwrap()
+                    .cleanup_settled
+            );
+            drop(update(
+                &mut state,
+                ChannelsMessage::ModeLoaded(Ok(ChannelModeResponse {
+                    mode: current.clone(),
+                    sessions: vec![],
+                })),
+            ));
+        }
         let outcome = remote_playback::cancellation_status(&state, channel, id);
         assert_eq!(
             outcome,
@@ -1492,7 +1535,7 @@ async fn historical_cleanup_receipt_preserves_current_newer_owner_and_wrong_rece
         if case != "wrong" {
             assert_eq!(state.domains.ui.state.channels.mode.mode, current);
         }
-        if case == "same" || case == "different" {
+        if case != "inactive" && case != "wrong" {
             assert_eq!(
                 remote_playback::cancel_and_exit(
                     &mut state, channel, id, cleanup

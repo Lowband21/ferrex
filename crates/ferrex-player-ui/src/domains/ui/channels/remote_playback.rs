@@ -12,6 +12,7 @@ pub(crate) struct Operation {
     pub submitted: bool,
     pub cleanup_id: Option<Uuid>,
     pub cleanup_settled: bool,
+    pub(super) cleanup_receipt: Option<CleanupReceipt>,
     pub directive_id: Option<Uuid>,
     pub(super) receipt: Option<Ownership>,
     pub(super) original: Option<Cleanup>,
@@ -62,6 +63,17 @@ pub(crate) enum CancellationStatus {
     Released,
     Superseded,
     Failed(String),
+}
+fn cleanup_superseded(op: &Operation, current: &ChannelMode) -> bool {
+    op.cleanup_receipt.as_ref().is_some_and(|receipt| {
+        let newest = if current.revision >= receipt.mode.revision {
+            current
+        } else {
+            &receipt.mode
+        };
+        newest.revision >= receipt.release_revision
+            && newest.active_channel_id.is_some()
+    })
 }
 fn operation(channels: &ChannelsState, id: Uuid) -> Option<&Operation> {
     channels
@@ -412,6 +424,8 @@ pub(crate) fn update(
             mut response,
         } => {
             let channels = &mut state.domains.ui.state.channels;
+            let current_mode =
+                personal_playback::authoritative_mode(channels).clone();
             let Some(op) = operation_mut(channels, original_id) else {
                 return Task::none();
             };
@@ -432,11 +446,12 @@ pub(crate) fn update(
                                     > original.mode.revision
                             }) =>
                 {
-                    let mode = receipt.mode;
+                    let mode = receipt.mode.clone();
                     op.cleanup_settled = true;
+                    op.cleanup_receipt = Some(receipt);
                     // The receipt proves the historical release. A current active
                     // owner is a separate fact and never grants source restoration.
-                    if mode.active_channel_id.is_some() {
+                    if cleanup_superseded(op, &current_mode) {
                         op.superseded = true;
                     }
                     op.failure = None;
@@ -664,7 +679,14 @@ pub(crate) fn cancellation_status(
         op.receipt_observed.set(true);
         return CancellationStatus::NoEffect;
     }
-    if op.superseded {
+    if op.superseded
+        || cleanup_superseded(
+            op,
+            personal_playback::authoritative_mode(
+                &state.domains.ui.state.channels,
+            ),
+        )
+    {
         op.receipt_observed.set(true);
         return CancellationStatus::Superseded;
     }
@@ -1087,7 +1109,10 @@ pub(super) fn independent_input(state: &mut State) {
     }
 }
 pub(super) fn receiver_allowed(channels: &ChannelsState, id: Uuid) -> bool {
-    operation(channels, id).is_some_and(|op| !op.cancelled)
+    operation(channels, id).is_some_and(|op| !op.cancelled && !op.no_effect)
+}
+pub(super) fn original_retriable(channels: &ChannelsState, id: Uuid) -> bool {
+    operation(channels, id).is_none_or(|op| !op.cancelled && !op.no_effect)
 }
 pub(super) fn native_started(state: &mut State, directive: Uuid) {
     let attempt = state.domains.player.state.pending_source_attempt;

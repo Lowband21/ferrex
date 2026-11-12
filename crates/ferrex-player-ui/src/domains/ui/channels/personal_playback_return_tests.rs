@@ -772,10 +772,26 @@ async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_
         );
         ui.tap_key(iced::keyboard::key::Named::Enter);
         let messages = ui.into_messages().collect::<Vec<_>>();
-        assert_eq!(messages.len(), 1);
+        assert!(
+            !messages
+                .iter()
+                .any(|message| matches!(message, DomainMessage::Player(_))),
+            "recovery must isolate the underlying player: {messages:?}"
+        );
+        let actions = messages
+            .iter()
+            .filter(|message| {
+                matches!(message, DomainMessage::Ui(UiMessage::Channels(_)))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions.len(),
+            1,
+            "exactly one channel recovery action: {messages:?}"
+        );
         if unknown_first {
             assert!(matches!(
-                messages[0],
+                actions[0],
                 DomainMessage::Ui(UiMessage::Channels(
                     ChannelsMessage::PersonalPlayback(Message::Retry)
                 ))
@@ -797,7 +813,7 @@ async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_
             );
         } else {
             assert!(matches!(
-                messages[0],
+                actions[0],
                 DomainMessage::Ui(UiMessage::Channels(
                     ChannelsMessage::PersonalPlayback(Message::Retry)
                 ))
@@ -1013,8 +1029,13 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
         for case in [
             "rejected",
             "undispatched",
+            "context_not_dispatched",
+            "context_uncertain",
+            "context_prepare_failed",
             "uncertain",
             "replacement",
+            "newer_same_owner_channel",
+            "newer_different_channel",
             "local_resume",
         ] {
             let (mut state, response, channel) = pending(Case::Pause).await;
@@ -1070,6 +1091,66 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             assert_eq!(*native_commands.lock().unwrap(), vec![true]);
             if case == "undispatched" {
                 drop(super::super::remote_playback::cancel(&mut state, id));
+            } else if case == "context_not_dispatched"
+                || case == "context_uncertain"
+            {
+                let delivery = if case == "context_not_dispatched" {
+                    PersonalDelivery::NotDispatched
+                } else {
+                    PersonalDelivery::Uncertain
+                };
+                drop(update(
+                    &mut state,
+                    Message::Context(
+                        id,
+                        Err(PersonalChannelError::protocol(delivery)),
+                    ),
+                ));
+                let status = super::super::remote_playback::status_for_command(
+                    &state, channel, id,
+                );
+                if case == "context_not_dispatched" {
+                    assert!(
+                        status.is_err(),
+                        "positive non-dispatch must settle the original outcome"
+                    );
+                    assert!(
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .personal_playback
+                            .preparing
+                            .is_none()
+                    );
+                    assert_eq!(
+                        update(&mut state, Message::Retry).units(),
+                        0,
+                        "failed original cannot dispatch through Retry"
+                    );
+                    assert_eq!(
+                        update(
+                            &mut state,
+                            Message::Context(id, Err(invalid()))
+                        )
+                        .units(),
+                        0,
+                        "delayed context cannot revive the failed original"
+                    );
+                } else {
+                    assert_eq!(status.unwrap(), super::super::remote_playback::ChannelRemoteStatus::Pending);
+                    assert!(
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .personal_playback
+                            .preparing
+                            .is_some()
+                    );
+                }
             } else {
                 let c = &state.domains.ui.state.channels.personal_playback;
                 let queued = c.preparing.clone().unwrap();
@@ -1094,30 +1175,85 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                         sources: vec![],
                         follow_role: None,
                     },
-                    device_id: Uuid::new_v4(),
+                    device_id: if case == "context_prepare_failed" {
+                        Uuid::nil()
+                    } else {
+                        Uuid::new_v4()
+                    },
                 };
                 assert_eq!(queued.capture.command_id, id);
                 drop(update(&mut state, Message::Context(id, Ok(context))));
-                if case == "uncertain" {
+                if case == "context_prepare_failed" {
+                    assert!(
+                        super::super::remote_playback::status_for_command(
+                            &state, channel, id
+                        )
+                        .is_err()
+                    );
+                    assert!(
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .personal_playback
+                            .pending
+                            .is_none()
+                    );
+                    assert_eq!(update(&mut state, Message::Retry).units(), 0);
+                } else {
+                    if case == "uncertain" {
+                        drop(update(
+                            &mut state,
+                            Message::Completed(bridge::Completion {
+                                command_id: id,
+                                result: Err(PersonalChannelError::protocol(
+                                    PersonalDelivery::Uncertain,
+                                )),
+                            }),
+                        ));
+                    }
                     drop(update(
                         &mut state,
                         Message::Completed(bridge::Completion {
                             command_id: id,
                             result: Err(PersonalChannelError::protocol(
-                                PersonalDelivery::Uncertain,
+                                PersonalDelivery::Rejected,
                             )),
                         }),
                     ));
                 }
-                drop(update(
+            }
+            if case.starts_with("newer_") {
+                let ticket = bridge::retained_ticket(&state).unwrap().clone();
+                let attempt = state.domains.player.state.playback_attempt;
+                drop(super::super::update(
                     &mut state,
-                    Message::Completed(bridge::Completion {
-                        command_id: id,
-                        result: Err(PersonalChannelError::protocol(
-                            PersonalDelivery::Rejected,
-                        )),
-                    }),
+                    ChannelsMessage::ModeLoaded(Ok(ChannelModeResponse {
+                        mode: ChannelMode {
+                            revision: 12,
+                            active_channel_id: Some(
+                                if case == "newer_different_channel" {
+                                    Uuid::new_v4()
+                                } else {
+                                    channel
+                                },
+                            ),
+                            device_id: Some(Uuid::new_v4()),
+                            generation: ticket.ticket.server_generation + 1,
+                        },
+                        sessions: vec![],
+                    })),
                 ));
+                assert_eq!(
+                    state.domains.player.state.playback_attempt,
+                    attempt
+                );
+                assert_eq!(
+                    bridge::retained_ticket(&state),
+                    Some(&ticket),
+                    "only authoritative ownership changed"
+                );
             }
             if case == "replacement" {
                 state.domains.player.state.begin_playback_attempt();
@@ -1150,7 +1286,13 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 matches!(outcome, bridge::SourceRestoreStatus::Restored(_));
             assert_eq!(
                 restored,
-                case == "rejected" || case == "undispatched",
+                matches!(
+                    case,
+                    "rejected"
+                        | "undispatched"
+                        | "context_not_dispatched"
+                        | "context_prepare_failed"
+                ),
                 "{case}, paused={paused}"
             );
             assert_eq!(state.domains.player.state.playback_attempt, before);

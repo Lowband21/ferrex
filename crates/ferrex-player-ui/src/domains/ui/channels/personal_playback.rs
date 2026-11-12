@@ -188,6 +188,14 @@ fn invalid() -> PersonalChannelError {
     PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
 }
 
+pub(super) fn authoritative_mode(channels: &ChannelsState) -> &ChannelMode {
+    if channels.personal_playback.mode.revision > channels.mode.mode.revision {
+        &channels.personal_playback.mode
+    } else {
+        &channels.mode.mode
+    }
+}
+
 /// Server Playing can outlive this process. Only a retained local session can
 /// hide the explicit Resume action; server state alone cannot reopen a decoder.
 pub(super) fn has_local_playback(state: &State, channel: Uuid) -> bool {
@@ -961,10 +969,22 @@ pub(crate) fn update(
                     );
                     c.error = Some(error.clone());
                     let user_intent = queued.capture.is_user_intent();
-                    if !queued.checkpoint {
+                    let not_dispatched =
+                        error.delivery == PersonalDelivery::NotDispatched;
+                    if not_dispatched {
+                        if !queued.checkpoint {
+                            c.failed_control = Some(queued.capture);
+                        }
+                        c.retire_home(id);
+                    } else if !queued.checkpoint {
                         c.preparing = Some(queued);
                     }
                     c.context_valid = false;
+                    if not_dispatched {
+                        super::remote_playback::failed(
+                            channels, id, &error, false,
+                        );
+                    }
                     let done = if user_intent {
                         result(state, id, Err(error))
                     } else {
@@ -1080,6 +1100,7 @@ pub(crate) fn update(
                     c.error = Some(error.clone());
                     c.failed_control = Some(failed_control);
                     c.retire_home(id);
+                    super::remote_playback::failed(channels, id, &error, false);
                     return result(state, id, Err(error));
                 }
             };
@@ -1157,6 +1178,20 @@ pub(crate) fn update(
                 {
                     return super::retry_command(state);
                 }
+                return Task::none();
+            }
+            let channels = &state.domains.ui.state.channels;
+            if channels
+                .personal_playback
+                .failed_control
+                .as_ref()
+                .is_some_and(|capture| {
+                    !super::remote_playback::original_retriable(
+                        channels,
+                        capture.command_id,
+                    )
+                })
+            {
                 return Task::none();
             }
             let channels = &mut state.domains.ui.state.channels;

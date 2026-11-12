@@ -82,6 +82,7 @@ impl PlayerFence {
 #[derive(Debug, Clone)]
 pub(crate) struct SourceContinuation {
     before: PlayerFence,
+    mode: ChannelMode,
     after: Option<PlayerFence>,
     input: u64,
     authority: Option<crate::common::messages::ContentTaskAuthority>,
@@ -137,6 +138,10 @@ impl SourceContinuation {
         };
         Some(Self {
             before: PlayerFence::capture(state),
+            mode: super::personal_playback::authoritative_mode(
+                &state.domains.ui.state.channels,
+            )
+            .clone(),
             after: None,
             input: state.focus.input_generation(),
             authority: crate::common::messages::ContentTaskAuthority::capture(
@@ -163,6 +168,20 @@ impl SourceContinuation {
         use ferrex_player_playback::contract::{
             PlaybackCommand, PlaybackState,
         };
+        let engine::PlaybackContext::Channel(ticket) = &self.before.context
+        else {
+            return SourceRestoreStatus::NotApplicable;
+        };
+        let current = super::personal_playback::authoritative_mode(
+            &state.domains.ui.state.channels,
+        );
+        if current.revision > self.mode.revision
+            && (current.active_channel_id != Some(ticket.channel_id)
+                || current.generation != ticket.server_generation
+                || current.device_id != self.mode.device_id)
+        {
+            return SourceRestoreStatus::NotApplicable;
+        }
         if !self
             .after
             .as_ref()

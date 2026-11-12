@@ -856,7 +856,9 @@ where
                 // The checkpoint was captured above. Explicit Stop/Back must
                 // close native output before the channel HTTP receipt returns.
                 state.stop_native_playback();
-                clear_stopped_selection(state);
+                // Keep the exact channel identity for its typed command and
+                // guarded terminal receipt. ResetAfterStop retires the selection
+                // once that receipt settles; ordinary Stop still clears below.
             }
             return DomainUpdateResult::task(bound_channel_command_task::<P>(
                 state, command,
@@ -5301,6 +5303,72 @@ mod tests {
             lease_epoch: None,
             media_id,
             resume_position_ms: 123_000,
+        }
+    }
+
+    #[test]
+    fn channel_stop_back_retains_typed_identity_until_terminal_receipt() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for personal in [false, true] {
+            for message in [
+                PlayerMessage::Stop,
+                PlayerMessage::StopForNavigation,
+                PlayerMessage::NavigateBack,
+                PlayerMessage::NavigateHome,
+            ] {
+                let mut state =
+                    m1_personal_state(m1_snapshot(42_000, Some(100_000)));
+                if !personal {
+                    state.identified_playback = None;
+                }
+                let context = state.playback_context.clone();
+                let identified = state.identified_playback.clone();
+                let media = state.current_media_id;
+                let mut ui = TestUi {
+                    player: true,
+                    ..Default::default()
+                };
+                let records =
+                    record_update(&mut state, &mut ui, message.clone());
+                assert_eq!(
+                    records.len(),
+                    1,
+                    "one durable channel control: {message:?}"
+                );
+                assert!(
+                    match &records[0] {
+                        RecordedMessage::Personal(
+                            PersonalChannelCommand::Exit {
+                                observation: Some(sample),
+                            },
+                        ) if personal => sample.position_ms == 42_000,
+                        RecordedMessage::Channel(ChannelCommand::Exit {
+                            observation: Some(sample),
+                            ..
+                        }) if !personal => sample.position_ms == 42_000,
+                        _ => false,
+                    },
+                    "retain the exact channel port and confirmed sample: {records:?}"
+                );
+                assert_eq!(state.playback_context, context);
+                assert_eq!(state.identified_playback, identified);
+                assert_eq!(state.current_media_id, media);
+                assert!(state.channel_suspended);
+                assert!(confirmed_channel_observation(&state).is_none());
+                let attempt = state.playback_attempt;
+                let repeated = record_update(&mut state, &mut ui, message);
+                assert_eq!(state.playback_attempt, attempt);
+                assert_eq!(repeated.len(), 1);
+                assert_eq!(state.identified_playback, identified);
+                record_update(
+                    &mut state,
+                    &mut ui,
+                    PlayerMessage::ResetAfterStop,
+                );
+                assert!(state.current_media_id.is_none());
+                assert!(state.identified_playback.is_none());
+                assert_eq!(state.playback_context, PlaybackContext::Ordinary);
+            }
         }
     }
 
