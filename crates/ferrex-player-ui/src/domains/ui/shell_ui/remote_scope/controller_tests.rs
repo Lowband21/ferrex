@@ -3377,3 +3377,130 @@ async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
         ViewState::Player
     ));
 }
+
+#[tokio::test]
+async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identical_row_and_button_intent()
+ {
+    use ferrex_remote_core::wire;
+    for mode in [
+        crate::state::InterfaceMode::Desktop,
+        crate::state::InterfaceMode::TenFoot,
+    ] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.interface_mode = mode;
+        state.content_access = None;
+        let frames = crate::remote::test_protocol_frames(&state);
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(1280.0, 800.0);
+        frame.state.window_size = frame.size;
+        let fixtures: Vec<wire::ServerFrame> =
+            serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/remote/server-v1.json"
+            )))
+            .unwrap();
+        let mut roster = fixtures
+            .into_iter()
+            .find_map(|frame| {
+                if let wire::ServerFrame::Roster(roster) = frame {
+                    Some(roster)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let name="A living room device with a deliberately long friendly name that uses the account naming limit and must keep both action columns aligned".chars().take(128).collect::<String>();
+        let mut long = roster.devices[0].clone();
+        long.key.client_device_id = uuid::Uuid::new_v4();
+        long.display_name = Some(wire::Text::new(name.clone()).unwrap());
+        long.platform = wire::Text::new("android-phone").unwrap();
+        long.presence = wire::Presence::Online;
+        long.state.accepts_remote_start = true;
+        long.caps.video = true;
+        long.state.session = None;
+        let mut short = long.clone();
+        short.key.client_device_id = uuid::Uuid::new_v4();
+        short.display_name = Some(wire::Text::new("Z study desktop").unwrap());
+        short.platform = wire::Text::new("desktop").unwrap();
+        roster.devices =
+            wire::Limited::new(vec![long.clone(), short.clone()]).unwrap();
+        let task =
+            frame.output(DomainMessage::Remote(crate::remote::Message::Wire {
+                frame: wire::ServerFrame::Roster(roster),
+                received: std::time::Instant::now(),
+            }));
+        frame.drain(task).await;
+        let item = wire::Item {
+            id: uuid::Uuid::new_v4(),
+            kind: wire::Kind::Video,
+        };
+        for row_press in [true, false] {
+            let task = frame.output(DomainMessage::Remote(
+                crate::remote::Message::PlayOn {
+                    item: item.clone(),
+                    from: wire::From::Start,
+                },
+            ));
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            let texts = frame.text_bounds();
+            let bounds = texts
+                .0
+                .iter()
+                .find(|(text, _)| text == &name)
+                .expect("actual long device-name paragraph")
+                .1;
+            assert!(
+                bounds.height <= 44.1,
+                "two-line native name bound: {bounds:?}"
+            );
+            let measured = frame.measurement();
+            let find = |key| {
+                measured
+                    .nodes
+                    .iter()
+                    .find(|node| {
+                        node.id == Id::from(format!("remote-device:{key}"))
+                    })
+                    .unwrap()
+                    .bounds
+            };
+            let a = find(long.key.client_device_id);
+            let b = find(short.key.client_device_id);
+            assert!(
+                (a.x - b.x).abs() < 0.1 && (a.width - b.width).abs() < 0.1,
+                "fixed native action column: {a:?}, {b:?}"
+            );
+            assert!(
+                bounds.x + bounds.width <= a.x
+                    && a.x + a.width <= frame.size.width
+            );
+            frame.assert_native_action_visible(&Id::from(format!(
+                "remote-device:{}",
+                long.key.client_device_id
+            )));
+            if row_press {
+                frame.click_text(&name).await;
+            } else {
+                frame.click_text("Play here").await;
+            }
+            let mut frames = frames.lock().await;
+            let mut intents = vec![];
+            while let Ok(message) = frames.try_recv() {
+                if let wire::ClientFrame::Intent { intent, .. } = message {
+                    intents.push(intent);
+                }
+            }
+            assert_eq!(
+                intents.len(),
+                1,
+                "one explicit request per row/button press"
+            );
+            assert!(
+                matches!(&intents[0],wire::Intent::Play {to,item:sent,mode:wire::Mode::Now,..} if *to==long.key && *sent==item)
+            );
+        }
+    }
+}

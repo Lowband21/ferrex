@@ -1985,7 +1985,7 @@ impl ApiClient {
         device_id: uuid::Uuid,
         device_name: String,
     ) -> Result<String> {
-        #[derive(Deserialize)]
+        #[derive(serde::Deserialize)]
         struct Renamed {
             device_name: String,
         }

@@ -17,10 +17,10 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-struct Exchange {
-    status: u16,
-    response: Value,
-    gate: Option<oneshot::Receiver<()>>,
+pub(super) struct Exchange {
+    pub(super) status: u16,
+    pub(super) response: Value,
+    pub(super) gate: Option<oneshot::Receiver<()>>,
 }
 fn ok(response: impl serde::Serialize) -> Exchange {
     Exchange {
@@ -36,7 +36,7 @@ fn rejected(code: &str) -> Exchange {
         gate: None,
     }
 }
-async fn fixture(
+pub(super) async fn fixture(
     exchanges: Vec<Exchange>,
 ) -> (
     Arc<ApiClient>,
@@ -118,7 +118,7 @@ async fn fixture(
     });
     (client, observed, server)
 }
-async fn first_output(task: Task<DomainMessage>) -> DomainMessage {
+pub(super) async fn first_output(task: Task<DomainMessage>) -> DomainMessage {
     let mut stream =
         iced_runtime::task::into_stream(task).expect("HTTP task exists");
     while let Some(action) = stream.next().await {
@@ -139,7 +139,7 @@ fn reduce(state: &mut State, message: DomainMessage) -> Task<DomainMessage> {
         _ => Task::none(),
     }
 }
-async fn drain_http(state: &mut State, task: Task<DomainMessage>) {
+pub(super) async fn drain_http(state: &mut State, task: Task<DomainMessage>) {
     let mut tasks = vec![task];
     let mut count = 0;
     while let Some(task) = tasks.pop() {

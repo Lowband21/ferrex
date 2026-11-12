@@ -1025,6 +1025,36 @@ async fn cancellation_never_reports_exited_from_an_inactive_read_before_its_rece
 #[tokio::test]
 async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
 {
+    fn newer_owner(state: &mut State, channel: Uuid, different: bool) {
+        let ticket = bridge::retained_ticket(state).unwrap().clone();
+        let attempt = state.domains.player.state.playback_attempt;
+        let context = state.domains.player.state.playback_context.clone();
+        let generation = state.domains.player.state.playback_generation;
+        drop(super::super::update(
+            state,
+            ChannelsMessage::ModeLoaded(Ok(ChannelModeResponse {
+                mode: ChannelMode {
+                    revision: 12,
+                    active_channel_id: Some(if different {
+                        Uuid::new_v4()
+                    } else {
+                        channel
+                    }),
+                    device_id: Some(Uuid::new_v4()),
+                    generation: ticket.ticket.server_generation + 1,
+                },
+                sessions: vec![],
+            })),
+        ));
+        assert_eq!(state.domains.player.state.playback_attempt, attempt);
+        assert_eq!(state.domains.player.state.playback_context, context);
+        assert_eq!(state.domains.player.state.playback_generation, generation);
+        assert_eq!(
+            bridge::retained_ticket(state),
+            Some(&ticket),
+            "only authoritative ownership changed"
+        );
+    }
     for paused in [false, true] {
         for case in [
             "rejected",
@@ -1036,6 +1066,8 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             "replacement",
             "newer_same_owner_channel",
             "newer_different_channel",
+            "prior_newer_same_channel",
+            "prior_newer_different_channel",
             "local_resume",
         ] {
             let (mut state, response, channel) = pending(Case::Pause).await;
@@ -1085,6 +1117,13 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             } else {
                 PlaybackState::Playing
             };
+            if case.starts_with("prior_newer_") {
+                newer_owner(
+                    &mut state,
+                    channel,
+                    case == "prior_newer_different_channel",
+                );
+            }
             let id = Uuid::new_v4();
             drop(super::super::remote_playback::exit(&mut state, channel, id));
             assert!(state.domains.player.state.channel_suspended);
@@ -1093,11 +1132,12 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 drop(super::super::remote_playback::cancel(&mut state, id));
             } else if case == "context_not_dispatched"
                 || case == "context_uncertain"
+                || case.starts_with("prior_newer_")
             {
-                let delivery = if case == "context_not_dispatched" {
-                    PersonalDelivery::NotDispatched
-                } else {
+                let delivery = if case == "context_uncertain" {
                     PersonalDelivery::Uncertain
+                } else {
+                    PersonalDelivery::NotDispatched
                 };
                 drop(update(
                     &mut state,
@@ -1109,7 +1149,7 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 let status = super::super::remote_playback::status_for_command(
                     &state, channel, id,
                 );
-                if case == "context_not_dispatched" {
+                if case != "context_uncertain" {
                     assert!(
                         status.is_err(),
                         "positive non-dispatch must settle the original outcome"
@@ -1225,34 +1265,10 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 }
             }
             if case.starts_with("newer_") {
-                let ticket = bridge::retained_ticket(&state).unwrap().clone();
-                let attempt = state.domains.player.state.playback_attempt;
-                drop(super::super::update(
+                newer_owner(
                     &mut state,
-                    ChannelsMessage::ModeLoaded(Ok(ChannelModeResponse {
-                        mode: ChannelMode {
-                            revision: 12,
-                            active_channel_id: Some(
-                                if case == "newer_different_channel" {
-                                    Uuid::new_v4()
-                                } else {
-                                    channel
-                                },
-                            ),
-                            device_id: Some(Uuid::new_v4()),
-                            generation: ticket.ticket.server_generation + 1,
-                        },
-                        sessions: vec![],
-                    })),
-                ));
-                assert_eq!(
-                    state.domains.player.state.playback_attempt,
-                    attempt
-                );
-                assert_eq!(
-                    bridge::retained_ticket(&state),
-                    Some(&ticket),
-                    "only authoritative ownership changed"
+                    channel,
+                    case == "newer_different_channel",
                 );
             }
             if case == "replacement" {
@@ -1325,5 +1341,203 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
             }
             drop(response);
         }
+    }
+}
+
+#[tokio::test]
+async fn failed_actual_context_get_settles_undispatched_exit_and_waits_for_fresh_native_restore()
+ {
+    use super::super::{
+        desktop_rework_tests::{Exchange, drain_http, first_output, fixture},
+        remote_playback,
+    };
+    for paused in [false, true] {
+        let (client, mut observed, server) = fixture(vec![Exchange {
+            status: 500,
+            response: serde_json::json!({"error":{"code":"read_failed","status":500,"message":"context unavailable"}}),
+            gate: None,
+        }]).await;
+        let (mut state, _, channel) = pending(Case::Pause).await;
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_runtime
+            .as_mut()
+            .unwrap()
+            .discard_pending();
+        let c = &mut state.domains.ui.state.channels.personal_playback;
+        c.pending = None;
+        c.sending = false;
+        c.context_valid = false;
+        c.api = Some(client.personal_channel_api().unwrap());
+        let late_context = Context {
+            mode: NegotiatedChannelModeResponse {
+                mode: c.mode.clone(),
+                sessions: c
+                    .sessions
+                    .values()
+                    .cloned()
+                    .map(ChannelSessionDocument::Personal)
+                    .collect(),
+            },
+            definition: PersonalChannelDefinitionV2 {
+                id: channel,
+                schema_version: 2,
+                revision: 1,
+                title: "Context read fixture".into(),
+                archived: false,
+                source_order: SourceOrder::Ordered,
+                turn_length: TurnLength::OneItem,
+                sources: vec![],
+                follow_role: None,
+            },
+            device_id: Uuid::new_v4(),
+        };
+        state.domains.player.state.channel_suspended = false;
+        state
+            .domains
+            .player
+            .state
+            .external_mpv_snapshot
+            .as_mut()
+            .unwrap()
+            .state = if paused {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
+        };
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let admitted = commands.clone();
+        bridge::source_restore_test_port(&mut state, move |player, paused| {
+            let mut commands = admitted.lock().unwrap();
+            commands.push(paused);
+            if commands.len() == 1 {
+                let snapshot = player.external_mpv_snapshot.as_mut().unwrap();
+                snapshot.state = PlaybackState::Paused;
+                snapshot.last_sequence = Some(EventSequence::new(
+                    snapshot.last_sequence.unwrap().get() + 1,
+                ));
+            }
+            true
+        });
+        let id = Uuid::new_v4();
+        let work = remote_playback::exit(&mut state, channel, id);
+        assert_eq!(*commands.lock().unwrap(), vec![true]);
+        let result = task_message(&state, first_output(work).await);
+        let DomainMessage::Ui(UiMessage::Channels(
+            ChannelsMessage::PersonalPlayback(Message::Context(
+                got,
+                Err(error),
+            )),
+        )) = result
+        else {
+            panic!(
+                "actual GET must fail before preparing the Exit: {result:?}"
+            );
+        };
+        assert_eq!(got, id);
+        assert_eq!(error.delivery, PersonalDelivery::ReadOnly);
+        let follow = update(&mut state, Message::Context(got, Err(error)));
+        drain_http(&mut state, follow).await;
+        server.await.unwrap();
+        let (route, body) = observed.recv().await.unwrap();
+        assert!(
+            route.starts_with("GET "),
+            "only context reads reach HTTP: {route}"
+        );
+        assert!(body.is_null());
+        assert!(observed.try_recv().is_err(), "no Exit POST");
+        assert!(
+            remote_playback::status_for_command(&state, channel, id).is_err()
+        );
+        assert!(
+            !state
+                .domains
+                .ui
+                .state
+                .channels
+                .remote_operation
+                .as_ref()
+                .unwrap()
+                .submitted
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .preparing
+                .is_none()
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .pending
+                .is_none()
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_runtime
+                .as_ref()
+                .unwrap()
+                .commands
+                .pending
+                .is_none()
+        );
+        assert_eq!(update(&mut state, Message::Retry).units(), 0);
+        assert_eq!(
+            update(&mut state, Message::Context(id, Ok(late_context))).units(),
+            0,
+            "late successful Context cannot revive Exit"
+        );
+        drop(remote_playback::cancel(&mut state, id));
+        assert_eq!(
+            remote_playback::cancellation_status(&state, channel, id),
+            remote_playback::CancellationStatus::NoEffect
+        );
+        let attempt = state.domains.player.state.playback_attempt;
+        let bridge::SourceRestoreStatus::Pending(expected) =
+            remote_playback::restore_no_effect(&mut state, id)
+        else {
+            panic!("admission alone cannot restore Playing or Paused");
+        };
+        assert_eq!(*commands.lock().unwrap(), vec![true, paused]);
+        assert_eq!(state.domains.player.state.playback_attempt, attempt);
+        let snapshot = state
+            .domains
+            .player
+            .state
+            .external_mpv_snapshot
+            .as_mut()
+            .unwrap();
+        snapshot.state = if paused {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
+        };
+        snapshot.last_sequence =
+            Some(EventSequence::new(expected.after_sequence.unwrap() + 1));
+        assert_eq!(
+            remote_playback::restore_no_effect(&mut state, id),
+            bridge::SourceRestoreStatus::Restored(expected)
+        );
+        assert_eq!(
+            *commands.lock().unwrap(),
+            vec![true, paused],
+            "restoration setter is idempotent"
+        );
+        assert!(!state.domains.player.state.channel_suspended);
     }
 }

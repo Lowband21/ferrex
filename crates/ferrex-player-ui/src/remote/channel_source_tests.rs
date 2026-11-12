@@ -112,8 +112,9 @@ async fn results(
 async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_uncertainty_and_deadline()
  {
     for paused in [false, true] {
-        for failure in ["not-dispatched", "rejected", "uncertain"] {
-            let dispatched = failure != "not-dispatched";
+        for failure in ["not-dispatched", "read-only", "rejected", "uncertain"]
+        {
+            let dispatched = matches!(failure, "rejected" | "uncertain");
             for replacement in [
                 "none",
                 "back",
@@ -122,7 +123,12 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                 "expired",
                 "remote-same-channel",
                 "remote-other-channel",
+                "before-same-channel",
+                "before-other-channel",
             ] {
+                if dispatched && replacement.starts_with("before-") {
+                    continue;
+                }
                 let mut wire: NegotiatedChannelCommandResponse = serde_json::from_value(
                     serde_json::from_str::<Value>(include_str!(concat!(
                         env!("CARGO_MANIFEST_DIR"),
@@ -137,11 +143,9 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                 else {
                     panic!()
                 };
-                active.status = if paused {
-                    PersonalSessionStatus::Paused
-                } else {
-                    PersonalSessionStatus::Playing
-                };
+                // Start.Paused retains a Playing server session while the
+                // captured native source is actually paused.
+                active.status = PersonalSessionStatus::Playing;
                 let installed = active.ticket.clone().unwrap();
                 let channel = active.channel_id;
                 let device = Uuid::new_v4();
@@ -215,6 +219,18 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                 state.domains.player.state.identified_playback=Some(ferrex_player_playback::channel_mode::IdentifiedPlaybackBinding::PersonalChannel(installed.clone()));
                 state.domains.ui.state.channels.mode.mode = mode.clone();
                 state.domains.ui.state.channels.device_id = device;
+                // A real installed source already has its authoritative
+                // personal document; the descriptor must not fall back to finite.
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .retain_queue(definition.clone(), active.clone());
+                assert!(
+                    matches!(remote_playback::descriptor(&state),Some((id,true,_)) if id==channel)
+                );
                 let frames: Vec<remote_wire::ServerFrame> =
                     serde_json::from_str(include_str!(concat!(
                         env!("CARGO_MANIFEST_DIR"),
@@ -276,6 +292,20 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                         true
                     },
                 );
+                if replacement.starts_with("before-") {
+                    state.domains.ui.state.channels.mode.mode = ChannelMode {
+                        revision: mode.revision + 10,
+                        active_channel_id: Some(
+                            if replacement == "before-same-channel" {
+                                channel
+                            } else {
+                                Uuid::new_v4()
+                            },
+                        ),
+                        device_id: Some(Uuid::new_v4()),
+                        generation: mode.generation + 2,
+                    };
+                }
                 let intent = remote_wire::IntentKey {
                     controller: remote_wire::DeviceKey {
                         account_id: account,
@@ -305,14 +335,31 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                         received: Instant::now(),
                     },
                 ));
-                assert!(state.domains.player.state.channel_suspended);
-                assert_eq!(
-                    controls.lock().unwrap().0,
-                    vec![true],
-                    "real source suspension setter admission"
+                assert!(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .remote_operation
+                        .as_ref()
+                        .is_some_and(|operation| operation.id == exit_id
+                            && operation.personal
+                            && operation.exiting)
                 );
-                acknowledge(&mut state, &controls, 2);
-
+                if replacement.starts_with("before-") {
+                    if !controls.lock().unwrap().1.is_empty() {
+                        acknowledge(&mut state, &controls, 2);
+                    }
+                } else {
+                    assert!(state.domains.player.state.channel_suspended);
+                    assert_eq!(
+                        controls.lock().unwrap().0,
+                        vec![true],
+                        "real source suspension setter admission"
+                    );
+                    acknowledge(&mut state, &controls, 2);
+                }
                 let task = if dispatched {
                     personal_playback::update(
                         &mut state,
@@ -361,7 +408,9 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                         device_id: Some(Uuid::new_v4()),
                         generation: mode.generation + 2,
                     };
-                } else if replacement != "none" {
+                } else if replacement != "none"
+                    && !replacement.starts_with("before-")
+                {
                     let task = remote::local_start(&mut state);
                     drain_actual(&mut state, task).await;
                     if replacement == "back" {
@@ -395,7 +444,12 @@ async fn failed_source_exit_waits_for_actual_native_restore_and_respects_input_u
                     drain_actual(&mut state, task).await;
                 } else {
                     drop(release);
-                    let error=ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::NotDispatched);
+                    let delivery = if failure == "read-only" {
+                        ferrex_player_api::channels::PersonalDelivery::ReadOnly
+                    } else {
+                        ferrex_player_api::channels::PersonalDelivery::NotDispatched
+                    };
+                    let error=ferrex_player_api::channels::PersonalChannelError::protocol(delivery);
                     let task = personal_playback::update(
                         &mut state,
                         personal_playback::Message::Context(

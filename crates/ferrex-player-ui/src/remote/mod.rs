@@ -2215,6 +2215,12 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_protocol_frames(
+    state: &State,
+) -> Arc<Mutex<mpsc::Receiver<ClientFrame>>> {
+    state.remote.rx.clone()
+}
+#[cfg(test)]
 pub(crate) fn expire_test_command(state: &mut State, id: Uuid) {
     state.remote.arrivals.get_mut(&id).unwrap().0 =
         Instant::now() - Duration::from_secs(46);

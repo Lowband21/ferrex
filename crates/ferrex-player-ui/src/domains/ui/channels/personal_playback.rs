@@ -969,8 +969,13 @@ pub(crate) fn update(
                     );
                     c.error = Some(error.clone());
                     let user_intent = queued.capture.is_user_intent();
-                    let not_dispatched =
-                        error.delivery == PersonalDelivery::NotDispatched;
+                    // Context reads precede preparation of this mutation. A
+                    // ReadOnly failure is still positive non-dispatch of Exit.
+                    let not_dispatched = matches!(
+                        error.delivery,
+                        PersonalDelivery::NotDispatched
+                            | PersonalDelivery::ReadOnly
+                    );
                     if not_dispatched {
                         if !queued.checkpoint {
                             c.failed_control = Some(queued.capture);

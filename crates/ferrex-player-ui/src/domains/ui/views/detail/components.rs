@@ -2970,7 +2970,7 @@ fn media_rail_card_content(
 
     if let Some(progress) = item.progress {
         content = content
-            .push(iced::widget::progress_bar(0.0..=1.0, progress).height(3));
+            .push(iced::widget::progress_bar(0.0..=1.0, progress).girth(3));
     }
     if item.selected {
         container(content)

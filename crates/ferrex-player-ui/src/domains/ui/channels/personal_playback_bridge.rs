@@ -175,10 +175,9 @@ impl SourceContinuation {
         let current = super::personal_playback::authoritative_mode(
             &state.domains.ui.state.channels,
         );
-        if current.revision > self.mode.revision
-            && (current.active_channel_id != Some(ticket.channel_id)
-                || current.generation != ticket.server_generation
-                || current.device_id != self.mode.device_id)
+        if current.active_channel_id != Some(ticket.channel_id)
+            || current.generation != ticket.server_generation
+            || current.device_id != self.mode.device_id
         {
             return SourceRestoreStatus::NotApplicable;
         }
