@@ -1,8 +1,14 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.ferrex.android.ui.home
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +51,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,6 +129,7 @@ internal fun LibraryDestinationContent(
     onRetryQuery: () -> Unit = onSyncSelected,
     contextContent: (@Composable () -> Unit)? = null,
 ) {
+    val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
     var showStatus by remember { mutableStateOf(false) }
     var showRecovery by remember { mutableStateOf(false) }
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
@@ -182,12 +188,18 @@ internal fun LibraryDestinationContent(
                     }
                     items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
                         val card = activeCards[index]
+                        val chosen=selection?.selected(card.route)==true
+                        val select={ selection?.toggle(card.route); Unit }
+                        val open={ if(selection?.active==true) select() else onSelect(card) }
+                        val selectedModifier=Modifier.semantics {selected=chosen}.then(if(chosen) Modifier.border(2.dp,MaterialTheme.colorScheme.primary) else Modifier)
+
                         if (layout == PhoneLibraryViewMode.Wide) {
                             FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
                                 mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                 MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
                                 card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
+                                onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
+                                modifier=selectedModifier.combinedClickable(onClick=open,onLongClick=select,onLongClickLabel="Select ${card.title}",role=Role.Button),
                                 availability = if (onPlay == null) "Open Details to choose playback" else null,
                                 testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
                         } else {
@@ -195,7 +207,7 @@ internal fun LibraryDestinationContent(
                                 mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                 card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
                                 layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
-                                state = MobileMediaCardState(), onClick = { onSelect(card) },
+                                state = MobileMediaCardState(), onClick = open, onLongClick=select, modifier=selectedModifier,
                                 testTag = "browse-member-${card.stableKey}")
                         }
                     }

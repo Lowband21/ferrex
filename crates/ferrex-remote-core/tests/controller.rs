@@ -109,3 +109,30 @@ fn production_deadlines_control_loading_cap_and_late_reports() {
         })
     );
 }
+
+#[test]
+fn failed_status_at_original_deadline_preserves_restoration_detail() {
+    let wait = IntentWait::new(&play(), 0);
+    let mut state = idle();
+    let reason = FailedReason::LoadFailed {
+        detail: Text::new(
+            "Could not confirm cleanup or resume on the original device.",
+        )
+        .unwrap(),
+    };
+    let status = Status::Failed {
+        reason: reason.clone(),
+    };
+    assert_eq!(
+        wait.consume(
+            &mut state,
+            IntentKey {
+                controller: key(1),
+                id: uuid(800)
+            },
+            20_000_000,
+            Some(&status),
+        ),
+        Some(IntentOutcome::Failed { reason }),
+    );
+}

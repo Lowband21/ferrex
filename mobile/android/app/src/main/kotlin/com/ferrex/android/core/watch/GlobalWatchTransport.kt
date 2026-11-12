@@ -26,6 +26,9 @@ internal interface GlobalWatchTransport {
     fun current(binding: GlobalWatchBinding): Boolean
     suspend fun query(binding: GlobalWatchBinding, query: GlobalWatchQuery): GlobalWatchReply<GlobalWatchResponse>
     suspend fun command(binding: GlobalWatchBinding, request: ManualWatchRequest, originalBody: String): GlobalWatchReply<ManualWatchReceipt>
+    suspend fun previewBulk(binding:GlobalWatchBinding,request:BulkWatchPreviewRequest):GlobalWatchReply<BulkWatchReceipt> = GlobalWatchReply.Failure("Bulk watch is unavailable",GlobalWatchDelivery.ReadOnly)
+    suspend fun bulkCommand(binding:GlobalWatchBinding,request:BulkWatchRequest,originalBody:String):GlobalWatchReply<BulkWatchReceipt> = GlobalWatchReply.Failure("Bulk watch is unavailable",GlobalWatchDelivery.NotDispatched)
+
 }
 
 /** Captured current authority only; no redirect, authenticator, cookie or implicit mutation retry. */
@@ -50,6 +53,14 @@ internal class OkHttpGlobalWatchTransport(client: OkHttpClient,
         return execute(binding, "/api/v1/watch/commands", originalBody, true) {
             globalWatchJson.decodeFromJsonElement<ManualWatchReceipt>(it)
         }
+    }
+    override suspend fun previewBulk(binding:GlobalWatchBinding,request:BulkWatchPreviewRequest):GlobalWatchReply<BulkWatchReceipt> =
+        execute(binding,"/api/v1/watch/bulk/preview",globalWatchJson.encodeToString(BulkWatchPreviewRequest.serializer(),request),false) {
+            globalWatchJson.decodeFromJsonElement<BulkWatchReceipt>(it)
+        }
+    override suspend fun bulkCommand(binding:GlobalWatchBinding,request:BulkWatchRequest,originalBody:String):GlobalWatchReply<BulkWatchReceipt> {
+        if(runCatching { require(originalBody.toByteArray().size<=65536);require(manualWatchStrictJson.decodeFromString<BulkWatchRequest>(originalBody)==request) }.isFailure) return invalid()
+        return execute(binding,"/api/v1/watch/bulk",originalBody,true) {globalWatchJson.decodeFromJsonElement<BulkWatchReceipt>(it)}
     }
     private fun invalid() = GlobalWatchReply.Failure("Watch request is invalid", GlobalWatchDelivery.NotDispatched)
     private suspend fun <T> execute(binding: GlobalWatchBinding, path: String, body: String, mutation: Boolean,
@@ -81,9 +92,9 @@ internal class OkHttpGlobalWatchTransport(client: OkHttpClient,
                 if (!response.isSuccessful) {
                     val error = envelope["error"] as? JsonObject
                     val code = error?.get("code")?.jsonPrimitive?.contentOrNull?.takeIf { it.matches(Regex("[a-z0-9_]{1,128}")) }
-                    val rejected = response.code in 400..499 && error?.get("status")?.jsonPrimitive?.intOrNull == response.code &&
+                    val rejected = (response.code in 400..499 || response.code==503 && code in setOf("watch_retry","channel_retry")) && error?.get("status")?.jsonPrimitive?.intOrNull == response.code &&
                         error?.get("delivery")?.jsonPrimitive?.contentOrNull == "rejected"
-                    return@withContext GlobalWatchReply.Failure("Watch request returned HTTP ${response.code}",
+                    return@withContext GlobalWatchReply.Failure(error?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf {it.length<=2048} ?: "Watch request returned HTTP ${response.code}",
                         if (mutation && rejected) GlobalWatchDelivery.Rejected else uncertain, code)
                 }
                 require(envelope["status"]?.jsonPrimitive?.content == "success")

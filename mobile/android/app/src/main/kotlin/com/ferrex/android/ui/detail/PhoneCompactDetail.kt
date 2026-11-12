@@ -1,9 +1,13 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.ferrex.android.ui.detail
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -288,6 +292,7 @@ private fun PhoneDetailRail(
     serverUrl: String,
     callbacks: DetailPrimitiveCallbacks,
 ) {
+    val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
     val playableRail = rail.items.any { it.playbackContract != null }
     val showSubtitleSlot = playableRail || rail.items.any { !it.subtitle.isNullOrBlank() }
     val showBadgeSlot = rail.items.any { !it.badge.isNullOrBlank() }
@@ -302,12 +307,20 @@ private fun PhoneDetailRail(
         }
         LazyRow(state = railState, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rail.items.zip(presentation.items), key = { (_, itemPresentation) -> itemPresentation.renderKey }) { (item, view) ->
+                val selectable=item.route?.takeIf {it.mediaType==com.ferrex.android.core.browse.BrowseMediaType.Episode}
+                val chosen=selectable?.let {selection?.selected(it)}==true
+                val toggle={selectable?.let {selection?.toggle(it)};Unit}
+
                 Surface(
                     modifier = Modifier.width(view.media.sizing.width).testTag(view.testTag)
-                        .semantics(mergeDescendants = true) { contentDescription = view.contentDescription }
-                        .then(if (view.activatable) Modifier.clickable(role = Role.Button) { callbacks.onRailItemActivated(rail, item) } else Modifier),
+                        .semantics(mergeDescendants = true) { contentDescription = view.contentDescription; selected=chosen }
+                        .then(if (view.activatable) Modifier.combinedClickable(role = Role.Button,
+                            onClick={if(selection?.active==true && selectable!=null) toggle() else callbacks.onRailItemActivated(rail,item)},
+                            onLongClick=if(selectable!=null) toggle else null,onLongClickLabel=if(selectable!=null) "Select ${item.title}" else null) else Modifier),
                     shape = RoundedCornerShape(10.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
-                    shadowElevation = 2.dp, border = BorderStroke(if (item.selected) 2.dp else 1.dp, if (item.selected) ModernBrowseTheme.Teal else Color(0xFF293C44)),
+                    shadowElevation = 2.dp, border = BorderStroke(
+                        if (chosen || item.selected) 2.dp else 1.dp,
+                        when { chosen -> MaterialTheme.colorScheme.primary; item.selected -> ModernBrowseTheme.Teal; else -> Color(0xFF293C44) }),
                 ) {
                     Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
@@ -318,7 +331,7 @@ private fun PhoneDetailRail(
                             color = ModernBrowseTheme.Muted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (showBadgeSlot) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
                             color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        item.playbackContract?.takeIf { rail.isAvailable }?.let { contract ->
+                        item.playbackContract?.takeIf { rail.isAvailable && selection?.active != true }?.let { contract ->
                             TextButton(onClick = { callbacks.onPlaybackContract(contract) }, modifier = Modifier.heightIn(min = 48.dp)
                                 .semantics { contentDescription = item.playLabel ?: "Play ${item.title}" }) { Text(item.playLabel ?: "Play") }
                         }

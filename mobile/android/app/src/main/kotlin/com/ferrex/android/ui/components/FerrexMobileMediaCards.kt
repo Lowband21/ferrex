@@ -7,6 +7,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -182,6 +184,7 @@ object MobileMediaCardPresenter {
 }
 
 /** Source043 uses compact copy below the artwork, without another card shell or action badges. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FerrexMobileMediaCard(
     title: String,
@@ -200,6 +203,7 @@ fun FerrexMobileMediaCard(
     contentDescription: String? = null,
     alignTitleRows: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val fallback = remember(art, resolution, serverUrl, fallbackPolicy) {
         if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) {
@@ -213,8 +217,8 @@ fun FerrexMobileMediaCard(
         modifier = modifier
             .heightIn(min = 48.dp)
             .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
-            .then(if (onClick == null) Modifier else Modifier.clickable(
-                enabled = cardState.enabled, role = Role.Button, onClick = onClick,
+            .then(if (onClick == null) Modifier else Modifier.combinedClickable(
+                enabled = cardState.enabled, role = Role.Button, onClick = onClick, onLongClick=onLongClick, onLongClickLabel=onLongClick?.let { "Select $title" },
             ))
             .semantics(mergeDescendants = true) {
                 this.contentDescription = description

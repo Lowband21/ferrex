@@ -112,6 +112,27 @@ pub struct Player {
     pub fail_next_load: Option<Text>,
     pub pending_load: Option<Command>,
 }
+impl Player {
+    fn cancel_channel_load(&mut self) {
+        if self
+            .pending_load
+            .as_ref()
+            .is_some_and(|c| matches!(c.body, CommandBody::LoadChannel { .. }))
+        {
+            let cancelled = self.pending_load.take().unwrap();
+            if self.seen.len() == 64 {
+                self.seen.pop_front();
+            }
+            self.seen.push_back((
+                cancelled.id,
+                CommandResult::Err {
+                    detail: Text::new("Playback was closed on this device.")
+                        .unwrap(),
+                },
+            ));
+        }
+    }
+}
 /// A virtual adapter, not evidence for native entry points. Dedupe is deliberately
 /// bounded and volatile; no physical exactly-once claim is made after cache eviction.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -552,7 +573,10 @@ impl Sim {
             };
         }
         let p = self.players.get_mut(&l).expect("registered virtual target");
-        if let Some(intent) = c.intent
+        if !matches!(
+            c.body,
+            CommandBody::ExitChannel { .. } | CommandBody::LoadChannel { .. }
+        ) && let Some(intent) = c.intent
             && let Some(receipt) =
                 p.state.last_intents.iter().find(|h| h.intent == intent)
         {
@@ -671,6 +695,15 @@ impl Sim {
                         });
                     }
                     CommandBody::ExitChannel { session, channel } => {
+                        if p.pending_load.as_ref().is_some_and(|load| {
+                            load.intent == c.intent && c.intent.is_some()
+                                && matches!(&load.body, CommandBody::LoadChannel { session: id, channel: target, .. }
+                                    if id == session && target == channel)
+                        }) {
+                            // Virtual exact-operation native suppression only.
+                            // Tests still control the separate Exit settlement.
+                            p.cancel_channel_load();
+                        }
                         if p.state.session.as_ref().is_some_and(|s| {
                             s.id == *session
                                 && s.channel.as_ref() == Some(channel)
@@ -684,6 +717,7 @@ impl Sim {
                         channel,
                         start,
                     } => {
+                        p.pending_load = None;
                         let mut current = self::session(
                             700,
                             if *start == Start::Paused {
@@ -818,6 +852,12 @@ impl Sim {
         p.pending_load = Some(c);
         self.report(l);
     }
+    /// Hold a channel acquisition before native installation. HTTP ownership and
+    /// cancellation settlement are deliberately supplied separately by each test.
+    pub fn begin_channel_load(&mut self, l: LinkId, c: Command) {
+        assert!(matches!(c.body, CommandBody::LoadChannel { .. }));
+        self.players.get_mut(&l).unwrap().pending_load = Some(c);
+    }
     pub fn complete_load(&mut self, l: LinkId, c: &Command) -> bool {
         if !self.is_current(l)
             || !self.players[&l]
@@ -851,8 +891,16 @@ impl Sim {
     }
     pub fn local_start(&mut self, l: LinkId, session: Session) {
         let p = self.players.get_mut(&l).unwrap();
+        p.cancel_channel_load();
         p.pending_load = None;
         p.state.session = Some(session);
+        self.report(l);
+    }
+    pub fn local_stop(&mut self, l: LinkId) {
+        let p = self.players.get_mut(&l).unwrap();
+        p.cancel_channel_load();
+        p.pending_load = None;
+        p.state.session = None;
         self.report(l);
     }
     pub fn execute(&mut self, l: LinkId, c: Command) {

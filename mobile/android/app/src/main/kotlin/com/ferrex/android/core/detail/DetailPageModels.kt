@@ -79,6 +79,7 @@ data class DetailSeasonSelector(
     val entries: List<DetailRailItem>,
     val actions: List<DetailPageAction> = emptyList(),
     val playbackFacts: DetailFacts? = null,
+    val watchFacts: DetailFacts? = null,
 )
 data class DetailParentLink(val label: String, val route: MediaRouteArgs)
 
@@ -219,6 +220,7 @@ data class DetailPageAction(
     val playbackContract: PlaybackRouteContract? = null,
     val targetId: String? = null,
     val targetWatched: Boolean? = null,
+    val bulkScope: com.ferrex.android.core.watch.BulkWatchScope? = null,
     /** The Rust action it shows, and the effect Rust names for it: a tap is stepped as Activate (I2). */
     val source: com.ferrex.presentation.core.DetailActionKind? = null,
     val effect: com.ferrex.presentation.core.DetailEffect? = null,
@@ -691,9 +693,9 @@ object DetailPageMapper {
     )
 
     /** Series and season watch facts from the aggregate status, when the series has a TMDB id. */
-    private fun aggregateWatch(tmdbId: Long?, watched: Boolean?, pending: Boolean): WatchFacts? = tmdbId?.let {
+    private fun aggregateWatch(tmdbId: Long?, watched: Boolean?, pending: Boolean, count: Int? = null, completed: Int = 0, inProgress: Int = 0): WatchFacts? = tmdbId?.let {
         WatchFacts(
-            knowledge = watched?.let { WatchKnowledge.Known(it, false) } ?: WatchKnowledge.Unavailable,
+            knowledge = if (count != null) WatchKnowledge.Partial(completed.toUInt(),count.toUInt(),inProgress.toUInt()) else watched?.let { WatchKnowledge.Known(it, false) } ?: WatchKnowledge.Unavailable,
             pending = pending,
             manual = watched != null,
             clear = false,
@@ -760,7 +762,7 @@ object DetailPageMapper {
                 completed = seriesStatus?.isCompleted == true,
                 progress = EpisodeProgress.Ready,
             ),
-            watch = aggregateWatch(series.tmdbId, seriesStatus?.isCompleted, seriesStatus?.pendingMutation == true),
+            watch = aggregateWatch(series.tmdbId, seriesStatus?.isCompleted, seriesStatus?.pendingMutation == true, seriesStatus?.totalEpisodes, seriesStatus?.watched ?: 0, seriesStatus?.inProgress ?: 0),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
             recovery = DetailPageActions.recoveryKinds(result.route),
@@ -768,7 +770,7 @@ object DetailPageMapper {
         )
         val view = detailPageView(facts)
         return Plan(view, facts, { subject, _ -> if (subject == PlaySubject.NEXT) nextContract ?: startOver else startOver },
-            series.tmdbId?.toString(), result.route.libraryId,
+            series.id, result.route.libraryId,
             playbackEpisode = detail.episodes.firstOrNull { it.id == (nextContract ?: startOver)?.logicalMediaId },
             playbackProgress = (nextContract ?: startOver)?.logicalMediaId?.let(watchState::mediaProgress))
     }
@@ -803,7 +805,7 @@ object DetailPageMapper {
                 completed = seasonStatus?.isCompleted == true,
                 progress = progress,
             ),
-            watch = aggregateWatch(series?.tmdbId, seasonStatus?.isCompleted, seriesStatus?.pendingMutation == true),
+            watch = aggregateWatch(series?.tmdbId, seasonStatus?.isCompleted, seriesStatus?.pendingMutation == true, seasonStatus?.total, seasonStatus?.watched ?: 0, seasonStatus?.inProgress ?: 0),
             networkActionsEnabled = networkActionsEnabled,
             networkActionMessage = networkActionMessage,
             recovery = DetailPageActions.recoveryKinds(route),
@@ -818,7 +820,7 @@ object DetailPageMapper {
                     ?: DetailRouteContracts.episodeStartOver(choice.first, route)
                 else -> DetailRouteContracts.episodeStartOver(choice.first, route)
             }
-        }, series?.tmdbId?.toString() ?: season.id, route.libraryId,
+        }, season.id, route.libraryId,
             statusNote = view.status?.en?.takeIf { progress is EpisodeProgress.Unavailable },
             playbackEpisode = choice?.first ?: first, playbackProgress = choice?.second)
     }
@@ -941,6 +943,19 @@ object DetailPageMapper {
             is StartRequest.At -> DetailRouteContracts.episodeResume(target, seasonProgress, result.route)
             else -> DetailRouteContracts.episodeServerResume(target, result.route)
         } } }, null, result.route.libraryId, playbackEpisode = seasonTarget, playbackProgress = seasonProgress)
+        val selectedStatus = selectedSeason?.seasonNumber?.let { seriesStatus?.seasons?.get(it) }
+        val seasonWatchFacts = aggregateWatch(series.tmdbId, selectedStatus?.isCompleted,
+            seriesStatus?.pendingMutation == true, selectedStatus?.total, selectedStatus?.watched ?: 0,
+            selectedStatus?.inProgress ?: 0)?.let {
+            DetailPageActions.watchFacts(DetailKind.SEASON, it, networkActionsEnabled, networkActionMessage)
+        }
+        val seasonWatchActions = selectedSeason?.let { season -> seasonWatchFacts?.let { facts ->
+            memo(listOf(result, watchState), listOf("season-watch", season.id, networkActionsEnabled, networkActionMessage)) {
+                Plan(detailPageView(facts), facts, { _, _ -> null }, season.id, result.route.libraryId)
+            }.actions.filter { it.effect is com.ferrex.presentation.core.DetailEffect.Watch }.map { action ->
+                action.copy(bulkScope = com.ferrex.android.core.watch.BulkWatchScope.Season(season.id))
+            }
+        } }.orEmpty()
 
         // Art-bearing rail order and contents must match DetailPageMapper.imageKeys (parity-tested).
         val rails = listOf(
@@ -980,7 +995,9 @@ object DetailPageMapper {
             recovery = plan.recovery(libraryFreshness),
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
-        ).copy(seasonSelector = selectedSeason?.let { DetailSeasonSelector(it.id, selectedEpisode, rails.first().items, seasonPlan.actions.filter { action -> action.effect is com.ferrex.presentation.core.DetailEffect.Play }, seasonFacts) },
+        ).copy(seasonSelector = selectedSeason?.let { DetailSeasonSelector(it.id, selectedEpisode, rails.first().items,
+            seasonPlan.actions.filter { action -> action.effect is com.ferrex.presentation.core.DetailEffect.Play } + seasonWatchActions,
+            seasonFacts, seasonWatchFacts) },
             rails = plan.rails(rails).map { rail -> if (rail.kind == DetailRailKind.Episodes)
                 rail.copy(items = rail.items.map { it.copy(selected = it.stableId == selectedEpisode) }) else rail },
             actions = plan.actions)

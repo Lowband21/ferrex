@@ -43,8 +43,14 @@ impl IntentWait {
         status: Option<&Status>,
     ) -> Option<IntentOutcome> {
         let outcome = if self.expired(now_us) {
+            // A failed status delivered at the original bound may contain the
+            // hub's factual inability to restore a channel source. Keep that
+            // reason; neither a late success nor this failure extends the wait.
             IntentOutcome::Failed {
-                reason: FailedReason::Timeout,
+                reason: match status {
+                    Some(Status::Failed { reason }) => reason.clone(),
+                    _ => FailedReason::Timeout,
+                },
             }
         } else {
             match status? {
@@ -65,6 +71,10 @@ impl IntentWait {
 
 /// Record execution only after its actual native effect. Intermediate shared work
 /// and an inapplicable ownership correction cannot complete a whole Move.
+/// Channel phases retain the Move relation for settlement and native continuation
+/// guards. Only the original destination Load may record its final native effect;
+/// source restoration never completes that failed Move. Adapters retain each exact
+/// command receipt independently, including errors with no installed session.
 /// Existing controller-consumed receipts are immutable here.
 pub fn remember_execution(
     state: &mut DeviceState,
@@ -89,6 +99,28 @@ pub fn remember_execution(
         | CommandBody::Follow { .. }
         | CommandBody::Discard { .. }
         | CommandBody::ExitChannel { .. } => return,
+        CommandBody::LoadChannel {
+            session,
+            owner_rev,
+            channel,
+            start,
+        } if !state.session.as_ref().is_some_and(|s| {
+            command.id
+                == command_id(s.timeline.clock_id, intent, b"load-channel")
+                && s.id == *session
+                && s.owner_rev == *owner_rev
+                && s.channel.as_ref() == Some(channel)
+                && s.role == Role::Leader
+                && s.rendering
+                    == if *start == Start::Paused {
+                        Rendering::Paused
+                    } else {
+                        Rendering::Playing
+                    }
+        }) =>
+        {
+            return;
+        }
         CommandBody::Adopt {
             session,
             item,

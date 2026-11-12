@@ -1401,7 +1401,8 @@ internal fun TvHomeScreen(
             onClearProgress = { mediaId -> runNetworkAction { watchRepository?.clearProgress(mediaId) } },
             onMarkMovieWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markMovieWatched(mediaId, watched) } },
             onMarkEpisodeWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markEpisodeWatched(mediaId, watched) } },
-            onMarkSeriesWatched = { tmdbId, watched -> runNetworkAction { watchRepository?.markSeriesWatched(tmdbId, watched) } },
+            onMarkSeriesWatched = { _, _ -> },
+            onBulkWatch = { target,watched -> coroutineScope.launch { watchRepository?.bulkWatch?.request(target,watched) {com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)} } },
             manualWatch = detailManualWatch,
             onManualWatch = { original -> coroutineScope.launch {
                 if (nav.isCurrent(watchDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) {
@@ -1478,6 +1479,7 @@ internal fun TvHomeScreen(
     }
     }
     }
+    com.ferrex.android.ui.watch.BulkWatchDialog(watchRepository?.bulkWatch, {com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)})
     if (collectionActionId != null) {
         val dismissAction = { collectionActionId = null; collectionActionBusy = false; collectionActionError = null; collectionActionRetry = null }
         Dialog(onDismissRequest = dismissAction) {

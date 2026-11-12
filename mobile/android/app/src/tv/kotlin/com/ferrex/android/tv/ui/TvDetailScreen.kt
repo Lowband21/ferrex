@@ -139,6 +139,7 @@ internal fun TvMediaDetailScreen(
     onMarkMovieWatched: (String, Boolean) -> Unit,
     onMarkEpisodeWatched: (String, Boolean) -> Unit,
     onMarkSeriesWatched: (Long, Boolean) -> Unit,
+    onBulkWatch: ((com.ferrex.android.core.watch.BulkWatchScope, Boolean) -> Unit)? = null,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -195,6 +196,8 @@ internal fun TvMediaDetailScreen(
     val watchRevision = manual?.facts?.let(watchSession::show)
     val seasonSession = remember(page?.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
     val seasonRevision = page?.seasonSelector?.playbackFacts?.let(seasonSession::show)
+    val seasonWatchSession = remember(page?.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
+    val seasonWatchRevision = page?.seasonSelector?.watchFacts?.let(seasonWatchSession::show)
     val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
     val railStates = retainedRailStates ?: localRailStates
     val stagePresentation = remember(page) { page?.let { DetailPrimitivePresenter.stage(it, DetailSurfaceInteractionMode.TvDpad) } }
@@ -294,8 +297,9 @@ internal fun TvMediaDetailScreen(
                     // Rust returns for that view's revision is carried out (a stale tap is dropped).
                     val record = manual?.actions?.any { it.first == action } == true
                     val season = action.effect is com.ferrex.presentation.core.DetailEffect.Play && page?.seasonSelector?.actions?.contains(action) == true
-                    val revision = if (record) watchRevision else if (season) seasonRevision else pageRevision
-                    if (revision != null && (if (record) watchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchDetailAction(
+                    val seasonWatch = action.bulkScope != null && page?.seasonSelector?.actions?.contains(action) == true
+                    val revision = if (record) watchRevision else if (seasonWatch) seasonWatchRevision else if (season) seasonRevision else pageRevision
+                    if (revision != null && (if (record) watchSession else if (seasonWatch) seasonWatchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchDetailAction(
                         page = page,
                         manualWatch = manual,
                         onManualWatch = onManualWatch,
@@ -310,6 +314,7 @@ internal fun TvMediaDetailScreen(
                         onMarkMovieWatched = onMarkMovieWatched,
                         onMarkEpisodeWatched = onMarkEpisodeWatched,
                         onMarkSeriesWatched = onMarkSeriesWatched,
+                        onBulkWatch = onBulkWatch,
                         onPlaybackContract = onPlaybackContract,
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
@@ -933,6 +938,7 @@ private fun DetailPageAction.dispatchDetailAction(
     onMarkMovieWatched: (String, Boolean) -> Unit,
     onMarkEpisodeWatched: (String, Boolean) -> Unit,
     onMarkSeriesWatched: (Long, Boolean) -> Unit,
+    onBulkWatch: ((com.ferrex.android.core.watch.BulkWatchScope, Boolean) -> Unit)? = null,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onSave: (() -> Unit)? = null,
@@ -942,6 +948,10 @@ private fun DetailPageAction.dispatchDetailAction(
     playbackContract?.let {
         onPlaybackContract(it)
         return
+    }
+    if (kind in setOf(DetailPageActionKind.MarkWatched,DetailPageActionKind.MarkUnwatched)) {
+        val scope=bulkScope ?: com.ferrex.android.ui.watch.aggregateScope(page)
+        if (scope!=null) {onBulkWatch?.invoke(scope,kind==DetailPageActionKind.MarkWatched);return}
     }
     if (manualWatch.claims(this, onManualWatch)) return
     when (kind) {
@@ -981,7 +991,7 @@ private fun DetailPageAction.dispatchWatchToggle(
         DetailPageKind.Movie -> onMarkMovieWatched(id, watched)
         DetailPageKind.Episode -> onMarkEpisodeWatched(id, watched)
         DetailPageKind.Series,
-        DetailPageKind.Season -> id.toLongOrNull()?.let { onMarkSeriesWatched(it, watched) }
+        DetailPageKind.Season -> Unit // Season scope is handled by the atomic bulk confirmation above.
         DetailPageKind.MissingDetail -> Unit
     }
 }

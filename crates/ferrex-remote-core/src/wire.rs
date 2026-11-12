@@ -409,6 +409,16 @@ pub struct Command {
     pub intent: Option<IntentKey>,
     pub body: CommandBody,
 }
+/// Existing per-boot phase identity, shared with native settlement/continuation
+/// guards. This derives command UUIDs; it introduces no wire field or ordering fact.
+pub fn command_id(boot: Uuid, key: IntentKey, label: &[u8]) -> Uuid {
+    let namespace =
+        Uuid::new_v5(&key.controller.client_device_id, key.id.as_bytes());
+    let namespace =
+        Uuid::new_v5(&key.controller.account_id, namespace.as_bytes());
+    let namespace = Uuid::new_v5(&boot, namespace.as_bytes());
+    Uuid::new_v5(&namespace, label)
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandResult {
     Ok,

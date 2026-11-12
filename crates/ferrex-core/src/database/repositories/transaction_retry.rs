@@ -1,7 +1,7 @@
 //! Bounded retries of entire PostgreSQL transactions with confirmed rollback.
 use crate::error::{MediaError, Result};
 use futures::future::BoxFuture;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection, PgPool, Postgres, Transaction};
 use std::time::Duration;
 
 /// Snapshot policy for one complete repository operation.
@@ -62,6 +62,15 @@ pub async fn retry_transaction<T: Send>(
             },
             Err(error) => {
                 let retryable = is_transaction_retry(&error);
+                // A canceled query future may leave its PostgreSQL response
+                // unread. Drain it before asking SQLx to send ROLLBACK; a
+                // pending query error is not a failed rollback. A second flush
+                // must reach ReadyForQuery, then rollback must be acknowledged.
+                match tx.flush().await {
+                    Ok(()) => {}
+                    Err(sqlx::Error::Database(_)) => tx.flush().await?,
+                    Err(error) => return Err(error.into()),
+                }
                 // Do not claim rejection if rollback itself cannot be confirmed.
                 tx.rollback().await?;
                 if !retryable {

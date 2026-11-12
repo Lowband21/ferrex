@@ -223,6 +223,10 @@ class WatchRepository(
     private val invalidationBus: WatchStateInvalidationBus,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    internal val bulkWatch = BulkWatchController {
+        clearFacts()
+        invalidationBus.notifyWatchStateChanged("bulk watch command")
+    }
     private val _state = MutableStateFlow(WatchRepositoryState())
     val state: StateFlow<WatchRepositoryState> = _state.asStateFlow()
     private var globalOwner: GlobalWatchOwner? = null
@@ -247,7 +251,7 @@ class WatchRepository(
         authorityEpoch.incrementAndGet(); parentSequence++; mediaReads.clear(); seriesReads.clear(); _state.value = WatchRepositoryState()
     }
     fun clearResidentAuthority() {
-        clearFacts(); globalOwner?.invalidateResident()
+        bulkWatch.invalidate(); clearFacts(); globalOwner?.invalidateResident()
     }
 
     suspend fun refreshMediaProgress(mediaId: String, stillCurrent: () -> Boolean = { true }): WatchRepositoryState = withContext(ioDispatcher) {

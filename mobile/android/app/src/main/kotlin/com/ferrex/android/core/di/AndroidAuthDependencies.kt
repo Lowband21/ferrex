@@ -372,7 +372,16 @@ internal class AndroidAuthDependencies(
             else com.ferrex.android.core.watch.GlobalWatchFeatures()
         },
         committed = watchRepository::globalWatchCommitted,
-    ).also(watchRepository::installGlobalWatch)
+    ).also { owner ->
+        watchRepository.installGlobalWatch(owner)
+        watchRepository.bulkWatch.install {
+            globalWatchBinding()?.takeIf {globalWatchTransport.current(it)}?.let { binding ->
+                com.ferrex.android.core.watch.BulkWatchSession(binding.scope.toString(),{globalWatchBinding()==binding && globalWatchTransport.current(binding)},
+                    {request -> globalWatchTransport.previewBulk(binding,request)},
+                    {request,body -> globalWatchTransport.bulkCommand(binding,request,body)})
+            }
+        }
+    }
 
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {

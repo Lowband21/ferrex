@@ -76,7 +76,7 @@ internal object HomeChannelServerStateSerializer : JsonTransformingSerializer<Ho
     val collection_processing: List<CollectionProcessing> = emptyList(), val progress_policies: List<ProgressPolicy> = emptyList(),
     val independent_start: List<IndependentStart> = emptyList(), val caught_up: List<CaughtUp> = emptyList(),
     val follow: Boolean = false, val identified_ordinary_viewings: Boolean = false,
-    val manual_watch_commands: Boolean = false, val undo: Boolean = false,
+    val manual_watch_commands: Boolean = false, val bulk_watch_commands: Boolean = false, val undo: Boolean = false,
     val max_sources: Int = 0, val max_turn_items: Int = 0, val max_forecast_items: Int = 0, val refresh_after_ms: Long = 30_000,
 )
 internal object CollectionCapabilitySerializer : JsonTransformingSerializer<CollectionChannelCapability>(CollectionChannelCapability.serializer()) {

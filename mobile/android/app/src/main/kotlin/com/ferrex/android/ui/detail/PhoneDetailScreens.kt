@@ -94,6 +94,7 @@ internal fun PhoneDetailScreen(
     listState: androidx.compose.foundation.lazy.LazyListState? = null,
     onPlayOn: ((PlaybackRouteContract) -> Boolean)? = null,
 ) {
+    val bulkActions = com.ferrex.android.ui.watch.LocalBulkWatchActions.current
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
     }
@@ -122,7 +123,7 @@ internal fun PhoneDetailScreen(
         phoneDetailManualWatch(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null,
             connectionStatus.networkActionMessage)
     }
-    val page = remember(ordinaryPage, manual) { ordinaryPage.copy(actions = ordinaryPage.actions.filterNot {
+    val page = remember(ordinaryPage, manual) { if(manual==null) ordinaryPage else ordinaryPage.copy(actions = ordinaryPage.actions.filterNot {
         it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)
     } + manual?.actions.orEmpty().map { it.first }) }
     // This visit's DetailPage controllers (D17, I2): the page's, and the global watch record's. Each
@@ -136,6 +137,8 @@ internal fun PhoneDetailScreen(
     val watchRevision = manual?.facts?.let(watchSession::show)
     val seasonSession = remember(ordinaryPage.route, ordinaryPage.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
     val seasonRevision = ordinaryPage.seasonSelector?.playbackFacts?.let(seasonSession::show)
+    val seasonWatchSession = remember(ordinaryPage.route, ordinaryPage.seasonSelector?.selectedSeasonId) { com.ferrex.android.core.detail.DetailPageSession() }
+    val seasonWatchRevision = ordinaryPage.seasonSelector?.watchFacts?.let(seasonWatchSession::show)
     val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
         when (manualWatch?.operation?.phase) {
             // Pending shows Rust's disabled Updating…; an unknown result offers Rust's Retry watch action.
@@ -188,8 +191,9 @@ internal fun PhoneDetailScreen(
                         // stale view, or on an action Rust no longer enables, does nothing (I2).
                         val record = manual?.actions?.any { it.first == action } == true
                         val season = action.effect is com.ferrex.presentation.core.DetailEffect.Play && page.seasonSelector?.actions?.contains(action) == true
-                        val revision = if (record) watchRevision else if (season) seasonRevision else pageRevision
-                        if (revision != null && (if (record) watchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
+                        val seasonWatch = action.bulkScope != null && page.seasonSelector?.actions?.contains(action) == true
+                        val revision = if (record) watchRevision else if (seasonWatch) seasonWatchRevision else if (season) seasonRevision else pageRevision
+                        if (revision != null && (if (record) watchSession else if (seasonWatch) seasonWatchSession else if (season) seasonSession else pageSession).activate(revision, action)) action.dispatchPhoneDetailAction(
                             page = page,
                             onBack = onBack,
                             onRetryCacheSync = onRetryCacheSync,
@@ -202,6 +206,7 @@ internal fun PhoneDetailScreen(
                             manualWatch = manual, onManualWatch = onManualWatch,
                             onPlaybackContract = onPlaybackContract,
                             onOpenDiagnostics = onOpenDiagnostics,
+                            bulkActions = bulkActions,
                         )
                     },
                     onPlaybackContract = onPlaybackContract,
@@ -446,8 +451,13 @@ private fun DetailPageAction.dispatchPhoneDetailAction(
     onManualWatch: ((() -> Deferred<ManualWatchOutcome>) -> Unit)?,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    bulkActions: com.ferrex.android.ui.watch.BulkWatchActions?,
 ) {
     if (!enabled) return
+    if (kind in setOf(DetailPageActionKind.MarkWatched,DetailPageActionKind.MarkUnwatched)) {
+        val scope=bulkScope ?: com.ferrex.android.ui.watch.aggregateScope(page)
+        if (scope!=null) { bulkActions?.request?.invoke(scope,kind==DetailPageActionKind.MarkWatched); return }
+    }
     playbackContract?.let {
         onPlaybackContract(it)
         return

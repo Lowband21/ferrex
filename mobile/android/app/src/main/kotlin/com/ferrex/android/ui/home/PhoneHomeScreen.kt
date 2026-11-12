@@ -1523,6 +1523,12 @@ internal fun PhoneHomeScreen(
     BackHandler(enabled = routes.navigation.view.systemBack != BackAction.EXIT_APP) { handleBack(BackSource.SYSTEM) }
     BackHandler(enabled = companionRoot.nowPlaying && !companionRoot.modalVisible) { companionRoot.back() }
 
+    com.ferrex.android.ui.watch.PhoneWatchHost(
+        controller=watchRepository?.bulkWatch,
+        context="${scope}:${selectedDetailRoute?.mediaId ?: selectedDestination.name}:${selectedDetailRoute?.selectedSeasonId}:${selectedBrowseLibraryId}:${activePlaybackContract?.logicalMediaId}",
+        resolve={ DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState,it) },
+        stillCurrent={ com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted()!=false },
+    ) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     Surface(
         modifier = Modifier
@@ -1944,6 +1950,8 @@ internal fun PhoneHomeScreen(
         }
     }
 }
+}
+
 }
 
 internal sealed interface MovieIndexUiState {

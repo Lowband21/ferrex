@@ -732,6 +732,37 @@ class DetailPageModelsTest {
         assertFalse(play.effect in seriesOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seriesRevision, requireNotNull(play.source)), clock).effects)
     }
 
+    @Test
+    fun partialSpecialsWatchActionsKeepTheirOwnScopeWhenTheRegularSeriesIsCompleted() {
+        val series = seriesDetail()
+        val regular = episodeDetail(id = "regular").copy(seasonId = "season-1")
+        val special = episodeDetail(id = "special").copy(seasonNumber = 0, seasonId = "specials")
+        val season = SeasonDetail("season-1", 1, "Season 1", null, null, 1, null, DetailImageSet())
+        val specials = season.copy(id = "specials", seasonNumber = 0, title = "Specials")
+        val result = DetailLoadResult.Series(route(BrowseMediaType.Series, series.id, series.libraryId).copy(selectedSeasonId = "specials"),
+            SeriesBundleDetail(series, listOf(specials, season), mapOf(0 to listOf(special), 1 to listOf(regular)), EpisodesAvailability.Available(2)))
+        val status = WatchSeriesStatus(1234, 1, 1, 0, mapOf(
+            1 to WatchSeasonStatus(1, 1, 1, 0, true, mapOf(1 to WatchEpisodeStatus(WatchEpisodeState.Completed))),
+            0 to WatchSeasonStatus(0, 1, 0, 1, false, mapOf(1 to WatchEpisodeStatus(WatchEpisodeState.InProgress))),
+        ), null)
+        val page = DetailPageMapper.toPage(result, watchState = WatchRepositoryState(series = mapOf(1234L to status)))
+        assertFalse(page.actions.any { it.kind == DetailPageActionKind.MarkWatched })
+        assertTrue(page.actions.any { it.kind == DetailPageActionKind.MarkUnwatched && it.targetId == series.id })
+        val selector = requireNotNull(page.seasonSelector)
+        val marks = selector.actions.filter { it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
+        assertEquals(2, marks.size)
+        marks.forEach { assertEquals(com.ferrex.android.core.watch.BulkWatchScope.Season("specials"), it.bulkScope) }
+        val mark = marks.single { it.kind == DetailPageActionKind.MarkWatched }
+        val clock = com.ferrex.presentation.core.Now(0uL, 0L)
+        val own = com.ferrex.presentation.ffi.DetailPageHandle()
+        val ownRevision = own.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(selector.watchFacts)), clock).revision
+        assertTrue(mark.effect in own.step(com.ferrex.presentation.core.DetailPageEvent.Activate(ownRevision, requireNotNull(mark.source)), clock).effects)
+        val parent = com.ferrex.presentation.ffi.DetailPageHandle()
+        val parentRevision = parent.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(page.detailFacts)), clock).revision
+        assertFalse(mark.effect in parent.step(com.ferrex.presentation.core.DetailPageEvent.Activate(parentRevision, requireNotNull(mark.source)), clock).effects)
+        assertEquals("Mark season watched", mark.label)
+    }
+
     private fun seriesDetail(
         cast: List<DetailCastCredit> = emptyList(),
         crew: List<DetailCrewCredit> = emptyList(),
