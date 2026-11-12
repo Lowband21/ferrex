@@ -193,6 +193,7 @@ struct HttpFixture {
     empty_curated: Arc<AtomicBool>,
     missing_home_summaries: Arc<AtomicBool>,
     home_theme_bytes: Arc<AtomicU64>,
+    bulk_episode_count: Arc<AtomicU64>,
     catalog_sequence: Arc<AtomicI64>,
     watch_sequence: Arc<AtomicI64>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -240,6 +241,8 @@ impl HttpFixture {
         let catalog_revision = catalog_sequence.clone();
         let watch_sequence = Arc::new(AtomicI64::new(8));
         let watch_revision = watch_sequence.clone();
+        let bulk_episode_count = Arc::new(AtomicU64::new(0));
+        let bulk_count = bulk_episode_count.clone();
         let thread = std::thread::spawn(move || {
             while !done.load(Ordering::SeqCst) {
                 let (mut socket, _) = match listener.accept() {
@@ -391,10 +394,39 @@ impl HttpFixture {
                             _ => None,
                         })
                         .unwrap();
-                    let body = rkyv::to_bytes::<rkyv::rancor::Error>(
-                        &series_bundle(series),
-                    )
-                    .unwrap();
+                    let mut bundle = series_bundle(series);
+                    let count = bulk_count.load(Ordering::SeqCst);
+                    if count > 0 {
+                        let episode = bundle.episodes[0].clone();
+                        bundle.episodes = (0..count)
+                            .map(|i| {
+                                let mut item = episode.clone();
+                                item.id = EpisodeID(Uuid::from_u128(
+                                    300_000
+                                        + series.tmdb_id as u128
+                                        + i as u128 * 1000,
+                                ));
+                                item.episode_number =
+                                    EpisodeNumber::new((i + 1) as u16);
+                                item.file.media_id = MediaID::Episode(item.id);
+                                item
+                            })
+                            .collect();
+                        // One duplicate and one Specials episode challenge concrete expansion.
+                        bundle.episodes.push(bundle.episodes[0].clone());
+                        let mut special = episode;
+                        special.id = EpisodeID(Uuid::from_u128(900_000));
+                        special.season_number = SeasonNumber::new(0);
+                        special.file.media_id = MediaID::Episode(special.id);
+                        let mut season = bundle.seasons[0].clone();
+                        season.id = SeasonID(Uuid::from_u128(900_001));
+                        season.season_number = SeasonNumber::new(0);
+                        special.season_id = season.id;
+                        bundle.seasons.push(season);
+                        bundle.episodes.push(special);
+                    }
+                    let body =
+                        rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap();
                     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
                     socket.write_all(&body).unwrap();
                     continue;
@@ -418,6 +450,16 @@ impl HttpFixture {
                     watch_sequence: watch_revision.load(Ordering::SeqCst),
                 };
                 let response = match path.as_str() {
+                    "/api/v1/channels/capabilities" => {
+                        let mut capability=serde_json::to_value(ferrex_core::api::types::channels::ChannelCapabilities::default()).unwrap();
+                        capability["personal_channels"] = serde_json::json!({"version":1,"definition_schema_version":2,"session_schema_version":2,"source_orders":[],"turn_lengths":[],"collection_processing":[],"progress_policies":[],"independent_start":[],"caught_up":[],"follow":false,"identified_ordinary_viewings":true,"manual_watch_commands":true,"bulk_watch_commands":true,"undo":true,"max_sources":50,"max_turn_items":50,"max_forecast_items":50,"refresh_after_ms":30000});
+                        Some(capability)
+                    }
+                    "/api/v1/watch/bulk/preview" | "/api/v1/watch/bulk" => {
+                        Some(
+                            serde_json::json!({"resolved":1,"changed":1,"unchanged":0,"ordinary_watch_revision":9}),
+                        )
+                    }
                     "/api/v1/users/me/content-access"
                         if serve_access.load(Ordering::SeqCst) =>
                     {
@@ -669,6 +711,7 @@ impl HttpFixture {
             empty_curated,
             missing_home_summaries,
             home_theme_bytes,
+            bulk_episode_count,
             catalog_sequence,
             watch_sequence,
         }
@@ -1682,4 +1725,186 @@ async fn queued_browse_action_cannot_navigate_or_install_after_mode_change() {
             .count(),
         1
     );
+}
+
+async fn bulk_cold_entry() -> (State, HttpFixture, library_surface::MediaKey) {
+    let (mut state, server, libraries) = fixture_with_movies(0).await;
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    let loaded = output(reconcile(&mut state)).await;
+    drop(apply(&mut state, loaded));
+    let key = applied(&state).unwrap().index.series[0];
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .is_series_backed_by_bundle(&ferrex_model::SeriesID(
+                *key.media_id.as_uuid()
+            ))
+            .unwrap_or(false)
+    );
+    state
+        .companion_api
+        .set_token(Some(AuthToken {
+            access_token: "bulk-selected-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(state.content_access.as_ref().unwrap().account_id),
+            scope: Default::default(),
+        }))
+        .await;
+    use crate::domains::ui::bulk_watch::{self, Message};
+    drop(bulk_watch::update(
+        &mut state,
+        Message::Modifiers(iced::keyboard::Modifiers::CTRL),
+    ));
+    drop(bulk_watch::update(
+        &mut state,
+        Message::Select(key.media_id),
+    ));
+    server.calls.lock().unwrap().clear();
+    (state, server, key)
+}
+fn apply_bulk(
+    state: &mut State,
+    message: DomainMessage,
+) -> crate::common::messages::DomainUpdateResult {
+    let DomainMessage::Ui(UiMessage::BulkWatch(message)) = message else {
+        panic!("bulk completion required")
+    };
+    crate::domains::ui::bulk_watch::update(state, message)
+}
+#[tokio::test]
+async fn bulk_selection_cold_series_resolves_only_selected_metadata_and_confirms_deduplicated_regular_episodes()
+ {
+    use crate::domains::ui::bulk_watch::{self, Message};
+    let (mut state, server, key) = bulk_cold_entry().await;
+    server.bulk_episode_count.store(1, Ordering::SeqCst);
+    let task =
+        bulk_watch::update(&mut state, Message::MarkSelection(false)).task;
+    let resolved = output(task).await;
+    let DomainMessage::Ui(UiMessage::BulkWatch(Message::SelectionResolved(
+        _,
+        _,
+        _,
+        false,
+        Ok(ids),
+    ))) = &resolved
+    else {
+        panic!("selected Series must expand completely")
+    };
+    assert_eq!(
+        ids.len(),
+        1,
+        "duplicate and Specials excluded before preview"
+    );
+    let episode = ids[0];
+    let preview = output(apply_bulk(&mut state, resolved).task).await;
+    assert!(
+        matches!(&preview,DomainMessage::Ui(UiMessage::BulkWatch(Message::Preview(_,_,Ok(value)))) if value.resolved==1)
+    );
+    drop(apply_bulk(&mut state, preview));
+    assert!(
+        server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path != "/api/v1/watch/bulk")
+    );
+    let applied =
+        output(bulk_watch::update(&mut state, Message::Confirm).task).await;
+    drop(apply_bulk(&mut state, applied));
+    let calls = server.calls.lock().unwrap();
+    let refs = calls
+        .iter()
+        .filter(|(path, _)| path.ends_with("references:resolve"))
+        .collect::<Vec<_>>();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].1["media_ids"], serde_json::json!([key.media_id]));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(path, _)| path.contains("/series-bundles/"))
+            .count(),
+        1
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|(path, _)| !path.ends_with("/series-bundles")
+                && !path.contains("movie-batches"))
+    );
+    let write = &calls
+        .iter()
+        .find(|(path, _)| path == "/api/v1/watch/bulk")
+        .unwrap()
+        .1;
+    assert_eq!(
+        write["scope"],
+        serde_json::json!({"kind":"items","ids":[episode]})
+    );
+    assert_eq!(write["expected_resolved"], 1);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+}
+#[tokio::test]
+async fn bulk_selection_cold_series_rejects_more_than_five_hundred_before_preview()
+ {
+    use crate::domains::ui::bulk_watch::{self, Message};
+    let (mut state, server, _) = bulk_cold_entry().await;
+    server.bulk_episode_count.store(501, Ordering::SeqCst);
+    let resolved = output(
+        bulk_watch::update(&mut state, Message::MarkSelection(true)).task,
+    )
+    .await;
+    assert!(
+        matches!(&resolved,DomainMessage::Ui(UiMessage::BulkWatch(Message::SelectionResolved(_,_,_,_,Err(error)))) if error.contains("500"))
+    );
+    let outcome = apply_bulk(&mut state, resolved);
+    assert!(iced_runtime::task::into_stream(outcome.task).is_none());
+    assert!(
+        server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.contains("/watch/bulk"))
+    );
+}
+#[tokio::test]
+async fn bulk_selection_queued_resolution_cannot_retarget_a_reselected_series_or_retired_account()
+ {
+    use crate::domains::ui::bulk_watch::{self, Message};
+    for retire in [false, true] {
+        let (mut state, server, key) = bulk_cold_entry().await;
+        server.bulk_episode_count.store(1, Ordering::SeqCst);
+        let resolved = output(
+            bulk_watch::update(&mut state, Message::MarkSelection(true)).task,
+        )
+        .await;
+        if retire {
+            crate::connection::testing::unbind(&mut state);
+        } else {
+            drop(bulk_watch::update(&mut state, Message::Clear));
+            drop(bulk_watch::update(
+                &mut state,
+                Message::Select(key.media_id),
+            ));
+        }
+        let outcome = apply_bulk(&mut state, resolved);
+        assert!(iced_runtime::task::into_stream(outcome.task).is_none());
+        drop(bulk_watch::update(&mut state, Message::Confirm));
+        assert!(
+            server
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(path, _)| !path.contains("/watch/bulk"))
+        );
+    }
 }

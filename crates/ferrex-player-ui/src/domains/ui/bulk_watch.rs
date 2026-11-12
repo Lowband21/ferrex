@@ -45,6 +45,13 @@ pub enum Message {
     Modifiers(keyboard::Modifiers),
     Select(MediaID),
     MarkSelection(bool),
+    SelectionResolved(
+        Uuid,
+        u64,
+        ContentTaskAuthority,
+        bool,
+        Result<Vec<MediaID>, String>,
+    ),
     Clear,
     Move(i32),
     Activate,
@@ -77,6 +84,8 @@ pub struct BulkWatchState {
     targets: HashMap<String, MediaID>,
     modifiers: keyboard::Modifiers,
     selection_context: String,
+    selection_revision: u64,
+    selection_resolution: Option<(Uuid, u64)>,
 }
 impl From<Message> for UiMessage {
     fn from(value: Message) -> Self {
@@ -130,9 +139,16 @@ pub fn synchronize(state: &mut State) {
     );
     let b = &mut state.domains.ui.state.bulk_watch;
     if b.selection_context != context {
+        b.selection_revision = b.selection_revision.wrapping_add(1);
         b.selection_context = context.clone();
         b.selection.set_context(context);
         b.targets.clear();
+    }
+    if b.selection_resolution
+        .is_some_and(|(_, revision)| revision != b.selection_revision)
+    {
+        b.selection_resolution = None;
+        b.phase = Phase::Idle;
     }
 }
 /// Intercept detail activation only for selection gestures on standard desktop.
@@ -270,58 +286,153 @@ fn ordered(state: &State, clicked: MediaID) -> Vec<MediaID> {
     }
     vec![clicked]
 }
-fn selected_items(state: &State) -> Result<Vec<MediaID>, String> {
+fn resolve_selection(
+    state: &State,
+    watched: bool,
+) -> Result<Task<DomainMessage>, String> {
+    use ferrex_core::player_prelude::SeriesBundleResponse;
+    use ferrex_player_api::media_references::ReferenceHydrationRequest;
+    use std::collections::HashSet;
+    let authority = ContentTaskAuthority::capture(state)
+        .filter(|a| a.is_current(state))
+        .ok_or("Watch access changed. Reload and try again.")?;
+    let grant = authority
+        .snapshot
+        .clone()
+        .ok_or("Watch access is unavailable.")?;
     let b = &state.domains.ui.state.bulk_watch;
-    let a = &state.domains.ui.state.repo_accessor;
     let mut ids = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut add = |media| -> Result<(), String> {
-        if seen.insert(media) {
-            if ids.len() == MAX_BULK_WATCH_ITEMS {
-                return Err("Select at most 500 playable items. Mark a whole series from its detail page.".into());
-            }
-            ids.push(media);
-        }
-        Ok(())
-    };
-    for k in b.selection.view().keys {
+    let mut reads = Vec::new();
+    for key in b.selection.view().keys {
         let media = b
             .targets
-            .get(&k)
+            .get(&key)
             .copied()
-            .ok_or("Selection changed. Clear and select again.")?;
+            .ok_or("Selection changed. Select the items again.")?;
         match media {
-            MediaID::Series(id) => {
-                let seasons = a.get_series_seasons(&id).map_err(
-                    |_| "Load the selected series' episodes before marking it.",
-                )?;
-                for season in
-                    seasons.into_iter().filter(|s| s.season_number.value() > 0)
-                {
-                    let episodes = a
-                        .get_season_episodes(&season.id)
-                        .map_err(|_| "Reload the selected series' episodes.")?;
-                    for episode in episodes {
-                        add(MediaID::Episode(episode.id))?;
-                    }
-                }
+            MediaID::Series(series) => {
+                let request = ReferenceHydrationRequest {
+                    request_id: Uuid::new_v4(),
+                    authority: grant.clone(),
+                    media_ids: vec![media],
+                };
+                // Capture every selected read's login before the task is queued.
+                let read =
+                    state.api_service.hydrate_media_references(request.clone());
+                reads.push((series, request, read));
             }
-            MediaID::Season(id) => {
-                for episode in a
-                    .get_season_episodes(&id)
-                    .map_err(|_| "Reload episodes.")?
+            MediaID::Season(season) => {
+                ids.extend(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .repo_accessor
+                        .get_season_episodes(&season)
+                        .map_err(|_| "Reload the selected season's episodes.")?
+                        .into_iter()
+                        .map(|episode| MediaID::Episode(episode.id)),
+                );
+            }
+            MediaID::Movie(_) | MediaID::Episode(_) => ids.push(media),
+        }
+    }
+    let api = state.api_service.clone();
+    let personal = state
+        .companion_api
+        .personal_channel_api()
+        .map_err(|e| e.to_string())?;
+    let (operation, revision) = b
+        .selection_resolution
+        .ok_or("Selection changed. Select the items again.")?;
+    Ok(Task::perform(
+        async move {
+            require_bulk_capability(&personal)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut seen = HashSet::new();
+            let mut selected = Vec::new();
+            let mut add = |id| -> Result<(), String> {
+                if seen.insert(id) {
+                    if selected.len() == MAX_BULK_WATCH_ITEMS {
+                        return Err("Select at most 500 playable items. Mark a whole series from its detail page.".into());
+                    }
+                    selected.push(id);
+                }
+                Ok(())
+            };
+            for id in ids {
+                add(id)?;
+            }
+            for (series, request, read) in reads {
+                let response = read.await.map_err(|e| e.to_string())?;
+                request
+                    .validate_response(&response)
+                    .map_err(|e| e.to_string())?;
+                let item = &response.items[0];
+                let library = item
+                    .library_id
+                    .ok_or("The selected series is unavailable.")?;
+                if !matches!(&item.media,Some(ferrex_model::Media::Series(value)) if value.id==series)
+                {
+                    return Err("The selected series is unavailable.".into());
+                }
+                // The same bounded per-Series bundle seam used by deliberate Browse Details.
+                // No library synchronization, cache mutation or partial selection is admitted.
+                let bytes = api
+                    .fetch_series_bundle(library, series)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                request
+                    .validate_response(&response)
+                    .map_err(|e| e.to_string())?;
+                let bundle = rkyv::from_bytes::<
+                    SeriesBundleResponse,
+                    rkyv::rancor::Error,
+                >(&bytes)
+                .map_err(|e| e.to_string())?;
+                let seasons =
+                    bundle.seasons.iter().map(|s| s.id).collect::<HashSet<_>>();
+                if bundle.library_id != library
+                    || bundle.series_id != series
+                    || bundle.series.id != series
+                    || bundle.series.library_id != library
+                    || bundle.seasons.iter().any(|s| {
+                        s.library_id != library || s.series_id != series
+                    })
+                    || bundle.episodes.iter().any(|e| {
+                        e.library_id != library
+                            || e.series_id != series
+                            || !seasons.contains(&e.season_id)
+                    })
+                {
+                    return Err("The selected series' ownership changed. Reload and try again.".into());
+                }
+                for episode in bundle
+                    .episodes
+                    .into_iter()
+                    .filter(|e| e.season_number.value() > 0)
                 {
                     add(MediaID::Episode(episode.id))?;
                 }
             }
-            _ => add(media)?,
-        }
-    }
-    if ids.is_empty() {
-        return Err("No playable items in this selection.".into());
-    }
-    Ok(ids)
+            if selected.is_empty() {
+                return Err("No available items in this selection.".into());
+            }
+            Ok(selected)
+        },
+        move |response| {
+            msg(Message::SelectionResolved(
+                operation,
+                revision,
+                authority.clone(),
+                watched,
+                response,
+            ))
+        },
+    ))
 }
+
 fn valid(r: &BulkWatchResponse) -> bool {
     r.resolved > 0 && r.changed.checked_add(r.unchanged) == Some(r.resolved)
 }
@@ -376,6 +487,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::Clear => {
             let b = &mut state.domains.ui.state.bulk_watch;
+            b.selection_revision = b.selection_revision.wrapping_add(1);
             b.selection.clear();
             b.targets.clear();
         }
@@ -388,6 +500,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             let ordered = ordered(state, media);
             let b = &mut state.domains.ui.state.bulk_watch;
             b.authority = Some(authority);
+            b.selection_revision = b.selection_revision.wrapping_add(1);
             let toggle = b.modifiers.control();
             let selected = b.selection.activate(
                 key(media),
@@ -403,20 +516,68 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
             b.targets.retain(|k, _| selected.keys.contains(k));
         }
-        Message::MarkSelection(watched) => match selected_items(state) {
-            Ok(ids) => {
-                return update(
-                    state,
-                    Message::Open(BulkWatchScope::Items { ids }, watched),
-                );
+        Message::MarkSelection(watched) => {
+            if busy
+                || matches!(
+                    state.domains.ui.state.bulk_watch.phase,
+                    Phase::Unknown
+                )
+            {
+                state.domains.ui.state.bulk_watch.hidden = false;
+                return result(Task::none());
             }
-            Err(e) => {
-                let b = &mut state.domains.ui.state.bulk_watch;
-                b.phase = Phase::Error;
-                b.hidden = false;
-                b.error = Some(e);
+            let Some(authority) = ContentTaskAuthority::capture(state)
+                .filter(|a| a.is_current(state))
+            else {
+                return result(Task::none());
+            };
+            let b = &mut state.domains.ui.state.bulk_watch;
+            b.phase = Phase::Resolving;
+            b.hidden = false;
+            b.error = None;
+            b.authority = Some(authority);
+            b.selection_resolution =
+                Some((Uuid::now_v7(), b.selection_revision));
+            match resolve_selection(state, watched) {
+                Ok(task) => return result(task),
+                Err(error) => {
+                    let b = &mut state.domains.ui.state.bulk_watch;
+                    b.phase = Phase::Error;
+                    b.error = Some(error);
+                    b.selection_resolution = None;
+                }
             }
-        },
+        }
+        Message::SelectionResolved(
+            operation,
+            revision,
+            authority,
+            watched,
+            response,
+        ) => {
+            let b = &state.domains.ui.state.bulk_watch;
+            if !authority.is_current(state)
+                || b.selection_resolution != Some((operation, revision))
+                || b.selection_revision != revision
+            {
+                return result(Task::none());
+            }
+            let b = &mut state.domains.ui.state.bulk_watch;
+            b.selection_resolution = None;
+            b.phase = Phase::Idle;
+            match response {
+                Ok(ids) => {
+                    return update(
+                        state,
+                        Message::Open(BulkWatchScope::Items { ids }, watched),
+                    );
+                }
+                Err(error) => {
+                    b.phase = Phase::Error;
+                    b.error = Some(error);
+                }
+            }
+        }
         Message::Choose(media) => {
             let b = &mut state.domains.ui.state.bulk_watch;
             if !busy && !matches!(b.phase, Phase::Unknown) {

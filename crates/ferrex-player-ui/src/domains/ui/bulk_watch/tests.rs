@@ -127,6 +127,15 @@ async fn desktop_bulk_lost_ack_then_rejected_retry_retains_original_command_and_
         Phase::Unknown
     ));
     let original = state.domains.ui.state.bulk_watch.request.clone().unwrap();
+    drop(update(&mut state, Message::MarkSelection(false)));
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Unknown
+    ));
+    assert_eq!(
+        state.domains.ui.state.bulk_watch.request.as_ref(),
+        Some(&original)
+    );
     drop(update(
         &mut state,
         Message::Open(
