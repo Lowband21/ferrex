@@ -1923,7 +1923,7 @@ async fn bulk_selection_reuses_a_valid_retained_series_bundle_without_rich_reads
         rkyv::to_bytes::<rkyv::rancor::Error>(&series_bundle(&series)).unwrap();
     state
         .domains
-        .ui
+        .library
         .state
         .repo_accessor
         .install_series_bundle(key.library_id, series_id, bytes)

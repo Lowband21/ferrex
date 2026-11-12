@@ -505,7 +505,13 @@ mod tests {
         let recovered = state.domains.player.state.queue.as_ref().unwrap();
         assert_eq!(recovered.facts.source, QueueSource::Series);
         assert_eq!(
-            recovered.entries.iter().find(|row| row.is_current).unwrap().item.media_id,
+            recovered
+                .entries
+                .iter()
+                .find(|row| row.is_current)
+                .unwrap()
+                .item
+                .media_id,
             Some(MediaKey(episodes[256].to_uuid()))
         );
         assert_eq!(recovered.offset, 256);
