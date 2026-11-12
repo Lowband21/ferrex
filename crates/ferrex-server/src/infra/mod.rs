@@ -33,6 +33,7 @@ pub mod middleware;
 pub mod orchestration;
 /// PostgreSQL connection/session tuning helpers.
 pub mod postgres_tuning;
+pub(crate) mod request_log;
 /// Scan runtime adapters, event buses, and control-plane helpers.
 pub mod scan;
 /// Startup and server-lifecycle helpers.

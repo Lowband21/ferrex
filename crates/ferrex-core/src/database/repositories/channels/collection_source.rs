@@ -42,11 +42,6 @@ pub(super) async fn bounded<T>(
         {
             conflict("channel_source_timeout")
         }
-        MediaError::Database(sqlx::Error::Database(db))
-            if matches!(db.code().as_deref(), Some("40001" | "40P01")) =>
-        {
-            conflict("channel_source_changed")
-        }
         _ => error,
     })
 }
@@ -71,16 +66,43 @@ impl PostgresChannelRepository {
         request: CollectionChannelPreviewRequest,
         version: Option<u16>,
     ) -> Result<ChannelPreview> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository
+                        .collection_preview_on(tx, owner, request, version)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn collection_preview_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: CollectionChannelPreviewRequest,
+        version: Option<u16>,
+    ) -> Result<ChannelPreview> {
         negotiated(version)?;
         bounded(async {
-            let mut tx = self.source_transaction().await?;
-            self.lock_mode(owner, &mut tx).await?;
-            let corpus = corpus_on(&mut tx, owner).await?;
-            let preview = self.resolve_collection_preview(&mut tx, &corpus, request).await?;
+
+            self.lock_mode(owner, tx).await?;
+            let corpus = corpus_on(tx, owner).await?;
+            let preview = self.resolve_collection_preview(tx, &corpus, request).await?;
             sqlx::query!(
                 "DELETE FROM channel_previews WHERE owner_id=$1 AND expires_at<now()",
                 owner
-            ).execute(&mut *tx).await?;
+            ).execute(&mut **tx).await?;
             let expires = chrono::DateTime::from_timestamp(preview.expires_at, 0)
                 .ok_or_else(|| invalid("invalid preview expiry"))?;
             sqlx::query!(
@@ -89,8 +111,8 @@ impl PostgresChannelRepository {
                 owner,
                 serde_json::to_value(&preview)?,
                 expires
-            ).execute(&mut *tx).await?;
-            tx.commit().await?;
+            ).execute(&mut **tx).await?;
+
             Ok(preview)
         }).await
     }
@@ -453,16 +475,25 @@ impl PostgresChannelRepository {
         if version.is_some() {
             negotiated(version)?;
         }
-        bounded(async {
-            let mut tx = self.source_transaction().await?;
-            let response = self
-                .command_with_source_in_transaction(
-                    &mut tx, owner, request, version,
-                )
-                .await?;
-            tx.commit().await?;
-            Ok(response)
-        })
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository
+                        .command_with_source_in_transaction(
+                            tx, owner, request, version,
+                        )
+                        .await
+                })
+            },
+        )
         .await
     }
     pub(super) async fn disclose_definition_on(
@@ -566,10 +597,38 @@ impl PostgresChannelRepository {
         request: ArchiveChannelRequest,
         version: Option<u16>,
     ) -> Result<CollectionChannelArchiveReceipt> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository
+                        .archive_qualified_on(tx, owner, id, request, version)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn archive_qualified_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        id: Uuid,
+        request: ArchiveChannelRequest,
+        version: Option<u16>,
+    ) -> Result<CollectionChannelArchiveReceipt> {
         negotiated(version)?;
         bounded(async {
-            let mut tx = self.source_transaction().await?;
-            let mode = self.lock_mode(owner, &mut tx).await?;
+
+            let mode = self.lock_mode(owner, tx).await?;
             if mode.active_channel_id == Some(id) {
                 return Err(conflict("exit this channel before archiving it"));
             }
@@ -577,7 +636,7 @@ impl PostgresChannelRepository {
                 "SELECT document FROM channels WHERE id=$1 AND owner_id=$2 FOR UPDATE",
                 id,
                 owner
-            ).fetch_optional(&mut *tx).await?.ok_or_else(not_found)?;
+            ).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
             let mut stored: StoredChannel = serde_json::from_value(value)?;
             if stored.definition.revision != request.expected_revision {
                 return Err(conflict("channel revision changed"));
@@ -585,13 +644,13 @@ impl PostgresChannelRepository {
             stored.definition.archived = request.archived;
             stored.definition.revision = stored.definition.revision.checked_add(1)
                 .ok_or_else(|| conflict("channel revision exhausted"))?;
-            self.store(owner, &stored, &mut tx).await?;
+            self.store(owner, &stored, tx).await?;
             let acknowledgement = CollectionChannelArchiveReceipt {
                 channel_id: id,
                 revision: stored.definition.revision,
                 archived: stored.definition.archived,
             };
-            tx.commit().await?;
+
             Ok(acknowledgement)
         }).await
     }

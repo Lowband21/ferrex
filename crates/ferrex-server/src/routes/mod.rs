@@ -13,5 +13,9 @@ use axum::Router;
 
 /// Create the main API router with all versions.
 pub fn create_api_router(state: AppState) -> Router<AppState> {
-    v1::create_v1_router(state.clone()).merge(lab::router(state))
+    v1::create_v1_router(state.clone())
+        .merge(lab::router(state))
+        .layer(axum::middleware::from_fn(
+            crate::infra::request_log::log_api_response,
+        ))
 }

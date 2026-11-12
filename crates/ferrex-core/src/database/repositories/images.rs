@@ -7,7 +7,7 @@ use ferrex_model::{
 use async_trait::async_trait;
 use sqlx::PgPool;
 use std::collections::HashMap;
-use tracing::{error, info};
+use tracing::{debug, error};
 use uuid::Uuid;
 
 use crate::{
@@ -362,7 +362,7 @@ impl ImageRepository for PostgresImageRepository {
                 ))
             })?;
 
-        info!(
+        debug!(
             "[upsert_image] Called with iid={}, media_type={:?}, media_id={:?}, imz={:?}, imz.width()={:?}, tmdb_path={}, cache_key={}, integrity={}, byte_len={}",
             ctx.iid,
             ctx.media_type,
@@ -381,7 +381,7 @@ impl ImageRepository for PostgresImageRepository {
             error!("Original and resized are both true, which is invalid");
         }
 
-        info!(
+        debug!(
             "[upsert_image] Final computed values: width={}, height={}, media_type={:?}, image_type={:?}",
             width,
             height,
@@ -453,7 +453,7 @@ impl ImageRepository for PostgresImageRepository {
 
         let mut record = self.map_cached_row(row);
         record.imz = ctx.imz;
-        info!(
+        debug!(
             "[upsert_image] Successfully upserted: iid={}, imz={:?}, cache_key={}, integrity={}",
             record.iid, record.imz, record.cache_key, record.integrity
         );

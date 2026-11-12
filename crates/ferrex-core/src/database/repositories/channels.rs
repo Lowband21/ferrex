@@ -594,36 +594,64 @@ impl PostgresChannelRepository {
         request: Value,
         source_version: Option<u16>,
     ) -> Result<ChannelDefinition> {
-        let mut tx = self.source_transaction().await?;
-        self.lock_mode(owner, &mut tx).await?;
-        if let Some(response) =
-            receipt(owner, command_id, &request, &mut tx).await?
+        use super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::RepeatableRead,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository
+                        .save_inner_on(
+                            tx,
+                            owner,
+                            id,
+                            preview_id,
+                            command_id,
+                            expected,
+                            request,
+                            source_version,
+                        )
+                        .await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn save_inner_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        id: Option<Uuid>,
+        preview_id: Uuid,
+        command_id: Uuid,
+        expected: Option<u64>,
+        request: Value,
+        source_version: Option<u16>,
+    ) -> Result<ChannelDefinition> {
+        self.lock_mode(owner, tx).await?;
+        if let Some(response) = receipt(owner, command_id, &request, tx).await?
         {
             let definition = serde_json::from_value(response)?;
-            let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut tx, owner).await?;
+            let corpus = crate::database::repositories::collections::channel_source::corpus_on(tx, owner).await?;
             return self
-                .disclose_definition_on(
-                    &mut tx,
-                    &corpus,
-                    definition,
-                    source_version,
-                )
+                .disclose_definition_on(tx, &corpus, definition, source_version)
                 .await;
         }
-        let value: Value = sqlx::query_scalar!(r#"SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() AND content_account_can_read_channel_preview($2, document) FOR UPDATE"#, preview_id, owner).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::Conflict("preview expired or is unavailable; preview again".into()))?;
+        let value: Value = sqlx::query_scalar!(r#"SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() AND content_account_can_read_channel_preview($2, document) FOR UPDATE"#, preview_id, owner).fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::Conflict("preview expired or is unavailable; preview again".into()))?;
         let preview: ChannelPreview = serde_json::from_value(value)?;
-        let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut tx, owner).await?;
-        self.verify_collection_preview(
-            &mut tx,
-            &corpus,
-            &preview,
-            source_version,
-        )
-        .await?;
-        Self::require_available_on(&mut tx, &corpus, &preview.entries).await?;
+        let corpus = crate::database::repositories::collections::channel_source::corpus_on(tx, owner).await?;
+        self.verify_collection_preview(tx, &corpus, &preview, source_version)
+            .await?;
+        Self::require_available_on(tx, &corpus, &preview.entries).await?;
         let stored = if let Some(id) = id {
             let mut stored = self
-                .load_all(owner, Some(&mut tx))
+                .load_all(owner, Some(tx))
                 .await?
                 .into_iter()
                 .find(|c| c.definition.id == id)
@@ -659,16 +687,16 @@ impl PostgresChannelRepository {
                 session,
             }
         };
-        self.store(owner, &stored, &mut tx).await?;
+        self.store(owner, &stored, tx).await?;
         write_receipt(
             owner,
             command_id,
             request,
             serde_json::to_value(&stored.definition)?,
-            &mut tx,
+            tx,
         )
         .await?;
-        tx.commit().await?;
+
         Ok(stored.definition)
     }
     pub async fn archive(
@@ -677,13 +705,37 @@ impl PostgresChannelRepository {
         id: Uuid,
         request: ArchiveChannelRequest,
     ) -> Result<ChannelDefinition> {
-        let mut tx = self.pool.begin().await?;
-        let mode = self.lock_mode(owner, &mut tx).await?;
+        use super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository.archive_on(tx, owner, id, request).await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn archive_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        id: Uuid,
+        request: ArchiveChannelRequest,
+    ) -> Result<ChannelDefinition> {
+        let mode = self.lock_mode(owner, tx).await?;
         if mode.active_channel_id == Some(id) {
             return Err(conflict("exit this channel before archiving it"));
         }
         let mut stored = self
-            .load_all(owner, Some(&mut tx))
+            .load_all(owner, Some(tx))
             .await?
             .into_iter()
             .find(|c| c.definition.id == id)
@@ -697,8 +749,8 @@ impl PostgresChannelRepository {
         )?;
         stored.definition.archived = request.archived;
         stored.definition.revision += 1;
-        self.store(owner, &stored, &mut tx).await?;
-        tx.commit().await?;
+        self.store(owner, &stored, tx).await?;
+
         Ok(stored.definition)
     }
 
@@ -707,11 +759,22 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: ChannelCommandRequest,
     ) -> Result<ChannelCommandResponse> {
-        let mut tx = self.pool.begin().await?;
-        let result =
-            self.command_in_transaction(&mut tx, owner, request).await?;
-        tx.commit().await?;
-        Ok(result)
+        use super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "channel_retry",
+            |tx| {
+                let repository = self.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    repository.command_in_transaction(tx, owner, request).await
+                })
+            },
+        )
+        .await
     }
 
     /// Configure source snapshots before the caller's first authority query.
@@ -745,8 +808,8 @@ impl PostgresChannelRepository {
 
     /// Source-aware finite composition. Personal targets remain refused; `None`
     /// retains legacy source negotiation. Caller must establish source snapshot
-    /// setup before any query (see `source_command_transaction`), then users →
-    /// auth/device → mode → corpus/source → watch lock order. No commit occurs
+    /// setup before any query (see `source_command_transaction`), then user FK →
+    /// watch-account → auth/device → mode → corpus/source lock order. No commit occurs
     /// here, and a directive must not execute until the caller commits.
     pub(crate) async fn command_with_source_in_transaction(
         &self,
@@ -795,15 +858,33 @@ impl PostgresChannelRepository {
         } else {
             json!({"command":request})
         };
-        if let Some(response) =
-            receipt(owner, request.command_id, &request_value, tx).await?
-        {
+        let replay =
+            receipt(owner, request.command_id, &request_value, tx).await?;
+        if let ChannelCommand::Advance { ticket, .. } = &request.command {
+            if !ticket_is_current_on(tx, owner, ticket.channel_id, serde_json::to_value(ticket)?).await?
+                && accepted_advance_on(tx, owner, json!({"command":{"device_id":request.device_id,"command":{"ticket":ticket}}})).await? {
+                if mode.device_id.is_some_and(|device| device != request.device_id) {
+                    return Err(conflict("channel_playback_owned_by_another_device"));
+                }
+                let id = mode.active_channel_id.unwrap_or(ticket.channel_id);
+                let session = self.load_all(owner, Some(tx)).await?.into_iter()
+                    .find(|stored| stored.definition.id == id).map(|stored| stored.session);
+                let directive = session.as_ref().filter(|s| mode.active_channel_id == Some(s.channel_id)
+                    && mode.device_id == Some(request.device_id) && s.status == ChannelSessionStatus::Playing)
+                    .and_then(|s| s.ticket.clone());
+                let response = ChannelCommandResponse {mode, session, directive};
+                Self::disclose_command_on(tx, owner, &response).await?;
+                if replay.is_none() {
+                    write_receipt(owner, request.command_id, request_value, serde_json::to_value(&response)?, tx).await?;
+                }
+                return Ok(response);
+            }
+        }
+        if let Some(response) = replay {
             let response: ChannelCommandResponse =
                 serde_json::from_value(response)?;
             if response.mode != mode {
-                return Err(conflict(
-                    "command already committed but playback state has advanced; reload current mode",
-                ));
+                return Err(conflict("channel_receipt_reconcile_required"));
             }
             Self::disclose_command_on(tx, owner, &response).await?;
             return Ok(response);
@@ -1113,15 +1194,9 @@ impl PostgresChannelRepository {
         owner: Uuid,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<ChannelMode> {
-        // Same order as atomic account logout: owner first, then mode. This
-        // conflicts with logout's users FOR UPDATE and prevents FK lock inversion.
-        sqlx::query_scalar!(
-            "SELECT id FROM users WHERE id=$1 FOR KEY SHARE",
-            owner
-        )
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or_else(|| MediaError::NotFound("user not found".into()))?;
+        // All channel writers use users → watch account → mode → authority.
+        // Acquire this before any snapshot read, including preview/save/follow.
+        PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         sqlx::query!("INSERT INTO channel_modes(owner_id,document) VALUES($1,$2) ON CONFLICT(owner_id) DO NOTHING" , owner, serde_json::to_value(ChannelMode::default())?).execute(&mut **tx).await?;
         let value: Value = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
@@ -1186,6 +1261,28 @@ impl PostgresChannelRepository {
         Ok(())
     }
 }
+/// The normal advance takes only this indexed lookup; historical receipt scans
+/// are reserved for a ticket which is no longer the current occurrence.
+async fn ticket_is_current_on(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    channel: Uuid,
+    ticket: Value,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND document #> '{session,ticket}'=$3) AS "current!""#, owner, channel, ticket).fetch_one(&mut **tx).await?)
+}
+
+/// An accepted advance is durable occurrence evidence even when a client
+/// retries with a fresh command id and stale revisions. Match the entire issued
+/// ticket and authenticated device, never a client-supplied occurrence alone.
+async fn accepted_advance_on(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    pattern: Value,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND request @> $2 AND (request #>> '{personal_command,command,kind}' IN ('complete_item','skip_turn') OR request #>> '{command,command,kind}'='advance')) AS "accepted!""#, owner, pattern).fetch_one(&mut **tx).await?)
+}
+
 async fn receipt(
     owner: Uuid,
     id: Uuid,

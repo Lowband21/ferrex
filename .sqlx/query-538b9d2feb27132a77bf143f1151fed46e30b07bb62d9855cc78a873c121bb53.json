@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND request @> $2 AND (request #>> '{personal_command,command,kind}' IN ('complete_item','skip_turn') OR request #>> '{command,command,kind}'='advance')) AS \"accepted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "accepted!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "538b9d2feb27132a77bf143f1151fed46e30b07bb62d9855cc78a873c121bb53"
+}

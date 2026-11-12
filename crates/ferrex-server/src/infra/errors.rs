@@ -118,6 +118,9 @@ impl From<MediaError> for AppError {
                 Self::new(StatusCode::BAD_GATEWAY, failure.to_string())
             }
             MediaError::ConcurrencyLimit(msg) => Self::rate_limited(msg),
+            MediaError::RetryableTransaction(code) => {
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, code)
+            }
             MediaError::Cancelled(msg) => {
                 Self::new(StatusCode::REQUEST_TIMEOUT, msg)
             }

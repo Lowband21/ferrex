@@ -284,15 +284,13 @@ pub async fn stream_with_progress_handler(
         }
 
         let content_length = range.end - range.start + 1;
-        info!(
-            "Serving range {}-{} ({} bytes) for media {}",
-            range.start, range.end, content_length, media_id
-        );
-
         let limited_file = file.take(content_length);
-        let body = crate::infra::lifecycle::stream_body(
+        let body = media_stream_body(
             limited_file,
             state.context().shutdown_token(),
+            media_id,
+            range.start,
+            content_length,
         );
 
         return Ok(Response::builder()
@@ -310,14 +308,12 @@ pub async fn stream_with_progress_handler(
             .expect("failed to build PARTIAL_CONTENT response"));
     }
 
-    info!(
-        "Streaming entire file: {} ({} bytes)",
-        media_file.filename, file_size
-    );
-
-    let body = crate::infra::lifecycle::stream_body(
+    let body = media_stream_body(
         file,
         state.context().shutdown_token(),
+        media_id,
+        0,
+        file_size,
     );
     Ok(Response::builder()
         .status(StatusCode::OK)
@@ -328,6 +324,52 @@ pub async fn stream_with_progress_handler(
         .header("Connection", "keep-alive")
         .body(body)
         .expect("failed to build OK response"))
+}
+
+const MEDIA_STREAM_CHUNK_BYTES: usize = 256 * 1024;
+
+struct MediaRangeLog {
+    media_id: Uuid,
+    start: u64,
+    planned_bytes: u64,
+    bytes_sent: u64,
+    started: std::time::Instant,
+}
+impl Drop for MediaRangeLog {
+    fn drop(&mut self) {
+        info!(media_id=%self.media_id, range_start=self.start,
+            planned_bytes=self.planned_bytes, bytes_sent=self.bytes_sent,
+            duration_ms=self.started.elapsed().as_secs_f64()*1000.0,
+            complete=self.bytes_sent==self.planned_bytes, "Media range closed");
+    }
+}
+fn media_stream_body<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    shutdown: tokio_util::sync::CancellationToken,
+    media_id: Uuid,
+    start: u64,
+    planned_bytes: u64,
+) -> axum::body::Body {
+    use futures_util::StreamExt;
+    let mut audit = MediaRangeLog {
+        media_id,
+        start,
+        planned_bytes,
+        bytes_sent: 0,
+        started: std::time::Instant::now(),
+    };
+    info!(%media_id, range_start=start, planned_bytes, chunk_bytes=MEDIA_STREAM_CHUNK_BYTES, "Media range opened");
+    let body = crate::infra::lifecycle::stream_body_with_capacity(
+        reader,
+        shutdown,
+        MEDIA_STREAM_CHUNK_BYTES,
+    );
+    axum::body::Body::from_stream(body.into_data_stream().map(move |chunk| {
+        if let Ok(bytes) = &chunk {
+            audit.bytes_sent += bytes.len() as u64;
+        }
+        chunk
+    }))
 }
 
 #[derive(Debug, Serialize)]

@@ -144,8 +144,25 @@ pub(crate) fn apply_channel_command_with_disposition(
     }
     let mut next_mode = mode.clone();
     let mut next_sessions = sessions.to_vec();
+    let mut request = request.clone();
+    if let ChannelCommand::Advance {
+        ticket,
+        reason: ChannelAdvanceReason::Eof,
+        observation: Some(observation),
+    } = &mut request.command
+    {
+        let duration = observation.duration_ms.or_else(|| {
+            sessions
+                .iter()
+                .find(|s| s.id == ticket.session_id)
+                .and_then(|s| s.duration_ms)
+        });
+        if let Some(duration) = duration {
+            observation.position_ms = observation.position_ms.min(duration);
+        }
+    }
     let transition =
-        transition(&mut next_mode, &mut next_sessions, request, disposition)?;
+        transition(&mut next_mode, &mut next_sessions, &request, disposition)?;
     *mode = next_mode;
     sessions.clone_from_slice(&next_sessions);
     Ok(transition)
@@ -245,7 +262,8 @@ fn observe(
     if observation.duration_ms == Some(0)
         || observation
             .duration_ms
-            .is_some_and(|d| observation.position_ms > d.saturating_add(1000))
+            .or(session.duration_ms)
+            .is_some_and(|d| observation.position_ms > d)
     {
         return Err(invalid("invalid confirmed playback duration or position"));
     }

@@ -1075,7 +1075,7 @@ async fn suspended_overlap_adopts_newer_shared_partial_and_forecast_uses_immutab
     migrator = "ferrex_core::MIGRATOR",
     fixtures(path = "../fixtures", scripts("test_libraries"))
 )]
-async fn valid_eof_survives_next_turn_database_failure_as_waiting_without_a_directive(
+async fn valid_eof_survives_next_turn_database_failure_as_needs_attention_without_a_directive(
     pool: PgPool,
 ) -> Result<()> {
     let (user, corpus) = user(&pool).await?;
@@ -1117,9 +1117,14 @@ async fn valid_eof_survives_next_turn_database_failure_as_waiting_without_a_dire
     )
     .await?;
     assert!(response.directive.is_none());
-    assert_eq!(
-        response.session.unwrap().status,
-        PersonalSessionStatus::Waiting
+    let session = response.session.unwrap();
+    assert_eq!(session.status, PersonalSessionStatus::NeedsAttention);
+    assert!(
+        session
+            .future
+            .notices
+            .iter()
+            .any(|notice| notice.code == "channel_next_selection_failed")
     );
     assert_eq!(
         global(&watch, &corpus, show.episodes[0])
@@ -1499,7 +1504,14 @@ async fn m2_revoked_current_observation_rolls_back_but_exit_releases_without_dis
     assert!(exit.mode.active_channel_id.is_none());
     assert!(exit.directive.is_none());
     let session = exit.session.unwrap();
-    assert!(session.current_turn.is_none());
+    let turn = session
+        .current_turn
+        .as_ref()
+        .expect("revoked items retain stable occurrences");
+    assert!(turn.items.iter().all(|item| item.notice.is_some()
+        && item.title == "Unavailable item"
+        && item.duration_ms.is_none()
+        && item.initial_position_ms == 0));
     assert!(session.ticket.is_none());
     assert!(session.future.turns.is_empty());
     let persisted:Value=sqlx::query_scalar("SELECT document->'session'->'current_turn' FROM channels WHERE owner_id=$1 AND id=$2").bind(user).bind(def.id).fetch_one(&pool).await?;

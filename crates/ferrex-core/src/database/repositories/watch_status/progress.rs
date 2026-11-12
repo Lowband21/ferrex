@@ -209,6 +209,7 @@ impl PostgresWatchStatusRepository {
         corpus: &AuthorizedCorpus,
         input: &WatchProgressInput,
     ) -> Result<()> {
+        Self::lock_watch_account(tx, corpus.account_id()).await?;
         crate::database::repositories::indices::catalog::lock_authority_on(
             tx, corpus,
         )
@@ -220,14 +221,15 @@ impl PostgresWatchStatusRepository {
         self.prepare_and_apply_on(tx, corpus, input).await
     }
 
-    /// Retain caller-owned channel transactions and owner/mode -> authority ->
-    /// watch lock order. No nested transaction or independent commit occurs.
+    /// Retain caller-owned channel transactions and user -> watch -> mode ->
+    /// authority lock order. No nested transaction or independent commit occurs.
     pub async fn update_watch_progress_in_transaction(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         user_id: Uuid,
         progress: &UpdateProgressRequest,
     ) -> Result<()> {
+        Self::lock_watch_account(tx, user_id).await?;
         let corpus=crate::database::repositories::collections::channel_source::corpus_on(tx,user_id).await?;
         self.prepare_and_apply_on(
             tx,

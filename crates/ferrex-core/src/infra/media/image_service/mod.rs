@@ -515,7 +515,7 @@ impl ImageService {
             tmdb_path
         );
 
-        info!(
+        debug!(
             "[download_variant] Fetching image from tmdb for iid={}, media_type={:?}, media_id={:?}, imz={:?}, width={:?}, url={}",
             iin.iid,
             iin.media_type,
@@ -540,7 +540,7 @@ impl ImageService {
                 ))
             })?;
 
-        info!("Reqwest Headers: {:#?}", request.headers());
+        debug!("Reqwest Headers: {:#?}", request.headers());
 
         let response = self.http_client.execute(request).await?;
 
@@ -572,7 +572,7 @@ impl ImageService {
                     "Decoded image has invalid dimensions {width}x{height}: {err:?}"
                 ))
             })?;
-        info!(
+        debug!(
             "[download_variant] Decoded image dimensions: {}x{}",
             width, height
         );
@@ -620,7 +620,7 @@ impl ImageService {
             byte_len: stored.byte_len as i32,
         };
 
-        info!(
+        debug!(
             "[download_variant] Prepared upsert context: iid={}, media_type={:?}, media_id={:?}, imz={:?}, width={:?}, tmdb_path={}, cache_key={}, integrity={}, byte_len={}",
             ctx.iid,
             ctx.media_type,
@@ -771,7 +771,7 @@ impl ImageService {
 
         // let output_path = file_path.clone();
 
-        info!(
+        debug!(
             "[generate_episode_thumbnail] Extracted frame: {}x{} -> thumbnail: {}x{}",
             src_w, src_h, target_w, target_h
         );
@@ -826,7 +826,7 @@ impl ImageService {
             media_type: None,
         };
 
-        info!(
+        debug!(
             "[download_variant] Prepared upsert context: iid={}, media_type={:?}, media_id={:?}, imz={:?}, width={:?}, cache_key={}, integrity={}, byte_len={}",
             ctx.iid,
             ctx.media_type,
@@ -914,7 +914,7 @@ impl ImageService {
         imz: ImageSize,
         policy: CachePolicy,
     ) -> Result<ImageRecord> {
-        info!(
+        debug!(
             "[get_or_download_variant] Called with iid={}, imz={:?}, width={:?}",
             iid,
             imz,
@@ -930,7 +930,7 @@ impl ImageService {
             .await?
         {
             Some(v) => {
-                info!(
+                debug!(
                     "[get_or_download_variant] Found variant: iid={}, tmdb_path={}, is_primary={}",
                     v.iid, v.tmdb_path, v.is_primary
                 );
@@ -992,7 +992,7 @@ impl ImageService {
             byte_len: 0,
         };
 
-        info!(
+        debug!(
             "[get_or_download_variant] Calling download_variant with tmdb_path={}, iid={}, imz={:?}",
             variant.tmdb_path, variant.iid, imz
         );
@@ -1201,12 +1201,12 @@ impl ImageService {
         let hex_color =
             best_color.map(|[r, g, b]| format!("#{:02x}{:02x}{:02x}", r, g, b));
         if let Some(ref color) = hex_color {
-            info!(
+            debug!(
                 "Extracted theme color: {} (saturation: {:.2})",
                 color, best_saturation
             );
         } else {
-            info!(
+            debug!(
                 "No suitable theme color found (sampled {} colors)",
                 color_counts.len()
             );

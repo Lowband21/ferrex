@@ -1224,8 +1224,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_raw_on(&mut tx, &corpus, *media_id, None, Some(false))
             .await?;
 
@@ -1368,8 +1368,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_raw_on(
             &mut tx,
             &corpus,
@@ -1498,8 +1498,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_raw_on(
             &mut tx,
             &corpus,
@@ -1592,8 +1592,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_series_on(&mut tx, &corpus, tmdb_series_id, true)
             .await?;
 
@@ -1727,8 +1727,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_series_on(&mut tx, &corpus, tmdb_series_id, false)
             .await?;
 
@@ -1825,8 +1825,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         let now = Utc::now().timestamp_millis();
         let is_completed = Self::is_completed_progress(position, duration);
         let mut tx = self.pool().begin().await?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_episode_on(
             &mut tx,
             &corpus,
@@ -2248,8 +2248,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
     ) -> Result<()> {
         let now = Utc::now().timestamp_millis();
         let mut tx = self.pool().begin().await?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_episode_on(&mut tx, &corpus, key, Some(true)).await?;
         sqlx::query!(
             r#"
@@ -2279,8 +2279,8 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         key: &EpisodeKey,
     ) -> Result<()> {
         let mut tx = self.pool().begin().await?;
-        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         Self::lock_watch_account(&mut tx, user_id).await?;
+        let corpus=crate::database::repositories::collections::channel_source::corpus_on(&mut tx,user_id).await?;
         ledger::legacy_episode_on(&mut tx, &corpus, key, Some(false)).await?;
         sqlx::query!(
             r#"

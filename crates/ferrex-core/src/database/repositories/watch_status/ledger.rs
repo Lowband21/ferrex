@@ -351,6 +351,7 @@ pub(crate) async fn bind_channel_viewing_on(
     sqlx::query!("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,local_engine_generation=NULL,event_sequence=NULL,media_id=$6 WHERE owner_id=$1 AND viewing_id=$2" ,owner,target.viewing_id,device,delivery,signed(generation)?,serde_json::to_value(target.media_id)?).execute(&mut **tx).await?;
     Ok(())
 }
+#[derive(Clone)]
 pub(crate) struct ConfirmedObservation {
     pub device_id: Uuid,
     pub delivery_id: Uuid,
@@ -377,43 +378,106 @@ pub(crate) async fn observe_on(
 ) -> Result<ObservationResult> {
     let owner = corpus.account_id();
     let row = viewing_on(tx, owner, viewing).await?;
+    let mut observation = observation.clone();
+    let duration = observation
+        .duration_ms
+        .or(row.duration_ms.map(unsigned).transpose()?);
+    if matches!(observation.intent, WatchObservationIntent::Eof) {
+        if let Some(duration) = duration {
+            observation.position_ms = observation.position_ms.min(duration);
+        }
+    }
+    let observation = &observation;
     if row.playback_closed
         || row.device_id != Some(observation.device_id)
         || row.delivery_id != Some(observation.delivery_id)
         || row.server_generation != signed(observation.server_generation)?
-        || row.local_engine_generation.is_some_and(|g| {
-            g != signed(observation.local_engine_generation).unwrap_or(-1)
-        })
-        || row.event_sequence.is_some_and(|seq| {
-            let incoming = signed(observation.event_sequence).unwrap_or(-1);
-            let same_control = matches!(
-                observation.intent,
-                WatchObservationIntent::Skip
-                    | WatchObservationIntent::Stop
-                    | WatchObservationIntent::Eof
-            ) && seq == incoming
-                && row.position_ms
-                    == signed(observation.position_ms).unwrap_or(-1)
-                && observation
-                    .duration_ms
-                    .map(signed)
-                    .transpose()
-                    .ok()
-                    .flatten()
-                    .is_none_or(|d| Some(d) == row.duration_ms);
-            seq > incoming || (seq == incoming && !same_control)
-        })
     {
         return Err(conflict("watch_stale_observation"));
+    }
+    if row.local_engine_generation.is_some_and(|g| {
+        g != signed(observation.local_engine_generation).unwrap_or(-1)
+    }) {
+        return Err(conflict("watch_engine_generation_changed"));
+    }
+    if row.event_sequence.is_some_and(|seq| {
+        let incoming = signed(observation.event_sequence).unwrap_or(-1);
+        let same_control = matches!(
+            observation.intent,
+            WatchObservationIntent::Skip
+                | WatchObservationIntent::Stop
+                | WatchObservationIntent::Eof
+        ) && seq == incoming
+            && row.position_ms == signed(observation.position_ms).unwrap_or(-1)
+            && observation
+                .duration_ms
+                .map(signed)
+                .transpose()
+                .ok()
+                .flatten()
+                .is_none_or(|d| Some(d) == row.duration_ms);
+        seq > incoming || (seq == incoming && !same_control)
+    }) {
+        return Err(conflict("watch_duplicate_observation"));
     }
     signed(observation.position_ms)?;
     signed(observation.local_engine_generation)?;
     signed(observation.event_sequence)?;
-    if observation.duration_ms.is_some_and(|d| {
+    if duration.is_some_and(|d| {
         d == 0 || d > i64::MAX as u64 || observation.position_ms > d
     }) {
         return Err(invalid("watch_observation_bounds"));
     }
+    apply_observation_on(tx, corpus, row, observation, true).await
+}
+
+/// Finish a pending channel viewing from its acknowledged saved cursor on
+/// Resume. This is server resume policy, so it preserves engine counters.
+pub(crate) async fn finish_saved_channel_viewing_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    viewing: Uuid,
+    position_ms: u64,
+    duration_ms: Option<u64>,
+) -> Result<()> {
+    let row = viewing_on(tx, corpus.account_id(), viewing).await?;
+    if row.channel_id.is_none() {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    if row.playback_closed {
+        return Ok(());
+    }
+    let observation = ConfirmedObservation {
+        device_id: row.device_id.unwrap_or_default(),
+        delivery_id: row.delivery_id.unwrap_or_default(),
+        server_generation: unsigned(row.server_generation)?,
+        local_engine_generation: row
+            .local_engine_generation
+            .map(unsigned)
+            .transpose()?
+            .unwrap_or(0),
+        event_sequence: row
+            .event_sequence
+            .map(unsigned)
+            .transpose()?
+            .unwrap_or(0),
+        position_ms: duration_ms.map_or(position_ms, |d| position_ms.min(d)),
+        duration_ms,
+        intent: WatchObservationIntent::Eof,
+    };
+    apply_observation_on(tx, corpus, row, &observation, false).await?;
+    Ok(())
+}
+
+async fn apply_observation_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    row: ViewingRow,
+    observation: &ConfirmedObservation,
+    record_signal: bool,
+) -> Result<ObservationResult> {
+    let owner = corpus.account_id();
+    let viewing = row.viewing_id;
     let media: MediaID = serde_json::from_value(row.media_id.clone())?;
     let (resolved, key) = resolve_on(tx, corpus, media).await?;
     if key.storage_key() != row.canonical_media_key {
@@ -479,7 +543,7 @@ pub(crate) async fn observe_on(
             project_on(tx, owner, key).await?;
         }
     }
-    let revision=sqlx::query_scalar!("UPDATE watch_viewings SET local_engine_generation=$3,event_sequence=$4,position_ms=$5,duration_ms=COALESCE($6,duration_ms),completion_recorded=completion_recorded OR $7,playback_closed=$8,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision" ,owner,viewing,signed(observation.local_engine_generation)?,signed(observation.event_sequence)?,signed(observation.position_ms)?,duration.map(signed).transpose()?,completes,matches!(observation.intent,WatchObservationIntent::Eof | WatchObservationIntent::Stop)).fetch_one(&mut **tx).await?;
+    let revision=sqlx::query_scalar!("UPDATE watch_viewings SET local_engine_generation=$3,event_sequence=$4,position_ms=$5,duration_ms=COALESCE($6,duration_ms),completion_recorded=completion_recorded OR $7,playback_closed=$8,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision" ,owner,viewing,if record_signal {Some(signed(observation.local_engine_generation)?)} else {row.local_engine_generation},if record_signal {Some(signed(observation.event_sequence)?)} else {row.event_sequence},signed(observation.position_ms)?,duration.map(signed).transpose()?,completes,matches!(observation.intent,WatchObservationIntent::Eof | WatchObservationIntent::Stop)).fetch_one(&mut **tx).await?;
     Ok(ObservationResult {
         viewing_revision: unsigned(revision)?,
         ordinary_revision,
@@ -502,6 +566,7 @@ impl PostgresWatchStatusRepository {
         tx: &mut Tx<'_>,
         corpus: &AuthorizedCorpus,
     ) -> Result<()> {
+        Self::lock_watch_account(tx, corpus.account_id()).await?;
         let current = corpus_on(tx, corpus.account_id()).await?;
         if current.policy_revision() != corpus.policy_revision()
             || current.corpus_revision() != corpus.corpus_revision()
@@ -509,7 +574,6 @@ impl PostgresWatchStatusRepository {
         {
             return Err(MediaError::NotFound("content access changed".into()));
         }
-        Self::lock_watch_account(tx, corpus.account_id()).await?;
         Ok(())
     }
 }
@@ -823,13 +887,25 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         device: Uuid,
         request: &BeginOrdinaryViewingRequest,
     ) -> Result<OrdinaryViewingBinding> {
-        let mut tx = self.pool.begin().await?;
-        let response = begin_ordinary_viewing_in_transaction(
-            &mut tx, corpus, device, request,
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "watch_retry",
+            |tx| {
+                let corpus = corpus.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    begin_ordinary_viewing_in_transaction(
+                        tx, &corpus, device, &request,
+                    )
+                    .await
+                })
+            },
         )
-        .await?;
-        tx.commit().await?;
-        Ok(response)
+        .await
     }
     async fn observe_ordinary_viewing_authorized(
         &self,
@@ -838,13 +914,25 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         viewing: Uuid,
         request: &OrdinaryViewingObservationRequest,
     ) -> Result<OrdinaryViewingReceipt> {
-        let mut tx = self.pool.begin().await?;
-        let response = observe_ordinary_viewing_in_transaction(
-            &mut tx, corpus, device, viewing, request,
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "watch_retry",
+            |tx| {
+                let corpus = corpus.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    observe_ordinary_viewing_in_transaction(
+                        tx, &corpus, device, viewing, &request,
+                    )
+                    .await
+                })
+            },
         )
-        .await?;
-        tx.commit().await?;
-        Ok(response)
+        .await
     }
     async fn apply_watch_command_authorized(
         &self,

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM channel_turn_item_states i JOIN channel_turns t USING(owner_id,turn_id) WHERE i.owner_id=$1 AND i.turn_id=$2 AND i.occurrence_id=$3 AND i.viewing_id=$4 AND t.channel_id=$5 AND i.state IN ('completed','superseded') AND EXISTS(SELECT 1 FROM channel_receipts r WHERE r.owner_id=i.owner_id AND r.request #> '{personal_command,device_id}'=$6 AND r.response @> $7)) AS \"completed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "completed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2a789b40c775d03b413b9250d0092f336a45af9f55f393088f1c1f616a30b0e4"
+}

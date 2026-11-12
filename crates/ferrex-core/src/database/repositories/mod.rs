@@ -23,8 +23,8 @@ pub mod security_settings;
 pub mod semantic_discovery;
 pub mod setup_claims;
 pub mod sync_sessions;
-pub mod transcripts;
 pub mod transaction_retry;
+pub mod transcripts;
 pub mod users;
 pub mod watch_metrics;
 pub mod watch_status;
@@ -33,8 +33,8 @@ pub mod content_access;
 
 pub mod live_collections;
 
-pub mod history;
 pub mod companion;
+pub mod history;
 pub mod home;
 
 pub mod artwork;
