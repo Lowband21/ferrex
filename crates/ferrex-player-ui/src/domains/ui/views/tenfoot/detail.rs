@@ -9893,6 +9893,148 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn composed_season_playback_and_watch_controls_render_and_accept_shell_input()
+     {
+        use crate::{
+            common::focus::SpatialAction,
+            domains::ui::{
+                shell_ui::{navigation, tenfoot as shell},
+                types::ViewState,
+            },
+        };
+        use ferrex_core::player_prelude::UserWatchState;
+        use futures::StreamExt;
+
+        for (count, width, height, scale) in [
+            (1, 1920.0, 1080.0, 1.0),
+            (1, 960.0, 540.0, 3.0),
+            (2, 1920.0, 1080.0, 1.0),
+        ] {
+            let (mut state, series_id, seasons, _) =
+                series_detail_state(count, 2, 0, false).await;
+            state.domains.media.state.user_watch_state =
+                Some(UserWatchState::new());
+            state.window_size = iced::Size::new(width, height);
+            state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            state.domains.ui.state.scaled_layout =
+                ScaledLayout::new(scale, grid::EFFECTIVE_SPACING);
+            navigation::stack(
+                &mut state,
+                &[ViewState::Library, ViewState::SeriesDetail { series_id }],
+            );
+            let data = TenFootDetailData::from_state(&state);
+            let panel = &data.panels[0];
+            let playback = panel.season_playback.as_ref().unwrap();
+            let first = playback.actions.first().unwrap();
+            let play_focus = playback.focus(&panel.id, first.action);
+            let watch_focus = panel.season_watch_focus().unwrap();
+            let tap = SeasonPlaybackTap {
+                focus: play_focus.clone(),
+                gate: playback.gate,
+            };
+            assert_eq!(playback.season, seasons[0]);
+            assert!(admitted_season_activation(&state, &data, &tap).is_some());
+
+            let plan = tenfoot_detail_layout_plan(&state);
+            let mut native = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 8192.0),
+                view_panel(
+                    &state,
+                    &state.domains.ui.state.tenfoot_detail,
+                    panel,
+                    Some(&play_focus),
+                    &plan,
+                    None,
+                ),
+            );
+            let play_bounds = native
+                .find(first.label.as_str())
+                .unwrap()
+                .visible_bounds()
+                .unwrap();
+            let watch_bounds = native
+                .find("Watch season…")
+                .unwrap()
+                .visible_bounds()
+                .unwrap();
+            assert!(play_bounds.width > 0.0 && play_bounds.height > 0.0);
+            assert!(watch_bounds.width > 0.0 && watch_bounds.height > 0.0);
+            if count == 1 {
+                assert!(native.find("Select season").is_err());
+            }
+            drop(native);
+
+            drop(update_tenfoot_detail(
+                &mut state,
+                TenFootDetailMessage::Focus(play_focus),
+            ));
+            for _ in 0..playback.actions.len() {
+                drop(shell::update(
+                    &mut state,
+                    shell::Message::Input(SpatialAction::Move(
+                        SpatialDirection::Right,
+                    )),
+                ));
+            }
+            assert_eq!(
+                state.domains.ui.state.tenfoot_detail.focus_id,
+                Some(watch_focus.clone())
+            );
+            let result = shell::update(
+                &mut state,
+                shell::Message::Input(SpatialAction::Activate),
+            );
+            let mut output = iced_runtime::task::into_stream(result.task)
+                .expect("Watch emits a scoped action");
+            assert!(
+                matches!(tokio::time::timeout(std::time::Duration::from_secs(2), output.next()).await.expect("Watch action completes"),
+                Some(iced_runtime::Action::Output(DomainMessage::Ui(UiMessage::BulkWatch(
+                    crate::domains::ui::bulk_watch::Message::Choose(MediaID::Season(id)))))) if id == seasons[0])
+            );
+            drop(output);
+            drop(shell::update(
+                &mut state,
+                shell::Message::Input(SpatialAction::Move(
+                    SpatialDirection::Left,
+                )),
+            ));
+            assert_eq!(
+                state.domains.ui.state.tenfoot_detail.focus_id,
+                panel.playback_focus(playback.actions.len() - 1)
+            );
+
+            if count > 1 {
+                drop(navigation::open(
+                    &mut state,
+                    ViewState::SeasonDetail {
+                        series_id,
+                        season_id: seasons[1],
+                    },
+                    None,
+                ));
+                let fresh = TenFootDetailData::from_state(&state);
+                assert_eq!(fresh.panels[0].selected_season(), Some(seasons[1]));
+                assert_eq!(
+                    admitted_season_activation(&state, &fresh, &tap),
+                    None
+                );
+                assert_eq!(fresh.activation_for_focus(&watch_focus), None);
+                assert_eq!(
+                    update_tenfoot_detail(
+                        &mut state,
+                        TenFootDetailMessage::Activate(watch_focus)
+                    )
+                    .task
+                    .units(),
+                    0
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn usability_series_navigation_retains_native_viewport() {
         use crate::domains::ui::{shell_ui::navigation, types::ViewState};
         use crate::state::InterfaceMode;
