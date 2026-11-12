@@ -4386,6 +4386,8 @@ mod tests {
             previous: None,
             next: Some(items[1].clone()),
             channel_can_next: false,
+            up_next: None,
+            channel_next_turn: false,
         };
         let mut playback = PlayerDomainState {
             current_media_id: Some(MediaID::Episode(current)),

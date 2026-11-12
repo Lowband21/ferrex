@@ -6,6 +6,7 @@ import com.ferrex.presentation.core.QueueItem
 import com.ferrex.presentation.core.QueueSource
 import com.ferrex.presentation.ffi.queueWindow
 import com.ferrex.presentation.ffi.queueForRole
+import com.ferrex.presentation.ffi.queueWindowOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -22,6 +23,7 @@ internal interface PlaybackQueuePort {
     fun submit(control: PlaybackControl, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean
     fun artwork(): PlaybackQueueArtwork? = null
     fun returnTarget(): QueueSeriesReturn? = null
+    fun opened() {}
 }
 
 internal data class PlaybackQueueArtwork(val imageLoader: coil.ImageLoader,
@@ -60,6 +62,7 @@ internal class PlaybackQueueBinding(
     private val channelNext: (() -> Boolean)? = null,
     private val queueArtwork: () -> PlaybackQueueArtwork? = { null },
     private val follower: () -> Boolean = { false },
+    private val requestRefresh: () -> Unit = {},
 ) : PlaybackQueuePort {
     private val mutable = MutableStateFlow<Queue?>(null)
     override val state = mutable.asStateFlow()
@@ -68,6 +71,7 @@ internal class PlaybackQueueBinding(
     private var offset = 0
     override fun artwork() = queueArtwork()
     override fun returnTarget() = snapshot?.returnTarget
+    override fun opened() { requestRefresh(); refresh() }
     fun upcomingMediaIds(): List<String> {
         val source = snapshot?.takeIf { it.facts.source == QueueSource.SERIES } ?: return emptyList()
         val index = source.items.indexOfFirst { it.key == source.facts.currentKey }
@@ -80,7 +84,7 @@ internal class PlaybackQueueBinding(
         val actual = snapshot
         if (previous != actual?.facts?.currentKey) {
             val index = actual?.items?.indexOfFirst { it.key == actual.facts.currentKey } ?: -1
-            offset = ((index.coerceAtLeast(0) - 1) / 256) * 256
+            offset = queueWindowOffset(index.coerceAtLeast(0).toUInt()).toInt()
         }
         mutable.value = actual?.let { project(it, offset) }
     }

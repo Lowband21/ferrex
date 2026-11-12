@@ -96,6 +96,12 @@ pub struct QueueFacts {
     pub next: Option<QueueItem>,
     /// Channel owner's factual ability to submit Advance / SkipTurn.
     pub channel_can_next: bool,
+    /// Natural next occurrence for Up next; explicit SkipTurn may target a later turn.
+    #[serde(default)]
+    pub up_next: Option<QueueItem>,
+    /// The channel owner's explicit Next command skips the rest of the current turn.
+    #[serde(default)]
+    pub channel_next_turn: bool,
 }
 
 /// A bounded queue window and transport state used by every native host.
@@ -225,10 +231,18 @@ pub fn queue_window(
         })
         .collect();
     let previous_label = target_label("Previous", facts.previous.as_ref());
-    let next_label = target_label("Next", facts.next.as_ref());
+    let next_label = target_label(
+        if facts.channel_next_turn {
+            "Next turn"
+        } else {
+            "Next"
+        },
+        facts.next.as_ref(),
+    );
     let up_next_label = facts
-        .next
+        .up_next
         .as_ref()
+        .or(facts.next.as_ref())
         .map(|next| target_label("Up next", Some(next)))
         .unwrap_or_else(|| match facts.source {
             QueueSource::Channel => "Up next · Channel lineup".to_owned(),
@@ -250,4 +264,9 @@ pub fn queue_window(
         next_disabled_reason: (!can_next)
             .then(|| "Nothing to play next".to_owned()),
     }
+}
+
+/// Initial page always contains the installed occurrence, including indices256/512.
+pub fn queue_window_offset(current_index: u32) -> u32 {
+    (current_index / MAX_WINDOW as u32) * MAX_WINDOW as u32
 }

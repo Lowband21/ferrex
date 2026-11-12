@@ -931,7 +931,7 @@ private fun PlayerContent(
                 view.resizeMode = aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
                     queue = queue,
-                    onOpenQueue = { queueOpen = true },
+                    onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                     onOpenNowPlaying = if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
@@ -958,7 +958,7 @@ private fun PlayerContent(
                 player = exoPlayer,
                 onBack = onBack,
                 tvControlsContent = tvControlsContent,
-                onOpenQueue = { queueOpen = true },
+                onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -969,7 +969,7 @@ private fun PlayerContent(
                 onPrevious = { exoPlayer.seekToPreviousMediaItem() },
                 onPlayPause = { if (exoPlayer.playWhenReady) exoPlayer.pause() else exoPlayer.play() },
                 onNext = { exoPlayer.seekToNextMediaItem() },
-                onOpenQueue = { localNowPlayingOpen = false; queueOpen = true },
+                onOpenQueue = { session.host.queueBinding?.opened(); localNowPlayingOpen = false; queueOpen = true },
                 onDevices = onOpenNowPlaying?.let { action -> { localNowPlayingOpen = false; action() } })
         }
         if (queueOpen) queue?.let { currentQueue ->

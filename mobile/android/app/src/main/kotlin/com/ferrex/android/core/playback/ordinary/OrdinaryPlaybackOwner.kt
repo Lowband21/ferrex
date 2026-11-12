@@ -67,6 +67,7 @@ internal class OrdinaryPlaybackOwner(
     var requestReplay: ((PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean)? = null
     /** Queue continuation uses this same ordinary owner only after a matching EOF receipt. */
     var onQueueEofCommitted: (suspend (PlaybackRouteContract) -> Boolean)? = null
+    var onQueueEofFailed: ((PlaybackRouteContract) -> Unit)? = null
     private val starts = Mutex()
     private val mutable = MutableStateFlow<OrdinaryViewingRecord?>(null)
     val state = mutable.asStateFlow()
@@ -269,6 +270,8 @@ internal class OrdinaryPlaybackOwner(
                     session.streamPreparation(issued, position)
                 }
             }, onInstalled = { installed(issued.route) },
+            queueStartCurrent = { host.context === issued.context && nativeOwnerCurrent(session.writer.scope, issued.route) &&
+                session.writer.current() && authorized(issued.route) },
             flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
             ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) },
             replay = requestReplay?.let { request -> { current, complete ->
@@ -302,7 +305,7 @@ internal class OrdinaryPlaybackOwner(
                 try {
                     persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
                     if (session.record.pending == null) sendTerminal(session)
-                } catch (_: Exception) { mutable.value = session.staged ?: session.record }
+                } catch (_: Exception) { mutable.value = session.staged ?: session.record; queueEofFailed(session) }
             }
         }
     }
@@ -370,7 +373,16 @@ internal class OrdinaryPlaybackOwner(
             }
         } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
     }
+    private fun queueEofFailed(session: Session) {
+        if (session.record.terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
+            session.writer.current() && authorized(session.issued.route)) onQueueEofFailed?.invoke(session.issued.route)
+    }
     private suspend fun sendPending(session: Session): ApiResult<Unit> {
+        val result = sendPendingAttempt(session)
+        if (result !is ApiResult.Success) queueEofFailed(session)
+        return result
+    }
+    private suspend fun sendPendingAttempt(session: Session): ApiResult<Unit> {
         val pending = session.record.pending ?: return stale()
         val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
         if (request.terminal == OrdinaryTerminal.Eof && session.record.terminalIntent?.serviceBoundaryId != null && session.record.normalEofDecisionJson == null) {

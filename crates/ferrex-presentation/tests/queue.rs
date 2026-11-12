@@ -24,6 +24,8 @@ fn facts(source: QueueSource) -> QueueFacts {
         previous: Some(item("before")),
         next: Some(item("after")),
         channel_can_next: true,
+        up_next: None,
+        channel_next_turn: false,
     }
 }
 
@@ -90,4 +92,48 @@ fn follower_can_inspect_but_only_current_leader_can_advance() {
     let promoted = queue_for_role(queue_window(source, 0, &rows), false);
     assert!(promoted.can_previous && promoted.can_next && promoted.can_jump);
     assert!(!promoted.entries[0].locked);
+}
+
+#[test]
+fn initial_window_contains_current_at_every_page_boundary_with_true_neighbors()
+{
+    let items = (0..800).map(|n| item(&n.to_string())).collect::<Vec<_>>();
+    for cursor in [0usize, 255, 256, 257, 511, 512, 513, 799] {
+        let mut source = facts(QueueSource::Series);
+        source.total_entries = items.len() as u32;
+        source.current_key = Some(items[cursor].key.clone());
+        source.previous = cursor.checked_sub(1).map(|i| items[i].clone());
+        source.next = items.get(cursor + 1).cloned();
+        let offset = queue_window_offset(cursor as u32);
+        let queue = queue_window(source, offset, &items[offset as usize..]);
+        assert!(
+            queue.entries.iter().any(|row| row.is_current),
+            "cursor {cursor}"
+        );
+        assert_eq!(queue.can_previous, cursor > 0);
+        assert_eq!(queue.can_next, cursor + 1 < items.len());
+    }
+}
+
+#[test]
+fn personal_next_skips_turn_while_natural_up_next_stays_within_turn() {
+    let mut source = facts(QueueSource::Channel);
+    let mut a2 = item("a2");
+    a2.title = "A2".into();
+    let mut b1 = item("b1");
+    b1.title = "B1".into();
+    source.channel_next_turn = true;
+    source.up_next = Some(a2.clone());
+    source.next = Some(b1.clone());
+    let queue = queue_window(source.clone(), 0, &[item("now"), a2, b1.clone()]);
+    assert!(queue.up_next_label.ends_with("A2"));
+    assert!(queue.next_label.starts_with("Next turn:"));
+    assert!(queue.next_label.ends_with("B1"));
+    source.current_key = Some("a2".into());
+    source.up_next = Some(b1.clone());
+    let queue = queue_window(source, 0, &[item("a2"), b1]);
+    assert!(
+        queue.up_next_label.ends_with("B1") && queue.next_label.ends_with("B1")
+    );
+    assert!(!queue.can_jump && queue.can_next);
 }

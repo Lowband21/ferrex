@@ -10,6 +10,7 @@ import com.ferrex.android.core.di.AndroidConnectedPlaybackRoot
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.remote.*
 import com.ferrex.android.ui.companion.*
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -101,12 +102,34 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     var position by remember(session?.id) { mutableStateOf<Long?>(null) }
     LaunchedEffect(runtime,session) { while(isActive) { position=session?.let { runtime?.positionUs(it) };delay(250) } }
     val channelState = root?.channels?.state?.collectAsState()?.value
-    val baseQueueSnapshot = remember(session, root, channelState) { session?.let { root?.followedQueue(it, null) } }
+    var refreshedChannelQueue by remember(root, session?.id, session?.owner_rev, session?.item, session?.channel) {
+        mutableStateOf<com.ferrex.android.core.playback.PlaybackQueueSnapshot?>(null)
+    }
+    LaunchedEffect(root, queueOpen, session?.id, session?.owner_rev, session?.item, session?.channel, session?.rendering) {
+        val current = session?.takeIf { it.channel != null } ?: return@LaunchedEffect
+        if (!queueOpen || root == null) return@LaunchedEffect
+        refreshedChannelQueue = null
+        while (isActive) {
+            val snapshot = root.refreshFollowedQueue(current)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            refreshedChannelQueue = snapshot
+            // Repeated occurrences share media IDs and do not add an occurrence to
+            // the link protocol. Refresh the open read-only lineup from its owner.
+            delay(2_000)
+        }
+    }
+    val baseQueueSnapshot = remember(session, root, channelState, refreshedChannelQueue) { session?.let {
+        if (it.channel != null) refreshedChannelQueue ?: com.ferrex.android.core.playback.unknownFollowedChannelQueue(it)
+        else root?.followedQueue(it, null)
+    } }
     val queueSnapshot = baseQueueSnapshot?.let { snapshot -> snapshot.copy(items = snapshot.items.map { item ->
         if (item.key == snapshot.facts.currentKey) item.copy(positionMs=(position ?: 0).coerceAtLeast(0).toULong()/1000uL) else item
     }) }
-    val followedQueue = queueSnapshot?.let { com.ferrex.presentation.ffi.queueWindow(it.facts,
-        queueOffset.toUInt(), it.items.drop(queueOffset).take(256)) }
+    LaunchedEffect(session?.id, session?.item, session?.channel) { queueOffset=0 }
+    val followedQueue = queueSnapshot?.let {
+        val offset=queueOffset.coerceIn(0,it.items.lastIndex.coerceAtLeast(0))
+        com.ferrex.presentation.ffi.queueWindow(it.facts,offset.toUInt(),it.items.drop(offset).take(256))
+    }
     val display=session?.item?.let { root?.remoteMediaDisplay(it) }
     val playingUi=if(remotePlaying) session?.let { current ->
         RemotePlayingUi(display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.displayName,deviceIcon(leader.platform),

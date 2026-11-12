@@ -11,6 +11,7 @@ import com.ferrex.presentation.core.QueueSource
 /** Pushed session facts provide ordinary order; channel order stays with its retained controller. */
 internal fun followedPlaybackQueue(session: Session, positionUs: Long?, display: (Item) -> CompanionDisplay?,
     channel: Pair<ChannelDocument?, ChannelSessionDocument>? = null): PlaybackQueueSnapshot {
+    if (session.channel != null && channel == null) return unknownFollowedChannelQueue(session)
     if (session.channel != null && channel != null) {
         val current = when (val document = channel.second) {
             is ChannelSessionDocument.Finite -> document.session.lineup.entries.getOrNull(document.session.cursor)
@@ -29,7 +30,20 @@ internal fun followedPlaybackQueue(session: Session, positionUs: Long?, display:
             if (index == 0) (positionUs ?: 0).coerceAtLeast(0).toULong() / 1000uL else 0uL,
             false, false, true)
     }
-    return PlaybackQueueSnapshot(QueueFacts(if (session.channel != null) QueueSource.CHANNEL else QueueSource.SERIES,
+    return PlaybackQueueSnapshot(QueueFacts(if (session.channel != null) QueueSource.CHANNEL else if (session.queue.isEmpty()) QueueSource.ONE_OFF else QueueSource.SERIES,
         session.channel?.title ?: display(session.item)?.title ?: "Now Playing", rows.first().key,
-        rows.size.toUInt(), null, rows.getOrNull(1), session.channel != null), rows)
+        rows.size.toUInt(), null, rows.getOrNull(1), session.channel != null, upNext = null, channelNextTurn = false), rows)
+}
+
+/** A pushed media ID cannot identify an occurrence in an unread channel lineup. */
+internal fun unknownFollowedChannelQueue(session: Session): PlaybackQueueSnapshot = PlaybackQueueSnapshot(
+    QueueFacts(QueueSource.CHANNEL, session.channel?.title ?: "Channel", null, 0u, null, null, false, upNext = null, channelNextTurn = false), emptyList())
+
+/** Actual controller opener/refresh path: retained runtime only, never a board or ticket. */
+internal suspend fun refreshFollowedPlaybackQueue(controller: ChannelController, session: Session,
+    display: (Item) -> CompanionDisplay?): PlaybackQueueSnapshot {
+    val descriptor = session.channel ?: return followedPlaybackQueue(session, null, display)
+    if (controller.refreshRuntime(descriptor.channel_id.value) is ChannelResult.Failure) return unknownFollowedChannelQueue(session)
+    val document = controller.retainedSession(descriptor.channel_id.value) ?: return unknownFollowedChannelQueue(session)
+    return followedPlaybackQueue(session, null, display, controller.retainedDefinition(descriptor.channel_id.value) to document)
 }

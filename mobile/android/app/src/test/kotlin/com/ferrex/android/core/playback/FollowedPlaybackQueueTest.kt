@@ -1,0 +1,100 @@
+package com.ferrex.android.core.playback
+
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.remote.*
+import com.ferrex.presentation.ffi.queueWindow
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class FollowedPlaybackQueueTest {
+    private val second = "90000000-0000-0000-0000-000000000002"
+    private fun pushed(personal: Boolean) = Session(Id(CH_SESSION),OwnerRev(1u),Item(Id(CH_MEDIA),Kind.Video),Rendering.Playing,
+        Timeline(Id(CH_OPERATION),0u,0u,1_000_000),channel=ChannelSession(Id(CH_CHANNEL),
+            if(personal) ChannelKind.Personal else ChannelKind.Finite,"Channel"))
+
+    @Test fun coldFiniteAndPersonalOpenerRefreshesUnmountedRuntimeAndSameMediaCursor() = runTest {
+        for(personal in listOf(false,true)) {
+            val binding=channelBinding()
+            val delegate=FakeChannelTransport()
+            val entry=FiniteEntry(CH_OCCURRENCE,CollectionMediaId("episode",CH_MEDIA),"A1",1000,0,
+                CollectionMediaId("series",CH_SOURCE))
+            val entries=listOf(entry,entry.copy(occurrence_id=second,title="A2"))
+            val preview=FiniteChannelPreview(CH_OPERATION,1,Long.MAX_VALUE,"hash",
+                FinitePreviewRequest("Channel",CH_CHANNEL,source=FiniteSource.Manual(listOf(entry.source_media_id))),entries,emptyList())
+            val definition=if(personal) ChannelDocument.Personal(personalDefinition()) else
+                ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL,1,1,preview,false))
+            val base=personalSession().let { value -> value.copy(ticket=null,current_turn=value.current_turn!!.copy(
+                turn_length=TurnLength.EpisodeCount(2),items=listOf(value.current_turn!!.items[0],
+                    value.current_turn!!.items[0].copy(occurrence_id=second,viewing_id=second,title="A2")))) }
+            var document:ChannelSessionDocument=if(personal) ChannelSessionDocument.Personal(base) else
+                ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION,CH_CHANNEL,2,
+                    ChannelLineup(CH_TURN,1,"hash",entries),0,true,0,1000,FiniteSessionStatus.Playing))
+            var sessionReads=0
+            val transport=object:ChannelTransport by delegate {
+                override suspend fun definition(binding:ChannelBinding,channelId:String,negotiation:ChannelNegotiation)=ChannelResult.Success(definition)
+                override suspend fun mode(binding:ChannelBinding,negotiation:ChannelNegotiation)=
+                    ChannelResult.Success(ChannelModeResponse(ChannelMode(document.revision,CH_CHANNEL,CH_DEVICE,3),listOf(document)))
+                override suspend fun session(binding:ChannelBinding,channelId:String,negotiation:ChannelNegotiation):ChannelResult<ChannelSessionDocument> {
+                    sessionReads++;return ChannelResult.Success(document)
+                }
+            }
+            val effects=RecordingChannelEffects()
+            val controller=ChannelController(transport,MemoryChannelStore(),backgroundScope,{it==binding},effects)
+            controller.bind(binding);runCurrent()
+            val scene=controller.admittedState().scene
+            val session=pushed(personal)
+            val missing=followedPlaybackQueue(session,null,{null})
+            assertTrue(missing.items.isEmpty());assertNull(missing.facts.currentKey)
+            val opened=refreshFollowedPlaybackQueue(controller,session) {null}
+            assertEquals(CH_OCCURRENCE,opened.facts.currentKey)
+            assertEquals(1,sessionReads)
+            document=when(val value=document) {
+                is ChannelSessionDocument.Finite -> ChannelSessionDocument.Finite(value.session.copy(revision=3,cursor=1,position_ms=0))
+                is ChannelSessionDocument.Personal -> ChannelSessionDocument.Personal(value.session.copy(revision=3,item_index=1,position_ms=0))
+            }
+            val advanced=refreshFollowedPlaybackQueue(controller,session) {null}
+            assertEquals(second,advanced.facts.currentKey)
+            assertEquals(2,sessionReads)
+            assertEquals(scene,controller.admittedState().scene)
+            assertTrue(effects.playback.isEmpty());assertTrue(delegate.mutations.isEmpty())
+            assertTrue(queueWindow(advanced.facts,0u,advanced.items).entries.all {it.locked})
+        }
+    }
+
+    @Test fun ordinaryMovieAndUnknownEmptyQueueRemainOneOffWhilePushedOrderIsPlayable() {
+        val movie=pushed(false).copy(channel=null)
+        for(display in listOf<com.ferrex.android.core.companion.CompanionDisplay?>(
+            com.ferrex.android.core.companion.CompanionDisplay("A movie"),null)) {
+            val snapshot=followedPlaybackQueue(movie,null,{display})
+            val queue=queueWindow(snapshot.facts,0u,snapshot.items)
+            assertEquals(com.ferrex.presentation.core.QueueSource.ONE_OFF,queue.facts.source)
+            assertFalse(queue.canPrevious);assertFalse(queue.canNext);assertFalse(queue.canJump)
+            assertTrue(queue.entries.single().locked)
+        }
+        val series=movie.copy(queue=listOf(Item(Id(second),Kind.Video)))
+        val snapshot=followedPlaybackQueue(series,null,{null})
+        val queue=queueWindow(snapshot.facts,0u,snapshot.items)
+        assertEquals(com.ferrex.presentation.core.QueueSource.SERIES,queue.facts.source)
+        assertTrue(queue.canNext);assertTrue(queue.canJump)
+        assertEquals(second,queue.facts.next!!.mediaId)
+    }
+
+    @Test fun personalSkipTargetDiffersFromNaturalNextUntilLastItem() {
+        val base=personalSession()
+        val a1=base.current_turn!!.items[0].copy(title="A1")
+        val a2=a1.copy(occurrence_id=second,viewing_id=second,title="A2")
+        val b1=base.future.turns[0].items[0].copy(title="B1")
+        val session=base.copy(ticket=null,current_turn=base.current_turn!!.copy(turn_length=TurnLength.EpisodeCount(2),items=listOf(a1,a2)),
+            future=base.future.copy(turns=listOf(base.future.turns[0].copy(items=listOf(b1)))))
+        for(index in 0..1) {
+            val snapshot=channelPlaybackQueue(ChannelDocument.Personal(personalDefinition()),
+                ChannelSessionDocument.Personal(session.copy(item_index=index)),listOf(a1,a2)[index].occurrence_id,true)
+            val queue=queueWindow(snapshot.facts,0u,snapshot.items)
+            assertTrue(queue.nextLabel.startsWith("Next turn:"));assertTrue(queue.nextLabel.endsWith("B1"))
+            assertTrue(queue.upNextLabel.endsWith(if(index==0) "A2" else "B1"))
+            assertTrue(queue.canNext);assertFalse(queue.canJump)
+        }
+    }
+}

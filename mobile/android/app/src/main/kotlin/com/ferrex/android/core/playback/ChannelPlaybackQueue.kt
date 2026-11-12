@@ -22,6 +22,8 @@ internal fun channelPlaybackQueue(definition: ChannelDocument?, document: Channe
     }
     val next: QueueItem?
     val nextEnabled: Boolean
+    val naturalNext: QueueItem?
+    val nextTurn: Boolean
     when (document) {
         is ChannelSessionDocument.Finite -> {
             val session = document.session
@@ -31,6 +33,7 @@ internal fun channelPlaybackQueue(definition: ChannelDocument?, document: Channe
                 index < session.cursor, item.occurrence_id == currentKey && session.status == FiniteSessionStatus.NeedsAttention) }
             next = rows.getOrNull(session.cursor + 1)
             nextEnabled = canSkip && next != null && session.status != FiniteSessionStatus.Exhausted
+            naturalNext = next; nextTurn = false
         }
         is ChannelSessionDocument.Personal -> {
             val session = document.session
@@ -38,15 +41,18 @@ internal fun channelPlaybackQueue(definition: ChannelDocument?, document: Channe
                 item.title, if (item.occurrence_id == currentKey) session.duration_ms ?: item.duration_ms else item.duration_ms,
                 if (item.occurrence_id == currentKey) session.position_ms else item.initial_position_ms,
                 index < session.item_index, item.notice != null || (item.occurrence_id == currentKey && session.status == PersonalSessionStatus.NeedsAttention)) }
+            val nextTurnOffset = rows.size
             session.future.turns.forEach { turn -> turn.items.forEachIndexed { index, item ->
                 rows += row("forecast:${turn.preview_turn_key}:$index", item.media_id, item.title,
                     item.duration_ms, item.resume_position_ms, false, false, forecast = true)
             } }
             val current = rows.indexOfFirst { it.key == currentKey }
-            next = rows.getOrNull(current + 1)
+            naturalNext = rows.getOrNull(current + 1)
+            next = rows.getOrNull(nextTurnOffset)
+            nextTurn = true
             nextEnabled = canSkip
         }
     }
     return PlaybackQueueSnapshot(QueueFacts(QueueSource.CHANNEL, definition?.title ?: "Channel",
-        currentKey, rows.size.toUInt(), null, next, nextEnabled), rows)
+        currentKey, rows.size.toUInt(), null, next, nextEnabled, upNext = naturalNext, channelNextTurn = nextTurn), rows)
 }

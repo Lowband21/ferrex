@@ -74,7 +74,7 @@ class PlaybackQueueBindingTest {
                 val current = native.host.activeRoute ?: return@read null
                 val index = rows.indexOfFirst { it.key == current.logicalMediaId }
                 PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId, 3u,
-                    rows.getOrNull(index-1), rows.getOrNull(index+1), false), rows,
+                    rows.getOrNull(index-1), rows.getOrNull(index+1), false, upNext = null, channelNextTurn = false), rows,
                     (1..3).associate { id(it) to route(it) }, QueueSeriesReturn(id(20), id(21), current.logicalMediaId, id(22)))
             }, start = { target, current, complete ->
                 if (!current()) false else { starts += target; native.launch(target); complete(null); true }
@@ -100,6 +100,29 @@ class PlaybackQueueBindingTest {
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
 
+    @Test fun initialWindowContainsCurrentAcross256And512WithNeighborsOutsideWindow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            val rows = (0..799).map(::row)
+            val queue = PlaybackQueueBinding(native.host, read = read@ {
+                val current = native.host.activeRoute ?: return@read null
+                val cursor = rows.indexOfFirst { it.key == current.logicalMediaId }
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId,
+                    rows.size.toUInt(), rows.getOrNull(cursor-1), rows.getOrNull(cursor+1), false,
+                    upNext=null,channelNextTurn=false), rows)
+            }, start = { _,_,_ -> false })
+            native.host.queueBinding = queue
+            for (cursor in listOf(255,256,257,511,512,513,799)) {
+                native.launch(route(cursor)); runCurrent(); queue.refresh()
+                val projection = requireNotNull(queue.state.value)
+                assertTrue("cursor=$cursor offset=${projection.offset}", projection.entries.any { it.isCurrent })
+                assertEquals(cursor>0,projection.canPrevious)
+                assertEquals(cursor<799,projection.canNext)
+            }
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
     @Test fun followerEofCannotAdvanceOrReturnAndPromotionRestoresTheSameQueue() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val native = Native(backgroundScope)
@@ -108,7 +131,7 @@ class PlaybackQueueBindingTest {
             var starts = 0
             val rows = listOf(row(1), row(2))
             val queue = PlaybackQueueBinding(native.host, read = {
-                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, rows[1], false),
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, rows[1], false, upNext = null, channelNextTurn = false),
                     rows, mapOf(id(2) to route(2)), QueueSeriesReturn(id(20), id(21), id(1), id(22)))
             }, start = { _, _, complete -> starts++; complete(null); true }, follower = { follower })
             native.host.queueBinding = queue; native.launch(route(1)); runCurrent(); queue.refresh()
@@ -131,7 +154,7 @@ class PlaybackQueueBindingTest {
             var skips = 0
             val rows = listOf(row(1), row(2))
             val queue = PlaybackQueueBinding(native.host, read = {
-                PlaybackQueueSnapshot(QueueFacts(QueueSource.CHANNEL, "Channel", id(1), 2u, null, rows[1], true), rows)
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.CHANNEL, "Channel", id(1), 2u, null, rows[1], true, upNext = null, channelNextTurn = false), rows)
             }, start = { _, _, _ -> ordinaryStarts++; false }, channelNext = { skips++; true })
             native.host.queueBinding = queue; native.launch(route(1)); runCurrent(); queue.refresh()
             assertFalse(queue.canSubmit(PlaybackControl.Previous))

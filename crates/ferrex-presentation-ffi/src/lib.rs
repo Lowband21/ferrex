@@ -48,6 +48,12 @@ pub fn queue_window(
     ferrex_presentation::queue::queue_window(facts, offset, &items)
 }
 
+/// Initial page containing the current occurrence.
+#[uniffi::export]
+pub fn queue_window_offset(current_index: u32) -> u32 {
+    ferrex_presentation::queue::queue_window_offset(current_index)
+}
+
 #[uniffi::export]
 pub fn queue_for_role(
     queue: ferrex_presentation::queue::Queue,

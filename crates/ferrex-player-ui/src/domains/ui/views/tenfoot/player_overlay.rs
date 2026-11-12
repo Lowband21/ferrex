@@ -1812,6 +1812,7 @@ fn overlay_button_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+    static PLAYER_RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn player_container_stays_transparent_for_subsurface_video() {
@@ -1867,6 +1868,7 @@ mod tests {
                 NEXT_ID,
                 SUBTITLE_ID,
                 AUDIO_ID,
+                QUEUE_ID,
                 FULLSCREEN_ID,
                 EXIT_ID,
             ]
@@ -1932,6 +1934,8 @@ mod tests {
             fullscreen.rect.x,
             subtitle.rect.x
                 + PlayerOverlayLayout::SUBTITLE_W
+                + PlayerOverlayLayout::COMMAND_GAP
+                + PlayerOverlayLayout::AUDIO_W
                 + PlayerOverlayLayout::COMMAND_GAP
                 + PlayerOverlayLayout::AUDIO_W
                 + PlayerOverlayLayout::COMMAND_GAP
@@ -2119,6 +2123,7 @@ mod tests {
     #[test]
     fn completion_player_track_menu_blocks_transport_and_keeps_typed_selection()
     {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
         *overlay_runtime() = OverlayRuntime::default();
         let id = TrackId::new("subtitle-17");
         let snapshot = completion_snapshot(
@@ -2149,6 +2154,7 @@ mod tests {
     #[test]
     fn completion_player_removed_track_uses_neighbor_and_menu_back_keeps_playback()
      {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
         *overlay_runtime() = OverlayRuntime::default();
         let a = TrackChoice::Audio(TrackId::new("audio-a"));
         let b = TrackChoice::Audio(TrackId::new("audio-b"));
@@ -2183,6 +2189,7 @@ mod tests {
     #[test]
     fn completion_player_hidden_controls_reveal_before_activation_and_back_exits_after_hide()
      {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
         *overlay_runtime() = OverlayRuntime::default();
         let visible = completion_snapshot(None, Vec::new());
         assert!(matches!(

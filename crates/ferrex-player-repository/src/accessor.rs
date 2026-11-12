@@ -111,6 +111,11 @@ impl<R> Accessor<R> {
 // Read-only API
 // -------------------------
 impl<R: ReadCap> Accessor<R> {
+    /// Existing catalogue identity for presentation cache invalidation only.
+    pub fn catalogue_generation(&self) -> RepositoryResult<u64> {
+        self.infallible_with_repo(|repo| repo.catalogue_generation())
+    }
+
     pub fn is_movie_backed_by_batch(
         &self,
         movie_id: &MovieID,

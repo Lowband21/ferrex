@@ -100,7 +100,7 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
     var resolutions by remember(artwork) { mutableStateOf<Map<ImageRequestKey, ImageResolution>>(emptyMap()) }
     val keys = queue.entries.mapNotNull { it.imageKey() }.distinct()
     LaunchedEffect(keys, artwork) { resolutions = artwork?.resolve?.invoke(keys).orEmpty() }
-    LaunchedEffect(queue.facts.currentKey, queue.offset) { list.scrollToItem(current) }
+    LaunchedEffect(queue.facts.currentKey, queue.offset) { if (queue.entries.isNotEmpty()) list.scrollToItem(current) }
     if (tv) LaunchedEffect(queue.offset, queue.facts.currentKey) { focus.requestFocus() }
     Column(Modifier.fillMaxWidth().heightIn(max = if (tv) 1600.dp else 640.dp).padding(if (tv) 24.dp else 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -112,6 +112,7 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
             TextButton(onClick = onDismiss, modifier = if (tv && queue.entries.isEmpty()) Modifier.focusRequester(focus) else Modifier) { Text("Close") }
         }
         Spacer(Modifier.height(16.dp))
+        if (queue.entries.isEmpty()) Text("Lineup is not available yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(queue.entries, key = { it.item.key }) { row ->
                 QueueRow(row, tv, resolutions[row.imageKey()], artwork,

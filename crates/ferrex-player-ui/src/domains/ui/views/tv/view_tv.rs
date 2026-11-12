@@ -429,7 +429,7 @@ pub fn view_season_detail(
             DetailAction::secondary(
                 "parent-series",
                 action.label.en,
-                UiShellMessage::ViewTvShow(*series_id).into(),
+                UiShellMessage::ViewTvShow(series_id).into(),
             )
         })
         .collect();

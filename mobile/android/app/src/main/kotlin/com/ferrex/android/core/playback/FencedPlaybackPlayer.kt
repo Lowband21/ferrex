@@ -12,6 +12,7 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     private val dispatch: (PlaybackControl) -> Unit,
     private val replay: () -> Boolean = { false },
     private val queueEnabled: (PlaybackControl) -> Boolean = { false },
+    private val queueCurrent: () -> Boolean = canControl,
 ) : ForwardingPlayer(source) {
     private fun submit(control: PlaybackControl) { if (canControl()) dispatch(control) }
     private fun replayEnded() = source.playbackState == Player.STATE_ENDED && replay()
@@ -26,10 +27,10 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     // Source/playlist lifetime belongs to the service and server-issued preparations.
     override fun prepare() {}
     override fun release() {}
-    private fun navigate(control: PlaybackControl) { if (queueEnabled(control)) submit(control) }
+    private fun navigate(control: PlaybackControl) { if (queueCurrent() && queueEnabled(control)) dispatch(control) }
     internal fun jumpToQueue(key: String): Boolean {
         val control = PlaybackControl.QueueJump(key)
-        if (!canControl() || !queueEnabled(control)) return false
+        if (!queueCurrent() || !queueEnabled(control)) return false
         dispatch(control)
         return true
     }

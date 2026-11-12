@@ -344,7 +344,7 @@ class PlaybackAdmissionIntegrationTest {
                 val now = com.ferrex.presentation.core.QueueItem(media, media, "Current", "S01 E01", null, 100_000uL, 0uL, false, false, true)
                 val next = now.copy(key=uuid(90), mediaId=uuid(90), title="Next", subtitle="S01 E02")
                 PlaybackQueueSnapshot(com.ferrex.presentation.core.QueueFacts(com.ferrex.presentation.core.QueueSource.SERIES,
-                    "Series", media, 2u, null, next, false), listOf(now,next),
+                    "Series", media, 2u, null, next, false, upNext = null, channelNextTurn = false), listOf(now,next),
                     mapOf(next.key to route.copy(logicalMediaId=uuid(90),targetMediaId=uuid(91),startOver=true,startPositionSeconds=0.0)))
             }, start = { _, current, complete ->
                 if (!current()) false else {

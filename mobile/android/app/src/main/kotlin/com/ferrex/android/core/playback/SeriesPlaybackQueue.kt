@@ -49,7 +49,7 @@ internal fun seriesPlaybackQueue(route: PlaybackRouteContract, library: LibraryR
         val cursor = entries.indexOfFirst { it.key == episode.id }
         if (cursor >= 0) return PlaybackQueueSnapshot(
             QueueFacts(QueueSource.SERIES, series.detail.series.title, episode.id, entries.size.toUInt(),
-                entries.getOrNull(cursor - 1), entries.getOrNull(cursor + 1), false), entries,
+                entries.getOrNull(cursor - 1), entries.getOrNull(cursor + 1), false, upNext = null, channelNextTurn = false), entries,
             ordered.mapNotNull { entry -> DetailRouteContracts.episodeStartOver(entry, caller)?.let { entry.id to it } }.toMap(),
             series.detail.seasons.firstOrNull { it.seasonNumber == episode.seasonNumber }?.let { season ->
                 QueueSeriesReturn(episode.seriesId, season.id, episode.id, episode.libraryId)
@@ -62,5 +62,5 @@ internal fun seriesPlaybackQueue(route: PlaybackRouteContract, library: LibraryR
         (movie?.images?.poster ?: (detail as? DetailLoadResult.Episode)?.parentSeries?.images?.poster)?.let { "poster:${it.iid}" },
         progress?.durationSeconds?.takeIf { it > 0 }?.let { (it * 1000).toULong() },
         ((progress?.positionSeconds ?: 0.0).coerceAtLeast(0.0) * 1000).toULong(), progress?.isCompleted == true, false, true)
-    return PlaybackQueueSnapshot(QueueFacts(QueueSource.ONE_OFF, title, entry.key, 1u, null, null, false), listOf(entry))
+    return PlaybackQueueSnapshot(QueueFacts(QueueSource.ONE_OFF, title, entry.key, 1u, null, null, false, upNext = null, channelNextTurn = false), listOf(entry))
 }

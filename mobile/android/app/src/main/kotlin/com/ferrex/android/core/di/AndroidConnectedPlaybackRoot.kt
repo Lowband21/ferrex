@@ -79,25 +79,33 @@ internal class AndroidConnectedPlaybackRoot(
     private val emptyQueueWatch = com.ferrex.android.core.watch.WatchRepositoryState()
     private var queueSeriesDemand: Pair<ChannelBinding, PlaybackRouteContract>? = null
     private var queueSeriesHydration: Job? = null
+    private var queueSeriesAttemptState: LibraryRepositoryState? = null
 
-    private fun ensureQueueSeries() {
+    private fun ensureQueueSeries(force: Boolean = false) {
         val route = host.activeRoute?.takeIf { it.mediaType == BrowseMediaType.Episode && host.context !is ChannelExecutionContext }
         val binding = channelBinding()
         if (route == null || binding == null) {
-            queueSeriesHydration?.cancel(); queueSeriesHydration = null; queueSeriesDemand = null
+            queueSeriesHydration?.cancel(); queueSeriesHydration = null; queueSeriesDemand = null; queueSeriesAttemptState = null
             return
         }
         val demand = binding to route
-        if (queueSeriesDemand == demand || playerQueue.state.value?.facts?.source == com.ferrex.presentation.core.QueueSource.SERIES) return
+        if (queueSeriesHydration?.isActive == true ||
+            !force && queueSeriesDemand == demand && queueSeriesAttemptState === library.state.value ||
+            playerQueue.state.value?.facts?.source == com.ferrex.presentation.core.QueueSource.SERIES) return
         val owner = playbackTargets.find(route.mediaType, route.logicalMediaId)?.identity?.libraryId
             ?: ordinaryPlaybackTarget(route)?.libraryId ?: return
-        queueSeriesDemand = demand
         queueSeriesHydration?.cancel()
         queueSeriesHydration = scope.launch {
             // Received single-item admission does not fill the browse archive. Reuse the
             // existing authorized series-cache sync for queue metadata only.
-            prepareChannelSourceSeries(binding, owner)
-            if (current(binding) && host.activeRoute == route) { playerQueue.refresh(); publishPlayerQueue() }
+            try {
+                prepareChannelSourceSeries(binding, owner)
+                if (current(binding) && host.activeRoute == route) { playerQueue.refresh(); publishPlayerQueue() }
+            } finally {
+                if (current(binding) && host.activeRoute == route) {
+                    queueSeriesDemand = demand; queueSeriesAttemptState = library.state.value
+                }
+            }
         }
     }
 
@@ -388,6 +396,9 @@ internal class AndroidConnectedPlaybackRoot(
                 channels.retainedDefinition(descriptor.channel_id.value) to document
             } })
 
+    suspend fun refreshFollowedQueue(session: com.ferrex.android.core.remote.Session): PlaybackQueueSnapshot =
+        refreshFollowedPlaybackQueue(channels, session, ::remoteMediaDisplay)
+
     fun remoteMediaDisplay(item: com.ferrex.android.core.remote.Item): CompanionDisplay? =
         listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)
             .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))) }
@@ -592,13 +603,8 @@ internal class AndroidConnectedPlaybackRoot(
         }, start = { route, current, complete ->
             val actual = host.activeRoute
             val continuation = actual?.let { if (::remote.isInitialized) remote.captureSeriesContinuation(host.launchId, it) else null }
-            ordinaryPlayback.request(route, caller = ordinaryPlayback.returnSurface(actual), frame = ordinaryPlayback.queueCallerFrame(),
-                callerLibraryId = ordinaryPlayback.queueCallerLibraryId(),
-                callerCurrent = { current() && (continuation?.current?.invoke() != false) }, completeWhenStale = true,
-                origin = if (continuation != null) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
-                installed = { next -> continuation?.installed?.invoke(next); playerQueue.refresh(); publishPlayerQueue() }) { result ->
-                complete((result as? OrdinaryLaunchResult.Unavailable)?.message)
-            }
+            ordinaryPlayback.requestQueue(route, current, continuation,
+                installed = { playerQueue.refresh(); publishPlayerQueue() }, complete = complete)
         }, channelNext = {
             val context = (host.context as? ChannelExecutionContext)?.channel
             if (context == null) false else {
@@ -613,7 +619,7 @@ internal class AndroidConnectedPlaybackRoot(
             }
         }, follower = {
             ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.android.core.remote.Role.Follower
-        })
+        }, requestRefresh = { ensureQueueSeries(force = true) })
         host.queueBinding = playerQueue
         playback.captureQueueEof = queueEofCapture(host, playerQueue) {
             ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.android.core.remote.Role.Follower

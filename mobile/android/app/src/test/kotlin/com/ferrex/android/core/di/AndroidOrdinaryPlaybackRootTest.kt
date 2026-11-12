@@ -139,6 +139,136 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { Dispatchers.resetMain() }
     }
 
+    @Test fun identifiedEofRefusedNextCanRecoverThroughSameRetainedPlayerWithFreshBeginOnly() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope,false,episode=true)
+        try {
+            f.release.countDown()
+            val next = f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0)
+            val current = com.ferrex.presentation.core.QueueItem(f.route.logicalMediaId,f.route.logicalMediaId,"A1","S01 E01",null,100_000uL,0uL,false,false,true)
+            val nextRow = current.copy(key=next.logicalMediaId,mediaId=next.logicalMediaId,title="A2")
+            val queue = PlaybackQueueBinding(f.host, read = {
+                PlaybackQueueSnapshot(com.ferrex.presentation.core.QueueFacts(com.ferrex.presentation.core.QueueSource.SERIES,"Series",
+                    f.host.activeRoute?.logicalMediaId,2u,null,nextRow,false,upNext=null,channelNextTurn=false),
+                    listOf(current,nextRow),mapOf(nextRow.key to next))
+            }, start = { route,current,complete -> f.root.requestQueue(route,current,complete=complete) })
+            f.queue=queue;f.host.queueBinding=queue
+            val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
+            val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+            assertTrue(owner.launch(issued)); settle { f.host.state.value is PlaybackPlayerState.Ready };queue.refresh()
+            val retained=requireNotNull(f.host.screenPlayer)
+            f.nextBeginFailures=1
+            f.events.ended()
+            settle { f.begins.size==2 && f.host.controlProblem.value!=null }
+            assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
+            assertEquals(f.route,f.host.activeRoute)
+            retained.seekToNextMediaItem()
+            settle { f.host.activeRoute?.logicalMediaId==next.logicalMediaId }
+            assertEquals(3,f.begins.size)
+            assertEquals(1,f.observations.map { connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it) }.count { it.terminal==OrdinaryTerminal.Eof })
+            retained.seekToNextMediaItem();runCurrent();assertEquals(3,f.begins.size)
+        } finally { f.host.close();f.server.shutdown();Dispatchers.resetMain() }
+    }
+
+    @Test fun rejectedIdentifiedEofShowsRecoveryAndKeepsBackUsableWithoutRepeatingTerminal() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f=Fixture(backgroundScope,false,episode=true)
+        try {
+            f.release.countDown()
+            val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
+            val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+            assertTrue(owner.launch(issued));settle { f.host.state.value is PlaybackPlayerState.Ready }
+            f.observationStatus=400;f.events.ended()
+            settle { f.host.controlProblem.value!=null }
+            assertNotNull(f.host.activeRoute)
+            f.events.ended();runCurrent();assertEquals(1,f.observations.size)
+            f.host.stopImmediately();assertNull(f.host.activeRoute)
+        } finally { f.host.close();f.server.shutdown();Dispatchers.resetMain() }
+    }
+
+    private suspend fun TestScope.settle(done: () -> Boolean) {
+        repeat(400) { runCurrent();if(done()) return;withContext(Dispatchers.IO) {Thread.sleep(5)} }
+        fail("Identified queue transition did not settle")
+    }
+
+    @Test fun acceptedRemoteHumanSeekAndPauseInvalidateHeldIdentifiedEofAndSuccessorBegin() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for(phase in listOf("ack","begin")) for(seek in listOf(true,false)) {
+                val f=Fixture(backgroundScope,false,episode=true)
+                try {
+                    val next=f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0)
+                    val adapter=f.adapter()
+                    f.installQueue(listOf(f.route,next),adapter)
+                    val owner=requireNotNull(f.root.receiverOwner(f.endpoint,false))
+                    val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
+                    assertTrue(owner.launch(issued));settle { f.host.state.value is PlaybackPlayerState.Ready }
+                    adapter.sample(null)
+                    val session=requireNotNull(adapter.state.session)
+                    f.queue!!.refresh()
+                    if(phase=="begin") { f.release.countDown();f.blockBegin=true }
+                    f.events.ended()
+                    settle { if(phase=="ack") f.observations.size==1 else f.beginEntered.count==0L }
+                    val before=f.host.localMutationSequence
+                    val remote=com.ferrex.android.core.remote.Id(rxId(150).value)
+                    val action=if(seek) com.ferrex.android.core.remote.Action.Seek(com.ferrex.android.core.remote.Seek(session.item.id,25_000_000u))
+                        else com.ferrex.android.core.remote.Action.Pause
+                    adapter.command(com.ferrex.android.core.remote.CommandPayload(remote,null,
+                        com.ferrex.android.core.remote.CommandBody.Control(com.ferrex.android.core.remote.Control(com.ferrex.android.core.remote.Id(rxId(151).value),action))))
+                    assertEquals("rejected wrong-session control",before,f.host.localMutationSequence)
+                    adapter.command(com.ferrex.android.core.remote.CommandPayload(com.ferrex.android.core.remote.Id(rxId(152).value),null,
+                        com.ferrex.android.core.remote.CommandBody.Control(com.ferrex.android.core.remote.Control(session.id,action))))
+                    assertEquals("accepted human input",before+1,f.host.localMutationSequence)
+                    if(seek) assertEquals(25_000L,f.seeks.last()) else assertFalse(f.playingRequests.last())
+                    f.release.countDown();f.beginRelease.countDown()
+                    settle { f.records[issued.operationId]?.phase==OrdinaryJournalPhase.Closed && f.queue!!.canSubmit(PlaybackControl.Next) }
+                    assertEquals(f.route,f.host.activeRoute)
+                    assertEquals(if(phase=="ack") 1 else 2,f.begins.size)
+                    assertEquals(1,f.prepared.size)
+                    assertEquals(1,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
+                } finally { f.release.countDown();f.beginRelease.countDown();f.host.close();f.server.shutdown() }
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun twoActualOrdinarySuccessorsKeepOptionalRemoteSessionAndIndependentPlayRemainsIndependent() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for(remote in listOf(false,true)) {
+                val f=Fixture(backgroundScope,false,episode=true)
+                try {
+                    f.release.countDown()
+                    val routes=listOf(f.route,f.route.copy(targetMediaId=rxId(97).value,logicalMediaId=rxId(96).value,startOver=true,startPositionSeconds=0.0),
+                        f.route.copy(targetMediaId=rxId(99).value,logicalMediaId=rxId(98).value,startOver=true,startPositionSeconds=0.0))
+                    val adapter=if(remote) f.adapter() else null
+                    f.installQueue(routes,adapter)
+                    val started=CompletableDeferred<OrdinaryLaunchResult>()
+                    assertTrue(f.root.request(f.route,callerCurrent={true}) {started.complete(it)})
+                    assertEquals(OrdinaryLaunchResult.Started,started.await());settle { f.prepared.size==1 }
+                    f.queue!!.refresh();adapter?.sample(null)
+                    val original=adapter?.state?.session
+                    for(index in 1..2) {
+                        f.events.ended();settle { f.host.activeRoute?.logicalMediaId==routes[index].logicalMediaId && f.prepared.size==index+1 }
+                        f.queue!!.refresh();adapter?.sample(null)
+                        assertEquals(routes[index],f.host.activeRoute)
+                        assertEquals(index+1,f.begins.size)
+                        if(adapter!=null) {
+                            val current=requireNotNull(adapter.state.session)
+                            assertEquals(original!!.id,current.id);assertEquals(original.owner_rev,current.owner_rev)
+                            assertEquals(routes[index].logicalMediaId,current.item.id.value)
+                            assertEquals(routes.drop(index+1).map {it.logicalMediaId},current.queue.map {it.id.value})
+                        }
+                    }
+                    assertEquals(2,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
+                    val independent=CompletableDeferred<OrdinaryLaunchResult>()
+                    assertTrue(f.root.request(f.route,callerCurrent={true}) {independent.complete(it)})
+                    assertEquals(OrdinaryLaunchResult.Started,independent.await());settle {f.prepared.size==4};adapter?.sample(null)
+                    if(adapter!=null) assertNotEquals(original!!.id,adapter.state.session!!.id)
+                } finally { f.host.close();f.server.shutdown() }
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun coldPlayerPlaceRestoresThroughFreshOrdinaryAdmissionPausedAtExactPosition() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f = Fixture(backgroundScope, false, restore = true)
@@ -227,16 +357,14 @@ class AndroidOrdinaryPlaybackRootTest {
     }
 
     internal class Fixture(parent: CoroutineScope, private val lost: Boolean, restore: Boolean = false, restoreLogin: String = "login",
-        restoreCaller: String = "Search", restoreFrame: String? = null,
-        mediaType: BrowseMediaType = BrowseMediaType.Movie) {
+        restoreCaller: String = "Search", restoreFrame: String? = null, episode: Boolean = false,
+        mediaType: BrowseMediaType = if (episode) BrowseMediaType.Episode else BrowseMediaType.Movie) {
         private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
         val server = MockWebServer().apply { start() }
         val endpoint = rxEndpoint().copy(serverOrigin = server.url("/").toString().trimEnd('/'))
-        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.let { original ->
-            original.copy(revision = 7,
-                mediaId = original.mediaId.copy(kind = if (mediaType == BrowseMediaType.Episode) MediaId.Kind.Episode else MediaId.Kind.Movie),
-                canonicalMediaKey = if (mediaType == BrowseMediaType.Episode)
-                    CanonicalMediaKey.Episode(CanonicalProvider.Tmdb, 99, 1, 1) else original.canonicalMediaKey)
+        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7).let {
+            if (mediaType == BrowseMediaType.Episode) it.copy(mediaId = it.mediaId.copy(kind = MediaId.Kind.Episode),
+                canonicalMediaKey = com.ferrex.android.core.companion.wire.CanonicalMediaKey.Episode(CanonicalProvider.Tmdb,999,1,1)) else it
         }
         val route = PlaybackRouteContract(rxId(93).value, binding.mediaId.id.value, mediaType, 12.0, false,
             com.ferrex.android.core.browse.MediaRouteArgs(mediaType, binding.mediaId.id.value,
@@ -244,22 +372,31 @@ class AndroidOrdinaryPlaybackRootTest {
         @Volatile var blockBegin = false
         val beginEntered = CountDownLatch(1)
         val beginRelease = CountDownLatch(1)
+        @Volatile var nextBeginFailures = 0
+        @Volatile var observationStatus = 200
+        var queue: PlaybackQueueBinding? = null
+        val records = mutableMapOf<WireUuid, OrdinaryViewingRecord>()
 
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val observations = java.util.concurrent.CopyOnWriteArrayList<String>()
         val begins = java.util.concurrent.CopyOnWriteArrayList<String>()
         val prepared = mutableListOf<com.ferrex.android.core.playback.PreparedPlayback>()
+        val seeks=mutableListOf<Long>()
+        val playingRequests=mutableListOf<Boolean>()
         val placeFile = java.io.File.createTempFile("ferrex-player-place", ".json").apply { delete() }
         var nativeCurrent = true
         lateinit var events: SessionPlayer.Events
         val changes = MutableStateFlow(0)
-        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
         private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
             when (method.name) {
                 "getAvailableCommands" -> commands
                 "isCommandAvailable" -> commands.contains(args!![0] as Int)
                 "getPlaybackState" -> Player.STATE_READY
+                "getPlaybackParameters" -> androidx.media3.common.PlaybackParameters.DEFAULT
+                "seekTo" -> {seeks += args!![0] as Long;Unit}
+                "setPlayWhenReady" -> {playingRequests += args!![0] as Boolean;Unit}
                 "getCurrentPosition" -> 12000L
                 "getDuration" -> 100000L
                 "getVolume" -> 1f
@@ -288,19 +425,21 @@ class AndroidOrdinaryPlaybackRootTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     if (request.path == "/api/v1/watch/viewings") {
                         val beginBody = request.body.readUtf8(); begins += beginBody
-                        if (blockBegin) {
-                            val requested = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
-                            beginEntered.countDown(); check(beginRelease.await(5, TimeUnit.SECONDS))
-                            return reply(binding.copy(mediaId = requested.mediaId, viewingId = requested.commandId))
+                        val requested = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
+                        if (blockBegin) { beginEntered.countDown(); check(beginRelease.await(5, TimeUnit.SECONDS)) }
+                        if (requested.mediaId != binding.mediaId && nextBeginFailures > 0) {
+                            nextBeginFailures--
+                            return MockResponse().setResponseCode(400).setBody("""{"error":{"code":"fixture_next_refused"}}""")
                         }
-                        return reply(binding)
+                        return reply(binding.copy(mediaId = requested.mediaId, viewingId = requested.commandId))
                     }
 
                     val body = request.body.readUtf8()
                     val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
                     observations += body; entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
                     if (lost && observations.size == 1) return MockResponse().setResponseCode(503).setBody("""{"error":{"code":"fixture_lost_reply"}}""")
-                    return reply(OrdinaryViewingReceipt(observation.commandId, binding.viewingId, observation.eventSequence,
+                    if (observationStatus != 200) return MockResponse().setResponseCode(observationStatus).setBody("""{"error":{"code":"fixture_eof_refused"}}""")
+                    return reply(OrdinaryViewingReceipt(observation.commandId, observation.binding.viewingId, observation.eventSequence,
                         observation.expectedViewingRevision + 1, 40, 41, false, observation.terminal != OrdinaryTerminal.Heartbeat))
                 }
             }
@@ -311,7 +450,6 @@ class AndroidOrdinaryPlaybackRootTest {
                 endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), channel,
                 CompanionRootPublication(httpBinding, channel), endpoint)
             val channels = ChannelController(unused(), unused(), scope, { false }, unused())
-            val records = mutableMapOf<WireUuid, OrdinaryViewingRecord>()
             val store = object : OrdinaryViewingStore {
                 override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = records[id]
                 override suspend fun write(record: OrdinaryViewingRecord) { record.validate(); records[record.operationId] = record }
@@ -324,10 +462,41 @@ class AndroidOrdinaryPlaybackRootTest {
             root = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, store, OkHttpClient(), { authority }, { true },
                 { _, _, _ -> nativeCurrent }, { _, issued, position -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(
                     issued.route, "https://example.test/unused", position ?: issued.route.initialStartPositionMs, 60)) }, {}, { PlaybackAdmission.Ready(Unit) },
-                placeStore = place, installEof = { owner, _ -> retain(owner) })
+                placeStore = place, installEof = { owner, _ -> retain(owner) }, queueEof = { route -> queue?.ended(route) ?: false })
+
             host.onPlaceChanged = root::retainPlace
             host.onRestoreRetained = root::restorePlace
         }
+        fun installQueue(routes:List<PlaybackRouteContract>,adapter:com.ferrex.android.core.remote.RemoteAdapter?=null) {
+            val rows=routes.mapIndexed { index,route -> com.ferrex.presentation.core.QueueItem(route.logicalMediaId,route.logicalMediaId,
+                "Episode ${index+1}","S01 E${index+1}",null,100_000uL,0uL,false,false,true) }
+            queue=PlaybackQueueBinding(host,read=read@ {
+                val route=host.activeRoute ?: return@read null
+                val index=routes.indexOfFirst {it.logicalMediaId==route.logicalMediaId}
+                PlaybackQueueSnapshot(com.ferrex.presentation.core.QueueFacts(com.ferrex.presentation.core.QueueSource.SERIES,"Series",
+                    route.logicalMediaId,rows.size.toUInt(),rows.getOrNull(index-1),rows.getOrNull(index+1),false,
+                    upNext=null,channelNextTurn=false),rows,routes.associateBy {it.logicalMediaId})
+            },start={target,current,complete ->
+                val continuation=host.activeRoute?.let {adapter?.captureSeriesContinuation(host.launchId,it)}
+                root.requestQueue(target,current,continuation,installed={next ->
+                    queue!!.refresh()
+                    adapter?.publishQueue(next,queue!!.upcomingMediaIds().map {com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(it),com.ferrex.android.core.remote.Kind.Video)})
+                },complete=complete)
+            })
+            host.queueBinding=queue
+        }
+        fun adapter():com.ferrex.android.core.remote.RemoteAdapter {
+            val boot=com.ferrex.android.core.remote.Id(CH_CHANNEL)
+            val clock=com.ferrex.android.core.remote.RemoteClock().also {it.observe(boot,0,0,0,0)}
+            return com.ferrex.android.core.remote.RemoteAdapter(host,scope,clock,{boot},{1L},
+                {PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable)},{},{_,_->},
+                com.ferrex.android.core.remote.DeviceState("fixture",true,false,1_000_000u,null),
+                sampleFacts={host.sampleOrdinaryPlayback()?.copy(rendered=true)}).also {
+                    host.onOrdinarySourceSelection=it::localSelection
+                    host.onOrdinaryDiscontinuity=it::discontinuity
+                }
+        }
+
         fun projection(owner: OrdinaryPlaybackOwner, scope: CoroutineScope): ReceiverNativeSnapshotOwner {
             val execution = rxScope().copy(endpoint = endpoint, controlEpoch = 1)
             val presence = ReceiverPresence(execution.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture",

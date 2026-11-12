@@ -40,6 +40,13 @@ internal sealed interface OrdinaryLaunchResult {
             failure?.code == "ordinary_journal_unavailable" -> "Playback recovery could not be saved. Check device storage and try again."
             else -> "Playback could not start. Try Play again."
         }
+        val queueMessage: String get() = when {
+            admission != null || targetFailure != null || failure?.status in listOf(401,403,404) ||
+                failure?.code in listOf("watch_state_initialization_required","ordinary_journal_unavailable") -> message
+            failure?.delivery == CompanionDelivery.Uncertain ->
+                "Playback could not be confirmed. Use the same queue action to check the original request, or return to the series."
+            else -> "The episode could not start. Try the same queue action again, or return to the series."
+        }
     }
 }
 
@@ -196,8 +203,10 @@ internal class AndroidOrdinaryPlaybackRoot(
             { issued, position -> prepareOwned(authority, issued, position) },
             invalidated = {}, progressCommitted = progressCommitted)).also { entry ->
                 entry.owner.onQueueEofCommitted = queueEof
+                entry.owner.onQueueEofFailed = { route -> if (host.activeRoute == route)
+                    host.queueProblem("Playback progress could not be confirmed. Try Next or return to the series.") }
                 entry.owner.requestReplay = { route, current, complete ->
-                    request(route, caller = returnSurface(host.activeRoute), callerCurrent = current) { result ->
+                    request(route, caller = returnSurface(host.activeRoute), frame = callerFrame, callerLibraryId = callerLibraryId, callerCurrent = current) { result ->
                         complete((result as? OrdinaryLaunchResult.Unavailable)?.message)
                     }
                 }
@@ -260,6 +269,17 @@ internal class AndroidOrdinaryPlaybackRoot(
             }
         }
     }
+
+    /** Shared ordinary queue admission for local and followed continuous series. */
+    fun requestQueue(route: PlaybackRouteContract, current: () -> Boolean,
+        continuation: com.ferrex.android.core.remote.RemoteSeriesContinuation? = null,
+        installed: (PlaybackRouteContract) -> Unit = {}, complete: (String?) -> Unit): Boolean =
+        request(route, caller = returnSurface(host.activeRoute), frame = callerFrame, callerLibraryId = callerLibraryId,
+            callerCurrent = { current() && continuation?.current?.invoke() != false }, completeWhenStale = true,
+            origin = if (continuation != null) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
+            installed = { next -> continuation?.installed?.invoke(next); installed(next) }) {
+            complete((it as? OrdinaryLaunchResult.Unavailable)?.queueMessage)
+        }
 
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,

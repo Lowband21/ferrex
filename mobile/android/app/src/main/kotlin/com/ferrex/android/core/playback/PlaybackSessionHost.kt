@@ -358,9 +358,12 @@ internal class PlaybackSessionHost(
                 FencedPlaybackPlayer(actual, {
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || session.context is ChannelExecutionContext || dependencies.preparationSource == null)
-                }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) },
-                    replay = { requestReplay(id, actual) },
-                    queueEnabled = { queueBinding?.canSubmit(it) == true })
+                }, dispatch = { control -> dispatchControl(control, stillCurrent = {
+                    live === session && session.player?.media3 === actual &&
+                        (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(id))
+                }) }, replay = { requestReplay(id, actual) },
+                    queueEnabled = { queueBinding?.canSubmit(it) == true },
+                    queueCurrent = { queueStartCurrent(session) && session.player?.media3 === actual })
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
@@ -613,13 +616,16 @@ internal class PlaybackSessionHost(
         return admitted
     }
 
+    private fun queueStartCurrent(session: Live): Boolean = live === session && session.dependencies.queueStartCurrent() &&
+        !nativeObservationPending && !audioDecoderRecoveryPending && !transferSuspended && state.value is PlaybackPlayerState.Ready
+
     /** All ordinary input adapters enter the same generation-bound runtime admission. */
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
         origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
         if (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump) {
             val original = live ?: run { completed(PlaybackControlResult.Rejected); return false }
             val mutation = localMutationSequence
-            val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && accepts(original.id) && stillCurrent() }
+            val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && queueStartCurrent(original) && stillCurrent() }
             if (!current()) { completed(PlaybackControlResult.Rejected); return false }
             return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
         }

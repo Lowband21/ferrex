@@ -142,6 +142,7 @@ pub struct PlayerDomainState {
     pub queue_items: Vec<ferrex_presentation::queue::QueueItem>,
     pub queue_open: bool,
     pub queue_offset: u32,
+    pub queue_catalogue_generation: Option<u64>,
     pub last_queue_episode: Option<SeriesQueueReturnOrigin>,
     pub show_diagnostics: bool,
 
@@ -351,6 +352,7 @@ impl Default for PlayerDomainState {
             queue_items: Vec::new(),
             queue_open: false,
             queue_offset: 0,
+            queue_catalogue_generation: None,
             last_queue_episode: None,
             show_diagnostics: false,
             last_click_time: None,

@@ -5,7 +5,10 @@ use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike};
 use ferrex_model::Media;
 use ferrex_presentation::{
     play_intent::{EpisodeWatch, MediaKey, ms_from_seconds},
-    queue::{QueueFacts, QueueItem, QueueSource, queue_for_role, queue_window},
+    queue::{
+        QueueFacts, QueueItem, QueueSource, queue_for_role, queue_window,
+        queue_window_offset,
+    },
 };
 
 /// Factual remaining ordinary order for the current native source, bounded by the link contract.
@@ -59,8 +62,7 @@ pub(crate) fn refresh(state: &mut State) {
             .as_ref()
             .is_none_or(|queue| queue.facts.current_key != facts.current_key)
         {
-            player.queue_offset =
-                ((cursor.saturating_sub(1) / 256) * 256) as u32;
+            player.queue_offset = queue_window_offset(cursor as u32);
         }
         let offset =
             (player.queue_offset as usize).min(items.len().saturating_sub(1));
@@ -101,6 +103,13 @@ pub(crate) fn refresh(state: &mut State) {
         state.domains.player.state.last_queue_episode = None;
     }
     let key = current.to_uuid().to_string();
+    let catalogue_generation = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .catalogue_generation()
+        .ok();
     if state
         .domains
         .player
@@ -108,6 +117,8 @@ pub(crate) fn refresh(state: &mut State) {
         .queue
         .as_ref()
         .is_some_and(|queue| queue.facts.current_key.as_deref() == Some(&key))
+        && state.domains.player.state.queue_catalogue_generation
+            == catalogue_generation
     {
         patch_progress(state);
         return;
@@ -207,15 +218,18 @@ pub(crate) fn refresh(state: &mut State) {
             .cloned(),
         next: items.get(cursor + 1).cloned(),
         channel_can_next: false,
+        up_next: None,
+        channel_next_turn: false,
     };
     let player = &mut state.domains.player.state;
-    player.queue_offset = ((cursor.saturating_sub(1) / 256) * 256) as u32;
+    player.queue_offset = queue_window_offset(cursor as u32);
     player.queue = Some(queue_window(
         facts,
         player.queue_offset,
         &items[player.queue_offset as usize..],
     ));
     player.queue_items = items;
+    player.queue_catalogue_generation = catalogue_generation;
     patch_progress(state);
 }
 
@@ -257,6 +271,8 @@ pub(crate) fn channel_document_queue(
     };
     let mut rows = Vec::new();
     let next;
+    let natural_next;
+    let next_turn;
     let can_next;
     match session {
         ChannelSessionDocument::Finite(session) => {
@@ -280,6 +296,8 @@ pub(crate) fn channel_document_queue(
                 rows.push(row);
             }
             next = rows.get(session.cursor + 1).cloned();
+            natural_next = next.clone();
+            next_turn = false;
             can_next = allow_next
                 && next.is_some()
                 && session.status != ChannelSessionStatus::Exhausted;
@@ -307,6 +325,7 @@ pub(crate) fn channel_document_queue(
                     rows.push(row);
                 }
             }
+            let next_turn_offset = rows.len();
             for turn in &session.future.turns {
                 for (index, entry) in turn.items.iter().enumerate() {
                     let mut row = channel_item(
@@ -323,11 +342,13 @@ pub(crate) fn channel_document_queue(
                     rows.push(row);
                 }
             }
-            next = rows
+            natural_next = rows
                 .iter()
                 .position(|row| Some(&row.key) == current.as_ref())
                 .and_then(|index| rows.get(index + 1))
                 .cloned();
+            next = rows.get(next_turn_offset).cloned();
+            next_turn = true;
             can_next = allow_next;
         }
     }
@@ -340,6 +361,8 @@ pub(crate) fn channel_document_queue(
             previous: None,
             next,
             channel_can_next: can_next,
+            up_next: natural_next,
+            channel_next_turn: next_turn,
         },
         rows,
     ))
@@ -393,7 +416,30 @@ fn channel_item(
 
 fn patch_progress(state: &mut State) {
     let follower = crate::remote::series_queue_follower(state);
+    let watch = state.domains.media.state.get_watch_state();
     let player = &mut state.domains.player.state;
+    if player
+        .queue
+        .as_ref()
+        .is_some_and(|queue| queue.facts.source != QueueSource::Channel)
+    {
+        if let Some(watch) = watch {
+            for item in &mut player.queue_items {
+                if let Some(media) = item.media_id {
+                    item.played = watch.completed.contains(&media.0);
+                    if let Some(progress) = watch.in_progress.get(&media.0) {
+                        item.position_ms =
+                            ms_from_seconds(f64::from(progress.position))
+                                .unwrap_or(0);
+                        item.duration_ms =
+                            ms_from_seconds(f64::from(progress.duration))
+                                .filter(|value| *value > 0)
+                                .or(item.duration_ms);
+                    }
+                }
+            }
+        }
+    }
     let position = ms_from_seconds(player.last_valid_position).unwrap_or(0);
     let duration = player
         .source_duration

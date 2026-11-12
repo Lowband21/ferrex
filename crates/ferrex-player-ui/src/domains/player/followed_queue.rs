@@ -43,6 +43,24 @@ pub(crate) fn projection(
             return queue_window(facts, offset, items.get(offset as usize..).unwrap_or_default());
         }
     }
+    if let Some(channel) = &session.channel {
+        return queue_window(
+            QueueFacts {
+                source: QueueSource::Channel,
+                title: channel.title.as_str().into(),
+                current_key: None,
+                total_entries: 0,
+                previous: None,
+                next: None,
+                channel_can_next: false,
+                up_next: None,
+                channel_next_turn: channel.kind
+                    == ferrex_remote_core::wire::ChannelKind::Personal,
+            },
+            0,
+            &[],
+        );
+    }
     let mut items = Vec::with_capacity(session.queue.len() + 1);
     for (index, item) in std::iter::once(&session.item)
         .chain(session.queue.iter())
@@ -69,6 +87,8 @@ pub(crate) fn projection(
     let facts = QueueFacts {
         source: if channel.is_some() {
             QueueSource::Channel
+        } else if session.queue.is_empty() {
+            QueueSource::OneOff
         } else {
             QueueSource::Series
         },
@@ -80,6 +100,8 @@ pub(crate) fn projection(
         previous: None,
         next: items.get(1).cloned(),
         channel_can_next: channel.is_some(),
+        up_next: None,
+        channel_next_turn: false,
     };
     queue_window(
         facts,

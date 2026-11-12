@@ -247,6 +247,9 @@ internal class BoundPlaybackSession(
     val ended: (Long, Long) -> Unit = flush,
     val replay: ((stillCurrent: () -> Boolean, complete: (String?) -> Unit) -> Boolean)? = null,
     val onInstalled: () -> Unit = {},
+    // The producer's captured native source may authorize a fresh replacement even
+    // after its original viewing is closed. It cannot revive that viewing's controls.
+    val queueStartCurrent: () -> Boolean = isCurrent,
 )
 
 

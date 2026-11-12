@@ -229,7 +229,12 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     is Action.Seek -> template?.item?.id==action.value.item && host.dispatchControl(PlaybackControl.Seek((action.value.us/1000u).toLong()),origin=PlaybackInputOrigin.Receiver)
                     is Action.Next -> false
                 }
-                if(applied) pending=Pending(command,nowUs()) else reject(command,"Playback control could not be applied.")
+                if(applied) {
+                    // Accepted human Control invalidates the existing continuation;
+                    // acquisition Follow setters retain their Receiver origin untouched.
+                    host.beforeLocalMutation()
+                    pending=Pending(command,nowUs())
+                } else reject(command,"Playback control could not be applied.")
             }
             is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) pending=Pending(command,nowUs()) else reject(command,"Volume could not be applied.") }
             is CommandBody.QueueNext -> { template=template?.copy(queue=(template!!.queue+body.value.item).take(64)); complete(command,CommandResult.Ok) }
