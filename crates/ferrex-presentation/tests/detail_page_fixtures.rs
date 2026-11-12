@@ -947,3 +947,48 @@ fn detail_page_fixtures_are_current() {
         );
     }
 }
+
+#[test]
+fn partial_aggregates_offer_both_scoped_actions_without_undo() {
+    for (kind, scope) in [
+        (DetailKind::Series, "series"),
+        (DetailKind::Season, "season"),
+    ] {
+        let mut facts = movie(ProgressFact::Absent);
+        facts.kind = kind;
+        facts.playback = PlaybackFacts::NoPlayback;
+        facts.watch = Some(WatchFacts {
+            knowledge: WatchKnowledge::Partial {
+                watched: 2,
+                total: 5,
+                in_progress: 1,
+            },
+            pending: false,
+            manual: true,
+            clear: false,
+            undo: false,
+            failed_write: false,
+        });
+        let view = project(&facts);
+        assert_eq!(
+            view.action(DetailActionKind::MarkWatched).unwrap().label.en,
+            format!("Mark {scope} watched")
+        );
+        assert_eq!(
+            view.action(DetailActionKind::MarkUnwatched)
+                .unwrap()
+                .label
+                .en,
+            format!("Mark {scope} unwatched")
+        );
+        assert!(view.action(DetailActionKind::UndoWatch).is_none());
+        facts.watch.as_mut().unwrap().pending = true;
+        assert!(matches!(
+            project(&facts)
+                .action(DetailActionKind::MarkUnwatched)
+                .unwrap()
+                .availability,
+            Availability::Disabled { .. }
+        ));
+    }
+}

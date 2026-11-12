@@ -9,7 +9,7 @@ WITH selected_series AS (
     WHERE sr.id=$4 AND sr.library_id=ANY($2)
 ), episodes AS (
     SELECT er.id, er.file_id, er.tmdb_series_id provider_id, er.season_number season,
-           er.episode_number episode, f.is_available,
+           er.episode_number episode, f.is_available, f.library_id,
            ('v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number) canonical_key
     FROM episode_references er JOIN series s ON s.id=er.series_id
     JOIN media_files f ON f.id=er.file_id
@@ -33,7 +33,8 @@ WITH selected_series AS (
     SELECT DISTINCT ON(canonical_key) * FROM candidates ORDER BY canonical_key,id
 ), aliases AS (
     SELECT t.canonical_key, e.id alias FROM targets t JOIN episodes e USING(canonical_key)
-    UNION SELECT t.canonical_key, e.file_id FROM targets t JOIN episodes e USING(canonical_key)
+    UNION SELECT t.canonical_key, f.id FROM targets t JOIN episodes e USING(canonical_key)
+        JOIN media_files f ON f.media_id=e.id AND f.library_id=e.library_id AND f.media_type='episode'
     UNION SELECT t.canonical_key,mr.id FROM targets t JOIN movie_references mr ON t.kind='movie' AND mr.tmdb_id=t.provider_id AND mr.library_id=ANY($2)
     UNION SELECT t.canonical_key,f.id FROM targets t JOIN movie_references mr ON t.kind='movie' AND mr.tmdb_id=t.provider_id AND mr.library_id=ANY($2)
         JOIN media_files f ON f.media_id=mr.id AND f.library_id=mr.library_id AND f.media_type='movie'

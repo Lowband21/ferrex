@@ -520,3 +520,236 @@ async fn mixed_movie_and_episode_selection_clears_progress_and_preserves_counts(
     assert_eq!(global, (false, 1));
     Ok(())
 }
+
+async fn waiting_on_lock(pool: &PgPool, name: &str) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 AND wait_event_type='Lock')")
+                .bind(name).fetch_one(pool).await?;
+            if waiting { return Ok::<_, sqlx::Error>(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }).await??;
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn identical_noop_commands_wait_then_replay_one_receipt_in_both_directions(
+    pool: PgPool,
+) -> Result<()> {
+    // The first real repository call waits at receipt insertion. The second
+    // establishes its repeatable-read snapshot and waits at the account lock.
+    // Release only after both waits have been observed in PostgreSQL itself.
+    sqlx::raw_sql("CREATE FUNCTION hold_bulk_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7811061); RETURN NEW; END $$; CREATE TRIGGER hold_bulk_receipt BEFORE INSERT ON watch_command_receipts FOR EACH ROW EXECUTE FUNCTION hold_bulk_receipt();").execute(&pool).await?;
+    for watched in [false, true] {
+        let (owner, corpus, show) = fixture(&pool).await?;
+        let repo = PostgresWatchStatusRepository::new(pool.clone());
+        let scope = BulkWatchScope::Series { id: show.id };
+        if watched {
+            repo.apply_bulk_watch_authorized(
+                &corpus,
+                &request(scope.clone(), true, 3),
+            )
+            .await?;
+        }
+        let command = request(scope, watched, 3);
+        let mut before = snapshot(&pool, owner).await?;
+        before.as_object_mut().unwrap().remove("receipts");
+        let first_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .application_name("h-bulk-noop-first"),
+            )
+            .await?;
+        let second_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .application_name("h-bulk-noop-second"),
+            )
+            .await?;
+        let mut gate = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(7811061)")
+            .execute(&mut *gate)
+            .await?;
+        let (first_corpus, first_request) = (corpus.clone(), command.clone());
+        let first_repo = PostgresWatchStatusRepository::new(first_pool.clone());
+        let first = tokio::spawn(async move {
+            first_repo
+                .apply_bulk_watch_authorized(&first_corpus, &first_request)
+                .await
+        });
+        waiting_on_lock(&pool, "h-bulk-noop-first").await?;
+        let (second_corpus, second_request) = (corpus.clone(), command.clone());
+        let second_repo =
+            PostgresWatchStatusRepository::new(second_pool.clone());
+        let second = tokio::spawn(async move {
+            second_repo
+                .apply_bulk_watch_authorized(&second_corpus, &second_request)
+                .await
+        });
+        waiting_on_lock(&pool, "h-bulk-noop-second").await?;
+        gate.commit().await?;
+        let first = first.await??;
+        assert_eq!((first.resolved, first.changed, first.unchanged), (3, 0, 3));
+        assert_eq!(
+            first,
+            second.await??,
+            "the waiter must return the exact committed receipt"
+        );
+        assert_eq!(
+            first,
+            repo.apply_bulk_watch_authorized(&corpus, &command).await?
+        );
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2").bind(owner).bind(command.command_id).fetch_one(&pool).await?;
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND command_id=$2").bind(owner).bind(command.command_id).fetch_one(&pool).await?;
+        assert_eq!((receipts, events), (1, 0));
+        let mut after = snapshot(&pool, owner).await?;
+        after.as_object_mut().unwrap().remove("receipts");
+        assert_eq!(
+            before, after,
+            "a no-op cannot change state, timestamps, counts or public revisions"
+        );
+        first_pool.close().await;
+        second_pool.close().await;
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn historical_episode_file_aliases_are_resolved_and_cleared_without_current_state(
+    pool: PgPool,
+) -> Result<()> {
+    let (owner, corpus, show) = fixture(&pool).await?;
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+    for (media, watched, completed) in [
+        (show.episodes[0], true, false),
+        (show.episodes[1], false, false),
+        (show.episodes[2], false, true),
+    ] {
+        let old_file = Uuid::now_v7();
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available) VALUES($1,$2,$3,'episode',$4,'old-episode.mkv',100,false)")
+            .bind(old_file).bind(LIB).bind(media.as_uuid()).bind(format!("/fixture/historical/{old_file}.mkv")).execute(&pool).await?;
+        // There is no logical/current-file progress or episode-state row.
+        if completed {
+            sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,3,100)").bind(owner).bind(old_file).execute(&pool).await?;
+        } else {
+            sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,120,600,100,100)").bind(owner).bind(old_file).execute(&pool).await?;
+        }
+        let before = repo.get_user_watch_state_authorized(&corpus).await?;
+        assert!(if completed {
+            before.completed.contains(&old_file)
+        } else {
+            before.in_progress.contains_key(&old_file)
+        });
+        let scope = BulkWatchScope::Items { ids: vec![media] };
+        let preview = repo
+            .preview_bulk_watch_authorized(
+                &corpus,
+                &BulkWatchPreviewRequest {
+                    version: 1,
+                    watched,
+                    scope: scope.clone(),
+                },
+            )
+            .await?;
+        assert_eq!((preview.resolved, preview.changed), (1, 1));
+        let receipt = repo
+            .apply_bulk_watch_authorized(&corpus, &request(scope, watched, 1))
+            .await?;
+        assert_eq!((receipt.resolved, receipt.changed), (1, 1));
+        let after = repo.get_user_watch_state_authorized(&corpus).await?;
+        assert!(!after.in_progress.contains_key(&old_file));
+        assert!(!after.completed.contains(&old_file));
+        assert!(!after.in_progress.contains_key(media.as_uuid()));
+        assert_eq!(after.completed.contains(media.as_uuid()), watched);
+        let aliases: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2)+(SELECT count(*) FROM user_completed_media WHERE user_id=$1 AND media_uuid=$2)").bind(owner).bind(old_file).fetch_one(&pool).await?;
+        assert_eq!(aliases, 0);
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn undoing_an_older_manual_action_cannot_restore_progress_over_a_bulk_mark(
+    pool: PgPool,
+) -> Result<()> {
+    let (owner, corpus, show) = fixture(&pool).await?;
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+    let media = show.episodes[0];
+    repo.update_watch_progress_authorized(
+        &corpus,
+        &WatchProgressInput {
+            media_id: *media.as_uuid(),
+            media_type: Some(VideoMediaType::Episode),
+            position: 120.,
+            duration: 600.,
+            last_media_uuid: None,
+            validation: WatchProgressValidation::JsonBounds,
+        },
+    )
+    .await?;
+    let global = repo
+        .query_global_watch_authorized(
+            &corpus,
+            &GlobalWatchQuery {
+                version: GLOBAL_WATCH_VERSION,
+                media_ids: vec![media],
+            },
+        )
+        .await?;
+    let manual = repo
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::MarkUnwatched {
+                    media_id: media,
+                    expected_revision: global.items[0].revision,
+                },
+            },
+        )
+        .await?;
+    repo.apply_bulk_watch_authorized(
+        &corpus,
+        &request(BulkWatchScope::Season { id: show.season }, true, 3),
+    )
+    .await?;
+    repo.apply_watch_command_authorized(
+        &corpus,
+        &WatchCommandRequest {
+            version: 1,
+            command_id: Uuid::now_v7(),
+            command: WatchCommand::Undo {
+                action_id: manual.action_id,
+            },
+        },
+    )
+    .await?;
+    let ordinary = repo.get_user_watch_state_authorized(&corpus).await?;
+    assert!(ordinary.completed.contains(media.as_uuid()));
+    assert!(
+        !ordinary.in_progress.contains_key(media.as_uuid()),
+        "old manual compensation must not restore its pre-bulk resume position"
+    );
+    assert_eq!(
+        repo.get_series_watch_status_authorized(&corpus, show.tmdb as u64)
+            .await?
+            .watched,
+        3
+    );
+    assert_eq!(owner, corpus.account_id());
+    Ok(())
+}

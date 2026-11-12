@@ -219,6 +219,12 @@ impl PostgresWatchStatusRepository {
         {
             return Ok(receipt);
         }
+        // A no-op still commits a receipt. Give its existing account lock an
+        // MVCC version without changing the public revision: a repeatable-read
+        // waiter must restart with a fresh snapshot even when no watch trigger
+        // runs. Otherwise it can miss this receipt and hit its unique key.
+        sqlx::query!("UPDATE catalog_index_watch_sequence SET sequence=sequence WHERE account_id=$1",corpus.account_id())
+            .execute(&mut **tx).await?;
         ledger::require_ready_on(tx, corpus.account_id()).await?;
         let targets = targets_on(tx, corpus, &request.scope).await?;
         let mut response = counts(&targets, request.watched, 0);
