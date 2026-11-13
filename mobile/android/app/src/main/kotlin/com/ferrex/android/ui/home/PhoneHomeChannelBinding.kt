@@ -22,6 +22,14 @@ internal fun rememberPhoneHomeChannelRows(rendered: HomeState, currentHome: () -
         PhoneHomeChannelActions(onOpen = card?.let { { if (cardCurrent()) feature?.snapshot()?.fence?.let { onOpen(it, id) } } },
             play = card?.let { play(requireNotNull(read.presentation?.key), it, ::cardCurrent, read.current) })
     }
-    return mapOf(read.row.row_key to PhoneHomeChannelsRowBinding(read.channelIds, read.presentation, read.listState, actions,
-        read.onVisibleChannels, onChooseChannels = { if (read.current()) onChoose() }, onRetry = read.onRetry))
+    val continuingState = androidx.compose.foundation.lazy.rememberLazyListState()
+    return buildMap {
+        read.configuredRowKey?.let { key -> put(key, PhoneHomeChannelsRowBinding(read.configuredIds,
+            read.presentation, read.listState, actions, read.onVisibleChannels,
+            onChooseChannels = { if (read.current()) onChoose() }, onRetry = read.onRetry)) }
+        read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
+            put(key, PhoneHomeChannelsRowBinding(read.continueIds, read.presentation, continuingState, actions,
+                onVisibleChannels = {}, onRetry = read.onRetry))
+        }
+    }
 }

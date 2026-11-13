@@ -67,20 +67,21 @@ internal fun LocalNowPlayingSheet(queue: Queue, playing: Boolean, onDismiss: () 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaybackQueueSheet(queue: Queue, tv: Boolean, onDismiss: () -> Unit,
-    onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork? = null) {
+    onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork? = null,
+    channelStatus: com.ferrex.android.core.playback.ChannelPlayerStatus? = null) {
     if (tv) {
         Dialog(onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f))) {
                 Surface(Modifier.align(Alignment.CenterEnd).width((maxWidth * .48f).coerceIn(320.dp, 560.dp)).fillMaxHeight(),
                     color = MaterialTheme.colorScheme.surface) {
-                    PlaybackQueueContent(queue, true, onDismiss, onJump, onPage, artwork)
+                    PlaybackQueueContent(queue, true, onDismiss, onJump, onPage, artwork, channelStatus)
                 }
             }
         }
     } else {
         ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-            PlaybackQueueContent(queue, false, onDismiss, onJump, onPage, artwork)
+            PlaybackQueueContent(queue, false, onDismiss, onJump, onPage, artwork, channelStatus)
         }
     }
 }
@@ -93,7 +94,8 @@ private fun QueueEntry.imageKey(): ImageRequestKey? {
 
 @Composable
 private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Unit,
-    onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork?) {
+    onJump: (String) -> Unit, onPage: (Int) -> Unit, artwork: PlaybackQueueArtwork?,
+    channelStatus: com.ferrex.android.core.playback.ChannelPlayerStatus?) {
     val current = queue.entries.indexOfFirst { it.isCurrent }.coerceAtLeast(0)
     val list = rememberLazyListState(current)
     val focus = remember { FocusRequester() }
@@ -110,6 +112,10 @@ private fun PlaybackQueueContent(queue: Queue, tv: Boolean, onDismiss: () -> Uni
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = onDismiss, modifier = if (tv && queue.entries.isEmpty()) Modifier.focusRequester(focus) else Modifier) { Text("Close") }
+        }
+        channelStatus?.let { channel ->
+            Spacer(Modifier.height(12.dp))
+            ChannelLineupInformation(channel)
         }
         Spacer(Modifier.height(16.dp))
         if (queue.entries.isEmpty()) Text("Lineup is not available yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)

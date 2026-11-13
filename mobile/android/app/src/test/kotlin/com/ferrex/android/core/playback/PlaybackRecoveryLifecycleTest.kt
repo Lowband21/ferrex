@@ -16,43 +16,76 @@ class PlaybackRecoveryLifecycleTest {
         override val positionMs = 42_000L
         override val durationMs = 100_000L
         override val playing = false
+        override fun signals(nowMs: Long) = PlaybackFeedbackSignals(nowMs, rendered = true, wanted = false)
+        var preparations = 0
         var releases = 0
-        override fun prepare(playback: PreparedPlayback) { assertFalse(playback.playWhenReady) }
+        override fun prepare(playback: PreparedPlayback) { preparations++; assertFalse(playback.playWhenReady) }
         override fun listen(events: SessionPlayer.Events) {}
         override fun release() { releases++ }
     }
-    @Test fun invisiblePausedExpiryReleasesResourcesButRetainsPlaceAndVisiblePlayerNeverExpires() = runTest {
+    @Test fun pausedPlayerSurvivesBackgroundAndSleepingLooperBeyondFormerExpiryUntilExplicitStop() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler); Dispatchers.setMain(dispatcher)
         val changes = MutableStateFlow(0)
         var now = 0L
         val fake = Fake()
         var committed = 0
+        var allocations = 0
         val route = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, 42.0, false, "source")
         val host = PlaybackSessionHost({ BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> committed++ },
             preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/media", 42_000, 60)) }) },
-            changes, { fake }, ownerScope = backgroundScope, clock = { now })
+            changes, { allocations++; fake }, ownerScope = backgroundScope, clock = { now })
         var restoreCalls = 0
         val places = mutableListOf<PlaybackRouteContract?>()
         host.onPlaceChanged = { value, _, _, _ -> places += value }
         host.onRestoreRetained = { restoreCalls++ }
         try {
             assertTrue(host.launch(route, startPaused = true)); runCurrent()
+            val launch = host.launchId
+            val generation = host.nativeGeneration
             val attachment = requireNotNull(host.attach(host.launchId))
-            now = 31 * 60_000L; host.checkPausedResources()
+            host.visibilityChanged(false); host.detach(attachment)
+            // Time in another app: the feedback loop keeps running beyond the old expiry.
+            now = 31 * 60_000L
+            advanceTimeBy(now); runCurrent()
             assertEquals(0, fake.releases)
-            host.visibilityChanged(false); host.detach(attachment); host.checkPausedResources()
-            now += 30 * 60_000L
-            // Simulate a sleeping main looper: there was no timer tick during this absence.
+            // Screen off can suspend the main looper. Elapsed time alone cannot retire the player.
+            now += 8 * 60 * 60_000L
             host.visibilityChanged(true)
+            assertNotNull(host.attach(launch))
+            assertEquals(launch, host.launchId); assertEquals(generation, host.nativeGeneration)
+            assertEquals(1, allocations); assertEquals(1, fake.preparations); assertEquals(0, fake.releases)
+            assertEquals(route, host.activeRoute); assertFalse(host.hasRetainedPlace)
+            assertTrue(host.state.value is PlaybackPlayerState.Ready)
+            assertTrue(places.last() != null)
+            assertEquals(0, committed); assertEquals(0, restoreCalls)
+            host.stopImmediately()
+            assertEquals(1, fake.releases); assertEquals(1, committed)
+            assertNull(host.activeRoute); assertNull(places.last())
+            assertEquals(PlaybackPlayerState.Idle, host.state.value)
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun actualServiceLossStillReleasesPlayerAndRequestsSavedPlaceRecovery() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val changes = MutableStateFlow(0)
+        val fake = Fake()
+        val route = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, 42.0, false, "source")
+        val host = PlaybackSessionHost({ BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+            preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/media", 42_000, 60)) }) },
+            changes, { fake }, ownerScope = backgroundScope)
+        var restoreCalls = 0
+        host.onRestoreRetained = { restoreCalls++ }
+        try {
+            assertTrue(host.launch(route, startPaused = true)); runCurrent()
+            host.visibilityChanged(false)
+            host.serviceDetached()
             assertEquals(1, fake.releases)
             assertEquals(route, host.activeRoute); assertTrue(host.hasRetainedPlace)
-            assertTrue(places.last() != null)
-            assertEquals(1, committed)
             host.visibilityChanged(true)
             assertEquals(1, restoreCalls)
             host.definiteAuthorityLoss = { PlaybackEndReason.AccountChanged }
-            host.authorityChanged() // Retained place still observes loss after its Live scope was released.
-            assertNull(host.activeRoute); assertNull(places.last())
+            host.authorityChanged()
+            assertNull(host.activeRoute); assertFalse(host.hasRetainedPlace)
             assertEquals(PlaybackPlayerState.Idle, host.state.value)
         } finally { host.close(); Dispatchers.resetMain() }
     }

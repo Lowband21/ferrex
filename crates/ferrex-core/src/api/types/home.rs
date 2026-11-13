@@ -71,6 +71,9 @@ pub struct HomeResponse {
     /// Complete owner-managed opaque references; absent is unsupported/unprovided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels_config_v1: Option<HomeChannelsConfigStateV1>,
+    /// Bounded recent channel identities, separate from ordinary media progress.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continue_channel_ids: Vec<Uuid>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

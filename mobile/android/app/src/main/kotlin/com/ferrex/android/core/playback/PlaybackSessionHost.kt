@@ -50,7 +50,6 @@ internal class PlaybackSessionHost(
     var onPlaceChanged: (PlaybackRouteContract?, Long, Boolean, PlaybackEndReason?) -> Unit = { _, _, _, _ -> }
     var onRestoreRetained: () -> Unit = {}
     private var appVisible = true
-    private var pausedHiddenSince: Long? = null
     private var retainedPausedRoute: PlaybackRouteContract? = null
     val hasRetainedPlace get() = retainedPausedRoute != null
     private val _feedback = MutableStateFlow(PlaybackFeedback())
@@ -60,15 +59,11 @@ internal class PlaybackSessionHost(
 
     fun visibilityChanged(visible: Boolean) {
         if (appVisible == visible) return
-        // Main-looper timers can be delayed by device sleep. Apply an elapsed hidden expiry
-        // before making the returning player visible, then re-enter through ordinary restore.
-        if (visible) checkPausedResources()
         appVisible = visible
-        if (!visible) { checkpointBackground(); checkPausedResources() }
-        else {
-            pausedHiddenSince = null
-            if (retainedPausedRoute != null) onRestoreRetained()
-        }
+        // UI/screen visibility does not own the prepared player or its bounded buffer.
+        // Restore only after actual service loss, never merely after time in the background.
+        if (!visible) checkpointBackground()
+        else if (retainedPausedRoute != null) onRestoreRetained()
     }
     fun authorityChanged() {
         val route = activeRoute ?: return
@@ -83,19 +78,6 @@ internal class PlaybackSessionHost(
             session.player?.media3?.playWhenReady != true, null) }
     }
     fun surfaceAttached(id: Long, attached: Boolean) { live?.takeIf { it.id == id }?.player?.surfaceAttached(attached) }
-    internal fun checkPausedResources() {
-        val session = live ?: return
-        val actual = session.player ?: return
-        val paused = actual.media3?.let { !it.playWhenReady && it.playbackState != Player.STATE_ENDED } ?: !actual.playing
-        val hidden = !appVisible || currentAttachment == null
-        if (!paused || !hidden || session.context is ChannelExecutionContext) { pausedHiddenSince = null; return }
-        if (pausedHiddenSince == null) pausedHiddenSince = clock()
-        if (clock() - requireNotNull(pausedHiddenSince) >= 30 * 60 * 1000L) {
-            savePlace(session)
-            retainedPausedRoute = activeRoute
-            finish(session.id, priorityStop = true, reason = PlaybackEndReason.PausedResourceRelease, keepPlace = true)
-        }
-    }
 
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
@@ -293,7 +275,6 @@ internal class PlaybackSessionHost(
         } else null
         finish(priorityStop = true, reason = PlaybackEndReason.Replaced, flushChannel = context !is ChannelExecutionContext)
         retainedPausedRoute = null
-        pausedHiddenSince = null
         feedbackMemory = PlaybackFeedbackMemory(clock())
         _feedback.value = PlaybackFeedback()
         // Every new start is audible; only an acquiring remote follower mutes it again.
@@ -468,8 +449,11 @@ internal class PlaybackSessionHost(
                     val now = clock()
                     val state = _state.value
                     val failure = (state as? PlaybackPlayerState.Error)?.failure ?: (state as? PlaybackPlayerState.SessionInvalidated)?.failure
-                    val signals = session.player?.signals(now)?.copy(preparing = state is PlaybackPlayerState.Loading, failure = failure)
-                        ?: PlaybackFeedbackSignals(now, preparing = true, failure = failure)
+                    val nativeSignals = session.player?.signals(now)
+                    val signals = nativeSignals?.copy(preparing = state is PlaybackPlayerState.Loading,
+                        wanted = if (state is PlaybackPlayerState.Loading && session.preparation < 0)
+                            session.startState?.playing ?: true else nativeSignals.wanted, failure = failure)
+                        ?: PlaybackFeedbackSignals(now, preparing = true, wanted = true, failure = failure)
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
@@ -481,7 +465,6 @@ internal class PlaybackSessionHost(
                             session.controller.onPlayerError(failure, position)
                         }
                     }
-                    checkPausedResources()
                     delay(250)
                 }
             }
@@ -501,7 +484,6 @@ internal class PlaybackSessionHost(
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null
-        pausedHiddenSince = null
         return (++attachmentSequence).also { currentAttachment = it }
     }
     fun detach(token: Long) {
@@ -568,7 +550,6 @@ internal class PlaybackSessionHost(
         returnSurface = null
         _state.value = if (keepPlace) PlaybackPlayerState.Loading("Restoring paused playback…") else PlaybackPlayerState.Idle
         _feedback.value = PlaybackFeedback()
-        pausedHiddenSince = null
         val position = session.player?.positionMs ?: 0
         val duration = session.player?.durationMs ?: 0
         session.controller.close()

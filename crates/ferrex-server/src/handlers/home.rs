@@ -522,6 +522,11 @@ pub async fn read(
         }
         rows.push(row);
     }
+    let continue_channel_ids = if source_aware {
+        repo.continue_channel_ids(&c).await.map_err(error)?
+    } else {
+        Vec::new()
+    };
     let current = state
         .unit_of_work()
         .content_access
@@ -553,6 +558,7 @@ pub async fn read(
         },
         rows,
         channels_config_v1: source_aware.then_some(management),
+        continue_channel_ids,
         row_sources: Some(ferrex_core::domain::home::source_support(
             source_aware,
         )),

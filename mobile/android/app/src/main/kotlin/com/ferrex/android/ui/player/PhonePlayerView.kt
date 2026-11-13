@@ -29,11 +29,13 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
     private val orientation = action(PhonePlayerGlyph.Orientation)
     private val display = action(PhonePlayerGlyph.Display)
-    private val previous = action(PhonePlayerGlyph.Previous)
-    private val next = action(PhonePlayerGlyph.Next)
     private val queueAction = action(PhonePlayerGlyph.Queue)
 
     init {
+        // Use Media3's centered item controls. They remain visible when unavailable,
+        // and their enabled state follows the fenced player command availability.
+        setShowPreviousButton(true)
+        setShowNextButton(true)
         val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
         val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
         val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
@@ -70,29 +72,24 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         orientationLocked: Boolean,
         onToggleOrientation: () -> Unit,
         displayMode: String,
+        showsDisplayMode: Boolean,
         onCycleDisplayMode: () -> Unit,
         queue: com.ferrex.presentation.core.Queue? = null,
         onOpenQueue: (() -> Unit)? = null,
     ) {
-        previous.describe(queue?.previousLabel ?: "Previous episode")
-        previous.isEnabled = queue?.canPrevious == true
-        previous.alpha = if (previous.isEnabled) 1f else .4f
-        previous.onAction { player?.seekToPreviousMediaItem() }
-        next.describe(queue?.nextLabel ?: "Next episode")
-        next.isEnabled = queue?.canNext == true
-        next.alpha = if (next.isEnabled) 1f else .4f
-        next.onAction { player?.seekToNextMediaItem() }
-        queueAction.describe(queue?.upNextLabel ?: "Play queue")
+        queueAction.describe(if (queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL)
+            "Open channel lineup" else "Open play queue")
         queueAction.isEnabled = queue != null && onOpenQueue != null
         queueAction.onAction { onOpenQueue?.invoke() }
         nowPlaying.visibility = if (onOpenNowPlaying != null) View.VISIBLE else View.GONE
         nowPlaying.describe("Open Now Playing controls")
         nowPlaying.onAction { onOpenNowPlaying?.invoke() }
         orientation.visibility = if (showsOrientationLock) View.VISIBLE else View.GONE
-        orientation.describe(if (orientationLocked) "Unlock player orientation" else "Lock player orientation to landscape")
-        ViewCompat.setStateDescription(orientation, if (orientationLocked) "Locked landscape" else "Unlocked")
+        orientation.describe(if (orientationLocked) "Unlock player orientation" else "Lock current player orientation")
+        ViewCompat.setStateDescription(orientation, if (orientationLocked) "Current orientation locked" else "Unlocked")
         orientation.setImageDrawable(PhonePlayerIcon(PhonePlayerGlyph.Orientation, orientationLocked))
         orientation.onAction(onToggleOrientation)
+        display.visibility = if (showsDisplayMode) View.VISIBLE else View.GONE
         display.describe("Change video display mode. Current mode is $displayMode.")
         ViewCompat.setStateDescription(display, displayMode)
         display.onAction(onCycleDisplayMode)
@@ -126,7 +123,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Previous, Next, Queue }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
@@ -146,12 +143,6 @@ private class PhonePlayerIcon(
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         when (glyph) {
-            PhonePlayerGlyph.Previous, PhonePlayerGlyph.Next -> {
-                val backwards = glyph == PhonePlayerGlyph.Previous
-                if (backwards) { canvas.translate(24f, 0f); canvas.scale(-1f, 1f) }
-                canvas.drawPath(Path().apply { moveTo(5f, 5f); lineTo(15f, 12f); lineTo(5f, 19f); close() }, paint)
-                canvas.drawLine(19f, 5f, 19f, 19f, paint)
-            }
             PhonePlayerGlyph.Queue -> {
                 canvas.drawLine(3f, 5f, 21f, 5f, paint)
                 canvas.drawLine(3f, 11f, 21f, 11f, paint)

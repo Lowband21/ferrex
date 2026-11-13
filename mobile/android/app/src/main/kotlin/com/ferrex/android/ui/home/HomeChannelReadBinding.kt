@@ -16,18 +16,26 @@ import kotlinx.coroutines.flow.collect
 internal data class HomeChannelRowReadBinding(val row: HomeRow, val channelIds: List<String>,
     val presentation: ChannelHomePresentation?, val listState: LazyListState, val current: () -> Boolean,
     val cardCurrent: (ChannelHomeCardPresentation) -> Boolean, val identityCurrent: (ChannelHomeCardPresentation) -> Boolean,
-    val onVisibleChannels: (List<String>) -> Unit, val onRetry: () -> Unit)
+    val onVisibleChannels: (List<String>) -> Unit, val onRetry: () -> Unit,
+    val configuredRowKey: String?, val configuredIds: List<String>, val continueRowKey: String?, val continueIds: List<String>)
 internal data class HomeChannelLocalPlayAction(val label: String, val onPlay: () -> Boolean)
 internal typealias HomeChannelLocalPlayFactory =
     (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Unit) -> HomeChannelLocalPlayAction?
 
 private data class HomeChannelSourceFrame(val server: String, val authority: HomeAuthority, val layout: Long,
-    val catalog: String, val row: HomeRow)
+    val catalog: String, val row: HomeRow, val configuredRowKey: String?, val configuredIds: List<String>,
+    val continueRowKey: String?, val continueIds: List<String>)
 private fun homeChannelSource(state: HomeState): HomeChannelSourceFrame? {
     val home = state.home?.takeIf { it.channelsSupported } ?: return null
-    val row = home.rows.singleOrNull { it.kind == HomeRowKind.Channels && it.row_key == "channels" &&
-        !it.hidden && it.state != HomeRowState.Hidden && it.source is HomeSource.Channels } ?: return null
-    return HomeChannelSourceFrame(home.server_id, home.authority, home.layout_revision, home.catalog_revision, row)
+    val configured = home.rows.singleOrNull { it.kind == HomeRowKind.Channels && it.row_key == "channels" &&
+        !it.hidden && it.state != HomeRowState.Hidden && it.source is HomeSource.Channels }
+    val continuing = home.rows.singleOrNull { it.kind == HomeRowKind.ContinueWatching && !it.hidden && it.state != HomeRowState.Hidden }
+    val resumeIds = if (continuing != null) home.continue_channel_ids.distinct().take(10) else emptyList()
+    val row = configured ?: continuing?.takeIf { resumeIds.isNotEmpty() } ?: return null
+    val configuredIds = (configured?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
+    val allIds = (resumeIds + configuredIds).distinct()
+    return HomeChannelSourceFrame(home.server_id, home.authority, home.layout_revision, home.catalog_revision,
+        row.copy(source = HomeSource.Channels(1, allIds)), configured?.row_key, configuredIds, continuing?.row_key, resumeIds)
 }
 private class HomeChannelReadVisit {
     var active = true
@@ -51,7 +59,9 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     onImageDemand: (Set<ImageRequestKey>) -> Unit, onReloadHome: () -> Unit = {}): HomeChannelRowReadBinding? {
     val source = homeChannelSource(rendered)
     val ids = (source?.row?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
-    var demand by remember(feature, source) { mutableStateOf(emptyList<String>()) }
+    var configuredDemand by remember(feature, source) { mutableStateOf(emptyList<String>()) }
+    // Resume cards are a bounded read independent of the optional Channels row.
+    val demand = (source?.continueIds.orEmpty() + configuredDemand).distinct().take(20)
     var changes by remember(feature) { mutableLongStateOf(0) }
     LaunchedEffect(feature, visible) { if (visible) feature?.changes?.collect { changes++ } }
     val model = remember(feature, changes) { feature?.snapshot() }
@@ -113,11 +123,12 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     return HomeChannelRowReadBinding(source.row, ids, presentation, listState, ::current, ::cardCurrent, ::identityCurrent,
         onVisibleChannels = { requested ->
             if (current() && requested.size <= 20 && requested.distinct().size == requested.size && requested.all(ids::contains))
-                demand = ids.filter(requested::contains)
+                configuredDemand = source.configuredIds.filter(requested::contains)
         }, onRetry = { if (current() && currentHome()?.status == HomeStatus.Ready) {
             if (demand.isEmpty()) onReloadHome()
             else if (feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = true) == true) {
                 visit.key = feature.homeSummarySnapshot().key; lifetime.current = visit
             }
-        } })
+        } }, configuredRowKey = source.configuredRowKey, configuredIds = source.configuredIds,
+        continueRowKey = source.continueRowKey, continueIds = source.continueIds)
 }

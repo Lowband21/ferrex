@@ -4,90 +4,117 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackFeedbackReducerTest {
-    @Test fun shortBufferDoesNotFlashAndShownSpinnerHasMinimumDwell() {
+    private val waiting = PlaybackFeedbackSignals(0, rendered = true, wanted = true, buffering = true, loading = true)
+
+    @Test fun shortStarvationDoesNotFlashAndRecoveryClearsWithoutMinimumDwell() {
         var memory = PlaybackFeedbackMemory(0)
-        fun sample(now: Long, buffering: Boolean): PlaybackFeedback {
-            val step = PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(now, rendered = true, wanted = true, buffering = buffering))
+        fun sample(now: Long, buffering: Boolean = true, playing: Boolean = false): PlaybackFeedback {
+            val step = PlaybackFeedbackReducer.reduce(memory, waiting.copy(nowMs = now, buffering = buffering, playing = playing))
             memory = step.memory; return step.feedback
         }
-        assertEquals(PlaybackFeedbackKind.None, sample(0, true).kind)
-        assertEquals(PlaybackFeedbackKind.None, sample(399, true).kind)
-        assertEquals(PlaybackFeedbackKind.None, sample(400, false).kind)
-        sample(1000, true)
-        assertTrue(sample(1400, true).spinner)
-        assertTrue(sample(1500, false).spinner)
-        assertTrue(sample(2199, false).spinner)
-        assertFalse(sample(2200, false).spinner)
+        assertEquals(PlaybackFeedbackKind.None, sample(0).kind)
+        assertEquals(PlaybackFeedbackKind.None, sample(399).kind)
+        assertEquals(PlaybackFeedbackKind.None, sample(400, buffering = false, playing = true).kind)
+        sample(1000)
+        val spinner = sample(1400)
+        assertTrue(spinner.spinner); assertEquals("", spinner.text)
+        assertEquals(PlaybackFeedbackKind.None, sample(1401, buffering = false, playing = true).kind)
+        sample(2000)
+        assertEquals("Buffering", sample(5000).text)
+        assertFalse(sample(5001, buffering = false, playing = true).spinner)
     }
 
-    @Test fun stallRecoversOnceThenFailsAndPauseOrFullBufferDoesNotLookDisconnected() {
+    @Test fun readGapsRetriesAndSlowRefillStayHiddenWhileBufferedPlaybackContinues() {
         var memory = PlaybackFeedbackMemory(0)
-        fun sample(now: Long, wanted: Boolean = true, loading: Boolean = true): PlaybackFeedbackStep =
-            PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(now, rendered = true, wanted = wanted,
-                buffering = loading, loading = loading, lastByteAtMs = 0)).also { memory = it.memory }
+        for (now in listOf(0L, 5000L, 30_000L, 90_000L)) {
+            val step = PlaybackFeedbackReducer.reduce(memory, waiting.copy(nowMs = now,
+                playing = true, buffering = false, bufferedAheadMs = 60_000, lastByteAtMs = 0,
+                bitrateBps = 80_000_000, throughputBps = 1_000_000, retryCount = 6,
+                loadFailure = PlaybackFailureMapper.network("Read timed out")))
+            memory = step.memory
+            assertEquals(PlaybackFeedbackKind.None, step.feedback.kind)
+            assertFalse(step.reconnect); assertNull(step.fail)
+        }
+        // The starvation budget begins only when buffered playback actually stops.
+        val starved = PlaybackFeedbackReducer.reduce(memory, waiting.copy(nowMs = 90_001, lastByteAtMs = 0))
+        assertNull(starved.memory.connectionSinceMs)
+        assertFalse(starved.reconnect)
+    }
+
+    @Test fun intentionallyPausedOrEndedClearsEvenRetainedFailuresAndPreparation() {
+        val visible = PlaybackFeedbackReducer.reduce(PlaybackFeedbackMemory(0), waiting).memory
+        val stalled = PlaybackFeedbackReducer.reduce(visible, waiting.copy(nowMs = 30_000)).memory
+        for (input in listOf(
+            waiting.copy(nowMs = 31_000, wanted = false, preparing = true),
+            waiting.copy(nowMs = 31_000, ended = true),
+            waiting.copy(nowMs = 31_000, playing = true))) {
+            val step = PlaybackFeedbackReducer.reduce(stalled,
+                input.copy(loadFailure = PlaybackFailureMapper.network("Read timed out")))
+            assertEquals(PlaybackFeedbackKind.None, step.feedback.kind)
+            assertFalse(step.reconnect); assertNull(step.fail)
+            assertNull(step.memory.bufferingSinceMs)
+            assertFalse(step.memory.autoRecovered)
+        }
+    }
+
+    @Test fun genuineSilentStallRecoversOnceThenOffersExplicitRecovery() {
+        var memory = PlaybackFeedbackMemory(0)
+        fun sample(now: Long, lastByte: Long = 0) = PlaybackFeedbackReducer.reduce(memory,
+            waiting.copy(nowMs = now, lastByteAtMs = lastByte)).also { memory = it.memory }
         sample(0)
-        assertEquals(PlaybackFeedbackKind.ConnectionProblem, sample(5000).feedback.kind)
-        assertFalse(sample(19_999).feedback.retry)
-        assertTrue(sample(20_000).feedback.retry)
+        val connection = sample(5000)
+        assertEquals("Connection problem, retrying", connection.feedback.text)
+        assertFalse(connection.feedback.retry); assertFalse(connection.feedback.panel)
         assertTrue(sample(30_000).reconnect)
         assertFalse(sample(30_001).reconnect)
         assertNotNull(sample(60_000).fail)
-        assertNull(sample(61_000, wanted = false).fail)
-        assertEquals(PlaybackFeedbackKind.None, sample(62_000, loading = false).feedback.kind)
     }
 
-    @Test fun fullBufferRefillStartsANewReadBudgetInsteadOfReconnectingFromOldBytes() {
-        var memory = PlaybackFeedbackMemory(0)
-        fun sample(now: Long, loading: Boolean, lastByte: Long = 0) = PlaybackFeedbackReducer.reduce(memory,
-            PlaybackFeedbackSignals(now, rendered = true, wanted = true, loading = loading,
-                bufferedAheadMs = 30_000, lastByteAtMs = lastByte)).also { memory = it.memory }
-        sample(0, true)
-        assertEquals(PlaybackFeedbackKind.None, sample(89_999, false).feedback.kind)
-        val refill = sample(90_000, true)
-        assertEquals(PlaybackFeedbackKind.None, refill.feedback.kind)
-        assertFalse(refill.reconnect)
-        assertEquals(PlaybackFeedbackKind.None, sample(94_999, true).feedback.kind)
-        assertEquals(PlaybackFeedbackKind.ConnectionProblem, sample(95_000, true).feedback.kind)
-        assertFalse(sample(119_999, true).reconnect)
-        assertTrue(sample(120_000, true).reconnect)
-        assertFalse(sample(120_001, true).reconnect)
-        assertNotNull(sample(150_000, true).fail)
-    }
-
-    @Test fun pauseAndSeekAfterLongIdleResetReadWaitAndNewBytesAdvanceItsBaseline() {
+    @Test fun newBytesAndPauseStartFreshActualStarvationBudgets() {
         var memory = PlaybackFeedbackMemory(0)
         fun step(input: PlaybackFeedbackSignals) = PlaybackFeedbackReducer.reduce(memory, input).also { memory = it.memory }
-        step(PlaybackFeedbackSignals(0, rendered = true, wanted = true, loading = true, lastByteAtMs = 0))
-        step(PlaybackFeedbackSignals(90_000, rendered = true, wanted = false, lastByteAtMs = 0))
-        val seeking = PlaybackFeedbackSignals(150_000, rendered = true, wanted = true, loading = true, buffering = true, lastByteAtMs = 0)
+        step(waiting)
+        step(waiting.copy(nowMs = 90_000, wanted = false))
+        val seeking = waiting.copy(nowMs = 150_000, lastByteAtMs = 0)
         assertFalse(step(seeking).reconnect)
         assertNotEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 150_400)).feedback.kind)
         assertNotEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 155_000, lastByteAtMs = 151_000)).feedback.kind)
         assertEquals(PlaybackFeedbackKind.ConnectionProblem, step(seeking.copy(nowMs = 156_000, lastByteAtMs = 151_000)).feedback.kind)
-        assertFalse(step(seeking.copy(nowMs = 156_001, lastByteAtMs = 156_001)).reconnect)
     }
 
-    @Test fun preparingDeadlinesAndSustainedBandwidthWarningUseMeasuredFacts() {
+    @Test fun rendererWaitWithoutActiveLoadingDoesNotPretendTheNetworkDisconnected() {
+        var memory = PlaybackFeedbackMemory(0)
+        for (now in listOf(0L, 5000L, 30_000L, 60_000L)) {
+            val step = PlaybackFeedbackReducer.reduce(memory, waiting.copy(nowMs = now,
+                loading = false, bufferedAheadMs = 60_000, lastByteAtMs = 0,
+                loadFailure = PlaybackFailureMapper.network("Old read failure")))
+            memory = step.memory
+            assertNotEquals(PlaybackFeedbackKind.ConnectionProblem, step.feedback.kind)
+            assertFalse(step.reconnect); assertNull(step.fail)
+        }
+    }
+
+    @Test fun measuredIntermediateProgressIsShownOnlyDuringBufferBlocking() {
+        val memory = PlaybackFeedbackReducer.reduce(PlaybackFeedbackMemory(0), waiting).memory
+        for (percent in listOf(null, 0, 100)) {
+            val step = PlaybackFeedbackReducer.reduce(memory, waiting.copy(nowMs = 3000, bufferReadinessPercent = percent))
+            assertEquals("Buffering", step.feedback.text)
+        }
+        assertEquals("Buffering · 42%", PlaybackFeedbackReducer.reduce(memory,
+            waiting.copy(nowMs = 3000, bufferReadinessPercent = 42)).feedback.text)
+        assertEquals(PlaybackFeedbackKind.None, PlaybackFeedbackReducer.reduce(memory,
+            waiting.copy(nowMs = 3001, buffering = false, bufferReadinessPercent = 42)).feedback.kind)
+    }
+
+    @Test fun pendingPreparationDeadlinesAndTypedAuthorizationFailureRemainAvailable() {
         val memory = PlaybackFeedbackMemory(0)
-        assertEquals("Still connecting", PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(8000)).feedback.text)
-        assertTrue(PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(20_000)).feedback.retry)
-        // Fresh-ticket Retry may retain the previous native first-frame fact until preparation
-        // completes. That old frame cannot hide a new ticket wait's deadlines.
-        val retryWait = PlaybackFeedbackReducer.reduce(memory, PlaybackFeedbackSignals(20_000, preparing = true, rendered = true))
+        val ticket = PlaybackFeedbackSignals(8000, wanted = true, preparing = true)
+        assertEquals("Still connecting", PlaybackFeedbackReducer.reduce(memory, ticket).feedback.text)
+        val retryWait = PlaybackFeedbackReducer.reduce(memory, ticket.copy(nowMs = 20_000, rendered = true))
         assertEquals(PlaybackFeedbackKind.Preparing, retryWait.feedback.kind)
-        assertEquals("Still connecting", retryWait.feedback.text)
         assertTrue(retryWait.feedback.retry)
-        val input = PlaybackFeedbackSignals(0, rendered = true, wanted = true, loading = true, bitrateBps = 80_000_000, throughputBps = 45_000_000, lastByteAtMs = 0)
-        val first = PlaybackFeedbackReducer.reduce(memory, input)
-        val slow = PlaybackFeedbackReducer.reduce(first.memory, input.copy(nowMs = 10_000, lastByteAtMs = 10_000))
-        assertEquals(PlaybackFeedbackKind.TooSlow, slow.feedback.kind)
-        assertTrue(slow.feedback.text.contains("80.0 Mbps"))
-        assertTrue(slow.feedback.text.contains("45.0 Mbps"))
-    }
-
-    @Test fun typedAuthorizationFailureShowsRecoverablePanelWithoutAPlaybackIntentChange() {
-        val failure = PlaybackFailureMapper.fromHttpStatus(401)
-        val step = PlaybackFeedbackReducer.reduce(PlaybackFeedbackMemory(0), PlaybackFeedbackSignals(1, failure = failure))
+        val step = PlaybackFeedbackReducer.reduce(memory,
+            ticket.copy(failure = PlaybackFailureMapper.fromHttpStatus(401), wanted = false))
         assertEquals(PlaybackFeedbackKind.SignInExpired, step.feedback.kind)
         assertTrue(step.feedback.panel); assertTrue(step.feedback.retry); assertTrue(step.feedback.signOut)
         assertFalse(step.reconnect)

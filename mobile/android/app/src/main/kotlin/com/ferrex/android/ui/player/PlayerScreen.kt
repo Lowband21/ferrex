@@ -70,6 +70,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -321,7 +322,7 @@ fun PlayerScreen(
     tvControlsContent: TvPlayerControlsContent? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
-    val route = session.activeRoute ?: return
+    if (session.activeRoute == null) return
     val launchId = session.launchId
     val playerState by session.state.collectAsState()
     val feedback by session.feedback.collectAsState()
@@ -332,7 +333,9 @@ fun PlayerScreen(
         if (session.launchId == launchId && session.host.returnFromSeriesQueue()) return
         session.exitToCaller(launchId, onBack)
     }
-    var phoneOrientationLocked by rememberSaveable(route) { mutableStateOf(true) }
+    // Keep the lock for this player visit, including automatic item transitions.
+    // A new visit starts unlocked; rotation is handled by MainActivity without recreation.
+    var phoneOrientationLocked by remember { mutableStateOf(false) }
     val windowPolicy = PlaybackWindowPolicy.forPlayback(
         surface = chrome.surfaceKind(),
         phoneOrientationLocked = phoneOrientationLocked,
@@ -406,6 +409,32 @@ fun PlayerScreen(
 @Composable
 private fun PlaybackStatus(feedback: PlaybackFeedback, chrome: PlayerChrome, fullScreen: Boolean = false,
     onBack: () -> Unit, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    val recoverableStall = !fullScreen && !feedback.panel && !feedback.retry && !feedback.signOut &&
+        feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem)
+    if (recoverableStall) {
+        // The phone's native spinner is centered over the picture. A brief text label is
+        // independent of transport visibility and never opens an empty recovery surface.
+        if (feedback.text.isBlank() && (chrome == PlayerChrome.Phone || !feedback.spinner)) return
+        Box(Modifier.fillMaxSize(), contentAlignment = if (feedback.text.isBlank()) Alignment.Center else Alignment.TopCenter) {
+            if (feedback.text.isBlank()) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            } else {
+                Surface(Modifier.padding(horizontal = 24.dp, vertical = 48.dp).widthIn(max = 640.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = .9f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = FerrexDesignTokens.Shapes.Button) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (chrome == PlayerChrome.Tv && feedback.spinner)
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Text(feedback.text, style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+                    }
+                }
+            }
+        }
+        return
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = if (fullScreen) Alignment.Center else Alignment.TopCenter) {
         Surface(Modifier.padding(horizontal = 24.dp, vertical = 48.dp).widthIn(max = 640.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = .96f), contentColor = MaterialTheme.colorScheme.onSurface,
@@ -464,8 +493,8 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chr
     LaunchedEffect(activity, policy.orientationRequest) {
         if (activity == null) return@LaunchedEffect
         when (policy.orientationRequest) {
-            PlaybackOrientationRequest.LockedLandscape -> {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            PlaybackOrientationRequest.LockedCurrent -> {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             }
             PlaybackOrientationRequest.UserControlled -> {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
@@ -871,6 +900,9 @@ private fun PlayerContent(
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val queue by session.queue.collectAsState()
+    val channelStatus by session.host.channelStatus.collectAsState()
+    val portraitPhone = chrome == PlayerChrome.Phone &&
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     var queueOpen by remember(session.launchId) { mutableStateOf(false) }
     var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
     val exoPlayer = session.player ?: return
@@ -925,18 +957,19 @@ private fun PlayerContent(
                     view.bindPlaybackPlayer(exoPlayer, current)
                 }
                 if (chrome == PlayerChrome.Phone) phoneBuffering.bind(view, exoPlayer,
-                    feedback.kind == PlaybackFeedbackKind.Buffering && feedback.spinner)
+                    feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem) && feedback.spinner)
                 else view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 view.useController = chrome == PlayerChrome.Phone
-                view.resizeMode = aspectRatioMode.resizeMode
+                view.resizeMode = if (portraitPhone) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
                     queue = queue,
                     onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
-                    onOpenNowPlaying = if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
+                    onOpenNowPlaying = if (channelStatus != null) null else if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
                     onToggleOrientation = { onPhoneOrientationLockChange(!phoneOrientationLocked) },
                     displayMode = aspectRatioMode.label,
+                    showsDisplayMode = !portraitPhone,
                     onCycleDisplayMode = {
                         val modes = AspectRatioMode.entries
                         aspectRatioMode = modes[(aspectRatioMode.ordinal + 1) % modes.size]
@@ -976,7 +1009,8 @@ private fun PlayerContent(
             PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
                 onDismiss = { queueOpen = false },
                 onJump = { key -> if (session.queueJump(key, exoPlayer)) queueOpen = false },
-                onPage = { session.queueWindow(it) }, artwork = session.host.queueBinding?.artwork())
+                onPage = { session.queueWindow(it) }, artwork = session.host.queueBinding?.artwork(),
+                channelStatus = channelStatus)
         }
 
         (controlProblem ?: audioTrackWarning)?.let { warning ->

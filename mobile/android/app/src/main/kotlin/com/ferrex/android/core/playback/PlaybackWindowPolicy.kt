@@ -7,7 +7,7 @@ enum class PlaybackSurfaceKind {
 
 enum class PlaybackOrientationRequest {
     None,
-    LockedLandscape,
+    LockedCurrent,
     UserControlled,
 }
 
@@ -27,7 +27,7 @@ object PlaybackWindowPolicy {
             immersiveFullscreen = true,
             transientSystemBarsBySwipe = true,
             orientationRequest = if (phoneOrientationLocked) {
-                PlaybackOrientationRequest.LockedLandscape
+                PlaybackOrientationRequest.LockedCurrent
             } else {
                 PlaybackOrientationRequest.UserControlled
             },

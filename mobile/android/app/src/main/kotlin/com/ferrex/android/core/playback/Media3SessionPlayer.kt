@@ -11,7 +11,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.common.util.Util
+import kotlin.math.roundToInt
 import okhttp3.OkHttpClient
 import com.ferrex.android.ui.player.unsupportedAudioWarning
 import android.os.SystemClock
@@ -71,6 +73,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override var renderingObserved = false
         private set
     private var listener: Player.Listener? = null
+    private val readiness = PlaybackBufferReadiness()
     init {
         val selector = DefaultTrackSelector(context).apply {
             setParameters(
@@ -89,8 +92,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val memory = context.getSystemService(android.app.ActivityManager::class.java).let { if (tv) it.largeMemoryClass else it.memoryClass }
         val bufferBytes = playbackBufferBytes(tv, memory)
         PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes memoryClassMb=$memory tv=$tv")
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 2_500, 8_000)
+        val startBufferMs = 2_500
+        val rebufferMs = 8_000
+        val nativeLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 120_000, startBufferMs, rebufferMs)
             .setTargetBufferBytes(bufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -100,7 +105,14 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setTrackSelector(selector)
             .setMediaSourceFactory(mediaSource)
-            .setLoadControl(loadControl)
+            .setLoadControl(object : LoadControl by nativeLoadControl {
+                override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+                    val ready = nativeLoadControl.shouldStartPlayback(parameters)
+                    readiness.record(parameters, ready, nativeLoadControl.allocator.totalBytesAllocated,
+                        bufferBytes, startBufferMs, rebufferMs, SystemClock.elapsedRealtime())
+                    return ready
+                }
+            })
             .build()
             .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
                 it.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
@@ -108,6 +120,9 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
                         audioAdvancing = true
                         if (!hasVideo && media3.currentTracks.groups.isNotEmpty() && media3.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) renderingObserved = true
+                    }
+                    override fun onRendererReadyChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, rendererIndex: Int, rendererTrackType: Int, isRendererReady: Boolean) {
+                        if (!isRendererReady) readiness.clear()
                     }
                     override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, dropped: Int, elapsedMs: Long) { droppedFrames += dropped }
                 })
@@ -125,6 +140,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         firstVideoFrame = false; audioAdvancing = false; hasVideo = false
         videoReadiness = VideoReadiness(); droppedFrames = 0
         telemetry.reset()
+        readiness.clear()
         connection.dispatcher.cancelAll()
         connection.connectionPool.evictAll()
         connection = freshConnection()
@@ -149,6 +165,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 if (!recoveringAudio) events.changed()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state != Player.STATE_BUFFERING) readiness.clear()
                 if (state == Player.STATE_READY) {
                     if (recoveringAudio) { recoveringAudio = false; events.audioDecoderRetryCompleted() }
                     events.ready()
@@ -168,6 +185,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) readiness.clear()
                 if (!recoveringAudio && reason == Player.DISCONTINUITY_REASON_SEEK &&
                     durationMs > 0 && newPosition.positionMs < durationMs) {
                     events.activity()
@@ -203,8 +221,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val bitrate = media3.currentTracks.groups.filter { it.type in listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO) }
             .sumOf { group -> (0 until group.length).filter(group::isTrackSelected).sumOf { group.getTrackFormat(it).bitrate.coerceAtLeast(0).toLong() } }
         return PlaybackFeedbackSignals(nowMs, rendered = renderingObserved, wanted = media3.playWhenReady,
+            playing = media3.isPlaying,
             buffering = media3.playbackState == Player.STATE_BUFFERING, loading = media3.isLoading,
             ended = media3.playbackState == Player.STATE_ENDED, bufferedAheadMs = media3.totalBufferedDuration.coerceAtLeast(0),
+            bufferReadinessPercent = readiness.percent(nowMs).takeIf {
+                media3.playbackState == Player.STATE_BUFFERING && media3.isLoading && media3.playWhenReady && !media3.isPlaying
+            },
             lastByteAtMs = sample.lastByteAtMs, throughputBps = sample.rateBps, bitrateBps = bitrate,
             retryCount = sample.retryCount, loadFailure = sample.failure)
     }
@@ -241,4 +263,34 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         listener = null
         media3.release()
     }
+}
+
+/** Observe the exact Media3 readiness decision without changing its byte/time buffer policy.
+ * A denied decision is the only point at which we know buffer readiness is blocking playback.
+ * Both alternate thresholds matter: Media3 permits playback once time OR allocated bytes suffice.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class PlaybackBufferReadiness {
+    private data class Sample(val atMs: Long, val percent: Int)
+    @Volatile private var sample: Sample? = null
+
+    fun clear() { sample = null }
+
+    fun record(parameters: LoadControl.Parameters, ready: Boolean, allocatedBytes: Int,
+        targetBytes: Int, startBufferMs: Int, rebufferMs: Int, nowMs: Long) {
+        var targetUs = (if (parameters.rebuffering) rebufferMs else startBufferMs).toLong() * 1_000
+        if (parameters.targetLiveOffsetUs != C.TIME_UNSET)
+            targetUs = minOf(targetUs, parameters.targetLiveOffsetUs / 2)
+        val durationUs = Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed)
+        val progress = if (!ready && parameters.playWhenReady && targetUs > 0 && targetBytes > 0)
+            maxOf(durationUs.toDouble() / targetUs, allocatedBytes.toDouble() / targetBytes) else Double.NaN
+        // Rounding is the display format, not invented/clamped progress. Endpoints disappear.
+        val percent = progress.takeIf { it.isFinite() && it > 0 && it < 1 }
+            ?.let { (it * 100).roundToInt() }?.takeIf { it in 1..99 }
+        sample = percent?.let { Sample(nowMs, it) }
+    }
+
+    // A callback is absent if another readiness stage is blocking. Do not retain an old target
+    // through that stage or a later seek; the next active native decision supplies a fresh sample.
+    fun percent(nowMs: Long): Int? = sample?.takeIf { nowMs - it.atMs in 0..500 }?.percent
 }

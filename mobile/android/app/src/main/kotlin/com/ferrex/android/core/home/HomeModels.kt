@@ -102,6 +102,7 @@ internal object HomeRowSourcesSerializer : JsonTransformingSerializer<HomeRowSou
     @Serializable(with = HomeSuggestionsSerializer::class) val suggestions: HomeSuggestions? = null,
     @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null,
     val channels_config_v1: HomeChannelsConfigState? = null,
+    val continue_channel_ids: List<String> = emptyList(),
 )
 @Serializable internal data class HomePreference(val row_key: String, val hidden: Boolean, val pinned: Boolean, val position: Int)
 internal fun homePreferences(rows: List<HomePreference>, sourceAware: Boolean = rows.any { it.row_key == "channels" }) {

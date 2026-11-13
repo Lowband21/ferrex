@@ -139,12 +139,12 @@ internal fun HomeDestinationContent(
                 }
                 items(homeFeature.rows, key = { it.key }) { row ->
                     when {
-                        row.key in channelRows -> PhoneHomeChannelsRow(row.key, row.title, channelRows.getValue(row.key),
+                        row.kind == HomeRowKind.Channels && row.key in channelRows -> PhoneHomeChannelsRow(row.key, row.title, channelRows.getValue(row.key),
                             imageResolutions, imageLoader.takeIf { imageLoaderAvailable },
                             unavailableReason = row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                         row.kind == HomeRowKind.ContinueWatching -> HomeContinueSection(row, imageResolutions,
                             imageLoader.takeIf { imageLoaderAvailable }, scope, onRetryContinue,
-                            onSelect = { onDetails(row.key, it.card.stableKey) },
+                            onSelect = { onDetails(row.key, it.card.stableKey) }, channels = channelRows[row.key],
                             onPlay = actions?.onPlay?.let { play -> { item: HomeFeatureCard -> play(row.key, item.card.stableKey) } })
                         row.items.isEmpty() -> HomeStageStatusBand(row.title, row.subtitle, density,
                             variant = FerrexStageSurfaceVariant.EmptyState,
@@ -257,15 +257,32 @@ internal fun HomeContinueSection(
     onRetry: () -> Unit,
     onSelect: (HomeFeatureCard) -> Unit,
     onPlay: ((HomeFeatureCard) -> Unit)? = null,
+    channels: PhoneHomeChannelsRowBinding? = null,
 ) {
     Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.ContinueWatching)) {
         PhoneSectionHeading(row.title)
-        if (row.items.isEmpty()) {
+        if (row.items.isEmpty() && channels?.channelIds.isNullOrEmpty()) {
             HomeStageStatusBand(if (row.state == HomeRowState.Unavailable) "Continue watching unavailable" else "Nothing in progress",
                 row.subtitle, FerrexStageDensityFamily.Compact,
                 action = if (row.state == HomeRowState.Unavailable) HomeStageAction("Retry", FerrexActionRole.Retry, onRetry) else null)
         } else {
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
+                items(channels?.channelIds.orEmpty(), key = { "channel:$it" }) { id ->
+                    val channel = channels?.presentation?.cards?.singleOrNull { it.channelId == id }
+                    val actions = channels?.actions?.get(id)
+                    val artKey = channel?.current?.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
+                    val art = MediaArtObject.forCategory(BrowseImageCategory.Poster,
+                        request = artKey?.let { MediaArtRequest(it) }, fallbackLabel = "Channel",
+                        grounding = MediaArtGrounding.Flat,
+                        targetIdentity = MediaArtTargetIdentity(row.surfaceKey, "channel:$id", channel?.title ?: "Channel"))
+                    FerrexMobileContinueCard(channel?.title ?: "Loading channel…", channel?.current?.let {
+                        listOfNotNull(it.seriesTitle, it.episodeLabel, it.title).joinToString(" · ")
+                    } ?: "Channel", art, artKey?.let(resolutions::get), imageLoader, scope.canonicalServerUrl,
+                        com.ferrex.android.ui.components.MobileContinueCardState(enabled = actions?.onOpen != null),
+                        onClick = { actions?.onOpen?.invoke() }, modifier = Modifier.width(180.dp),
+                        testTag = "home-continue.channel.$id", onPlay = actions?.play?.takeIf { it.enabled }?.onPlay,
+                        playLabel = actions?.play?.label ?: "Resume channel", resumeLabel = "Resume channel", caption = "Channel")
+                }
                 items(row.items, key = { it.card.stableKey }) { item ->
                     val card = item.card
                     val artKey = card.backdropKey
