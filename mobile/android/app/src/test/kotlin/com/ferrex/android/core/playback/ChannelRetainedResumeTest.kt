@@ -109,6 +109,68 @@ class ChannelRetainedResumeTest {
         } finally { Dispatchers.resetMain() }
     }
 
+    @Test fun lostRetainedResumeAckReplaysTheOriginalReceiptAndKeepsThePreparedPlayer() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try { for (personal in listOf(false, true)) {
+            val f = Fixture(this, personal)
+            try {
+                f.start(); runCurrent()
+                assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(false))); runCurrent()
+                val native = f.host.player; val generation = f.host.nativeGeneration
+                f.buffered = 990; f.loseRetainedReply = true
+                assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(true))); runCurrent()
+                val original = f.binding.controller.admittedState().pending!!.mutation
+                assertEquals("resume_retained", original.commandKind)
+                assertTrue(f.binding.controller.admittedState().pending!!.hadUncertainDelivery)
+                assertSame(native, f.host.player); assertFalse(f.wanted)
+                assertTrue(f.binding.controller.retryPending()); runCurrent()
+                val attempts = f.mutations.filter { it.commandKind == "resume_retained" }
+                assertEquals(2, attempts.size)
+                assertEquals(listOf(original.operationId), attempts.map { it.operationId }.distinct())
+                assertEquals(listOf(original.body), attempts.map { it.body }.distinct())
+                assertNull(f.binding.controller.admittedState().pending); assertTrue(f.store.records.isEmpty())
+                assertTrue(f.acknowledgements.any { it.operationId == original.operationId })
+                assertSame(native, f.host.player); assertEquals(generation, f.host.nativeGeneration)
+                assertEquals(1, f.preparations); assertEquals(0, f.releases)
+                assertEquals(990L, f.buffered); assertTrue(f.wanted)
+            } finally { f.close(); runCurrent() }
+        } } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun throwingRetainedNativePlaySettlesTheAckAndReportsTheNewTicketWithoutReplayingIt() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try { for (personal in listOf(false, true)) {
+            val f = Fixture(this, personal)
+            try {
+                f.start(); runCurrent()
+                assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(false))); runCurrent()
+                val oldControls = f.host.screenPlayer!!
+                f.throwResumePlay = true
+                val completed = mutableListOf<PlaybackControlResult>()
+                assertTrue(f.host.dispatchControl(PlaybackControl.SetPlaying(true), completed = completed::add)); runCurrent()
+                val accepted = f.mutations.single { it.commandKind == "resume_retained" }
+                assertEquals(listOf(PlaybackControlResult.Rejected), completed)
+                assertTrue(f.acknowledgements.any { it.operationId == accepted.operationId })
+                assertNull(f.binding.controller.admittedState().pending); assertTrue(f.store.records.isEmpty())
+                assertTrue(f.host.state.value is PlaybackPlayerState.Error)
+                assertNull(f.host.player); assertEquals(1, f.releases)
+                assertEquals(1, f.preparations); assertEquals(1, f.allocations)
+                val failed = f.mutations.single { it.commandKind == "load_failed" }
+                if (personal) {
+                    val ticket = (channelJson.decodeFromString<PersonalCommandRequest>(failed.body).command as PersonalCommand.LoadFailed).ticket
+                    assertEquals(accepted.operationId, ticket.ticket.directive_id)
+                } else {
+                    val ticket = (channelJson.decodeFromString<FiniteCommandRequest>(failed.body).command as FiniteCommand.LoadFailed).ticket
+                    assertEquals(accepted.operationId, ticket.directive_id)
+                }
+                oldControls.play(); oldControls.seekTo(0); runCurrent()
+                assertEquals(1, f.mutations.count { it.commandKind == "resume_retained" })
+                assertEquals(0, f.seeks); assertEquals(1, f.preparations)
+                assertTrue(f.binding.controller.settlement.value!!.result is ChannelResult.Success)
+            } finally { f.close(); runCurrent() }
+        } } finally { Dispatchers.resetMain() }
+    }
+
     private class Fixture(private val test: TestScope, val personal: Boolean) {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(test.testScheduler))
         val changes = MutableStateFlow(0)
@@ -119,6 +181,11 @@ class ChannelRetainedResumeTest {
         var allocations = 0; var preparations = 0; var releases = 0; var seeks = 0
         var resumeGate: CompletableDeferred<Unit>? = null
         var rejectRetained = false
+        var loseRetainedReply = false
+        var throwResumePlay = false
+        private val retainedReceipts = mutableMapOf<String, ChannelCommandResponse>()
+        val acknowledgements = mutableListOf<ChannelMutation>()
+        val store = MemoryChannelStore()
         var retainedVersion: Int? = 1
         val mutations = mutableListOf<ChannelMutation>()
         val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, .7, false, "source")
@@ -135,7 +202,11 @@ class ChannelRetainedResumeTest {
                 "getVolume" -> 1f
                 "getPlaybackState" -> Player.STATE_READY
                 "getPlayWhenReady", "isPlaying" -> wanted
-                "setPlayWhenReady" -> { wanted = args!![0] as Boolean; null }
+                "setPlayWhenReady" -> {
+                    val next = args!![0] as Boolean
+                    if (next && throwResumePlay) { throwResumePlay = false; throw IllegalStateException("fixture native resume failed") }
+                    wanted = next; null
+                }
                 "seekTo" -> { seeks++; position = args!![0] as Long; null }
                 "hashCode" -> System.identityHashCode(self)
                 "equals" -> self === args?.get(0)
@@ -178,6 +249,9 @@ class ChannelRetainedResumeTest {
                 if (kind == "resume_retained") {
                     resumeGate?.await()
                     if (rejectRetained) return ChannelResult.Failure(ChannelFailure("channel_resume_refused", 409, ChannelDelivery.Rejected, mutation.operationId))
+                    retainedReceipts[mutation.operationId]?.let { reply ->
+                        return ChannelResult.Success(ChannelMutationValue.Command(reply.copy(receipt = reply.receipt!!.copy(replayed = true))))
+                    }
                 }
                 val revision = mutation.expectedModeRevision!! + 1
                 var directive: ChannelDirective? = null
@@ -186,6 +260,7 @@ class ChannelRetainedResumeTest {
                         val command = channelJson.decodeFromString<FiniteCommandRequest>(mutation.body).command
                         var next = old.session.copy(revision = old.revision + 1)
                         if (command is FiniteCommand.Pause) next = next.copy(status = FiniteSessionStatus.Paused, position_ms = command.observation.position_ms)
+                        if (command is FiniteCommand.LoadFailed) next = next.copy(status = FiniteSessionStatus.NeedsAttention)
                         if (kind == "resume" || kind == "resume_retained") {
                             val issued = (if (command is FiniteCommand.ResumeRetained) command.ticket else finiteTicket()).copy(
                                 directive_id = mutation.operationId, server_generation = if (kind == "resume_retained") mode.generation + 1 else mode.generation,
@@ -202,6 +277,7 @@ class ChannelRetainedResumeTest {
                             next = next.copy(status = PersonalSessionStatus.Paused, ticket = null, position_ms = command.observation.position_ms)
                             mode = mode.copy(generation = mode.generation + 1)
                         }
+                        if (command is PersonalCommand.LoadFailed) next = next.copy(status = PersonalSessionStatus.NeedsAttention)
                         if (kind == "resume" || kind == "resume_retained") {
                             val previous = if (command is PersonalCommand.ResumeRetained) command.ticket else personalTicket()
                             val issued = previous.copy(ticket = previous.ticket.copy(directive_id = mutation.operationId,
@@ -214,13 +290,21 @@ class ChannelRetainedResumeTest {
                     }
                 }
                 mode = mode.copy(revision = revision)
-                return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(mode, session, directive,
-                    ChannelCommandReceipt(mutation.operationId, revision, session.revision, false, true))))
+                val response = ChannelCommandResponse(mode, session, directive,
+                    ChannelCommandReceipt(mutation.operationId, revision, session.revision, false, true))
+                if (kind == "resume_retained") {
+                    retainedReceipts[mutation.operationId] = response
+                    if (loseRetainedReply) {
+                        loseRetainedReply = false
+                        return ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, mutation.operationId))
+                    }
+                }
+                return ChannelResult.Success(ChannelMutationValue.Command(response))
             }
         }
-        val binding = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), scope, { authority }, changes,
+        val binding = ChannelRuntimeControllerBinding(host, transport, store, scope, { authority }, changes,
             routeResolver = { route }, streamPreparation = { _, _, offset -> ApiResult.Success(PreparedPlayback(route, "https://fixture.test/stream", offset ?: 700, 60)) },
-            acknowledged = { _, _, _ -> }, launchRejected = {}, now = { 100 })
+            acknowledged = { _, mutation, _ -> acknowledgements += mutation }, launchRejected = {}, now = { 100 })
         fun start() {
             binding.controller.bind(channelBinding()); test.runCurrent(); binding.controller.open(CH_CHANNEL); test.runCurrent()
             assertTrue(if (personal) binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))

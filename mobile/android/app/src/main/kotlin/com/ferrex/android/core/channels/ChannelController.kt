@@ -827,9 +827,13 @@ internal class ChannelController(
         true
     }
 
-    /** A factual read may settle an uncertain record, but never launches a decoder. */
+    /** Factual readback may retire a disposable checkpoint; durable commands require exact receipts. */
     private suspend fun reconcileRecord(binding: ChannelBinding, admission: JournalAdmission, pending: ChannelPendingRecord): Boolean {
         val mutation = pending.mutation
+        // Aggregate revisions cannot settle a durable command's unknown outcome.
+        // Retry its exact original ID/body so the server reconciles its receipt. Only
+        // disposable checkpoint observations retain their existing readback behavior.
+        if (!mutation.checkpoint) return false
         val expected = mutation.expectedModeRevision ?: return false
         val mode = (transport.mode(binding, mutation.negotiation) as? ChannelResult.Success)?.value ?: return false
         val session = mutation.channelId?.let { id ->
@@ -889,8 +893,15 @@ internal class ChannelController(
                     mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Failure(settled.error))
                 }
                 is SettledOutcome.Accepted -> {
-                    applyAcknowledgement(settled)
-                    mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Success(Unit))
+                    try { applyAcknowledgement(settled) }
+                    catch (_: Exception) {
+                        com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController",
+                            "Accepted channel command publication failed locally; server acknowledgement remains settled")
+                    } finally {
+                        // Native/UI callbacks cannot turn a known ACK into a lost operation
+                        // or strand callers after the original journal has been cleared.
+                        mutableSettlement.value = Settlement(pending.mutation.operationId, ChannelResult.Success(Unit))
+                    }
                 }
                 is SettledOutcome.SourceCanonical -> {
                     pendingOrigin = null; change { it.copy(failure = null) }; reload()
@@ -1019,13 +1030,19 @@ internal class ChannelController(
                             is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(currentBinding, response.mode.revision, sessionRevision, directive.ticket)
                             is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(currentBinding, response.mode.revision, sessionRevision, directive.ticket)
                         }
-                        if (submission.sourceContinuation != null) sourceContinuation = context else effects.onPlaybackWithState(context, submission.startPaused, submission.remoteOrigin, mutation.operationId)
+                        if (submission.sourceContinuation != null) sourceContinuation = context else runCatching {
+                            effects.onPlaybackWithState(context, submission.startPaused, submission.remoteOrigin, mutation.operationId)
+                        }.onFailure {
+                            com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController", "Accepted channel native effect failed locally")
+                        }
                     }
                 }
             }
             is ChannelMutationValue.Archive, is ChannelMutationValue.LegacyArchive -> if (mutableState.value.scene == submission.scene) reload()
         }
-        effects.onAcknowledged(binding, mutation, value)
+        runCatching { effects.onAcknowledged(binding, mutation, value) }.onFailure {
+            com.ferrex.android.core.diagnostics.DiagnosticLog.warn("ChannelController", "Accepted channel acknowledgement callback failed locally")
+        }
         if (accepted.submission.record.source?.phase == ChannelSourcePhase.NormalDelegated && value is ChannelMutationValue.Command) {
             val original = submission.sourceContinuation?.original ?: ChannelSourceAction(submission.record)
             mutableSourceOutcomes.tryEmit(ChannelSourceOutcome.NormalAcknowledged(original, value.value, sourceContinuation))

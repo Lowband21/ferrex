@@ -30,6 +30,50 @@ private class ReviewChannelStore : ChannelPendingStore {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelControllerReviewCorrectionsTest {
+    @Test fun throwingNativeAndAcknowledgementCallbacksCannotLoseAnAcceptedSettlement() = runTest {
+        val transport = FakeChannelTransport(); val store = ReviewChannelStore(); var nativeCalls = 0; var acknowledged = 0
+        transport.answer = { transport.acknowledge(it, directive = true) }
+        val effects = object : ChannelEffects {
+            override fun onPlayback(context: ChannelPlaybackContext) { nativeCalls++; error("native publication failed") }
+            override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
+                acknowledged++; error("external acknowledgement callback failed")
+            }
+        }
+        val controller = ChannelController(transport, store, backgroundScope, { true }, effects)
+        val binding = channelBinding(); controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+        assertEquals(1, nativeCalls); assertEquals(1, acknowledged)
+        assertTrue(controller.settlement.value!!.result is ChannelResult.Success)
+        assertEquals(transport.mutations.single().operationId, controller.settlement.value!!.operationId)
+        assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty())
+        assertEquals(4L, controller.admittedState().mode!!.revision)
+    }
+
+    @Test fun unrelatedNewerModeCannotClearAnUncertainOriginalCommand() = runTest {
+        val delegate = FakeChannelTransport(); val store = ReviewChannelStore()
+        var readback = ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(personalSession())))
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(readback)
+        }
+        delegate.answer = { mutation -> ChannelResult.Failure(ChannelFailure("channel_authentication_required", 401,
+            ChannelDelivery.Uncertain, mutation.operationId)) }
+        val controller = ChannelController(transport, store, backgroundScope, { true }, RecordingChannelEffects())
+        val binding = channelBinding(); controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        assertTrue(controller.personal(binding, CH_CHANNEL, PersonalCommand.SkipTurn(personalTicket()))); runCurrent()
+        val original = controller.admittedState().pending!!
+        readback = readback.copy(mode = ChannelMode(100, CH_SOURCE, CH_DEVICE, 100))
+        assertTrue(controller.retryPending()); runCurrent()
+        assertEquals(original.mutation, controller.admittedState().pending!!.mutation)
+        assertTrue(controller.admittedState().pending!!.hadUncertainDelivery)
+        assertEquals(original.mutation, store.records.values.single().mutation)
+        assertEquals(0, store.clears)
+        assertEquals(2, delegate.mutations.size)
+        assertEquals(listOf(original.mutation.operationId), delegate.mutations.map { it.operationId }.distinct())
+        assertEquals(listOf(original.mutation.body), delegate.mutations.map { it.body }.distinct())
+        assertEquals(ChannelDelivery.Uncertain, controller.admittedState().failure!!.delivery)
+        assertEquals(3L, controller.admittedState().mode!!.revision)
+    }
+
     @Test fun supersededReplaySettlesOriginalAndRetainsCurrentModeWithoutExecutingIt() = runTest {
         val transport = FakeChannelTransport(); val store = ReviewChannelStore(); val effects = RecordingChannelEffects(); var attempt = 0
         transport.answer = { mutation ->

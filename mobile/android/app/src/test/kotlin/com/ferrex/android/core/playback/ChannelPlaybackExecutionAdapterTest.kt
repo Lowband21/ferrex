@@ -230,9 +230,13 @@ class ChannelPlaybackExecutionAdapterTest {
     @Test fun personalNextCapturesOutgoingObservationAndFailedSkipReleasesSteering() = runtimeTest {
         host.close()
         var playing = true
+        val available = androidx.media3.common.Player.Commands.Builder().addAll(
+            androidx.media3.common.Player.COMMAND_PLAY_PAUSE,
+            androidx.media3.common.Player.COMMAND_GET_VOLUME).build()
         val native = java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
             arrayOf(androidx.media3.common.Player::class.java)) { _, method, args ->
             when (method.name) {
+                "getAvailableCommands" -> available
                 "getCurrentPosition" -> position
                 "getDuration" -> 100000L
                 "getVolume" -> 1f

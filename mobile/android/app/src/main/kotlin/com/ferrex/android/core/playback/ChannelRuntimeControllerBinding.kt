@@ -78,12 +78,21 @@ internal class ChannelRuntimeControllerBinding(
                 val operation = commandId?.let(remoteOperations::get)
                 val retained = retainedResumeIntent?.takeIf { it.commandId == commandId }
                 if (retained != null) {
-                    if (retained.publishing && !startPaused && retainedResumeCurrent(retained) && adapter.adoptRetainedResume(retained.capture, context)) {
+                    val adoption = runCatching { retained.publishing && !startPaused && retainedResumeCurrent(retained) &&
+                        adapter.adoptRetainedResume(retained.capture, context) }
+                    if (adoption.getOrDefault(false)) {
                         retained.adopted = true
                         operation?.nativeExecution = host.context as? ChannelExecutionContext
                     } else {
+                        // The reporter/source may already have adopted the ACK before a native
+                        // setter/callback throws. Retire only that exact player, then report the
+                        // acknowledged NEW ticket as failed; never replay the accepted command.
+                        if (adoption.isFailure && host.player === retained.capture.player &&
+                            (host.context === retained.capture.execution || (host.context as? ChannelExecutionContext)?.channel == context)) {
+                            runCatching { host.channelNeedsAttention("Playback could not resume. Retry or exit this channel.") }
+                        }
                         refusedLaunch = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
-                        launchRejected(context)
+                        runCatching { launchRejected(context) }
                         reportLoadFailed(context)
                     }
                     return

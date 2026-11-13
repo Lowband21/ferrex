@@ -6,6 +6,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.lang.reflect.Proxy
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class FencedQueueControlTest {
     @Test fun everyMedia3NextPreviousVariantAndJumpUsesTheSameFenceWithoutNativePlaylistMutation() {
         var current = true

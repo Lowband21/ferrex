@@ -832,7 +832,7 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         )
         .await?;
     }
-    for (n, observed, rebound) in [(6, true, true)] {
+    for (n, observed, rebound) in [(2, true, false), (6, true, true)] {
         origin(
             &pool,
             owner,
@@ -907,6 +907,8 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
     }
     // Real ordinary Begin -> unknown-duration observation -> rebind must retain
     // direct origin even though the engine sequence is reset on the same viewing.
+    // Use episode UUIDs: this Home fixture deliberately gives movies and series
+    // colliding UUIDs, which the write-side alias cleanup correctly refuses.
     let watch = PostgresWatchStatusRepository::new(pool.clone());
     let corpus = state
         .unit_of_work()
@@ -924,7 +926,7 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         .begin_ordinary_viewing_authorized(
             &corpus,
             device,
-            &begin(movie(2), None),
+            &begin(MediaID::Episode(EpisodeID(episode(2, 1))), None),
         )
         .await?;
     watch
@@ -948,7 +950,10 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         .begin_ordinary_viewing_authorized(
             &corpus,
             device,
-            &begin(movie(2), Some(binding.viewing_id)),
+            &begin(
+                MediaID::Episode(EpisodeID(episode(2, 1))),
+                Some(binding.viewing_id),
+            ),
         )
         .await?;
     assert_eq!(rebound.viewing_id, binding.viewing_id);
@@ -961,7 +966,7 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         .begin_ordinary_viewing_authorized(
             &corpus,
             device,
-            &begin(movie(4), None),
+            &begin(MediaID::Episode(EpisodeID(episode(4, 1))), None),
         )
         .await?;
     assert!(unobserved.revision > 0);
