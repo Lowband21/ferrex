@@ -27,6 +27,8 @@ fn repo(state: &AppState) -> PostgresChannelRepository {
 pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
     Json(ApiResponse::success(ChannelCapabilities {
         receipt_only_version: Some(1),
+        item_navigation_version: Some(1),
+        retained_resume_version: Some(1),
         proposal_authoring: true,
         collection_source: Some(CollectionSourceCapability::default()),
         // Server implementation support; account readiness is checked by writes.

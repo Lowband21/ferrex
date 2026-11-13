@@ -575,6 +575,11 @@ fn transition(
             sessions[i].position_ms = entry.resume_position_ms;
             sessions[i].duration_ms =
                 sessions[i].lineup.entries[target].duration_ms;
+            // Lineup documents are immutable, including occurrence identity and resume
+            // positions. Navigation versions the whole snapshot before persistence.
+            sessions[i].lineup.id = Uuid::now_v7();
+            sessions[i].lineup.content_hash =
+                channel_lineup_hash(&sessions[i].lineup.entries)?;
             directive = Some(play(mode, &mut sessions[i], r.device_id)?);
             sessions[i].revision += 1;
             response_index = Some(i);

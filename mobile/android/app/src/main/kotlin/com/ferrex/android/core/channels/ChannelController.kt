@@ -706,7 +706,14 @@ internal class ChannelController(
         if (!current(binding) || !capabilities.personalSupported) return false
         val session = (retainedSessions[channelId] as? ChannelSessionDocument.Personal)?.session
         val checked = if (command is PersonalCommand.Switch) (retainedSessions[mode.active_channel_id] as? ChannelSessionDocument.Personal)?.session else session
-        if (!personalCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) || ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) || runtime.ticket != checked?.ticket))) return false
+        val pausedNavigation = runtime != null && ((command is PersonalCommand.NextItem && command.observation == null) ||
+            (command is PersonalCommand.PreviousItem && command.observation == null)) &&
+            personalPausedTicketMatches(channelId, runtime.ticket, checked) && mode.active_channel_id == channelId &&
+            mode.device_id == binding.deviceId && runtime.ticket.ticket.server_generation < Long.MAX_VALUE &&
+            mode.generation == runtime.ticket.ticket.server_generation + 1
+        if (!personalCommandCurrent(channelId, command, checked) || (runtime != null && (!playbackCurrent(runtime) ||
+            ChannelJournalScope.from(runtime.binding) != ChannelJournalScope.from(binding) ||
+            (runtime.ticket != checked?.ticket && !pausedNavigation)))) return false
         val definition = s.selected?.takeIf { it.id == channelId }?.revision ?: session?.definition_revision
         val request = PersonalCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
         submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)

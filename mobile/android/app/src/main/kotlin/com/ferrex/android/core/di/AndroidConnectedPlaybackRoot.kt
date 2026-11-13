@@ -574,7 +574,7 @@ internal class AndroidConnectedPlaybackRoot(
                         is ChannelPlaybackContext.Finite -> context.ticket.occurrence_id
                         is ChannelPlaybackContext.Personal -> context.ticket.ticket.occurrence_id
                     },
-                        channelRuntime.readState().capturedSwitchAvailable && channels.admittedState().pending == null && !channels.admittedState().sending,
+                        channels.admittedState().capabilities?.item_navigation_version == 1 && channelRuntime.readState().capturedSwitchAvailable && channels.admittedState().pending == null && !channels.admittedState().sending,
                         identity = { media -> channelIdentity(context.binding, media, null) })
                 }
             } else if (route != null && binding != null && current(binding) &&

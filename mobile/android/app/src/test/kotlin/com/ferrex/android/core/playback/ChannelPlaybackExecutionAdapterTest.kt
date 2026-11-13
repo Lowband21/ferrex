@@ -1,4 +1,5 @@
 @file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 
 package com.ferrex.android.core.playback
 
@@ -43,7 +44,8 @@ class ChannelPlaybackExecutionAdapterTest {
     }
     @After fun cleanup() { host.close(); Dispatchers.resetMain() }
     private fun runtimeTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher) { try { block() } finally { host.close() } }
-    private fun adapter(scope: CoroutineScope, wrongRoute: Boolean = false) = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
+    private fun adapter(scope: CoroutineScope, wrongRoute: Boolean = false,
+        submitResult: suspend (ChannelPlaybackContext, ChannelRuntimeCommand) -> ApiResult<Unit> = { _, _ -> ApiResult.Success(Unit) }) = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
         override val changes = this@ChannelPlaybackExecutionAdapterTest.changes
         override fun isCurrent(context: ChannelPlaybackContext) = current
         override fun resolveRoute(context: ChannelPlaybackContext) = if (wrongRoute) route.copy(logicalMediaId = CH_SOURCE) else route
@@ -53,9 +55,132 @@ class ChannelPlaybackExecutionAdapterTest {
         }
         override suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit> {
             commands += context to command
-            return ApiResult.Success(Unit)
+            return submitResult(context, command)
         }
     }, scope)
+
+    private var nativePlaying = true
+    private var nativePauses = 0
+    private fun installNavigationNative() {
+        host.close()
+        val available = androidx.media3.common.Player.Commands.Builder().addAll(
+            androidx.media3.common.Player.COMMAND_PLAY_PAUSE,
+            androidx.media3.common.Player.COMMAND_GET_VOLUME,
+            androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
+        val native = java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)) { self, method, args ->
+            when (method.name) {
+                "getApplicationLooper" -> android.os.Looper.getMainLooper()
+                "getAvailableCommands" -> available
+                "isCommandAvailable" -> available.contains(args!![0] as Int)
+                "getCurrentPosition" -> position
+                "getDuration", "getBufferedPosition" -> 100000L
+                "getVolume" -> 1f
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getPlayWhenReady", "isPlaying" -> nativePlaying
+                "setPlayWhenReady" -> { nativePlaying = args!![0] as Boolean; if (!nativePlaying) nativePauses++; null }
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.get(0)
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    java.lang.Double.TYPE -> 0.0
+                    else -> null
+                }
+            }
+        } as androidx.media3.common.Player
+        host = PlaybackSessionHost({ ordinaryBindings++; null }, changes, {
+            object : SessionPlayer {
+                override val media3 = native
+                override val positionMs get() = position
+                override val durationMs = 100000L
+                override val playing get() = nativePlaying
+                override fun prepare(playback: PreparedPlayback) { preparations++; nativePlaying = playback.playWhenReady }
+                override fun listen(events: SessionPlayer.Events) { this@ChannelPlaybackExecutionAdapterTest.events = events }
+                override fun release() {}
+            }
+        })
+    }
+
+    @Test fun centeredItemNavigationCapturesTheInstalledNativeSampleForBothDirectionsAndChannelKinds() = runtimeTest {
+        installNavigationNative()
+        for (context in listOf(finite, personal)) for (previous in listOf(false, true)) {
+            commands.clear()
+            val adapter = adapter(this)
+            assertTrue(adapter.launch(context)); runCurrent()
+            val launch = host.launchId
+            position = if (previous) 45678 else 34567
+            assertTrue(adapter.navigateItem(previous) is ApiResult.Success)
+            assertEquals(1, commands.size); assertEquals(context, commands.single().first)
+            when (val submitted = commands.single().second) {
+                is ChannelRuntimeCommand.Finite -> {
+                    val sample = if (previous) (submitted.command as FiniteCommand.PreviousItem).observation!!
+                        else (submitted.command as FiniteCommand.NextItem).observation!!
+                    assertEquals(finite.ticket, sample.ticket); assertEquals(launch, sample.local_engine_generation)
+                    assertEquals(position, sample.position_ms); assertEquals(100000L, sample.duration_ms)
+                    assertTrue(sample.event_sequence > 0)
+                    submitted.command.validate(); assertTrue(submitted.command.mayLoad)
+                    val mutation = ChannelMutation.finite(CH_CHANNEL, FiniteCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE, submitted.command), ChannelNegotiation(true, true))
+                    assertEquals(if (previous) "previous_item" else "next_item", mutation.commandKind); assertTrue(mutation.critical)
+                }
+                is ChannelRuntimeCommand.Personal -> {
+                    val sample = if (previous) (submitted.command as PersonalCommand.PreviousItem).observation!!
+                        else (submitted.command as PersonalCommand.NextItem).observation!!
+                    assertEquals(personal.ticket, sample.ticket); assertEquals(personal.ticket.viewing_binding, sample.ticket.viewing_binding)
+                    assertEquals(launch, sample.local_engine_generation)
+                    assertEquals(position, sample.position_ms); assertEquals(100000L, sample.duration_ms)
+                    assertTrue(sample.event_sequence > 0)
+                    submitted.command.validate(); assertTrue(submitted.command.mayLoad)
+                    val mutation = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE, submitted.command), ChannelNegotiation(true, true))
+                    assertEquals(if (previous) "previous_item" else "next_item", mutation.commandKind); assertTrue(mutation.critical)
+                }
+            }
+            assertFalse(nativePlaying)
+            assertTrue("A consumed item action cannot admit another action before the next source", adapter.navigateItem(!previous) is ApiResult.HttpError)
+            assertEquals(1, commands.size)
+        }
+        assertEquals(4, nativePauses); assertEquals(0, ordinaryBindings)
+    }
+
+    @Test fun oneItemNavigationInFlightPreservesItsSampleAndFailureReleasesOnlyCurrentSteering() = runtimeTest {
+        installNavigationNative()
+        val reply = CompletableDeferred<ApiResult<Unit>>()
+        val adapter = adapter(this, submitResult = { _, _ -> reply.await() })
+        assertTrue(adapter.launch(personal)); runCurrent()
+        position = 32123
+        val first = backgroundScope.async { adapter.navigateItem(previous = false) }; runCurrent()
+        assertFalse(first.isCompleted); assertEquals(1, commands.size)
+        position = 45678
+        assertTrue(adapter.navigateItem(previous = true) is ApiResult.HttpError)
+        assertEquals(32123L, ((commands.single().second as ChannelRuntimeCommand.Personal).command as PersonalCommand.NextItem).observation!!.position_ms)
+        reply.complete(ApiResult.HttpError(409, "Owner rejected this navigation")); runCurrent()
+        assertTrue(first.await() is ApiResult.HttpError)
+        assertTrue(adapter.navigateItem(previous = true) is ApiResult.HttpError) // The same supplied rejection, now delivered by the port.
+        assertEquals(2, commands.size)
+        val second = ((commands.last().second as ChannelRuntimeCommand.Personal).command as PersonalCommand.PreviousItem).observation!!
+        val original = ((commands.first().second as ChannelRuntimeCommand.Personal).command as PersonalCommand.NextItem).observation!!
+        assertEquals(45678L, second.position_ms); assertTrue(second.event_sequence > original.event_sequence)
+        assertEquals(original.ticket, second.ticket)
+    }
+
+    @Test fun retiredAdapterCannotNavigateOrCaptureAReplacementEvenWhenTheMediaAndChannelAreEqual() = runtimeTest {
+        installNavigationNative()
+        val old = adapter(this)
+        assertTrue(old.launch(personal)); runCurrent()
+        val next = personal.copy(ticket = personal.ticket.copy(ticket = personal.ticket.ticket.copy(directive_id = CH_SOURCE, server_generation = 4)))
+        val replacement = adapter(this)
+        assertTrue(replacement.launch(next)); runCurrent()
+        val replacementLaunch = host.launchId
+        val installed = host.context
+        assertTrue(old.navigateItem(previous = false) is ApiResult.HttpError)
+        assertTrue(old.navigateItem(previous = true) is ApiResult.HttpError)
+        assertNull(old.capturedObservation(personal))
+        assertSame(installed, host.context); assertEquals(replacementLaunch, host.launchId)
+        assertEquals(next, (host.context as ChannelExecutionContext).channel)
+        assertTrue(commands.isEmpty()); assertEquals(0, ordinaryBindings)
+    }
 
     @Test fun personalCheckpointAndEofRetainIndependentViewingAndNeverBecomeFiniteOrOrdinary() = runtimeTest {
         val adapter = adapter(this)

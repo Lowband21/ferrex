@@ -216,6 +216,7 @@ internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: F
     when (command) {
         is FiniteCommand.Start -> require(command.channel_id == id)
         is FiniteCommand.Resume -> require(command.channel_id == id)
+        is FiniteCommand.ResumeRetained -> { ticket(command.ticket); require(session?.status == FiniteSessionStatus.Paused) }
         is FiniteCommand.TakeOver -> require(command.channel_id == id)
         is FiniteCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
@@ -231,12 +232,27 @@ internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: F
         is FiniteCommand.ApplyUpcoming -> require(command.channel_id == id && session != null)
     }
 }.isSuccess
+/** Personal Pause revokes delivery, while this exact retained occurrence can be steered. */
+internal fun personalPausedTicketMatches(id: String, ticket: PersonalPlaybackTicket, session: PersonalChannelSession?): Boolean {
+    if (session?.status != PersonalSessionStatus.Paused || session.ticket != null || session.channel_id != id) return false
+    val turn = session.current_turn ?: return false
+    val item = turn.items.getOrNull(session.item_index) ?: return false
+    val source = ticket.ticket
+    val viewing = ticket.viewing_binding
+    return source.channel_id == id && source.session_id == session.id && source.occurrence_id == item.occurrence_id &&
+        source.media_id == item.media_id && source.lease_epoch == null && viewing.turn_id == turn.turn_id &&
+        viewing.source_id == turn.source_id && viewing.viewing_id == item.viewing_id &&
+        viewing.canonical_media_key == item.canonical_media_key && viewing.progress_policy == item.progress_policy &&
+        viewing.cursor_id == item.cursor_id && viewing.cursor_cycle == item.cursor_cycle
+}
+
 internal fun personalCommandCurrent(id: String, command: PersonalCommand, session: PersonalChannelSession?): Boolean = runCatching {
     channelUuid(id); command.validate()
     fun ticket(ticket: PersonalPlaybackTicket) { require(ticket.ticket.channel_id == id && ticket == session?.ticket) }
     when (command) {
         is PersonalCommand.Start -> require(command.channel_id == id)
         is PersonalCommand.Resume -> require(command.channel_id == id)
+        is PersonalCommand.ResumeRetained -> require(personalPausedTicketMatches(id, command.ticket, session))
         is PersonalCommand.TakeOver -> require(command.channel_id == id)
         is PersonalCommand.Switch -> {
             require(command.channel_id == id && session != null && session.channel_id != id)
@@ -248,8 +264,10 @@ internal fun personalCommandCurrent(id: String, command: PersonalCommand, sessio
         is PersonalCommand.CompleteItem -> ticket(command.ticket)
         is PersonalCommand.SkipTurn -> ticket(command.ticket)
         is PersonalCommand.RetryCurrent -> ticket(command.ticket)
-        is PersonalCommand.NextItem -> ticket(command.ticket)
-        is PersonalCommand.PreviousItem -> ticket(command.ticket)
+        is PersonalCommand.NextItem -> if (command.observation == null && session?.status == PersonalSessionStatus.Paused)
+            require(personalPausedTicketMatches(id, command.ticket, session)) else ticket(command.ticket)
+        is PersonalCommand.PreviousItem -> if (command.observation == null && session?.status == PersonalSessionStatus.Paused)
+            require(personalPausedTicketMatches(id, command.ticket, session)) else ticket(command.ticket)
         is PersonalCommand.LoadFailed -> ticket(command.ticket)
     }
 }.isSuccess

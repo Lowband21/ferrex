@@ -54,6 +54,7 @@ internal object HomeChannelServerStateSerializer : JsonTransformingSerializer<Ho
     val multiple_active_devices: Boolean, val takeover_supported: Boolean,
     @Serializable(with = CollectionCapabilitySerializer::class) val collection_source: CollectionChannelCapability? = null,
     @Serializable(with = PersonalCapabilitySerializer::class) val personal_channels: PersonalChannelCapability? = null,
+    val item_navigation_version: Int? = null, val retained_resume_version: Int? = null,
 ) {
     val finiteSupported get() = schema_version == 1 && clock_policy == "selected_channel_only_v1" && max_entries in 1..50
     val collectionSupported get() = finiteSupported && collection_source?.let { it.version == 1 && it.complete_source && it.adoption == "inactive_start_ack_v1" } == true

@@ -48,7 +48,7 @@ class PlaybackBufferReadinessTest {
         assertFalse(record(0)); assertEquals(50, progress.percent(0))
         while (allocator.totalBytesAllocated < targetBytes) allocations += allocator.allocate()
         assertTrue(record(0)); assertNull(progress.percent(0))
-        allocator.release(allocations.toTypedArray())
+        allocations.forEach(allocator::release)
     }
 
     @Test fun endpointRoundingUnknownStagesAndOldDecisionsNeverInventVisibleProgress() {

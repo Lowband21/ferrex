@@ -779,7 +779,7 @@ fn explicit_item_navigation_follows_occurrences_replays_zero_and_fences_old_tick
         .directive
         .unwrap();
     assert_eq!(sessions[0].cursor, 0);
-    assert_eq!(sessions[0].lineup.id, lineup);
+    assert_ne!(sessions[0].lineup.id, lineup);
     assert_eq!(replay.session_id, first.session_id);
     assert_eq!(replay.channel_id, first.channel_id);
     assert_eq!(replay.resume_position_ms, 0);

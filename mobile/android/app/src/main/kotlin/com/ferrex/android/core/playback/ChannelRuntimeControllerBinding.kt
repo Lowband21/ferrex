@@ -337,11 +337,23 @@ internal class ChannelRuntimeControllerBinding(
                     when (context) {
                         is ChannelPlaybackContext.Finite -> {
                             val finite = command as? ChannelRuntimeCommand.Finite ?: return@withLock stale()
-                            controller.finite(currentBinding, (finite.command as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, finite.command, if (finite.command is FiniteCommand.Exit || finite.command is FiniteCommand.LoadFailed) null else context)
+                            val paused = (controller.retainedSession(context.ticket.channel_id) as? ChannelSessionDocument.Finite)?.session?.status == FiniteSessionStatus.Paused
+                            val action = if (paused) when (val action = finite.command) {
+                                is FiniteCommand.NextItem -> action.copy(observation = null)
+                                is FiniteCommand.PreviousItem -> action.copy(observation = null)
+                                else -> action
+                            } else finite.command
+                            controller.finite(currentBinding, (action as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, action, if (action is FiniteCommand.Exit || action is FiniteCommand.LoadFailed) null else context)
                         }
                         is ChannelPlaybackContext.Personal -> {
                             val personal = command as? ChannelRuntimeCommand.Personal ?: return@withLock stale()
-                            controller.personal(currentBinding, (personal.command as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, personal.command, if (personal.command is PersonalCommand.Exit || personal.command is PersonalCommand.LoadFailed) null else context)
+                            val paused = (controller.retainedSession(context.ticket.ticket.channel_id) as? ChannelSessionDocument.Personal)?.session?.status == PersonalSessionStatus.Paused
+                            val action = if (paused) when (val action = personal.command) {
+                                is PersonalCommand.NextItem -> action.copy(observation = null)
+                                is PersonalCommand.PreviousItem -> action.copy(observation = null)
+                                else -> action
+                            } else personal.command
+                            controller.personal(currentBinding, (action as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, action, if (action is PersonalCommand.Exit || action is PersonalCommand.LoadFailed) null else context)
                         }
                     }
                 } finally { admitting = null }

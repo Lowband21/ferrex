@@ -1891,3 +1891,184 @@ async fn finite_lost_commit_reply_remains_uncertain_and_same_id_reconciles(
     );
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn finite_item_navigation_versions_immutable_lineups_and_preserves_completed_viewings(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::application::channels::channel_lineup_hash;
+    let user = owner(&pool).await?;
+    let first_media = media(&pool, false).await?;
+    let second_media = media(&pool, false).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let definition =
+        create(&repo, user, vec![first_media, second_media]).await?;
+    let device = Uuid::now_v7();
+    let mut response = repo
+        .command(
+            user,
+            command(
+                &ChannelMode::default(),
+                &repo.session(user, definition.id).await?,
+                device,
+                ChannelCommand::Start {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    let first_ticket = response.directive.clone().unwrap();
+    let original_lineup = response.session.as_ref().unwrap().lineup.clone();
+    let original_document: serde_json::Value = sqlx::query_scalar(
+        "SELECT document FROM channel_lineups WHERE owner_id=$1 AND id=$2",
+    )
+    .bind(user)
+    .bind(original_lineup.id)
+    .fetch_one(&pool)
+    .await?;
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Advance {
+                    ticket: first_ticket.clone(),
+                    reason: ChannelAdvanceReason::Eof,
+                    observation: Some(observed(
+                        first_ticket.clone(),
+                        600_000,
+                        1,
+                    )),
+                },
+            ),
+        )
+        .await?;
+    let original_second_ticket = response.directive.clone().unwrap();
+    let original_viewing: serde_json::Value = sqlx::query_scalar(
+        "SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4")
+        .bind(user).bind(first_ticket.session_id).bind(original_lineup.id)
+        .bind(first_ticket.occurrence_id).fetch_one(&pool).await?;
+    assert_eq!(original_viewing["completion_recorded"], true);
+    assert_eq!(original_viewing["playback_closed"], true);
+
+    // First return to the already completed title, then exercise Next -> Previous -> Next
+    // through the real repository, immutable-lineup store and watch-ledger bindings.
+    let mut documents = vec![(original_lineup.id, original_document)];
+    for previous in [true, false, true, false] {
+        let old_ticket = response.directive.clone().unwrap();
+        let navigation = if previous {
+            ChannelCommand::PreviousItem {
+                ticket: old_ticket.clone(),
+                observation: None,
+            }
+        } else {
+            ChannelCommand::NextItem {
+                ticket: old_ticket.clone(),
+                observation: None,
+            }
+        };
+        let request = command(
+            &response.mode,
+            response.session.as_ref().unwrap(),
+            device,
+            navigation,
+        );
+        let changed = repo.command(user, request.clone()).await?;
+        assert_eq!(
+            repo.command(user, request).await?,
+            changed,
+            "same command ID must not navigate again"
+        );
+        let current = changed.directive.as_ref().unwrap();
+        let session = changed.session.as_ref().unwrap();
+        assert_eq!(
+            current.media_id,
+            if previous { first_media } else { second_media }
+        );
+        assert_eq!(current.resume_position_ms, 0);
+        assert_eq!(current.channel_id, definition.id);
+        assert_eq!(current.session_id, first_ticket.session_id);
+        assert_ne!(current.directive_id, old_ticket.directive_id);
+        assert_ne!(current.occurrence_id, old_ticket.occurrence_id);
+        assert!(documents.iter().all(|(id, _)| *id != session.lineup.id));
+        assert_eq!(
+            session.lineup.content_hash,
+            channel_lineup_hash(&session.lineup.entries)?
+        );
+        let document: serde_json::Value = sqlx::query_scalar(
+            "SELECT document FROM channel_lineups WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(user)
+        .bind(session.lineup.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(document, serde_json::to_value(&session.lineup)?);
+        documents.push((session.lineup.id, document));
+        // A predecessor ticket is observation authority for neither this fresh lineup
+        // nor its replay viewing, even if the media title is the same.
+        assert!(
+            repo.command(
+                user,
+                command(
+                    &changed.mode,
+                    session,
+                    device,
+                    ChannelCommand::Checkpoint {
+                        observation: observed(old_ticket, 30_000, 2)
+                    },
+                )
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(repo.mode(user).await?.mode, changed.mode);
+        response = changed;
+    }
+    for (id, original) in documents {
+        let retained: serde_json::Value = sqlx::query_scalar(
+            "SELECT document FROM channel_lineups WHERE owner_id=$1 AND id=$2",
+        )
+        .bind(user)
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            retained, original,
+            "earlier immutable snapshots must retain exact contents"
+        );
+    }
+    let retained_viewing: serde_json::Value = sqlx::query_scalar(
+        "SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(user).bind(original_viewing["viewing_id"].as_str().unwrap().parse::<Uuid>()?)
+        .fetch_one(&pool).await?;
+    assert_eq!(
+        retained_viewing, original_viewing,
+        "completed original viewing must never reopen or change"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND kind='completion'")
+        .bind(user).fetch_one(&pool).await?;
+    assert_eq!(
+        count, 1,
+        "navigation and receipt reconciliation cannot manufacture completion"
+    );
+    let stale = command(
+        &response.mode,
+        response.session.as_ref().unwrap(),
+        device,
+        ChannelCommand::NextItem {
+            ticket: original_second_ticket,
+            observation: None,
+        },
+    );
+    let reconciled = repo.command(user, stale).await?;
+    assert_eq!(
+        reconciled, response,
+        "a consumed old ticket reconciles without a second advance"
+    );
+    Ok(())
+}
