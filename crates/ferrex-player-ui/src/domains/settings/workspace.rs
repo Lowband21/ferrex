@@ -7,6 +7,7 @@ use crate::{
 use ferrex_core::{
     api::types::{
         content_access::UpdateContentAccessRequest,
+        discovery_settings::{DiscoveryModelOverride, DiscoveryModelSettingsResponse, DiscoveryModelSettingsUpdate},
         users_admin::{CreateUserRequest, UpdateUserRequest},
     },
     domain::users::rbac::{OverridePermissionRequest, Role, UserPermissions},
@@ -44,6 +45,7 @@ pub enum Route {
     Sessions(Option<Uuid>),
     Devices,
     Policy,
+    Discovery,
 }
 impl Route {
     pub fn account_id(&self) -> Option<Uuid> {
@@ -574,6 +576,7 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
             keys
         }
         Route::Permissions(_) => vec!["reason"],
+        Route::Discovery if broad_admin(state) && !w.draft().flag("use_defaults") => vec!["model", "provider"],
         _ => vec![],
     }
     .into_iter()
@@ -827,13 +830,17 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             }
             w.conflict = false;
             w.notice = Some(
-                "Latest access reviewed. Save to apply your selection.".into(),
+                "Latest settings reviewed. Save to apply your selection.".into(),
             );
         }
         Message::Execute => {
             let Some(action) = w.confirm.take() else {
                 return DomainUpdateResult::task(Task::none());
             };
+            if w.route == Route::Discovery && (!broad || w.conflict || w.loaded.data["enabled"] != true) {
+                w.error = Some("Load and review the current Discovery settings before saving.".into());
+                return DomainUpdateResult::task(Task::none());
+            }
             if matches!(action, Action::Save)
                 && !w.password.is_empty()
                 && w.password != w.confirm_password
@@ -985,6 +992,16 @@ async fn read(
             out.data =
                 get(&s, "/api/v1/admin/security/password-policy").await?;
         }
+        Route::Discovery => {
+            if !broad {
+                return Err("Administrator access is required for Discovery settings.".into());
+            }
+            let settings: DiscoveryModelSettingsResponse = get(&s, "/api/v1/admin/discovery/model").await?;
+            if settings.version != 1 || settings.revision < 0 {
+                return Err("The server returned unsupported Discovery settings.".into());
+            }
+            out.data = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+        }
     }
     Ok(out)
 }
@@ -1056,6 +1073,15 @@ fn seed(w: &mut Workspace, data: &Loaded) {
                 .collect();
         }
         Route::Policy => flatten_policy("", &data.data, &mut d.fields),
+        Route::Discovery => {
+            d.revision = data.data["revision"].as_i64().unwrap_or(0);
+            let custom = !data.data["override"].is_null();
+            d.fields.insert("use_defaults".into(), (!custom).to_string());
+            let choice = if custom { &data.data["override"] } else { &data.data["effective"]["planning"] };
+            for key in ["model", "provider"] {
+                d.fields.insert(key.into(), choice[key].as_str().unwrap_or("").into());
+            }
+        }
         _ => {}
     }
     w.drafts.insert(w.route.clone(), d);
@@ -1277,6 +1303,13 @@ async fn mutate(
                     )
                     .await
                 }
+                Route::Discovery => {
+                    if !broad {
+                        return Err("Administrator access is required for Discovery settings.".into());
+                    }
+                    let body = discovery_update(&d)?;
+                    s.request(Method::PUT, "/api/v1/admin/discovery/model", Some(serde_json::to_value(body).unwrap())).await
+                }
                 _ => return Err("This page has no pending changes.".into()),
             },
         };
@@ -1459,11 +1492,23 @@ async fn mutate(
                         .is_some_and(|actual| actual.to_string() == *v)
                 })
             }
+            Route::Discovery => {
+                conflict = write.as_ref().err().is_some_and(|e| e.status == Some(409));
+                let desired = discovery_update(&d)?.model_override;
+                let actual: DiscoveryModelSettingsResponse = serde_json::from_value(loaded.data.clone()).map_err(|e| e.to_string())?;
+                // Reconcile the saved state after a lost response; never replay a write.
+                verified = !conflict && (write.is_ok() || write.as_ref().err().is_some_and(|e| e.uncertain))
+                    && actual.revision > d.revision && actual.model_override == desired;
+            }
             _ => {}
         },
     }
     if conflict {
-        notice="Library access changed elsewhere. Your selection is retained. Review the latest policy before saving.".into();
+        notice = if route == Route::Discovery {
+            "Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving."
+        } else {
+            "Library access changed elsewhere. Your selection is retained. Review the latest policy before saving."
+        }.into();
     } else if verified {
         notice = "Saved and verified.".into();
         if let Err(e) = &write {
@@ -1493,6 +1538,22 @@ async fn mutate(
         sign_in: None,
         verified,
     })
+}
+
+fn discovery_update(d: &Draft) -> Result<DiscoveryModelSettingsUpdate, String> {
+    let model_override = if d.flag("use_defaults") {
+        None
+    } else {
+        let model = d.text("model").trim();
+        let provider = d.text("provider").trim();
+        if model.is_empty() || provider.is_empty() {
+            return Err("Enter both the model ID and provider ID.".into());
+        }
+        Some(DiscoveryModelOverride { model: model.into(), provider: provider.into() })
+    };
+    let update = DiscoveryModelSettingsUpdate { expected_revision: d.revision, model_override };
+    update.validate().map_err(str::to_owned)?;
+    Ok(update)
 }
 
 impl std::fmt::Debug for Workspace {
@@ -1569,6 +1630,76 @@ mod tests {
             }))
             .await;
         (client.admin_session().unwrap(), thread)
+    }
+
+    fn discovery_settings(revision: i64, choice: Value) -> Value {
+        let effective = if choice.is_null() { json!({"model":"vendor/default", "provider":"default-provider"}) } else { choice.clone() };
+        json!({"status":"success", "data":{
+            "version":1, "revision":revision, "enabled":true, "override":choice,
+            "effective":{"planning":effective,"selection":effective,"research":effective}, "updated_at":null
+        }})
+    }
+
+    #[tokio::test]
+    async fn discovery_saved_state_reconciles_lost_reply_and_reset_without_replaying() {
+        for (use_defaults, lost_reply) in [(false, false), (false, true), (true, true)] {
+            let choice = if use_defaults { Value::Null } else { json!({"model":"vendor/new-model", "provider":"new-provider"}) };
+            let saved = discovery_settings(8, choice);
+            let (session, server) = fixture_responses(vec![
+                (200, saved.clone(), lost_reply), (200, saved, false),
+            ]).await;
+            let draft = Draft { revision:7, fields: BTreeMap::from([
+                ("use_defaults".into(), use_defaults.to_string()),
+                ("model".into(), "vendor/new-model".into()),
+                ("provider".into(), "new-provider".into()),
+            ]), ..Default::default() };
+            let out = mutate(session, Route::Discovery, draft, Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+            assert!(out.verified && !out.conflict);
+            assert_eq!(server.join().unwrap(), vec![
+                "PUT /api/v1/admin/discovery/model HTTP/1.1",
+                "GET /api/v1/admin/discovery/model HTTP/1.1",
+            ]);
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_conflict_preserves_original_draft_and_revision_until_reviewed() {
+        let (session, server) = fixture(vec![
+            (409, json!({"error":"revision changed"})),
+            (200, discovery_settings(9, json!({"model":"vendor/other", "provider":"other-provider"}))),
+        ]).await;
+        let draft = Draft { revision:7, fields:BTreeMap::from([
+            ("use_defaults".into(), "false".into()),
+            ("model".into(), "vendor/mine".into()),
+            ("provider".into(), "mine-provider".into()),
+        ]), ..Default::default() };
+        let out = mutate(session, Route::Discovery, draft.clone(), Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+        assert!(out.conflict && !out.verified);
+        let mut workspace = Workspace { route:Route::Discovery, drafts:BTreeMap::from([(Route::Discovery, draft)]), ..Default::default() };
+        seed(&mut workspace, &out.loaded);
+        assert_eq!(workspace.draft().revision, 7);
+        assert_eq!(workspace.draft().text("model"), "vendor/mine");
+        assert_eq!(out.loaded.data["override"]["model"], "vendor/other");
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn discovery_rejected_or_unadvanced_save_does_not_claim_success() {
+        for revision in [7, 8] {
+            let (session, server) = fixture(vec![
+                (400, json!({"error":"Model is unavailable"})),
+                (200, discovery_settings(revision, Value::Null)),
+            ]).await;
+            let draft = Draft { revision:7, fields:BTreeMap::from([
+                ("use_defaults".into(), "false".into()),
+                ("model".into(), "vendor/mine".into()),
+                ("provider".into(), "mine-provider".into()),
+            ]), ..Default::default() };
+            let out = mutate(session, Route::Discovery, draft, Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+            assert!(!out.verified);
+            assert!(out.notice.contains("draft is retained"));
+            assert_eq!(server.join().unwrap().len(), 2);
+        }
     }
 
     #[tokio::test]

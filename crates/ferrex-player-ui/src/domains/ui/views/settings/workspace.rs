@@ -293,6 +293,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         Route::Sessions(_) => "Sessions".into(),
         Route::Devices => "Devices".into(),
         Route::Policy => "Server security".into(),
+        Route::Discovery => "Discovery model".into(),
     };
     let mut c = column![
         row![
@@ -339,6 +340,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 .size(fonts.body)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
         );
+    }
+    if matches!(w.route, Route::Policy | Route::Discovery) && workspace::broad_admin(state) {
+        c = c.push(row![
+            action(state, "Security", Message::Open(Route::Policy)),
+            action(state, "Discovery", Message::Open(Route::Discovery)),
+        ].spacing(8));
     }
     match &w.route {
         Route::Profile => {
@@ -732,6 +739,33 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 }
             }
         }
+        Route::Discovery => {
+            c = c.push(text("Choose the model that interprets and selects results for new Discovery requests. Requests already running keep their model.").size(fonts.body));
+            let effective = &w.loaded.data["effective"];
+            for (stage, label) in [("planning", "Interpretation"), ("selection", "Selection")] {
+                if let (Some(model), Some(provider)) = (effective[stage]["model"].as_str(), effective[stage]["provider"].as_str()) {
+                    c = c.push(text(format!("{label}: {model} · {provider}")).size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY).wrapping(text::Wrapping::WordOrGlyph));
+                }
+            }
+            if w.loaded.data["enabled"] == false {
+                c = c.push(text("Discovery is disabled on this server. Enable it in the server configuration before choosing a model.").size(fonts.body));
+            } else if workspace::broad_admin(state) && w.loaded.data["version"] == 1 {
+                c = c.push(flag(state, &d, "use_defaults", "Use server defaults"));
+                if !d.flag("use_defaults") {
+                    c = c.push(field(state, &d, "model", "Model ID"))
+                        .push(field(state, &d, "provider", "Provider ID"))
+                        .push(text("Use the model and provider IDs listed by OpenRouter. Availability and required capabilities are checked when you save.").size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY));
+                }
+                if w.conflict {
+                    c = c.push(row![
+                        action(state, "Keep my draft", Message::Reconcile(true)),
+                        action(state, "Use current settings", Message::Reconcile(false)),
+                    ].spacing(8));
+                } else {
+                    c = c.push(action(state, "Save Discovery model", Message::Ask(Action::Save)));
+                }
+            }
+        }
         Route::Policy => {
             c = c.push(
                 text("Server-wide security policy. Changes affect everyone.")
@@ -850,6 +884,11 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
                 consequence
             }
             Route::Policy => "These password, PIN and remembered-device rules will apply across the server.".to_owned(),
+            Route::Discovery => if w.draft().flag("use_defaults") {
+                "Restore the server’s configured Discovery models for new requests.".to_owned()
+            } else {
+                format!("Use {} through {} for new Discovery requests across the server.", w.draft().text("model").trim(), w.draft().text("provider").trim())
+            },
             _ => "Changes are checked against saved state.".to_owned(),
         },
         Action::Delete(_) => "Permanently delete this account and its watch progress. This cannot be undone.".to_owned(),

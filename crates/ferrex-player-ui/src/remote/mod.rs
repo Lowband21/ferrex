@@ -297,6 +297,61 @@ pub fn observe_input(state: &mut State, input: &PlayerMessage) {
     }
 }
 
+/// The playback reducer already retains the correlated native EOF snapshot.
+/// A prepared follower must leave it there until ownership is accepted; it may
+/// neither advance the queue independently nor lose its only terminal evidence.
+pub fn defer_follower_eof(state: &State, input: &PlayerMessage) -> bool {
+    let PlayerMessage::PlaybackEnded {
+        attempt,
+        generation,
+        sequence,
+    } = input
+    else {
+        return false;
+    };
+    series_queue_follower(state)
+        && retained_terminal_eof(state).is_some_and(|event| matches!(event,
+            PlayerMessage::PlaybackEnded { attempt: a, generation: g, sequence: s }
+                if a == *attempt && g == *generation && s == *sequence))
+}
+fn delivered_terminal_eof(state: &State) -> bool {
+    use ferrex_player_playback::contract::{EndReason, PlaybackState};
+    let player = &state.domains.player.state;
+    player.playback_snapshot().is_some_and(|snapshot| {
+        snapshot.generation == player.playback_generation
+            && snapshot.state == PlaybackState::Ended
+            && snapshot.end_reason == Some(EndReason::Eof)
+            && player.delivered_eof
+                == Some((player.playback_attempt, snapshot.generation))
+            && state.remote.template.as_ref().is_some_and(|template| {
+                template.channel.is_none()
+                    && player.current_media_id.as_ref().map(|id| id.as_uuid())
+                        == Some(&template.item.id)
+            })
+    })
+}
+fn retained_terminal_eof(state: &State) -> Option<PlayerMessage> {
+    use ferrex_player_playback::contract::{EndReason, PlaybackState};
+    let player = &state.domains.player.state;
+    let (attempt, snapshot) = player.pending_eof.as_ref()?;
+    let template = state.remote.template.as_ref()?;
+    if *attempt != player.playback_attempt
+        || snapshot.generation != player.playback_generation
+        || snapshot.state != PlaybackState::Ended
+        || snapshot.end_reason != Some(EndReason::Eof)
+        || player.delivered_eof == Some((*attempt, snapshot.generation))
+        || player.current_media_id.as_ref().map(|id| id.as_uuid())
+            != Some(&template.item.id)
+        || template.channel.is_some()
+    {
+        return None;
+    }
+    Some(PlayerMessage::PlaybackEnded {
+        attempt: *attempt,
+        generation: snapshot.generation,
+        sequence: snapshot.last_sequence.map_or(0, |value| value.get()),
+    })
+}
 /// Native EOF can replace the route before the next position sample. Resolve
 /// only the exact seek whose post-dispatch terminal event reached its end.
 pub fn observe_ended(state: &mut State, input: &PlayerMessage) {
@@ -1311,6 +1366,9 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
             owner_rev,
             item,
         } => {
+            let terminal_eof = retained_terminal_eof(state);
+            let terminal_proof =
+                terminal_eof.is_some() || delivered_terminal_eof(state);
             if !state
                 .remote
                 .state
@@ -1324,7 +1382,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                         s.rendering,
                         Rendering::Playing | Rendering::Paused
                     )
-                }))
+                }) && !terminal_proof)
             {
                 state.remote.finish(
                     command,
@@ -1352,6 +1410,24 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 return Task::none();
             }
             restore_output(state);
+            if terminal_proof {
+                // Acceptance changes logical ownership, not native playback.
+                // Keep the actual terminal rendering and acknowledge this Adopt
+                // before EOF may replace the item/route. The retained reducer
+                // event is consumed exactly once by its newly accepted owner.
+                if let Some(report) = state.remote.state.session.as_mut() {
+                    report.owner_rev = *owner_rev;
+                    report.role = Role::Leader;
+                    // Same conservative terminal mapping as the native sampler;
+                    // EOF does not invent a playing or paused native frame.
+                    report.rendering = Rendering::Buffering;
+                    report.timeline.rate_ppm = 0;
+                }
+                state.remote.pending = None;
+                state.remote.finish(command, CommandResult::Ok);
+                return terminal_eof
+                    .map_or_else(Task::none, |eof| player(state, eof));
+            }
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
@@ -2343,6 +2419,127 @@ mod tests {
             intent: None,
             body,
         }
+    }
+    fn ended_follower_fixture() -> (Box<State>, Session, PlayerMessage) {
+        use ferrex_player_playback::contract::{
+            EndReason, EventSequence, PlaybackSnapshot, PlaybackState,
+            PlaybackTarget, SessionGeneration,
+        };
+        let mut app =
+            Box::new(State::new("http://127.0.0.1:9/follower-eof".into()));
+        let mut session = session();
+        session.role = Role::Follower;
+        session.rendering = Rendering::Buffering;
+        let generation = SessionGeneration::new(7);
+        let mut snapshot = PlaybackSnapshot::new(
+            generation,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            Default::default(),
+        );
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        snapshot.position = Duration::from_secs(100);
+        snapshot.duration = Some(Duration::from_secs(100));
+        snapshot.last_sequence = Some(EventSequence::new(12));
+        let player = &mut app.domains.player.state;
+        player.playback_attempt = 3;
+        player.playback_generation = generation;
+        player.current_media_id =
+            Some(MediaID::Movie(MovieID(session.item.id)));
+        player.external_mpv_snapshot = Some(snapshot.clone());
+        player.pending_eof = Some((3, snapshot));
+        app.remote.template = Some(session.clone());
+        app.remote.state.session = Some(session.clone());
+        (
+            app,
+            session,
+            PlayerMessage::PlaybackEnded {
+                attempt: 3,
+                generation,
+                sequence: 12,
+            },
+        )
+    }
+    #[tokio::test]
+    async fn follower_native_eof_waits_for_adopt_then_dispatches_caller_exit_once()
+     {
+        use futures::StreamExt;
+        let (mut app, session, eof) = ended_follower_fixture();
+        let first = crate::domains::player::update::update_player(
+            &mut app,
+            eof.clone(),
+        );
+        assert!(iced_runtime::task::into_stream(first.task).is_none());
+        assert!(app.domains.player.state.pending_eof.is_some());
+        assert!(app.domains.player.state.delivered_eof.is_none());
+        let adopt = command(CommandBody::Adopt {
+            session: session.id,
+            item: session.item.clone(),
+            owner_rev: serde_json::from_str("100").unwrap(),
+        });
+        let task = execute(&mut app, adopt.clone());
+        assert!(app.domains.player.state.pending_eof.is_none());
+        assert!(app.domains.player.state.delivered_eof.is_some());
+        assert_eq!(
+            app.domains.player.state.playback_snapshot().unwrap().state,
+            ferrex_player_playback::contract::PlaybackState::Ended
+        );
+        let mut frames = app.remote.rx.lock().await;
+        assert!(
+            matches!(frames.try_recv().unwrap(), ClientFrame::State(state)
+            if state.session.is_some_and(|s| s.role == Role::Leader && s.rendering == Rendering::Buffering))
+        );
+        assert!(
+            matches!(frames.try_recv().unwrap(), ClientFrame::Result { command, result: CommandResult::Ok } if command == adopt.id)
+        );
+        drop(frames);
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let mut reset = 0;
+        let mut exit = 0;
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                match message {
+                    DomainMessage::Player(PlayerMessage::ResetAttempt(3)) => reset += 1,
+                    DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
+                        crate::domains::ui::playback_ui::PlaybackMessage::NavigateAfterPlayback { attempt: 3, home: false })) => exit += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((reset, exit), (1, 1));
+        let repeated =
+            crate::domains::player::update::update_player(&mut app, eof);
+        assert!(iced_runtime::task::into_stream(repeated.task).is_none());
+        assert!(
+            iced_runtime::task::into_stream(execute(&mut app, adopt)).is_none()
+        );
+        assert!(app.remote.pending.is_none());
+    }
+    #[tokio::test]
+    async fn wrong_adopt_and_replaced_generation_cannot_consume_follower_eof() {
+        let (mut app, session, eof) = ended_follower_fixture();
+        drop(crate::domains::player::update::update_player(&mut app, eof));
+        let wrong = command(CommandBody::Adopt {
+            session: session.id,
+            item: Item {
+                id: Uuid::new_v4(),
+                kind: Kind::Video,
+            },
+            owner_rev: serde_json::from_str("100").unwrap(),
+        });
+        drop(execute(&mut app, wrong));
+        assert!(app.domains.player.state.pending_eof.is_some());
+        assert!(app.domains.player.state.delivered_eof.is_none());
+        app.domains.player.state.playback_generation =
+            ferrex_player_playback::contract::SessionGeneration::new(8);
+        let valid_old = command(CommandBody::Adopt {
+            session: session.id,
+            item: session.item,
+            owner_rev: serde_json::from_str("100").unwrap(),
+        });
+        drop(execute(&mut app, valid_old));
+        assert!(app.domains.player.state.pending_eof.is_some());
+        assert!(app.domains.player.state.delivered_eof.is_none());
     }
     #[tokio::test]
     async fn terminal_seek_receipt_is_bound_to_post_dispatch_native_eof() {

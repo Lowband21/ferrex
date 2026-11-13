@@ -3716,6 +3716,44 @@ impl Frame {
 }
 
 #[tokio::test]
+#[ignore = "explicit native settings capture; isolated XDG and renderer required"]
+async fn native_discovery_admin_settings_capture() {
+    use crate::domains::settings::{SettingsSection, workspace::{Draft, Route}};
+    use ferrex_core::domain::users::rbac::{Role, UserPermissions};
+    let output = std::path::PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").expect("isolated capture directory"));
+    std::fs::create_dir_all(&output).unwrap();
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system().write().unwrap();
+        fonts.load_font(include_bytes!("../../../../../../../design/assets/fonts/Inter.ttf").as_slice());
+        fonts.load_font(lucide_icons::lucide_font_bytes());
+    }
+    let state = crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.state.interface_mode = crate::state::InterfaceMode::Desktop;
+    frame.state.domains.ui.state.view = crate::domains::ui::types::ViewState::UserSettings;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider = SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.state.domains.auth.state.user_permissions = Some(UserPermissions {
+        roles: vec![Role { id:uuid::Uuid::new_v4(), name:"admin".into(), description:None, is_system:true, created_at:0 }],
+        ..Default::default()
+    });
+    frame.state.domains.settings.current_section = SettingsSection::Server;
+    let w = &mut frame.state.domains.settings.workspace;
+    w.route = Route::Discovery;
+    let current = serde_json::json!({"model":"inception/mercury-3", "provider":"inception"});
+    w.loaded.data = serde_json::json!({"version":1, "revision":4, "enabled":true, "override":current,
+        "effective":{"planning":current,"selection":current,"research":current},"updated_at":null});
+    w.drafts.insert(Route::Discovery, Draft { revision:4, fields:std::collections::BTreeMap::from([
+        ("use_defaults".into(),"false".into()), ("model".into(),"inception/mercury-3".into()), ("provider".into(),"inception".into()),
+    ]), ..Default::default() });
+    frame.capture_native_root(&output.join("desktop-discovery-settings.png"));
+    frame.state.domains.settings.workspace.conflict = true;
+    frame.state.domains.settings.workspace.notice = Some("Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving.".into());
+    frame.capture_native_root(&output.join("desktop-discovery-conflict.png"));
+}
+
+#[tokio::test]
 #[ignore = "explicit native visual capture; isolated XDG, local artwork and renderer required"]
 async fn native_continue_channel_collage_and_tenfoot_focus() {
     use crate::domains::ui::home_rows::{self, runtime::channels};
