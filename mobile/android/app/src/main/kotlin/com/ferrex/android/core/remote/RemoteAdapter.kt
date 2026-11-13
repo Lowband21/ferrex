@@ -133,6 +133,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             template?.let { it.id==load.session && it.channel?.channel_id==load.channel.channel_id && launched==host.launchId }==true
         }==true
         pending=null;load?.cancel();load=null
+        if(body is CommandBody.Follow) {
+            aligned=null
+            restoreOutput()
+            host.setOrdinaryRate(body.value.timeline.rate_ppm.takeIf {it>0}?.div(1_000_000f) ?: 1f)
+        }
         reject(failed.command,message)
         if(body is CommandBody.LoadChannel || body is CommandBody.ExitChannel) channels?.cancelRemoteCommand(failed.command.id.value)
         if(installed) {restoreOutput();aligned=null;launched=null;template=null;host.finish(priorityStop=true);state=state.copy(session=null);publish()}
@@ -159,10 +164,6 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             if(queue.size<64) queue.addLast(command)
             else { cancelUnpromoted(); overflow() }
             return
-        }
-        if(command.body is CommandBody.Control) {
-            val following=(pending?.command?.body as? CommandBody.Follow)?.value
-            if(following!=null) host.setOrdinaryRate(following.timeline.rate_ppm.takeIf {it>0}?.div(1_000_000f) ?: 1f)
         }
         when(val body=command.body) {
             is CommandBody.ExitChannel -> {
@@ -274,6 +275,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.Control -> {
                 val value=body.value
                 if(template?.id!=value.session) { reject(command,"Playback changed"); return }
+                val following=(pending?.command?.body as? CommandBody.Follow)?.value
                 if(value.action is Action.Next && template?.channel!=null) {
                     if(template?.item?.id!=value.action.value.from_item) {reject(command,"Channel item changed.");return}
                     pending=Pending(command,nowUs());host.nextChannelItem();return
@@ -293,11 +295,19 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     is Action.Next -> false
                 }
                 if(applied) {
+                    pending=Pending(command,nowUs())
+                    if(following!=null) {
+                        // Fallback replaces Follow, so its fade can no longer
+                        // restore acquisition gain. Do so before awaiting native
+                        // confirmation, even if promotion later fails.
+                        aligned=null
+                        restoreOutput()
+                        host.setOrdinaryRate(following.timeline.rate_ppm.takeIf {it>0}?.div(1_000_000f) ?: 1f)
+                    }
                     // Human controller input invalidates the same existing EOF/
                     // successor continuation as local input, without cancelling
                     // this Receiver-origin command or acquisition Follow traffic.
                     host.beforeLocalMutation()
-                    pending=Pending(command,nowUs())
                 } else reject(command,"Playback control could not be applied.")
             }
             is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) pending=Pending(command,nowUs()) else reject(command,"Volume could not be applied.") }

@@ -1342,7 +1342,7 @@ impl HubCore {
                     && s.timeline
                         .position_at(now.us)
                         .abs_diff(leader.timeline.position_at(now.us))
-                        <= crate::follow::BEST_EFFORT_US
+                        <= crate::follow::MAX_ALIGNMENT_US
             })
     }
     fn follow(

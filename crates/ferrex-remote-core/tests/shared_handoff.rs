@@ -150,6 +150,24 @@ fn ready_state_and_wrong_or_premature_result_cannot_complete_follow() {
             .any(|(_, c)| matches!(c.body, CommandBody::Adopt { .. }))
     );
 }
+
+#[test]
+fn follow_result_accepts_measured_half_second_bound_but_never_more() {
+    for rendering in [Rendering::Playing, Rendering::Paused] {
+        for error in [-500_001i64, -500_000, 500_000, 500_001] {
+            let mut s = setup(rendering);
+            prepare(&mut s);
+            let f = follow(&mut s);
+            s.apply_only(link(3), &f);
+            let target = s.players.get_mut(&link(3)).unwrap().state.session.as_mut().unwrap();
+            target.timeline.position_us = (target.timeline.position_us as i64 + error) as u64;
+            no_promotion(&s.report(link(3)));
+            let promoted = commands(&result(&mut s, &f)).iter().any(|(_, c)| matches!(c.body, CommandBody::Adopt { .. }));
+            assert_eq!(promoted, error.unsigned_abs() <= 500_000, "{rendering:?}, error {error}");
+            assert!(s.outcomes.is_empty(), "Adopt still requires its native Leader report");
+        }
+    }
+}
 #[test]
 fn source_seek_pause_rate_and_buffering_invalidate_current_alignment() {
     for change in 0..4 {

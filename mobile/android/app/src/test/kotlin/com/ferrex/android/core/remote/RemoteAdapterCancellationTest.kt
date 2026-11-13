@@ -236,6 +236,58 @@ class RemoteAdapterCancellationTest {
             assertEquals("the initial and the discontinuous Follow both complete",2,completions)
         }
     }
+    @Test fun fallbackRestoresMutedAcquisitionBeforePromotionAndRejectsUnrelatedControls()=runTest(dispatcher) {
+        for(mode in listOf("fallback","callback","timeout")) {
+            val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+            val clock=RemoteClock().also {it.observe(boot,0,0,0,0)}
+            var at=0L;var playing=false;var position=0L
+            val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+            val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},DeviceState("fixture",true,false,1_000_000u,null),
+                sampleFacts={OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,position,playing,!playing,false,true,made.last().speed,1f,null)})
+            adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+            val follow=CommandPayload(id(),null,CommandBody.Follow(Follow(session,item,Timeline(boot,0u,1_000_000u,1_250_000))))
+            adapter.command(follow);at=10_000;adapter.sample(null)
+            val player=made.last()
+            assertEquals(0f,player.volume)
+            host.setOrdinaryRate(1.4f) // In-flight correction, different from the source's nominal rate.
+            adapter.command(CommandPayload(id(),null,CommandBody.Control(Control(id(),Action.Pause))))
+            adapter.command(CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Seek(Seek(id(),5_000_000u))))))
+            assertTrue(adapter.following)
+            assertEquals("unrelated controls cannot unmute acquisition",0f,player.volume)
+            assertEquals("unrelated controls cannot change its burst",1.4f,player.speed)
+            if(mode=="timeout") {
+                at=20_000_001;adapter.tick()
+                assertFalse(adapter.following)
+                assertEquals("a failed Follow cannot strand acquisition gain",1f,player.volume)
+                assertEquals("a failed Follow cannot strand its burst rate",1.25f,player.speed)
+                assertTrue(results.any {it.first==follow && it.second is CommandResult.Err})
+                continue
+            }
+            if(mode=="callback") host.onLocalMutation={_,_->adapter.cancelUnpromoted()}
+            val pause=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Pause)))
+            adapter.command(pause)
+            assertFalse(adapter.following)
+            assertEquals("fallback restores gain without waiting for Adopt",1f,player.volume)
+            if(mode=="callback") {
+                assertNull(host.activeRoute)
+                at+=10_000;adapter.sample(null)
+                assertTrue("callback cancellation must not be overwritten",results.none {it.first==pause && it.second==CommandResult.Ok})
+                continue
+            }
+            assertEquals("fallback restores the source's nominal rate",1.25f,player.speed)
+            assertTrue("setter admission isn't native completion",results.none {it.first==pause})
+            at+=10_000;adapter.sample(null)
+            assertTrue(results.any {it.first==pause && it.second==CommandResult.Ok})
+            val seek=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Seek(Seek(item.id,5_000_000u)))))
+            adapter.command(seek);position=5_000_000;at+=10_000;adapter.sample(null)
+            val play=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Play)))
+            adapter.command(play);playing=true;at+=10_000;adapter.sample(null)
+            assertTrue(results.any {it.first==play && it.second==CommandResult.Ok})
+            assertEquals(Role.Follower,adapter.state.session?.role)
+            assertEquals("playing fallback is audible before promotion",1f,player.volume)
+            assertEquals(1.25f,player.speed)
+        }
+    }
     @Test fun pausedFollowNeedsFreshNativeFactsAndPublishesStateBeforeItsResult()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also { it.observe(boot,0,0,0,0) };var at=0L;var requested=0L
@@ -358,6 +410,12 @@ class RemoteAdapterCancellationTest {
                 "setPlayWhenReady" -> {nativeCalls+="playing:${args?.get(0)}";null}
                 "seekTo" -> {nativeCalls+="seekTo";seekPositions+=(args?.last() as Number).toLong();null}
                 "isCommandAvailable" -> true
+                "getAvailableCommands" -> androidx.media3.common.Player.Commands.Builder().addAll(
+                    androidx.media3.common.Player.COMMAND_PLAY_PAUSE,
+                    androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    androidx.media3.common.Player.COMMAND_GET_VOLUME,
+                    androidx.media3.common.Player.COMMAND_SET_VOLUME,
+                    androidx.media3.common.Player.COMMAND_SET_SPEED_AND_PITCH).build()
                 "setVolume" -> {volume=args?.get(0) as Float;null}
                 "getVolume" -> volume
                 "getDuration","getCurrentPosition" -> 0L

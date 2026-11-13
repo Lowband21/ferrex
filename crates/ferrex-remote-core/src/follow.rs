@@ -26,10 +26,14 @@ use std::collections::VecDeque;
 
 /// Alignment the output can prove from settled samples.
 pub const SYNC_US: u64 = 15_000;
-/// Alignment accepted once proof is unavailable (slow output, imprecise clock).
+/// Initial relaxed alignment when proof is unavailable (an imprecise clock).
 pub const BEST_EFFORT_US: u64 = 50_000;
-/// Acquisition time after which best-effort alignment completes the handoff.
+/// Maximum measured error accepted after repeated corrections.
+pub const MAX_ALIGNMENT_US: u64 = 500_000;
+/// The minimum hub acquisition budget. Relax before it expires, leaving time
+/// for a fresh settled measurement and fade; this never extends that budget.
 pub const BEST_EFFORT_AFTER_US: u64 = 4_000_000;
+const FINAL_ATTEMPT_AFTER_US: u64 = BEST_EFFORT_AFTER_US - 1_000_000;
 /// Fade-in once aligned; both outputs are audible together during it.
 pub const FADE_US: u64 = 300_000;
 /// Residual errors up to this may be corrected by rate, which lands exactly
@@ -42,8 +46,7 @@ const BURST_US: u64 = 400_000;
 /// ...within these bounds (ppm of nominal).
 const MIN_OFFSET_PPM: u64 = 50_000;
 const MAX_OFFSET_PPM: u64 = 250_000;
-/// Acting this long without settled progression re-seeks (or, once best
-/// effort applies, accepts a bounded error).
+/// Acting this long without settled progression re-seeks, never completes.
 const STALL_US: u64 = 3_000_000;
 /// A paused output is asked to play again at most this often.
 const RETRY_PLAY_US: u64 = 500_000;
@@ -136,11 +139,10 @@ enum Phase {
     /// `ahead_us`: the lead it used.
     Seeking { from_pause: bool, ahead_us: u64 },
     /// A muted rate burst until `until_us`; `from_error` is what it set out to
-    /// remove. `last`: the handoff completes when it ends (see `evaluate`).
+    /// remove. Its outcome must be measured after nominal rate is restored.
     Correcting {
         until_us: u64,
         from_error: i64,
-        last: bool,
     },
     /// `burst`: the error a just-finished burst set out to remove, to learn its gain.
     Verify { burst: Option<i64> },
@@ -163,9 +165,9 @@ struct Window {
     steady_since: Option<u64>,
 }
 impl Window {
-    fn push(&mut self, s: &Sample) {
+    fn push(&mut self, s: &Sample) -> bool {
         if self.points.back().is_some_and(|p| s.server_us <= p.server_us) {
-            return;
+            return false;
         }
         self.points.push_back(Point {
             server_us: s.server_us,
@@ -178,6 +180,7 @@ impl Window {
         {
             self.points.pop_front();
         }
+        true
     }
 
     fn newest(&self) -> u64 {
@@ -212,7 +215,7 @@ impl Window {
             let r = self.residual(p, rate_ppm);
             (low, high) = (low.min(r), high.max(r));
         }
-        let step = u64::try_from(high - low).unwrap_or(0);
+        let step = high.checked_sub(low).and_then(|d| u64::try_from(d).ok()).unwrap_or(0);
         step.saturating_mul(SETTLE_FRAMES)
             .clamp(SETTLE_WINDOW_US, MAX_SETTLE_WINDOW_US)
     }
@@ -275,8 +278,9 @@ pub struct Acquisition {
     /// False once the leader moved under the current measurement: it may still
     /// correct, but must not teach the lead or the burst gain.
     trusted: bool,
-    /// The error expected now: the last measurement, or a burst's planned outcome.
+    /// Last measured error; a planned correction is never completion evidence.
     expected: Option<i64>,
+    corrections: u8,
 }
 
 impl Acquisition {
@@ -290,6 +294,7 @@ impl Acquisition {
             window: Window::default(),
             trusted: true,
             expected: None,
+            corrections: 0,
         }
     }
 
@@ -299,6 +304,26 @@ impl Acquisition {
 
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done
+    }
+
+    /// Correction cycles widen acceptance; refreshes and polls do not count as
+    /// attempts. Near the fallback budget even a slow initial seek may use the
+    /// maximum, but only a fresh settled measurement can complete acquisition.
+    pub fn alignment_bound_us(&self, now_us: u64) -> u64 {
+        if now_us.saturating_sub(self.started_us) >= FINAL_ATTEMPT_AFTER_US {
+            return MAX_ALIGNMENT_US;
+        }
+        match self.corrections {
+            0 => SYNC_US,
+            1 => BEST_EFFORT_US,
+            2 => 100_000,
+            3 => 250_000,
+            _ => MAX_ALIGNMENT_US,
+        }
+    }
+
+    fn correction(&mut self) {
+        self.corrections = self.corrections.saturating_add(1);
     }
 
     /// This output's timeline as acquisition measured it: the leader's, offset
@@ -319,7 +344,8 @@ impl Acquisition {
     /// least `RATE_RANGE_US`, restarts acquisition (keeping the learned lead and
     /// the start time). A smaller move is the leader re-estimating itself: the
     /// error is measured against the new timeline from here on, and a finished
-    /// acquisition stays finished unless it now exceeds `BEST_EFFORT_US`.
+    /// acquisition stays finished only while its measured error remains within
+    /// the applicable bound. Small refreshes cannot accumulate unchecked drift.
     pub fn retarget(&mut self, leader: PlaybackTimeline, now_us: u64) {
         let moved = leader
             .position_at(now_us)
@@ -328,7 +354,8 @@ impl Acquisition {
             || leader.rate_ppm != self.leader.rate_ppm
             || moved >= RATE_RANGE_US
             || (matches!(self.phase, Phase::Done | Phase::Fading { .. })
-                && moved > BEST_EFFORT_US);
+                && self.window.error(&leader).is_none_or(|error|
+                    error.unsigned_abs() > self.alignment_bound_us(now_us).max(BEST_EFFORT_US)));
         self.leader = leader;
         if restart {
             self.phase = Phase::Start;
@@ -362,7 +389,6 @@ impl Acquisition {
             Phase::Correcting {
                 until_us,
                 from_error,
-                last,
             } => {
                 if now_us >= until_us {
                     // Withdrawing is part of the burst: a leader move during it still
@@ -372,13 +398,9 @@ impl Acquisition {
                         ppm: self.leader.rate_ppm,
                     });
                     self.trusted = trusted;
-                    if last {
-                        self.complete(now_us, false, &mut acts);
-                    } else {
-                        self.phase = Phase::Verify {
-                            burst: Some(from_error),
-                        };
-                    }
+                    self.phase = Phase::Verify {
+                        burst: Some(from_error),
+                    };
                 }
                 // Positions during a burst are not judged; Verify measures its outcome.
                 return acts;
@@ -452,16 +474,12 @@ impl Acquisition {
         };
     }
 
-    fn best_effort(&self, now_us: u64) -> bool {
-        now_us.saturating_sub(self.started_us) >= BEST_EFFORT_AFTER_US
-    }
-
     fn paused_step(&mut self, now_us: u64, s: Sample, acts: &mut Vec<Act>) {
         if s.rendering != Rendering::Paused {
             self.window = Window::default();
             return;
         }
-        self.window.push(&s);
+        if !self.window.push(&s) { return; }
         if self.window.steady(0).is_none() {
             return;
         }
@@ -469,18 +487,15 @@ impl Acquisition {
             return;
         };
         let error = error.unsigned_abs();
-        let bound = if self.best_effort(now_us) {
-            BEST_EFFORT_US
-        } else {
-            SYNC_US
-        };
-        if error < bound {
+        let bound = self.alignment_bound_us(now_us);
+        if error < SYNC_US || (bound > SYNC_US && error <= bound) {
             self.phase = Phase::Done;
             acts.push(Act::Done {
                 proven: error < SYNC_US,
             });
         } else {
             // Keyframe-snapped or stale seek: request the exact position again.
+            self.correction();
             self.act(
                 now_us,
                 acts,
@@ -517,19 +532,13 @@ impl Acquisition {
             // The withdrawn burst is not yet reflected natively.
             return;
         }
-        self.window.push(&s);
+        if !self.window.push(&s) { return; }
         // Two windows and one more of steady progression: a native start can
         // advance briefly, stall, then resume before progression is real.
         if self.window.steady(nominal).is_none_or(|d| d < SETTLE_WINDOW_US) {
             if now_us.saturating_sub(self.last_action_us) >= STALL_US {
-                let error = self.window.error(&self.leader);
-                if self.best_effort(now_us)
-                    && error.is_some_and(|e| e.unsigned_abs() <= BEST_EFFORT_US)
-                {
-                    self.complete(now_us, false, acts);
-                } else {
-                    self.seek(now_us, lead, false, acts);
-                }
+                self.correction();
+                self.seek(now_us, lead, false, acts);
             }
             return;
         }
@@ -620,17 +629,33 @@ impl Acquisition {
         // reach, waiting cannot earn it: best alignment completes at once.
         let provable = self.window.uncertainty() <= SYNC_US;
         let proven = provable && magnitude < SYNC_US;
+        let bound = self.alignment_bound_us(now_us);
+        let offset_ppm = (magnitude.saturating_mul(1_000_000) / BURST_US)
+            .clamp(MIN_OFFSET_PPM, MAX_OFFSET_PPM);
+        let duration = (u128::from(magnitude) * 1_000_000 * 1_000_000
+            / (u128::from(offset_ppm) * u128::from(lead.rate_gain_ppm.max(1))))
+            .min(u128::from(STALL_US)) as u64;
+        let burst_time = if magnitude <= RATE_RANGE_US && duration <= lead.settle_us {
+            duration
+        } else { 0 };
         if proven
-            || ((!provable || self.best_effort(now_us))
-                && magnitude <= BEST_EFFORT_US)
+            || (bound > SYNC_US && magnitude <= bound)
+            || (!provable && magnitude <= BEST_EFFORT_US)
         {
             self.complete(now_us, proven, acts);
+        } else if magnitude <= MAX_ALIGNMENT_US
+            && now_us.saturating_add(burst_time).saturating_add(lead.settle_us).saturating_add(FADE_US)
+                >= self.started_us.saturating_add(BEST_EFFORT_AFTER_US)
+        {
+            // Another correction cannot be measured before fallback. Keep
+            // nominal playback and sample it until the final bound applies;
+            // do not start a burst then guess that it landed at timer expiry.
         } else if magnitude > RATE_RANGE_US {
+            self.correction();
             self.seek(now_us, lead, false, acts);
         } else {
+            self.correction();
             let nominal = i128::from(self.leader.rate_ppm);
-            let offset_ppm = (magnitude * 1_000_000 / BURST_US)
-                .clamp(MIN_OFFSET_PPM, MAX_OFFSET_PPM);
             let ppm = (nominal
                 + nominal.abs() * i128::from(offset_ppm) / 1_000_000
                     * i128::from(error.signum()))
@@ -638,29 +663,16 @@ impl Acquisition {
                 as i32;
             // Removes offset * duration of error, scaled by the share of a
             // burst this output actually delivers.
-            let duration = (u128::from(magnitude) * 1_000_000 * 1_000_000
-                / (u128::from(offset_ppm) * u128::from(lead.rate_gain_ppm.max(1))))
-                .min(u128::from(STALL_US)) as u64;
             if lead.settle_us < duration {
                 // This output settles after a seek sooner than the burst would take.
                 self.seek(now_us, lead, false, acts);
                 return;
             }
-            // Within the best-effort bound a burst can only improve on what best
-            // effort would accept; when proving its outcome would outlast the
-            // best-effort deadline, the burst completes the handoff instead.
             let until_us = now_us.saturating_add(duration);
-            let last = magnitude <= BEST_EFFORT_US
-                && until_us.saturating_add(lead.settle_us)
-                    > self.started_us.saturating_add(BEST_EFFORT_AFTER_US);
             self.act(now_us, acts, Act::Rate { ppm });
-            if last {
-                self.expected = Some(0);
-            }
             self.phase = Phase::Correcting {
                 until_us,
                 from_error: error,
-                last,
             };
         }
     }

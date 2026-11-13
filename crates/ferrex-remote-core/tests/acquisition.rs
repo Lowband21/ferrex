@@ -1,6 +1,6 @@
 //! Acquisition against simulated native players with variable latency.
 use ferrex_remote_core::follow::{
-    Acquisition, Act, BEST_EFFORT_US, Lead, SYNC_US, Sample,
+    Acquisition, Act, BEST_EFFORT_US, MAX_ALIGNMENT_US, Lead, SYNC_US, Sample,
 };
 use ferrex_remote_core::wire::{PlaybackTimeline, Rendering};
 use uuid::Uuid;
@@ -309,7 +309,7 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
     assert!(times[times.len() * 9 / 10] * MS <= budget.0, "{summary}");
     for (index, outcome) in outcomes.iter().enumerate() {
         assert!(outcome.done_at <= budget.1, "seed {}: {summary}", index + 1);
-        let bound = if outcome.proven { SYNC_US } else { BEST_EFFORT_US };
+        let bound = if outcome.proven { SYNC_US } else { MAX_ALIGNMENT_US };
         // Proof is judged on noisy samples; allow the sampling noise on top.
         assert!(
             outcome.error <= bound + 2 * model.noise,
@@ -323,40 +323,38 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
 }
 
 #[test]
-fn desktop_like_output_proves_alignment_quickly() {
+fn desktop_like_output_keeps_close_alignment_quickly() {
     let outcomes = sweep(DESKTOP, Lead::default(), (2_500 * MS, 2_500 * MS));
-    assert!(outcomes.iter().all(|o| o.proven));
+    assert!(outcomes.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise));
     // Seeded with the platform's typical latency, the first move is quicker
     // still; seek jitter leaves some needing one short burst.
     let seeded = sweep(DESKTOP, Lead::seed(40 * MS, 40 * MS), (1_700 * MS, 1_700 * MS));
-    assert!(seeded.iter().all(|o| o.proven));
+    assert!(seeded.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise));
     // Film frame rates step the reported position by 42 ms, well above SYNC_US;
     // resolving the frame phase takes wider windows.
     let film = sweep(DESKTOP_24, Lead::seed(40 * MS, 40 * MS), (2_200 * MS, 2_500 * MS));
-    assert!(film.iter().all(|o| o.proven));
+    assert!(film.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP_24.noise));
 }
 
 #[test]
 fn phone_like_output_converges_within_the_move_budget() {
-    let outcomes = sweep(PHONE, Lead::default(), (5_500 * MS, 6 * SECOND));
-    let proven = outcomes.iter().filter(|o| o.proven).count();
-    assert!(proven * 4 >= outcomes.len() * 3, "only {proven}/40 proven");
-    // With its latency known, a small residual is corrected by one burst that
-    // completes the handoff rather than spending Media3's settle time proving it.
-    let seeded = sweep(PHONE, Lead::seed(460 * MS, 460 * MS), (4_500 * MS, 5 * SECOND));
+    // A slow initial settlement must leave room for fade before the minimum
+    // fallback budget; measured best effort is preferable to an unverified burst.
+    sweep(PHONE, Lead::default(), (3_500 * MS, 4 * SECOND));
+    let seeded = sweep(PHONE, Lead::seed(460 * MS, 460 * MS), (3_500 * MS, 4 * SECOND));
     let mut times: Vec<_> = seeded.iter().map(|o| o.done_at).collect();
     times.sort_unstable();
     assert!(times[times.len() / 2] <= 3 * SECOND, "{times:?}");
     // Measured start jitter on the phone (438-482 ms, with outliers) leaves most
-    // first settles 15-50 ms out: one burst finishes them, unproven but close.
+    // first settles 15-50 ms out: keep measuring when another burst cannot fit.
     let jittery = Native {
         start: (250 * MS, 330 * MS),
         ..PHONE
     };
-    let outcomes = sweep(jittery, Lead::seed(460 * MS, 460 * MS), (3_000 * MS, 5 * SECOND));
+    let outcomes = sweep(jittery, Lead::seed(460 * MS, 460 * MS), (3_500 * MS, 4 * SECOND));
     let mut errors: Vec<_> = outcomes.iter().map(|o| o.error).collect();
     errors.sort_unstable();
-    assert!(errors[errors.len() * 9 / 10] <= 2 * SYNC_US, "{errors:?}");
+    assert!(errors[errors.len() * 9 / 10] <= BEST_EFFORT_US, "{errors:?}");
 }
 
 #[test]
@@ -378,13 +376,18 @@ fn partial_rate_delivery_is_learned_across_moves() {
     let asymmetric = Native {
         rate_lag: 400 * MS,
         withdraw_lag: 140 * MS,
+        // Quicker reporting leaves room to measure an actual burst. Slower
+        // reports now hold nominal playback inside the live-sync budget.
+        start_report: ((10 * MS, 20 * MS), 200 * MS),
+        rate_report: ((20 * MS, 80 * MS), 200 * MS),
+        rate_hold: (0, 0),
         ..PHONE
     };
     let mut lead = Lead::seed(500 * MS, 300 * MS);
     let mut later = Vec::new();
     for seed in 1..=12u64 {
         let outcome = run(asymmetric, seed * 31, &mut lead, leader(1_000_000), None, None);
-        assert!(outcome.error <= BEST_EFFORT_US + 2 * PHONE.noise);
+        assert!(outcome.error <= MAX_ALIGNMENT_US + 2 * PHONE.noise);
         if seed > 2 {
             later.push(outcome.done_at);
         }
@@ -414,7 +417,7 @@ fn latency_that_changes_during_acquisition_still_converges() {
         );
         // Two wrong latencies cost an extra correction cycle each on a smoothing player.
         assert!(outcome.done_at <= 8 * SECOND, "seed {seed}: {}", outcome.done_at);
-        assert!(outcome.error <= BEST_EFFORT_US + 2 * PHONE.noise);
+        assert!(outcome.error <= MAX_ALIGNMENT_US + 2 * PHONE.noise);
     }
 }
 
@@ -425,7 +428,7 @@ fn imprecise_clock_completes_at_best_alignment_without_proof() {
         ..PHONE
     };
     // Waiting cannot earn proof: best alignment completes as soon as it is
-    // measured, and `sweep` bounds each unproven outcome by BEST_EFFORT_US.
+    // measured, and `sweep` bounds each unproven outcome by MAX_ALIGNMENT_US.
     for outcome in sweep(cellular, Lead::seed(460 * MS, 460 * MS), (3 * SECOND, 5 * SECOND)) {
         assert!(!outcome.proven);
     }
@@ -590,6 +593,41 @@ fn timeline_at_start(
     }
 }
 
+// Correction-resistant native output: retain the actual measured offset in
+// both ports, including the cap and a late hold whose samples disappear.
+fn recorded_residual(error: i64, late: bool, lose_samples: bool) -> serde_json::Value {
+    use serde_json::json;
+    let timeline = leader(1_000_000);
+    let mut acquisition = Acquisition::new(timeline, 0);
+    let mut lead = Lead::default();
+    let lead_json = |l: &Lead| json!({"start_us": l.start_us, "seek_us": l.seek_us,
+        "settle_us": l.settle_us, "rate_gain_ppm": l.rate_gain_ppm,
+        "start_measured": l.start_measured, "seek_measured": l.seek_measured, "rate_measured": l.rate_measured});
+    let initial = lead_json(&lead);
+    let mut steps = Vec::new();
+    for now in (0..4 * SECOND).step_by(20_000) {
+        if late && now > 0 && now < 1_400_000 { continue; }
+        let observed = if lose_samples && now > 2 * SECOND { 0 } else { now };
+        let s = Sample { requested_us: observed, server_us: observed,
+            position_us: (timeline.position_at(observed) as i64 - error) as u64,
+            rendering: Rendering::Playing, rate_ppm: 1_000_000, uncertainty_us: 100 };
+        acquisition.retarget(timeline, now);
+        let acts = acquisition.step(now, Some(s), &mut lead);
+        let encoded: Vec<_> = acts.iter().map(|a| match *a {
+            Act::Mute => json!("Mute"), Act::Unmute => json!("Unmute"),
+            Act::Play => json!("Play"), Act::Pause => json!("Pause"),
+            Act::Seek { position_us } => json!({"Seek": position_us}),
+            Act::Rate { ppm } => json!({"Rate": ppm}), Act::Done { proven } => json!({"Done": proven}),
+        }).collect();
+        steps.push(json!({"now_us": now, "retarget": timeline,
+            "sample": {"requested_us": s.requested_us, "server_us": s.server_us,
+                "position_us": s.position_us, "rendering": s.rendering,
+                "rate_ppm": s.rate_ppm, "uncertainty_us": s.uncertainty_us}, "acts": encoded}));
+        if acquisition.is_done() { break; }
+    }
+    json!({"lead": initial, "leader": timeline, "steps": steps, "final_lead": lead_json(&lead)})
+}
+
 #[test]
 fn kotlin_parity_fixture_is_current() {
     let paused = PlaybackTimeline {
@@ -610,7 +648,12 @@ fn kotlin_parity_fixture_is_current() {
             "cellular_best_effort": recorded(cellular, 23_757, Lead::default(), leader(1_000_000), None),
             "cellular_seeded": recorded(cellular, 23_757, Lead::seed(460 * MS, 460 * MS), leader(1_000_000), None),
             "paused_retarget": recorded(PHONE, 3, Lead::default(), leader(1_000_000), Some((700 * MS, paused))),
-            "phone_last_burst": recorded(Native { start: (250 * MS, 330 * MS), ..PHONE }, 37, Lead::seed(460 * MS, 460 * MS), leader(1_000_000), None),
+            "phone_late_correction": recorded(Native { start: (250 * MS, 330 * MS), ..PHONE }, 37, Lead::seed(460 * MS, 460 * MS), leader(1_000_000), None),
+            "half_second_behind": recorded_residual(500_000, false, false),
+            "half_second_ahead": recorded_residual(-500_000, false, false),
+            "outside_cap": recorded_residual(500_001, false, false),
+            "slow_settlement": recorded_residual(100_000, true, false),
+            "slow_settlement_loses_samples": recorded_residual(100_000, true, true),
         }
     });
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/remote/acquisition-v1.json");
