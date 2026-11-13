@@ -60,9 +60,6 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     includeContinueChannels: Boolean = false): HomeChannelRowReadBinding? {
     val source = homeChannelSource(rendered, includeContinueChannels)
     val ids = (source?.row?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
-    var configuredDemand by remember(feature, source) { mutableStateOf(emptyList<String>()) }
-    // Resume cards are a bounded read independent of the optional Channels row.
-    val demand = (source?.continueIds.orEmpty() + configuredDemand).distinct().take(20)
     var changes by remember(feature) { mutableLongStateOf(0) }
     LaunchedEffect(feature, visible) { if (visible) feature?.changes?.collect { changes++ } }
     val model = remember(feature, changes) { feature?.snapshot() }
@@ -70,6 +67,13 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
         it.server == binding.route.identity.serverId && it.authority == HomeAuthority(binding.policyRevision, binding.corpusRevision)
     } == true }
     val listState = key(feature, binding?.route?.identity) { rememberLazyListState() }
+    // Viewport facts outlive temporary read rejection and source revisions, just
+    // as this list state does. Intersect them with the current saved selection;
+    // recording a visible ID grants no permission to read or play it.
+    var configuredViewport by remember(listState) { mutableStateOf(emptyList<String>()) }
+    val configuredDemand = source?.configuredIds.orEmpty().filter(configuredViewport::contains)
+    // Resume cards are a bounded read independent of the optional Channels row.
+    val demand = (source?.continueIds.orEmpty() + configuredDemand).distinct().take(20)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var foregroundVisit by remember(lifecycle) { mutableLongStateOf(0) }
@@ -95,7 +99,8 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
             if (lifetime.current == null) onImageDemand(emptySet())
         }
     }
-    LaunchedEffect(visit, demand, refresh, rendered.status) {
+    val admitted = current()
+    LaunchedEffect(visit, demand, refresh, rendered.status, admitted) {
         if (current() && rendered.status == HomeStatus.Ready && demand.isNotEmpty() &&
             feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = true) == true) {
             visit.key = feature.homeSummarySnapshot().key
@@ -123,8 +128,8 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
         presentation?.stale == false && presentation.failure == null
     return HomeChannelRowReadBinding(source.row, ids, presentation.takeIf { current() }, listState, ::current, ::cardCurrent, ::identityCurrent,
         onVisibleChannels = { requested ->
-            if (current() && requested.size <= 20 && requested.distinct().size == requested.size && requested.all(ids::contains))
-                configuredDemand = source.configuredIds.filter(requested::contains)
+            if (visit.active && source != null && requested.size <= 20 && requested.distinct().size == requested.size && requested.all(ids::contains))
+                configuredViewport = source.configuredIds.filter(requested::contains)
         }, onRetry = { if (current() && currentHome()?.status == HomeStatus.Ready) {
             if (demand.isEmpty()) onReloadHome()
             else if (feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = true) == true) {

@@ -22,6 +22,43 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, application = Application::class, sdk = [28])
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneHomeContinueChannelsOwnerTest {
+    @Test fun configuredViewportObservedWhileReadIsRejectedLoadsWhenAuthorityReturnsWithoutScrolling() = runTest {
+        val rig = Rig(this)
+        rig.configuredOnly()
+        Runtime(this, rig).use { ui ->
+            ui.drain()
+            assertTrue(rig.transport.homeRequests.isEmpty())
+            rig.authority = false; ui.drain()
+            ui.rows.getValue("channels").onVisibleChannels(listOf(CH_CHANNEL)); ui.drain()
+            assertTrue(rig.transport.homeRequests.isEmpty())
+            assertNull(ui.rows.getValue("channels").presentation)
+            rig.authority = true; ui.drain()
+            // The viewport has emitted only once, while the read was forbidden.
+            assertEquals(listOf(listOf(CH_CHANNEL)), rig.transport.homeRequests.map { it.second.channel_ids })
+            assertEquals(CH_CHANNEL, ui.rows.getValue("channels").presentation!!.cards.single().channelId)
+            assertTrue(rig.transport.mutations.isEmpty())
+        }
+    }
+
+    @Test fun initialForegroundAndSourceRevisionReuseTheSameConfiguredViewportWithoutAnotherEmission() = runTest {
+        val rig = Rig(this)
+        rig.configuredOnly()
+        rig.owner.registry.currentState = Lifecycle.State.STARTED
+        Runtime(this, rig).use { ui ->
+            ui.drain()
+            ui.rows.getValue("channels").onVisibleChannels(listOf(CH_CHANNEL)); ui.drain()
+            assertTrue(rig.transport.homeRequests.isEmpty())
+            rig.owner.registry.currentState = Lifecycle.State.RESUMED; ui.drain()
+            assertEquals(listOf(listOf(CH_CHANNEL)), rig.transport.homeRequests.map { it.second.channel_ids })
+            val first = ui.rows.getValue("channels").presentation!!.key
+            rig.home = rig.home.copy(home = rig.home.home!!.copy(layout_revision = 2, catalog_revision = "updated-catalog")); ui.drain()
+            assertEquals(listOf(listOf(CH_CHANNEL), listOf(CH_CHANNEL)), rig.transport.homeRequests.map { it.second.channel_ids })
+            assertNotEquals(first, ui.rows.getValue("channels").presentation!!.key)
+            assertEquals(CH_CHANNEL, ui.rows.getValue("channels").presentation!!.cards.single().channelId)
+            assertTrue(rig.transport.mutations.isEmpty())
+        }
+    }
+
     @Test fun channelResumeNeedsNoConfiguredShelfAndRetainedActionsLoseAuthorityWithTheVisit() = runTest {
         val rig = Rig(this)
         Runtime(this, rig).use { ui ->
@@ -65,6 +102,8 @@ class PhoneHomeContinueChannelsOwnerTest {
             val currentRow = ui.rows.getValue("channels")
             rig.home = rig.home.copy(home = rig.home.home!!.copy(layout_revision = 2)); ui.drain()
             val afterRevision = rig.transport.homeRequests.size
+            assertEquals(count + 1, afterRevision)
+            assertEquals(listOf(CH_CHANNEL) + configured.take(3), rig.transport.homeRequests.last().second.channel_ids)
             currentRow.onVisibleChannels(configured.takeLast(3)); ui.drain()
             assertEquals(afterRevision, rig.transport.homeRequests.size)
             assertEquals(configured, ui.rows.getValue("channels").channelIds)
@@ -118,6 +157,11 @@ class PhoneHomeContinueChannelsOwnerTest {
             override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = false
         }, { _, _, _ -> null }, scope.backgroundScope, { 100 })
         val played = mutableListOf<Pair<ChannelHomeReadKey, ChannelHomeCardPresentation>>()
+        fun configuredOnly() {
+            home = home.copy(home = home.home!!.copy(continue_channel_ids = emptyList(), rows = listOf(HomeRow(
+                "channels", HomeRowKind.Channels, "Channels", 0, false, false, HomeRowState.Ready, emptyList(), false,
+                source = HomeSource.Channels(1, listOf(CH_CHANNEL))))))
+        }
         init { controller.bind(binding) }
     }
     private class Runtime(private val scope: TestScope, rig: Rig) : AutoCloseable {
