@@ -97,7 +97,10 @@ class PlaybackController(
                 is ApiResult.HttpError -> {
                     val failure = PlaybackFailureMapper.fromHttpStatus(result.code, result.message)
                     if (failure.isAuthFailure) {
-                        _state.value = PlaybackPlayerState.Error(failure)
+                        // A definitive protected-progress refusal retires only
+                        // this still-current native owner; an error state alone
+                        // leaves its player and route installed indefinitely.
+                        invalidateSession(failure)
                     } else {
                         PlaybackDiagnosticLog.warn(PLAYBACK_CONTROLLER_TAG, "Progress report failed: HTTP ${result.code}")
                     }
