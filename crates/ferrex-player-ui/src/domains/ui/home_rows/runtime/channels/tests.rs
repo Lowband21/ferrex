@@ -1184,3 +1184,219 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         server.join().unwrap();
     }
 }
+
+/// Explicit native visual preconditions. The Home response still enters through
+/// the real SDK's capability negotiation and same-login response fence.
+pub(crate) async fn native_visual_home()
+-> (Box<crate::state::State>, std::thread::JoinHandle<()>) {
+    let wire = Arc::new(Mutex::new(None::<HomeResponse>));
+    let cap_wire = wire.clone();
+    let source_wire = wire.clone();
+    let routes: Vec<super::super::layout::tests::ResponseRoute> = vec![
+        Box::new(move |request| {
+            assert!(
+                request.starts_with(
+                    b"GET /api/v1/native-capabilities HTTP/1.1\r\n"
+                )
+            );
+            let wire = cap_wire.lock().unwrap();
+            let wire = wire.as_ref().unwrap();
+            serde_json::to_vec(&serde_json::json!({"status":"success","data":{
+                "schema_version":1,"server_id":wire.server_id,
+                "home":{"version":1,"row_sources":wire.row_sources}
+            }}))
+            .unwrap()
+        }),
+        Box::new(move |request| {
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
+            serde_json::to_vec(&ApiResponse::success(
+                source_wire.lock().unwrap().clone().unwrap(),
+            ))
+            .unwrap()
+        }),
+    ];
+    super::super::layout::tests::fixture_transport(
+        move |initial| {
+            initial.row_sources = Some(HomeRowSourceSupport {
+                version: 1,
+                max_rows: 25,
+                max_attached_collections: 24,
+                channels: Some(HomeChannelsCapabilityV1 {
+                    version: 1,
+                    read_version: 2,
+                    layout_version: 2,
+                    summary_window_limit: 20,
+                }),
+            });
+            let mut source = initial.clone();
+            source.schema_version = 2;
+            source.continue_channel_ids =
+                (0..4).map(|n| Uuid::from_u128(9000 + n)).collect();
+            source.rows.truncate(1);
+            let row = &mut source.rows[0];
+            row.row_key = "continue_watching".into();
+            row.title = "Continue Watching".into();
+            row.kind = HomeRowKind::ContinueWatching;
+            row.collection_id = None;
+            row.definition_revision = None;
+            row.items.truncate(1);
+            row.source = None;
+            // Keep ordinary media beside the channel placements; all art is local.
+            row.items[0].title = "The Lighthouse".into();
+            let prototype = row.clone();
+            for n in 0..4 {
+                let mut later = prototype.clone();
+                later.row_key = format!("native-later-{n}");
+                later.title = format!("Later Home row {}", n + 1);
+                later.kind = HomeRowKind::Collection;
+                later.position = n + 1;
+                source.rows.push(later);
+            }
+            *wire.lock().unwrap() = Some(source);
+        },
+        routes,
+    )
+    .await
+}
+
+/// Directory, summaries and image metadata here are declared visual fixtures,
+/// not server mutation receipts. They use the already admitted Home selection.
+pub(crate) async fn install_native_visual_cards(
+    state: &mut crate::state::State,
+) {
+    read_source_home(state).await;
+    let keys: Vec<_> = (0..4)
+        .map(|n| ChannelKey {
+            channel_id: Uuid::from_u128(9000 + n),
+            kind: ChannelKind::Personal,
+        })
+        .collect();
+    let directory = data(state)
+        .directory
+        .clone()
+        .expect("current selected Home directory");
+    drop(update(
+        state,
+        Message::Directory(directory, Ok(Some(keys.clone()))),
+    ));
+    let visibility = visible_receipt(state, &keys, true);
+    drop(update(state, visibility));
+    let read = data(state)
+        .summaries
+        .clone()
+        .expect("current selected summary window");
+    let item = |index: u128, title: &str| ChannelSummaryItemV1 {
+        media_id: MediaID::Movie(MovieID(Uuid::from_u128(9100 + index))),
+        canonical_media_key: None,
+        title: title.into(),
+        occurrence_id: Some(Uuid::from_u128(9200 + index)),
+        turn_id: Some(Uuid::from_u128(9300 + index)),
+        source_id: Some(Uuid::from_u128(9400 + index)),
+    };
+    let titles = [
+        "Evening cinema",
+        "One poster, one programme",
+        "Artwork unavailable",
+        "An exceptionally long channel name that must remain readable beside its current programme and Resume action",
+    ];
+    let cards = keys
+        .iter()
+        .enumerate()
+        .map(|(n, key)| HomeChannelSummaryV1 {
+            channel_id: key.channel_id,
+            kind: ChannelSummaryKindV1::Personal,
+            title: titles[n].into(),
+            definition_revision: 1,
+            session_id: Uuid::from_u128(9500 + n as u128),
+            session_revision: 2,
+            server_state: ChannelSummaryServerStateV1::Personal(
+                PersonalSessionStatus::Paused,
+            ),
+            follow_role: None,
+            source_count: 2,
+            future_empty: false,
+            current: Some(item(n as u128 * 2, "The Lighthouse")),
+            next_preview: Some(item(n as u128 * 2 + 1, "Arrival")),
+            preview_revision: Some("native-visual-1".into()),
+            preview_stale: false,
+        })
+        .collect();
+    drop(update(
+        state,
+        Message::Summaries(
+            read,
+            Ok(Some(HomeChannelSummariesV1 {
+                version: 1,
+                mode: ChannelMode::default(),
+                cards,
+                unavailable_channel_ids: vec![],
+            })),
+        ),
+    ));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../design/assets/curated-cinema-001");
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let handles: Vec<_> = manifest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|work| {
+            let image = image::load_from_memory(
+                &std::fs::read(
+                    root.join(work["poster"]["path"].as_str().unwrap()),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+            .to_rgba8();
+            iced::widget::image::Handle::from_rgba(
+                image.width(),
+                image.height(),
+                image.into_raw(),
+            )
+        })
+        .collect();
+    let quality = state.domains.settings.display.library_poster_quality;
+    for n in 0..8u128 {
+        // First/long-name cards use two disclosed posters; second shares one IID;
+        // third has positively known missing art. No undisclosed grid tiles.
+        let poster = if n / 2 == 2 {
+            None
+        } else {
+            Some(Uuid::from_u128(9600 + if n / 2 == 1 { 0 } else { n % 2 }))
+        };
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(9100 + n)));
+        let d = super::data_mut(state);
+        d.artwork
+            .insert(media, super::ArtworkMetadata::Movie { poster });
+        d.artwork_seen.insert(media);
+        if let Some(iid) = poster {
+            state.image_service.mark_loaded(
+                &ferrex_core::player_prelude::ImageRequest::new(
+                    iid,
+                    ferrex_core::player_prelude::ImageSize::Poster(quality),
+                ),
+                handles[(iid.as_u128() - 9600) as usize].clone(),
+                0,
+            );
+        }
+    }
+    // Ordinary neighbouring movie uses the first curated poster too.
+    for size in [quality, ferrex_core::player_prelude::PosterSize::W342] {
+        state.image_service.mark_loaded(
+            &ferrex_core::player_prelude::ImageRequest::new(
+                Uuid::from_u128(8),
+                ferrex_core::player_prelude::ImageSize::Poster(size),
+            ),
+            handles[0].clone(),
+            0,
+        );
+    }
+    super::data_mut(state).artwork_read = None;
+    super::super::initialize(state);
+    assert_eq!(super::slots_for_row(state, "continue_watching").len(), 4);
+}

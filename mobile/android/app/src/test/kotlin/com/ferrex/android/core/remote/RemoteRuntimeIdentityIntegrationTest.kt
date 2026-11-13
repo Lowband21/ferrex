@@ -47,6 +47,35 @@ class RemoteRuntimeIdentityIntegrationTest {
     @Before fun main() { Dispatchers.setMain(dispatcher) }
     @After fun reset() { ContentAccessAuthority.publish(null, null, null, 0); Dispatchers.resetMain() }
 
+    @Test fun nativeFailureAndHalfOpenIdleRecoverRosterWithoutReplacingRuntimeOrPlayer() = runTest(dispatcher) {
+        Fixture(backgroundScope).use { f ->
+            f.start(this)
+            until("initial online roster") { f.runtime.roster.roster.value?.devices?.size == 1 }
+            val identity = f.runtime.you.value
+            val launch = f.host.launchId
+            val initialConnections = f.connections.get()
+            f.native.failNextPosition = true
+            until("sampler failure reconnects instead of killing its loop") {
+                f.connections.get() > initialConnections && f.runtime.roster.roster.value?.devices?.size == 1
+            }
+            assertEquals(identity, f.runtime.you.value)
+            assertEquals(launch, f.host.launchId)
+            assertEquals(0, f.native.releases)
+            val beforeIdle = f.connections.get()
+            f.respondToPings = false
+            // Model a suspended main loop resuming after the peer silently
+            // stopped answering, while OkHttp still accepts writes.
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+            until("resume detects the half-open socket and reloads roster") {
+                f.connections.get() > beforeIdle && f.runtime.roster.roster.value?.devices?.size == 1
+            }
+            assertEquals(identity, f.runtime.you.value)
+            assertEquals(launch, f.host.launchId)
+            assertEquals(1, f.native.preparations)
+            assertEquals(0, f.native.releases)
+        }
+    }
+
     @Test fun receivedPausedPlayerSurvivesMissingIdentityAndSameLoginRegrantThenResumesAndSeeks() = runTest(dispatcher) {
         Fixture(backgroundScope).use { f ->
             f.start(this)
@@ -210,6 +239,8 @@ class RemoteRuntimeIdentityIntegrationTest {
         var installed: BoundPlaybackSession? = null
         var admissions = 0
         var definiteLoss = false
+        val connections = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var respondToPings = true
 
         init {
             check(storage.commitSession(AuthSessionRecord(origin, "fixture-token", "fixture-refresh", "Fixture", user.id,
@@ -218,11 +249,15 @@ class RemoteRuntimeIdentityIntegrationTest {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                     "/api/v1/remote" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
+                            connections.incrementAndGet()
                             webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(ServerFrame.Welcome(WelcomePayload(you, boot, 0u))))
+                            webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(ServerFrame.Roster(RosterPayload(boot, 1u,
+                                listOf(Device(DeviceKey(you.account_id, Id(uuid(80))), Presence.Online, Caps(true, false),
+                                    DeviceState("Other fixture device", true, false, 1_000_000u, null)))))))
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val frame = RemoteWire.json.decodeFromString<ClientFrame>(text)
-                            if (frame is ClientFrame.Ping) webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(
+                            if (respondToPings && frame is ClientFrame.Ping) webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(
                                 ServerFrame.Pong(PongPayload(frame.value.c0, frame.value.c0, frame.value.c0))))
                         }
                     })
@@ -289,6 +324,7 @@ class RemoteRuntimeIdentityIntegrationTest {
     }
 
     private class NativePlayer : SessionPlayer {
+        var failNextPosition = false
         var wanted = false
         override var positionMs = 0L
         override val durationMs = 100_000L
@@ -302,7 +338,10 @@ class RemoteRuntimeIdentityIntegrationTest {
         override val media3 = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
             when (method.name) {
                 "getPlaybackState" -> if (preparations > 0) Player.STATE_READY else Player.STATE_IDLE
-                "getCurrentPosition" -> positionMs
+                "getCurrentPosition" -> {
+                    if (failNextPosition) { failNextPosition = false; error("Synthetic one-shot native read failure") }
+                    positionMs
+                }
                 "getDuration" -> durationMs
                 "getPlayWhenReady", "isPlaying" -> wanted
                 "isCommandAvailable" -> true

@@ -3668,3 +3668,158 @@ async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identi
         }
     }
 }
+
+/// Draw the actual root view and native shader pipeline. This intentionally
+/// does not process subscription timers or claim a composited desktop window.
+impl Frame {
+    fn capture_native_root(&mut self, path: &std::path::Path) {
+        use iced::advanced::Renderer as _;
+        for _ in 0..3 {
+            self.renderer.clear();
+            let mut element = view(&self.state);
+            self.tree.diff(&element);
+            let node = element.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(Size::ZERO, self.size),
+            );
+            element.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+                    &self.state,
+                    self.state.windows.get(WindowKind::Main),
+                ),
+                &renderer::Style {
+                    text_color: iced::Color::WHITE,
+                },
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &Rectangle::with_size(self.size),
+            );
+            let rgba = self.renderer.screenshot(
+                Size::new(self.size.width as u32, self.size.height as u32),
+                1.0,
+                iced::Color::from_rgb8(10, 17, 23),
+            );
+            image::save_buffer_with_format(
+                path,
+                &rgba,
+                self.size.width as u32,
+                self.size.height as u32,
+                image::ColorType::Rgba8,
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "explicit native visual capture; isolated XDG, local artwork and renderer required"]
+async fn native_continue_channel_collage_and_tenfoot_focus() {
+    use crate::domains::ui::home_rows::{self, runtime::channels};
+    let output = std::path::PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("isolated capture directory"),
+    );
+    std::fs::create_dir_all(&output).unwrap();
+    {
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        fonts.load_font(
+            include_bytes!(
+                "../../../../../../../design/assets/fonts/Inter.ttf"
+            )
+            .as_slice(),
+        );
+        fonts.load_font(lucide_icons::lucide_font_bytes());
+    }
+    let mut receipt = vec![];
+    for (name, mode, size) in [
+        (
+            "desktop-mixed-all-cases",
+            crate::state::InterfaceMode::Desktop,
+            Size::new(2560.0, 1440.0),
+        ),
+        (
+            "desktop-mixed-normal",
+            crate::state::InterfaceMode::Desktop,
+            Size::new(1440.0, 900.0),
+        ),
+        (
+            "tenfoot-mixed",
+            crate::state::InterfaceMode::TenFoot,
+            Size::new(1920.0, 1080.0),
+        ),
+    ] {
+        let (state, server) = channels::tests::native_visual_home().await;
+        let mut frame = Frame::new(state).await;
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.interface_mode = mode;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        frame.state.domains.ui.state.scaled_layout =
+            crate::infra::constants::layout::calculations::ScaledLayout::new(
+                1.0,
+                crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+            );
+        channels::tests::install_native_visual_cards(&mut frame.state).await;
+        server.join().unwrap();
+        let slots =
+            home_rows::channel_slots_for_row(&frame.state, "continue_watching");
+        assert_eq!(slots.len(), 4);
+        let counts: Vec<_> = slots
+            .iter()
+            .map(|slot| channels::collage_artwork(&frame.state, slot).len())
+            .collect();
+        assert_eq!(
+            counts,
+            [2, 1, 0, 2],
+            "only distinct disclosed loaded artwork may paint the collage"
+        );
+        frame.capture_native_root(&output.join(format!("{name}.png")));
+        if mode.is_tenfoot() {
+            use crate::domains::ui::views::tenfoot::home::{
+                LayoutFocusId, TenFootFocusId, TenFootHomeMessage,
+            };
+            let slot = &slots[0];
+            let focus = TenFootFocusId::Layout(LayoutFocusId::Channel {
+                visit: home_rows::visit(&frame.state),
+                row_key: slot.row_key().into(),
+                channel_id: slot.channel_id(),
+                key: slot.key(),
+                action: home_rows::ChannelAction::PlayOrResume,
+            });
+            let task = frame.output(DomainMessage::Ui(
+                TenFootHomeMessage::Focus(focus).into(),
+            ));
+            frame.drain(task).await;
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Right))
+                .await;
+            let focused = frame
+                .state
+                .domains
+                .ui
+                .state
+                .tenfoot_home
+                .focus_id
+                .clone()
+                .expect("production Home focus");
+            let id = Id::from(
+                crate::domains::ui::views::tenfoot::home::focus_name(&focused),
+            );
+            frame.assert_native_action_visible(&id);
+            frame
+                .capture_native_root(&output.join("tenfoot-mixed-focused.png"));
+        }
+        receipt.push(serde_json::json!({"case":name,"size":[size.width,size.height],"collage_loaded_counts":counts,"row_channel_ids":slots.iter().map(|slot|slot.channel_id()).collect::<Vec<_>>(),"schema":home_rows::snapshot(&frame.state).unwrap().wire().schema_version}));
+    }
+    std::fs::write(output.join("native-channel-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({
+        "cases":receipt,"artwork":"existing local curated-cinema-001 manifest; no downloads",
+        "authority":"real bounded loopback capabilities and schema-2 Home SDK admission; current directory/summaries and image metadata explicitly seeded after that admission",
+        "limits":["native production root view with actual shader renderer, not a composited window","capture-only Resume label; no playback start or backend mutation","fixed visual preconditions do not establish live visibility subscriptions or physical controller input"]
+    })).unwrap()).unwrap();
+}

@@ -1,7 +1,7 @@
 //! One bounded, non-executable Home channel projection. API and operation
 //! authority stay with the existing channel owners; no media-window identity.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use super::super::presentation::{
     ChannelAction, ChannelCard, ChannelFocus, ChannelKey, ChannelKind,
     ChannelProjection, ChannelSlot, ConfiguredChannels,
