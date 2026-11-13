@@ -740,6 +740,14 @@ internal class PlaybackSessionHost(
         }
         val captured = player
         val capturedSession = live
+        // A retained EOF lease permits ownership settlement/queue continuation,
+        // never a native replay of an already closed identified ordinary viewing.
+        // Replay must enter its fresh Begin; volume remains independent.
+        if (capturedSession?.terminalReported == true && capturedSession.context != null &&
+            capturedSession.context !is ChannelExecutionContext && control !is PlaybackControl.Volume && control !is PlaybackControl.Muted) {
+            completed(PlaybackControlResult.Rejected)
+            return false
+        }
         val channel = context as? ChannelExecutionContext
         if (channel != null && control is PlaybackControl.SetPlaying) {
             fun admitted() = !cleared && !remoteSelected && captured != null && player === captured && live === capturedSession &&

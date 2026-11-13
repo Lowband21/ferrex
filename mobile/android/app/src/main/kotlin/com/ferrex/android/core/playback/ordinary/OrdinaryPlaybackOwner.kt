@@ -86,6 +86,9 @@ internal class OrdinaryPlaybackOwner(
         var capturedServiceEof: OrdinaryServiceEofPort? = null
         var canonicalEofContinuationPending = false
         var queueEofCurrent: (() -> Boolean)? = null
+        var queueEofConfirmed = false
+        var queueEofConsumed = false
+        var queueEofDispatching = false
         init {
             // Uncertain observations retain their original ID/body. Later heartbeats cannot
             // overtake them, but a transient network error must not stop progress forever.
@@ -93,7 +96,7 @@ internal class OrdinaryPlaybackOwner(
                 var failures = 0
                 while (isActive && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)) {
                     delay(if (failures == 0) 1_000 else (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000))
-                    if ((record.pending != null || staged != null || record.terminalIntent != null || latestCheckpoint.get() != null) && current()) {
+                    if ((record.pending != null || staged != null || record.terminalIntent != null || latestCheckpoint.get() != null) && (current() || terminalReconciliationCurrent(this@Session))) {
                         val result = retryObservation(issued.operationId)
                         failures = if (result is ApiResult.Success) 0 else failures + 1
                     }
@@ -274,6 +277,7 @@ internal class OrdinaryPlaybackOwner(
                 session.writer.current() && authorized(issued.route) },
             flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
             ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) },
+            resumeEnded = { resumeQueueEof(session) },
             replay = requestReplay?.let { request -> { current, complete ->
                 request(issued.route.copy(startOver = true, startPositionSeconds = 0.0), current, complete)
             } })
@@ -346,7 +350,7 @@ internal class OrdinaryPlaybackOwner(
     suspend fun retryObservation(beginOperationId: WireUuid): ApiResult<Unit> {
         val session = sessions[beginOperationId] ?: return stale()
         return try { session.serial.withLock {
-            if (!session.nativeCurrent()) return@withLock stale()
+            if (!session.nativeCurrent() && !terminalReconciliationCurrent(session)) return@withLock stale()
             session.staged?.takeIf { it.phase == OrdinaryJournalPhase.Closed && it.serviceEofFactJson != null }?.let { retained ->
                 val owner = session.capturedServiceEof ?: return@withLock stale()
                 if (!owner.current()) return@withLock stale()
@@ -373,9 +377,54 @@ internal class OrdinaryPlaybackOwner(
             }
         } } catch (_: Exception) { mutable.value = session.staged ?: session.record; queueEofFailed(session); storageFailure() }
     }
+    /** Reuses the positively acknowledged original EOF after follower promotion.
+     * A false queue callback means authority is still held elsewhere; retain the
+     * closed viewing's native lease rather than dropping its only continuation. */
+    private fun resumeQueueEof(session: Session): Boolean {
+        if (!session.queueEofConfirmed || session.queueEofConsumed || session.queueEofDispatching) return false
+        if (session.queueEofCurrent?.invoke() != true || !session.nativeCurrent() || !session.writer.current() || !authorized(session.issued.route)) {
+            session.queueEofConsumed = true
+            session.canonicalEofContinuationPending = false
+            return false
+        }
+        session.queueEofDispatching = true
+        processScope.launch {
+            try {
+                kotlinx.coroutines.yield() // Ordinary admission must not run under the outgoing observation lock.
+                if (session.queueEofCurrent?.invoke() == true && session.nativeCurrent() && session.writer.current() && authorized(session.issued.route)) {
+                    if (onQueueEofCommitted?.invoke(session.issued.route) == true) {
+                        session.queueEofConsumed = true
+                        session.canonicalEofContinuationPending = false
+                    }
+                } else {
+                    session.queueEofConsumed = true
+                    session.canonicalEofContinuationPending = false
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { queueEofFailed(session) }
+            finally { session.queueEofDispatching = false }
+        }
+        return true
+    }
     private fun queueEofFailed(session: Session) {
-        if ((session.staged ?: session.record).terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
-            session.writer.current() && authorized(session.issued.route)) onQueueEofFailed?.invoke(session.issued.route)
+        if (!session.queueEofConsumed && (session.staged ?: session.record).terminalIntent?.terminal == OrdinaryTerminal.Eof && session.queueEofCurrent?.invoke() == true &&
+            session.writer.current() && authorized(session.issued.route)) {
+            val launch = host.launchId
+            val end = host.retainedNativeEnd(launch, host.nativeGeneration)
+            try { onQueueEofFailed?.invoke(session.issued.route) } finally {
+                // The original observation stays in the journal. Retiring this
+                // output proves neither rollback nor permission to replay EOF.
+                session.queueEofConsumed = true
+                session.canonicalEofContinuationPending = false
+                if (end != null && host.launchId == end.launch && host.nativeGeneration == end.generation && host.activeRoute == end.route)
+                    host.finish(launch, authorized = false, priorityStop = true)
+            }
+        }
+    }
+    private fun terminalReconciliationCurrent(session: Session): Boolean {
+        val retained = session.staged ?: session.record
+        return retained.phase != OrdinaryJournalPhase.Rejected && retained.terminalIntent != null &&
+            session.writer.current() && authorized(session.issued.route)
     }
     private suspend fun sendPending(session: Session): ApiResult<Unit> {
         val result = sendPendingAttempt(session)
@@ -415,7 +464,7 @@ internal class OrdinaryPlaybackOwner(
         }
         if (session.record.replacementSourceExecutionId != null) return ApiResult.NetworkError("Source Stop belongs to its original coupled replacement phase")
         if (session.record.transferSourceExecutionId != null) return ApiResult.NetworkError("Source Heartbeat belongs to its original paired transfer phase")
-        if (!session.current()) return stale()
+        if (!session.current() && !terminalReconciliationCurrent(session)) return stale()
         // Reconfirm even a recovered/retried pending body before HTTP; never trust an unconfirmed draft.
         val sender = session.writer // Capture this exact authority before any persistence/dispatcher hop.
         persist(session, session.record.copy(lastDispatchEndpoint = sender.scope))
@@ -436,24 +485,19 @@ internal class OrdinaryPlaybackOwner(
         val continueQueue = receipt.playbackClosed && request.terminal == OrdinaryTerminal.Eof &&
             session.record.terminalIntent?.serviceBoundaryId == null && onQueueEofCommitted != null &&
             host.context === session.issued.context
-        if (continueQueue) session.canonicalEofContinuationPending = true
+        if (continueQueue && !session.queueEofConsumed) session.canonicalEofContinuationPending = true
         try {
             persist(session, session.record.copy(reporterRevision = receipt.viewingRevision, lastReceipt = receipt, pending = null,
                 phase = if (receipt.playbackClosed) OrdinaryJournalPhase.Closed else OrdinaryJournalPhase.Installed))
             if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
         } catch (failure: Exception) {
-            session.canonicalEofContinuationPending = false
+            queueEofFailed(session)
             throw failure
         }
-        if (continueQueue) processScope.launch {
-            // Release the outgoing observation lock before ordinary admission starts.
-            try {
-                kotlinx.coroutines.yield()
-                if (session.queueEofCurrent?.invoke() == true) onQueueEofCommitted?.invoke(session.issued.route)
-            } finally {
-                session.canonicalEofContinuationPending = false
-            }
-        }.invokeOnCompletion { session.canonicalEofContinuationPending = false }
+        if (continueQueue && !session.queueEofConsumed) {
+            session.queueEofConfirmed = true
+            resumeQueueEof(session)
+        }
         return ApiResult.Success(Unit)
     }
     private suspend fun completeCanonicalEof(session: Session, owner: OrdinaryServiceEofPort, fact: kotlinx.serialization.json.JsonObject,

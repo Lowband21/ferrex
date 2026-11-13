@@ -442,9 +442,12 @@ class RemoteAdapterCancellationTest {
         val binding=BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},
             preparationSource=PlaybackPreparationSource {ApiResult.Success(PreparedPlayback(route(item),"https://example.test/synthetic",0,60))},
             ended={_,_->ends++})
-        host.launchReceived(BoundPlaybackTarget(route(item),binding),0.0,false);runCurrent()
+        val context=object: PlaybackContext { override val kind=PlaybackContextKind.Ordinary }
+        assertTrue(host.launchExecution(PlaybackExecution(context,route(item),binding,MutableStateFlow(Unit)),origin=PlaybackInputOrigin.Receiver))
+        runCurrent()
         val launch=host.launchId;val generation=host.nativeGeneration
-        assertTrue(host.quiesceForTransfer(launch,requireNotNull(host.context)))
+        assertSame(context,host.context)
+        assertTrue(host.quiesceForTransfer(launch,context))
         made.last().events.ended();made.last().events.ended()
         assertEquals(0,ends)
         assertNotNull(host.retainedNativeEnd(launch,generation))
@@ -456,6 +459,23 @@ class RemoteAdapterCancellationTest {
         assertEquals(1,ends)
         host.finish(priorityStop=true)
         assertNull(host.retainedNativeEnd(launch,generation))
+    }
+
+    @Test fun retainedIdentifiedEofDoesNotAuthorizeNativeReplayOfTheClosedViewing()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val item=Item(id(),Kind.Video)
+        val context=object: PlaybackContext { override val kind=PlaybackContextKind.Ordinary }
+        val binding=BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},
+            preparationSource=PlaybackPreparationSource {ApiResult.Success(PreparedPlayback(route(item),"https://example.test/synthetic",0,60))},
+            ended={_,_->})
+        assertTrue(host.launchExecution(PlaybackExecution(context,route(item),binding,MutableStateFlow(Unit)),origin=PlaybackInputOrigin.Receiver))
+        runCurrent()
+        made.last().duration=10_000;made.last().position=10_000
+        made.last().events.ended()
+        val input=host.localMutationSequence
+        assertFalse(host.dispatchControl(PlaybackControl.Seek(1000)))
+        assertEquals(input,host.localMutationSequence)
+        assertTrue(made.last().seekPositions.isEmpty())
+        assertNotNull(host.retainedNativeEnd(host.launchId,host.nativeGeneration))
     }
 
     @Test fun rejectedNativeControlDoesNotAdvanceInputFenceOrResurrectCancelledFollow()=runTest(dispatcher) {

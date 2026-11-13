@@ -120,7 +120,18 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             if(it.body is CommandBody.LoadChannel || it.body is CommandBody.ExitChannel) channels?.cancelRemoteCommand(it.id.value)
         }
     }
-    private fun stop() { sourceExit=null;cancelLoads(); restoreOutput(); aligned=null; launched=null; template=null; host.finish(priorityStop=true); state=state.copy(session=null); publish() }
+    private fun stop() {
+        // Retire adapter authority before touching a broken native output. Each
+        // cleanup step can fail independently; none may leave an old follower
+        // installed so that every subsequent Welcome repeats the same failure.
+        sourceExit=null;fadeStart=null;aligned=null;launched=null;template=null
+        state=state.copy(session=null)
+        try { cancelLoads() } finally {
+            try { restoreOutput() } finally {
+                try { host.finish(priorityStop=true) } finally { publish() }
+            }
+        }
+    }
     fun cancelUnpromoted() {
         if(template?.role==Role.Follower || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop() else cancelLoads()
     }
@@ -342,7 +353,11 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 val applied=when(val action=value.action) {
                     Action.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
                     Action.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
-                    is Action.Seek -> host.dispatchControl(PlaybackControl.Seek((action.value.us/1000u).toLong()),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
+                    is Action.Seek -> {
+                        val requested=(action.value.us/1000u).toLong()
+                        val effective=host.player?.duration?.takeIf {it>0}?.let {requested.coerceAtMost(it)} ?: requested
+                        host.dispatchControl(PlaybackControl.Seek(effective),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
+                    }
                     is Action.Next -> false
                 }
                 if(applied) {

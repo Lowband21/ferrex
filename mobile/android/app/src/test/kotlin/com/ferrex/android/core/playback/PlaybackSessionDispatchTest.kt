@@ -426,7 +426,8 @@ class PlaybackSessionDispatchTest {
                     players.single().position = 12000
                     players.single().events.paused()
                     withTimeout(2000) {
-                        while (invalidated == previousInvalidations) delay(10)
+                        // The HTTP refusal callback is not the native retirement acknowledgement.
+                        while (invalidated == previousInvalidations || owner.activeRoute != null) delay(10)
                     }
                     assertEquals(previousInvalidations + 1, invalidated)
                     assertNull(owner.activeRoute)

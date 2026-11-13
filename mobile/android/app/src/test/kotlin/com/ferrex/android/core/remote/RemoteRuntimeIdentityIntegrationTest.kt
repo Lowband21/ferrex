@@ -76,6 +76,25 @@ class RemoteRuntimeIdentityIntegrationTest {
         }
     }
 
+    @Test fun persistentFollowerGainFailureRetiresOnlyBrokenPlaybackAndRecoversRoster() = runTest(dispatcher) {
+        Fixture(backgroundScope).use { f ->
+            f.start(this, Role.Follower)
+            until("initial follower roster") { f.runtime.roster.roster.value?.devices?.size == 1 }
+            val identity = f.runtime.you.value
+            val before = f.connections.get()
+            f.native.failGain = true
+            f.respondToPings = false
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+            until("broken follower cleanup cannot reject every new Welcome") {
+                f.connections.get() > before && f.runtime.roster.roster.value?.devices?.size == 1 && f.host.activeRoute == null
+            }
+            assertEquals(identity, f.runtime.you.value)
+            assertEquals(1, f.native.releases)
+            assertNull(f.runtime.state.value?.session)
+            assertTrue(f.native.failGain)
+        }
+    }
+
     @Test fun receivedPausedPlayerSurvivesMissingIdentityAndSameLoginRegrantThenResumesAndSeeks() = runTest(dispatcher) {
         Fixture(backgroundScope).use { f ->
             f.start(this)
@@ -274,7 +293,7 @@ class RemoteRuntimeIdentityIntegrationTest {
                 ContentAccessSnapshot(session.user.id, uuid(10), epoch, epoch, listOf(library),
                     Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(300).toString()), epoch)
         }
-        suspend fun start(test: TestScope) {
+        suspend fun start(test: TestScope, role: Role = Role.Leader) {
             assertEquals(origin to user.id, auth.readStoredSession())
             assertNotNull(auth.authenticatedDeviceIdentity())
             publishGrant(1)
@@ -295,7 +314,7 @@ class RemoteRuntimeIdentityIntegrationTest {
                 // received session; no private Adapter or identity fields are replaced.
                 awaitRuntime { runtime.you.value == you }
                 frame(CommandPayload(Id(uuid(20)), IntentKey(you, Id(uuid(21))), CommandBody.Load(
-                    Load(sessionId, OwnerRev(1u), item, From.At(At(37_000_000u)), Start.Paused, emptyList(), Role.Leader))))
+                    Load(sessionId, OwnerRev(1u), item, From.At(At(37_000_000u)), if (role == Role.Follower) Start.Prepare else Start.Paused, emptyList(), role))))
                 awaitRuntime { native.preparations == 1 && runtime.state.value?.session?.rendering == Rendering.Paused }
             }
             assertEquals(37_000L, native.positionMs)
@@ -325,6 +344,7 @@ class RemoteRuntimeIdentityIntegrationTest {
 
     private class NativePlayer : SessionPlayer {
         var failNextPosition = false
+        var failGain = false
         var wanted = false
         override var positionMs = 0L
         override val durationMs = 100_000L
@@ -349,7 +369,7 @@ class RemoteRuntimeIdentityIntegrationTest {
                 "getPlaybackParameters" -> parameters
                 "setPlaybackParameters" -> { parameters = args!![0] as PlaybackParameters; null }
                 "getVolume" -> gain
-                "setVolume" -> { gain = args!![0] as Float; null }
+                "setVolume" -> { if (failGain) error("Persistent synthetic native gain failure"); gain = args!![0] as Float; null }
                 "setPlayWhenReady" -> { wanted = args!![0] as Boolean; controls += "play:$wanted"; null }
                 "seekTo" -> { positionMs = (args!!.last() as Number).toLong(); controls += "seek:$positionMs"; null }
                 "hashCode" -> System.identityHashCode(self)

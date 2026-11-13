@@ -151,6 +151,86 @@ class OrdinaryPlaybackOwnerTest {
     }
 
 
+    @Test fun confirmedFollowerEofRetainsOriginalReceiptUntilAuthorityReturnsOnce() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var follower = true; var advances = 0
+            f.owner.onQueueEofCommitted = {
+                if (follower) false else { advances++; f.host.finish(authorized = false, priorityStop = true); true }
+            }
+            f.position = 100_000; f.events.ended(); runCurrent()
+            val launch = f.host.launchId; val native = f.host.nativeGeneration
+            val original = f.observations.single()
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.state.value!!.phase)
+            assertEquals(0, advances)
+            assertNotNull(f.host.retainedNativeEnd(launch, native))
+            assertFalse(f.host.resumeRetainedNativeEnd(launch + 1, native))
+            follower = false // The same authority entry used only after a matching Adopt.
+            assertTrue(f.host.resumeRetainedNativeEnd(launch, native)); runCurrent()
+            assertEquals(1, advances)
+            assertNull(f.host.activeRoute)
+            assertEquals(listOf(original), f.observations)
+            assertFalse(f.host.resumeRetainedNativeEnd(launch, native)); runCurrent()
+            assertEquals(1, advances)
+            assertEquals(original.commandId, f.owner.recoverFacts(issued.operationId)!!.lastReceipt!!.commandId)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun followerEofWaitsForTheOriginalUncertainHeartbeatEvenAfterAuthorityReturns() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var follower = true; var advances = 0
+            f.owner.onQueueEofCommitted = { if (follower) false else { advances++; f.host.finish(authorized = false, priorityStop = true); true } }
+            f.loseObservation = true
+            f.events.paused(); runCurrent()
+            val original = f.observations.single()
+            f.position = 100_000; f.events.ended(); runCurrent()
+            val launch = f.host.launchId; val native = f.host.nativeGeneration
+            follower = false
+            assertFalse(f.host.resumeRetainedNativeEnd(launch, native))
+            assertEquals(0, advances)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
+            assertEquals(original, f.observations[1])
+            assertEquals(OrdinaryTerminal.Eof, f.observations[2].terminal)
+            assertEquals(1, advances)
+            assertNull(f.host.activeRoute)
+            assertFalse(f.host.resumeRetainedNativeEnd(launch, native))
+            assertEquals(3, f.observations.size)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun uncertainTerminalReceiptRetiresEndedOutputAndReconcilesOnlyItsOriginalBody() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var advances = 0
+            f.owner.onQueueEofCommitted = { advances++; true }
+            f.loseObservation = true
+            f.position = 100_000; f.events.ended(); runCurrent()
+            val original = f.observations.single()
+            val retained = f.owner.recoverFacts(issued.operationId)!!.pending!!.body
+            assertNull(f.host.activeRoute)
+            assertEquals(0, advances)
+            f.nativeOwned = false // Production readback also stops naming a released native owner.
+            f.current = false
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.HttpError)
+            assertEquals(1, f.observations.size)
+            f.current = true
+            // Native retirement does not clear, replace or replay the original EOF operation.
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
+            assertEquals(listOf(original, original), f.observations)
+            assertEquals(connectedJson.encodeToString(original), retained)
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertEquals(0, advances)
+            assertEquals(1, f.preparations)
+        } finally { f.host.close(); process.cancel() }
+    }
+
     @Test fun queueEofAcknowledgementCannotAdvanceAfterNewLocalInputOnTheSameLaunch() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)
