@@ -398,6 +398,81 @@ class RemoteAdapterCancellationTest {
         assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
         gate.complete(Unit);sampling.join();assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
     }
+    @Test fun followerEofIsConsumedOnceOnlyAfterMatchingAdoptionAndLateAdoptCannotReviveIt()=runTest(dispatcher) {
+        for (advance in listOf(false,true)) {
+            val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video);val next=Item(id(),Kind.Video)
+            val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L
+            var ends=0;var consumed=false;var continuations=0
+            val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+            lateinit var adapter: RemoteAdapter
+            val binding=BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},
+                preparationSource=PlaybackPreparationSource {ApiResult.Success(PreparedPlayback(route(item),"https://example.test/synthetic",0,60))},
+                ended={_,_->ends++},resumeEnded={
+                    if(consumed || adapter.state.session?.role!=Role.Leader) false else {
+                        consumed=true;continuations++
+                        if(advance) host.launchReceived(admitted(host,route(next)).value,0.0,false)
+                        else host.finish(priorityStop=true)
+                        true
+                    }
+                })
+            adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{PlaybackAdmission.Ready(BoundPlaybackTarget(route(it),binding))},{},{c,r->results+=c to r},
+                DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={
+                    OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,false,true,false,true,1f,1f,null,10_000_000)
+                })
+            host.onNativePlaybackEnded=adapter::nativePlaybackEnded
+            adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+            val native=made.last();native.position=10_000;native.duration=10_000
+            native.events.ended();native.events.ended()
+            assertEquals(1,ends);assertEquals(0,continuations)
+            assertEquals(item.id.value,host.activeRoute?.logicalMediaId)
+            val adopt=CommandPayload(id(),null,CommandBody.Adopt(Adopt(session,OwnerRev(2u),item)))
+            adapter.command(adopt);runCurrent()
+            assertEquals(CommandResult.Ok,results.single {it.first.id==adopt.id}.second)
+            assertEquals(1,continuations)
+            if(advance) assertEquals(next.id.value,host.activeRoute?.logicalMediaId) else assertNull(host.activeRoute)
+            native.events.ended();adapter.command(adopt);runCurrent()
+            assertEquals(1,continuations)
+            assertTrue(results.last().second is CommandResult.Err)
+        }
+    }
+
+    @Test fun quiescedSourceRetainsRealEofUntilMatchingAuthorityReturns()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val item=Item(id(),Kind.Video)
+        var ends=0
+        val binding=BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},
+            preparationSource=PlaybackPreparationSource {ApiResult.Success(PreparedPlayback(route(item),"https://example.test/synthetic",0,60))},
+            ended={_,_->ends++})
+        host.launchReceived(BoundPlaybackTarget(route(item),binding),0.0,false);runCurrent()
+        val launch=host.launchId;val generation=host.nativeGeneration
+        assertTrue(host.quiesceForTransfer(launch,requireNotNull(host.context)))
+        made.last().events.ended();made.last().events.ended()
+        assertEquals(0,ends)
+        assertNotNull(host.retainedNativeEnd(launch,generation))
+        assertFalse(host.resumeRetainedNativeEnd(launch+1,generation))
+        assertEquals(0,ends)
+        assertTrue(host.resumeRetainedNativeEnd(launch,generation))
+        assertEquals(1,ends)
+        assertFalse(host.resumeRetainedNativeEnd(launch,generation))
+        assertEquals(1,ends)
+        host.finish(priorityStop=true)
+        assertNull(host.retainedNativeEnd(launch,generation))
+    }
+
+    @Test fun rejectedNativeControlDoesNotAdvanceInputFenceOrResurrectCancelledFollow()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=false);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L
+        val results=mutableListOf<CommandResult>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{_,r->results+=r},
+            DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={
+                OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,false,true,false,true,1f,1f,null)
+            })
+        adapter.command(load(session,item,Role.Follower));runCurrent();at=1;adapter.sample(null)
+        val input=host.localMutationSequence
+        adapter.command(CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Seek(Seek(item.id,100u))))))
+        assertEquals(input,host.localMutationSequence)
+        assertTrue(results.last() is CommandResult.Err)
+    }
+
     @Test fun seekOvershootInlineEofAcknowledgesExactCommandBeforeOwnerExits()=runTest(dispatcher) {
         val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
         val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L

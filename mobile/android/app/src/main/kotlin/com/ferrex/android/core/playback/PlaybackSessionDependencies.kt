@@ -188,6 +188,7 @@ internal class PlaybackSessionDependencies(
                 return if (current()) result else rejected
             }
         }
+        var resumeNativeEnd: (() -> Boolean)? = null
         lateinit var session: BoundPlaybackSession
         session = BoundPlaybackSession(
             ticket = ticket,
@@ -212,23 +213,27 @@ internal class PlaybackSessionDependencies(
                     }
                 }
             },
+            resumeEnded = { resumeNativeEnd?.invoke() == true },
             ended = { position, duration ->
                 val eofSegment = synchronized(writerLock) { segment }
                 val segmentCurrent = { synchronized(writerLock) { segment == eofSegment && current() } }
-                val continuation = captureEof?.invoke(session, segmentCurrent)
-                if (duration > 0) {
-                    val written = submitProgress(position / 1000.0, duration / 1000.0, terminal = true)
-                    if (continuation != null) processScope.launch {
-                        val result = written.await()
+                // Submit the actual EOF once. A follower may capture continuation
+                // only after promotion; it must await this same original receipt.
+                val written = if (duration > 0) submitProgress(position / 1000.0, duration / 1000.0, terminal = true) else null
+                var consumed = false
+                resumeNativeEnd = resume@ {
+                    if (consumed || !segmentCurrent()) return@resume false
+                    val continuation = captureEof?.invoke(session, segmentCurrent) ?: return@resume false
+                    consumed = true
+                    processScope.launch {
+                        val result = written?.await()
                         if (segmentCurrent()) {
-                            if (result is ApiResult.Success) continuation.advance() else continuation.failed()
+                            if (written == null || result is ApiResult.Success) continuation.advance() else continuation.failed()
                         }
                     }
-                } else if (continuation != null) {
-                    // Native EOF is authoritative even when the stream did not
-                    // publish a duration. Do not invent a progress payload.
-                    processScope.launch { if (segmentCurrent()) continuation.advance() }
+                    true
                 }
+                resumeNativeEnd?.invoke()
             },
         )
         return session
@@ -254,6 +259,8 @@ internal class BoundPlaybackSession(
     // The producer's captured native source may authorize a fresh replacement even
     // after its original viewing is closed. It cannot revive that viewing's controls.
     val queueStartCurrent: () -> Boolean = isCurrent,
+    // Reuses a retained real EOF and its original progress receipt after authority returns.
+    val resumeEnded: () -> Boolean = { false },
 )
 
 

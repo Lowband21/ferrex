@@ -75,6 +75,25 @@ class PlaybackSessionDispatchTest {
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 
+    @Test fun promotedFollowerConsumesItsOriginalTerminalReceiptExactlyOnce() = runTest {
+        val dependencies = dependencies(this, StandardTestDispatcher(testScheduler))
+        var follower = true
+        var advanced = 0
+        dependencies.captureQueueEof = { _, _ -> if (follower) null else
+            PlaybackQueueEofCapture(advance = { advanced++; true }, failed = { fail("Original receipt should succeed") }) }
+        server.enqueue(MockResponse().setResponseCode(204))
+        val bound = dependencies.bind(route)!!
+        bound.ended(100_000, 100_000)
+        runCurrent()
+        assertEquals(0, advanced)
+        follower = false
+        assertTrue(bound.resumeEnded())
+        runCurrent()
+        assertEquals(1, advanced)
+        assertFalse(bound.resumeEnded())
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun nativeEofWithoutDurationContinuesWithoutInventingProgress() = runTest {
         val dependencies = dependencies(this, StandardTestDispatcher(testScheduler))
         var continued = 0

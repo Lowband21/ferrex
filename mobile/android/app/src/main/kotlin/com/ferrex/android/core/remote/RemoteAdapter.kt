@@ -272,12 +272,22 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             is CommandBody.Release -> { val value=body.value; if(template?.let { it.id==value.session && it.owner_rev.value<value.below_rev.value }==true) stop(); complete(command,CommandResult.Ok) }
             is CommandBody.Adopt -> {
                 val value=body.value
-                if(state.session?.let { it.id==value.session && it.item==value.item }!=true ||
+                if(launched!=host.launchId || host.activeRoute?.logicalMediaId!=value.item.id.value ||
+                    state.session?.let { it.id==value.session && it.item==value.item }!=true ||
                     (pending?.command?.body is CommandBody.Load && state.session?.rendering !in setOf(Rendering.Playing,Rendering.Paused)) ||
                     template?.let { it.id==value.session && it.item==value.item && it.owner_rev.value<=value.owner_rev.value }!=true) { reject(command,"Playback changed"); return }
                 restoreOutput()
                 template=template?.copy(owner_rev=value.owner_rev,role=Role.Leader)
-                pending=Pending(command,nowUs())
+                val end=host.retainedNativeEnd(host.launchId,host.nativeGeneration)
+                if(end!=null) {
+                    // This output positively ended while it was only a follower.
+                    // Publish its accepted authority before queue capture checks
+                    // the role, and acknowledge promotion before retiring it.
+                    state=state.copy(session=template)
+                    pending=null
+                    complete(command,CommandResult.Ok)
+                    host.resumeRetainedNativeEnd(end.launch,end.generation)
+                } else pending=Pending(command,nowUs())
             }
             is CommandBody.Follow -> { val value=body.value
                 if(template?.let { it.id==value.session && it.item==value.item && it.role==Role.Follower }!=true) { reject(command,"Playback changed"); return }
@@ -309,24 +319,35 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     return
                 }
                 if(value.action is Action.Seek && template?.item?.id!=value.action.value.item) { reject(command,"Playback changed"); return }
-                // Capture and install the pending seek before the native setter:
-                // Media3 may deliver EOF inline and the owner may exit immediately.
-                host.beforeLocalMutation()
-                val seekPending=(value.action as? Action.Seek)?.let { action ->
-                    template?.takeIf {it.item.id==action.value.item}?.let { owner ->
-                        Pending(command,nowUs(),seek=SeekFence(owner.id,owner.owner_rev,owner.item,host.launchId,host.nativeGeneration,host.localMutationSequence))
+                // The host calls beforeEffect only after native admission.
+                // Install a seek before its setter can deliver EOF inline, and
+                // never overwrite cancellation triggered by the input fence.
+                val originalPending=pending
+                val originalOwner=template!!
+                val originalLaunch=host.launchId
+                val originalGeneration=host.nativeGeneration
+                var seekPending: Pending?=null
+                fun ownerCurrent()=template?.let {it.id==originalOwner.id && it.owner_rev==originalOwner.owner_rev && it.item==originalOwner.item}==true &&
+                    host.launchId==originalLaunch && host.nativeGeneration==originalGeneration &&
+                    (pending===originalPending || seekPending!=null && pending===seekPending)
+                val beforeEffect={
+                    host.beforeLocalMutation()
+                    if(ownerCurrent()) {
+                        seekPending=(value.action as? Action.Seek)?.let {
+                            Pending(command,nowUs(),seek=SeekFence(originalOwner.id,originalOwner.owner_rev,originalOwner.item,originalLaunch,originalGeneration,host.localMutationSequence))
+                        }
+                        if(seekPending!=null) pending=seekPending
                     }
                 }
-                if(seekPending!=null) pending=seekPending
                 val applied=when(val action=value.action) {
-                    Action.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
-                    Action.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
-                    is Action.Seek -> template?.item?.id==action.value.item && host.dispatchControl(PlaybackControl.Seek((action.value.us/1000u).toLong()),origin=PlaybackInputOrigin.Receiver)
+                    Action.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
+                    Action.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
+                    is Action.Seek -> host.dispatchControl(PlaybackControl.Seek((action.value.us/1000u).toLong()),origin=PlaybackInputOrigin.Receiver,stillCurrent=::ownerCurrent,beforeEffect=beforeEffect)
                     is Action.Next -> false
                 }
                 if(applied) {
-                    if(seekPending==null) pending=Pending(command,nowUs())
-                    if(following!=null) {
+                    if(seekPending==null && ownerCurrent()) pending=Pending(command,nowUs())
+                    if(following!=null && host.launchId==originalLaunch && host.nativeGeneration==originalGeneration) {
                         // Fallback replaces Follow, so its fade can no longer
                         // restore acquisition gain. Do so before awaiting native
                         // confirmation, even if promotion later fails.

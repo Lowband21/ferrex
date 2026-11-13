@@ -247,6 +247,7 @@ internal class PlaybackSessionHost(
         var sourceEpoch = 0L
         var preparation = -1L
         var terminalReported = false
+        var nativeEnd: NativePlaybackEnd? = null
     }
 
     fun launch(
@@ -434,6 +435,7 @@ internal class PlaybackSessionHost(
                     if (accepts(id)) controller.onPlaybackReady()
                 }
                 override fun activity() {
+                    if (accepts(id)) session.nativeEnd = null
                     if (session.context is ChannelExecutionContext && accepts(id)) report(session)
                     if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
                         // A real seek/replay starts another reporting segment, not another player launch.
@@ -442,12 +444,17 @@ internal class PlaybackSessionHost(
                     }
                 }
                 override fun ended() {
-                    if (accepts(id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported) {
-                        session.terminalReported = true
-                        // Resolve the exact seek before ended() can install a
-                        // successor or clear this route, including inline EOF.
-                        onNativePlaybackEnded(NativePlaybackEnd(route, id, nativeGeneration, player.positionMs, player.durationMs))
-                        if (accepts(id) && live === session) dependencies.ended(player.positionMs, player.durationMs)
+                    if (accepts(id) && !audioDecoderRecoveryPending && session.nativeEnd == null && !session.terminalReported) {
+                        val end = NativePlaybackEnd(route, id, nativeGeneration, player.positionMs, player.durationMs)
+                        session.nativeEnd = end
+                        // A real EOF can acknowledge a seek even while source
+                        // retirement defers progression to the authority owner.
+                        val reportEnd = !transferSuspended
+                        if (reportEnd) session.terminalReported = true
+                        onNativePlaybackEnded(end)
+                        // Preserve this actual terminal report even if sending
+                        // the acknowledgement synchronously retires the owner.
+                        if (reportEnd) dependencies.ended(end.positionMs, end.durationMs)
                     }
                 }
                 override fun paused() {
@@ -722,7 +729,8 @@ internal class PlaybackSessionHost(
 
     /** All ordinary input adapters enter the same generation-bound runtime admission. */
     fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
-        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
+        origin: PlaybackInputOrigin = PlaybackInputOrigin.Local, stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {},
+        beforeEffect: () -> Unit = {}): Boolean {
         if (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump) {
             val original = live ?: run { completed(PlaybackControlResult.Rejected); return false }
             val mutation = localMutationSequence
@@ -739,14 +747,21 @@ internal class PlaybackSessionHost(
                 capturedSession != null && acceptsExecution(capturedSession.id, channel) && control.supportedBy(captured)
             if (!admitted()) { completed(PlaybackControlResult.Rejected); return false }
             val handler = channelControl ?: run { completed(PlaybackControlResult.Rejected); return false }
+            beforeEffect()
+            if (!admitted()) { completed(PlaybackControlResult.Rejected); return false }
             if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
             return handler(control, channel, origin, ::admitted, completed)
         }
         if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
         var delivered = false
-        return dispatchOrdinary(expectedGeneration, control.changesSource,
+        val admitted = dispatchOrdinary(expectedGeneration, control.changesSource,
             stillCurrent = { player === captured && stillCurrent() },
             completed = { admitted -> if (!admitted && !delivered) completed(PlaybackControlResult.Rejected) }) {
+            beforeEffect()
+            if (player !== captured || nativeGeneration != expectedGeneration || nativeObservationPending || audioDecoderRecoveryPending || !stillCurrent()) {
+                completed(PlaybackControlResult.Rejected)
+                return@dispatchOrdinary
+            }
             delivered = true
             if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
             val outcome = try {
@@ -756,6 +771,7 @@ internal class PlaybackSessionHost(
             } catch (_: Exception) { PlaybackControlResult.EffectUnknown }
             completed(outcome)
         }
+        return admitted && delivered
     }
 
     /** Already-authorized lifecycle transitions use the same setters without joining their own handoff. */
@@ -837,6 +853,26 @@ internal class PlaybackSessionHost(
 
     /** The user's volume for reporting, independent of acquisition gain. */
     fun reportedVolume(fallback: Float): Float = if (deviceVolumeKnown) userLevel() else fallback
+
+    /** Retained native delivery, fenced to the still-installed ordinary output. */
+    internal fun retainedNativeEnd(id: Long, generation: Long): NativePlaybackEnd? {
+        val session = live?.takeIf { it.id == id && accepts(id) && it.context !is ChannelExecutionContext } ?: return null
+        return session.nativeEnd?.takeIf { it.launch == launchId && it.generation == generation && generation == nativeGeneration && it.route == activeRoute }
+    }
+
+    /** Only a positively accepted promotion/authority return may consume this. */
+    internal fun resumeRetainedNativeEnd(id: Long, generation: Long): Boolean {
+        val end = retainedNativeEnd(id, generation) ?: return false
+        val session = live ?: return false
+        if (audioDecoderRecoveryPending) return false
+        transferSuspended = false
+        if (!session.terminalReported) {
+            session.terminalReported = true
+            session.dependencies.ended(end.positionMs, end.durationMs)
+            return true
+        }
+        return session.dependencies.resumeEnded()
+    }
 
     /** Native source primitive only: no transfer capability is advertised without the server's two-grant hook. */
     fun quiesceForTransfer(id: Long, expectedContext: PlaybackContext): Boolean {
