@@ -724,3 +724,99 @@ fn explicit_takeover_preserves_cursor_and_fences_previous_owner() {
     assert!(apply_channel_command(&mut mode, &mut sessions, &stale).is_err());
     assert_eq!(sessions[0].position_ms, 123_000);
 }
+
+#[test]
+fn explicit_item_navigation_follows_occurrences_replays_zero_and_fences_old_tickets()
+ {
+    let repeated = MediaID::Episode(EpisodeID(Uuid::now_v7()));
+    let last = MediaID::Movie(MovieID(Uuid::now_v7()));
+    let definition = definition(&[repeated, repeated, last]);
+    let mut sessions = vec![new_channel_session(&definition)];
+    let mut mode = ChannelMode::default();
+    let device = Uuid::now_v7();
+    let start = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    );
+    let first = apply_channel_command(&mut mode, &mut sessions, &start)
+        .unwrap()
+        .response
+        .directive
+        .unwrap();
+    let lineup = sessions[0].lineup.id;
+    let next = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::NextItem {
+            ticket: first.clone(),
+            observation: Some(observation(first.clone(), 1, 590_000)),
+        },
+    );
+    let advanced =
+        apply_channel_command(&mut mode, &mut sessions, &next).unwrap();
+    let second = advanced.response.directive.unwrap();
+    assert_eq!(sessions[0].cursor, 1);
+    assert_eq!(second.media_id, repeated);
+    assert_ne!(first.occurrence_id, second.occurrence_id);
+    assert_eq!(advanced.watch_observation.unwrap().position_ms, 590_000);
+    let back = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::PreviousItem {
+            ticket: second.clone(),
+            observation: None,
+        },
+    );
+    let replay = apply_channel_command(&mut mode, &mut sessions, &back)
+        .unwrap()
+        .response
+        .directive
+        .unwrap();
+    assert_eq!(sessions[0].cursor, 0);
+    assert_eq!(sessions[0].lineup.id, lineup);
+    assert_eq!(replay.session_id, first.session_id);
+    assert_eq!(replay.channel_id, first.channel_id);
+    assert_eq!(replay.resume_position_ms, 0);
+    assert_ne!(replay.occurrence_id, first.occurrence_id);
+    let before = (mode.clone(), sessions.clone());
+    assert!(apply_channel_command(&mut mode, &mut sessions, &next).is_err());
+    assert_eq!((mode.clone(), sessions.clone()), before);
+    let unavailable = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::PreviousItem {
+            ticket: replay.clone(),
+            observation: None,
+        },
+    );
+    assert!(
+        apply_channel_command(&mut mode, &mut sessions, &unavailable).is_err()
+    );
+    assert_eq!((mode.clone(), sessions.clone()), before);
+    let forward = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::NextItem {
+            ticket: replay,
+            observation: None,
+        },
+    );
+    let replay_second =
+        apply_channel_command(&mut mode, &mut sessions, &forward)
+            .unwrap()
+            .response
+            .directive
+            .unwrap();
+    assert_eq!(sessions[0].cursor, 1);
+    assert_eq!(replay_second.media_id, second.media_id);
+    assert_ne!(replay_second.occurrence_id, second.occurrence_id);
+    assert_eq!(replay_second.resume_position_ms, 0);
+}

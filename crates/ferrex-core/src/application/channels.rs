@@ -521,6 +521,64 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
+        ChannelCommand::NextItem {
+            ticket,
+            observation,
+        }
+        | ChannelCommand::PreviousItem {
+            ticket,
+            observation,
+        } => {
+            let i = index(sessions, ticket.channel_id)?;
+            check_revision(&sessions[i], r)?;
+            if sessions[i].status == ChannelSessionStatus::Paused {
+                check_ticket_binding(mode, &sessions[i], ticket)?;
+                if observation.is_some() {
+                    return Err(invalid(
+                        "paused navigation cannot supply a playback observation",
+                    ));
+                }
+            } else {
+                check_ticket(mode, &sessions[i], ticket)?;
+            }
+            if let Some(observation) = observation {
+                if observation.ticket != *ticket {
+                    return Err(invalid(
+                        "navigation observation has a different ticket",
+                    ));
+                }
+                if observe(mode, &mut sessions[i], observation, true)? {
+                    watch = Some(observation.clone());
+                }
+            }
+            let previous =
+                matches!(&r.command, ChannelCommand::PreviousItem { .. });
+            let target = if previous {
+                sessions[i].cursor.checked_sub(1)
+            } else {
+                sessions[i]
+                    .cursor
+                    .checked_add(1)
+                    .filter(|at| *at < sessions[i].lineup.entries.len())
+            }
+            .ok_or_else(|| invalid("channel_item_navigation_unavailable"))?;
+            let departed = sessions[i].cursor;
+            sessions[i].lineup.entries[departed].resume_position_ms = 0;
+            sessions[i].cursor = target;
+            // A deliberate replay gets a new occurrence/viewing. Completed original bindings
+            // remain immutable; repeated titles still follow their actual lineup positions.
+            let entry = &mut sessions[i].lineup.entries[target];
+            entry.occurrence_id = Uuid::now_v7();
+            if previous {
+                entry.resume_position_ms = 0;
+            }
+            sessions[i].position_ms = entry.resume_position_ms;
+            sessions[i].duration_ms =
+                sessions[i].lineup.entries[target].duration_ms;
+            directive = Some(play(mode, &mut sessions[i], r.device_id)?);
+            sessions[i].revision += 1;
+            response_index = Some(i);
+        }
         ChannelCommand::LoadFailed { ticket } => {
             let i = index(sessions, ticket.channel_id)?;
             check_revision(&sessions[i], r)?;

@@ -881,7 +881,10 @@ impl PostgresChannelRepository {
         };
         let replay =
             receipt(owner, request.command_id, &request_value, tx).await?;
-        if let ChannelCommand::Advance { ticket, .. } = &request.command {
+        if let ChannelCommand::Advance { ticket, .. }
+        | ChannelCommand::NextItem { ticket, .. }
+        | ChannelCommand::PreviousItem { ticket, .. } = &request.command
+        {
             if !ticket_is_current_on(tx, owner, ticket.channel_id, serde_json::to_value(ticket)?).await?
                 && accepted_advance_on(tx, owner, json!({"command":{"device_id":request.device_id,"command":{"ticket":ticket}}})).await? {
                 if mode.device_id.is_some_and(|device| device != request.device_id) {
@@ -1025,7 +1028,9 @@ impl PostgresChannelRepository {
             ticket,
             reason: ChannelAdvanceReason::UserSkip,
             ..
-        } = &request.command
+        }
+        | ChannelCommand::NextItem { ticket, .. } =
+            &request.command
         {
             let previous = stored
                 .iter()
@@ -1059,8 +1064,15 @@ impl PostgresChannelRepository {
                 );
                 observe_on(tx,&corpus,viewing,&ConfirmedObservation {device_id:request.device_id,delivery_id:observation.ticket.directive_id,server_generation:observation.ticket.server_generation,
                     local_engine_generation:observation.local_engine_generation,event_sequence:observation.event_sequence,position_ms:observation.position_ms,duration_ms:duration,
-                    intent:if eof {crate::domain::watch::WatchObservationIntent::Eof}else{crate::domain::watch::WatchObservationIntent::Heartbeat}}).await?;
-            } else if let Some(duration) = duration.filter(|d| *d > 0) {
+                    intent:if eof {crate::domain::watch::WatchObservationIntent::Eof}else if matches!(request.command,ChannelCommand::NextItem {..}|ChannelCommand::PreviousItem {..}) {crate::domain::watch::WatchObservationIntent::Skip}else{crate::domain::watch::WatchObservationIntent::Heartbeat}}).await?;
+            } else if let Some(duration) = duration.filter(|d| {
+                *d > 0
+                    && !matches!(
+                        request.command,
+                        ChannelCommand::NextItem { .. }
+                            | ChannelCommand::PreviousItem { .. }
+                    )
+            }) {
                 let media_type = match observation.ticket.media_id {
                     MediaID::Movie(_) => VideoMediaType::Movie,
                     MediaID::Episode(_) => VideoMediaType::Episode,
@@ -1302,7 +1314,7 @@ async fn accepted_advance_on(
     owner: Uuid,
     pattern: Value,
 ) -> Result<bool> {
-    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND request @> $2 AND (request #>> '{personal_command,command,kind}' IN ('complete_item','skip_turn') OR request #>> '{command,command,kind}'='advance')) AS "accepted!""#, owner, pattern).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND request @> $2 AND (request #>> '{personal_command,command,kind}' IN ('complete_item','skip_turn','next_item','previous_item') OR request #>> '{command,command,kind}' IN ('advance','next_item','previous_item'))) AS "accepted!""#, owner, pattern).fetch_one(&mut **tx).await?)
 }
 
 async fn receipt(

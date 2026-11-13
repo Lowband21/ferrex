@@ -1951,3 +1951,323 @@ async fn explicit_personal_takeover_preserves_viewing_and_cursor_and_is_receipte
     );
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn item_next_stays_inside_turn_is_noncompleting_and_paused_previous_replays_actual_visit(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 3).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Ordinary,
+            None,
+        )],
+        TurnLength::EpisodeCount { episodes: 3 },
+    )
+    .await?;
+    let first = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?
+    .directive
+    .unwrap();
+    let original_turn = first.viewing_binding.turn_id;
+    let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
+    let session = repo.personal_session(user, def.id, negotiation()).await?;
+    assert!(session.previous_item.is_none());
+    assert_eq!(session.next_item.unwrap().media_id, show.episodes[1]);
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: mode.revision,
+        expected_session_revision: Some(session.revision),
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::NextItem {
+            ticket: first.clone(),
+            observation: Some(observation(first.clone(), 590_000, 1)),
+        },
+    };
+    let next = repo
+        .personal_command(user, request.clone(), negotiation())
+        .await?;
+    let second = next.directive.unwrap();
+    assert_eq!(second.ticket.media_id, show.episodes[1]);
+    assert_eq!(second.viewing_binding.turn_id, original_turn);
+    assert_eq!(next.session.as_ref().unwrap().item_index, 1);
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        0
+    );
+    let replay = repo.personal_command(user, request, negotiation()).await?;
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.directive.unwrap(), second);
+    cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Pause {
+            observation: observation(second.clone(), 60_000, 1),
+        },
+    )
+    .await?;
+    let previous = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::PreviousItem {
+            ticket: second.clone(),
+            observation: None,
+        },
+    )
+    .await?;
+    let first_replay = previous.directive.unwrap();
+    assert_eq!(first_replay.ticket.media_id, first.ticket.media_id);
+    assert_eq!(first_replay.ticket.resume_position_ms, 0);
+    assert_ne!(
+        first_replay.ticket.occurrence_id,
+        first.ticket.occurrence_id
+    );
+    assert_ne!(
+        first_replay.viewing_binding.viewing_id,
+        first.viewing_binding.viewing_id
+    );
+    assert_eq!(
+        previous.session.unwrap().next_item.unwrap().media_id,
+        second.ticket.media_id
+    );
+    let forward = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::NextItem {
+            ticket: first_replay,
+            observation: None,
+        },
+    )
+    .await?
+    .directive
+    .unwrap();
+    assert_eq!(forward.ticket.media_id, second.ticket.media_id);
+    assert_eq!(forward.ticket.resume_position_ms, 0);
+    let third = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::NextItem {
+            ticket: forward,
+            observation: None,
+        },
+    )
+    .await?
+    .directive
+    .unwrap();
+    assert_eq!(third.ticket.media_id, show.episodes[2]);
+    assert_eq!(third.viewing_binding.turn_id, original_turn);
+    for media in &show.episodes {
+        assert_eq!(global(&watch, &corpus, *media).await?.completion_count, 0);
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_completed_history(
+    pool: PgPool,
+) -> Result<()> {
+    for policy in [
+        ChannelProgressPolicy::Ordinary,
+        ChannelProgressPolicy::Independent,
+    ] {
+        let (user, corpus) = user(&pool).await?;
+        let a = series(&pool, 1).await?;
+        let b = series(&pool, 1).await?;
+        let c = series(&pool, 1).await?;
+        let repo = PostgresChannelRepository::new(pool.clone());
+        let watch = PostgresWatchStatusRepository::new(pool.clone());
+        let device = Uuid::now_v7();
+        let start = (policy == ChannelProgressPolicy::Independent)
+            .then_some(IndependentStart::Beginning);
+        let def = create(
+            &repo,
+            user,
+            vec![
+                standalone(a.media, policy, start),
+                standalone(b.media, policy, start),
+                standalone(c.media, policy, start),
+            ],
+            TurnLength::OneItem,
+        )
+        .await?;
+        let first = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Start { channel_id: def.id },
+        )
+        .await?
+        .directive
+        .unwrap();
+        let second = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::CompleteItem {
+                ticket: first.clone(),
+                observation: observation(first.clone(), 600_000, 1),
+                reason: PersonalCompletionReason::Eof,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        let third = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::CompleteItem {
+                ticket: second.clone(),
+                observation: observation(second.clone(), 600_000, 1),
+                reason: PersonalCompletionReason::Eof,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(third.ticket.media_id, c.episodes[0]);
+        let back_b = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::PreviousItem {
+                ticket: third.clone(),
+                observation: None,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(back_b.ticket.media_id, b.episodes[0]);
+        assert_eq!(back_b.ticket.resume_position_ms, 0);
+        assert_ne!(
+            back_b.viewing_binding.viewing_id,
+            second.viewing_binding.viewing_id
+        );
+        assert_eq!(
+            global(&watch, &corpus, b.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+        let back_a = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::PreviousItem {
+                ticket: back_b,
+                observation: None,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(back_a.ticket.media_id, a.episodes[0]);
+        let forward_b = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::NextItem {
+                ticket: back_a,
+                observation: None,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(forward_b.ticket.media_id, b.episodes[0]);
+        assert_eq!(
+            global(&watch, &corpus, a.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+        let forward_c = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::CompleteItem {
+                ticket: forward_b.clone(),
+                observation: observation(forward_b, 600_000, 1),
+                reason: PersonalCompletionReason::Eof,
+            },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(forward_c.ticket.media_id, c.episodes[0]);
+        assert_ne!(
+            forward_c.viewing_binding.viewing_id,
+            third.viewing_binding.viewing_id
+        );
+        assert_eq!(
+            global(&watch, &corpus, b.episodes[0])
+                .await?
+                .completion_count,
+            2
+        );
+        let ended = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::CompleteItem {
+                ticket: forward_c.clone(),
+                observation: observation(forward_c, 600_000, 1),
+                reason: PersonalCompletionReason::Eof,
+            },
+        )
+        .await?;
+        assert!(ended.directive.is_none());
+        assert_eq!(
+            global(&watch, &corpus, c.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+        let original: (bool, bool) = sqlx::query_as("SELECT completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(user).bind(first.viewing_binding.viewing_id).fetch_one(&pool).await?;
+        assert_eq!(original, (true, true));
+        let abandoned: (bool, bool) = sqlx::query_as("SELECT completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(user).bind(third.viewing_binding.viewing_id).fetch_one(&pool).await?;
+        assert_eq!(abandoned, (false, true));
+    }
+    Ok(())
+}

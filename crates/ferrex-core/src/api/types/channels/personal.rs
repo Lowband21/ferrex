@@ -297,6 +297,12 @@ pub struct PersonalChannelSessionV2 {
     pub status: PersonalSessionStatus,
     pub round: RoundState,
     pub current_turn: Option<CommittedTurn>,
+    /// Authorized previous actual delivery; absence means navigation is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_item: Option<CommittedTurnItem>,
+    /// Committed forward navigation target, including replay history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_item: Option<CommittedTurnItem>,
     pub item_index: u16,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
@@ -350,6 +356,14 @@ pub enum PersonalChannelCommand {
         ticket: PersonalChannelPlaybackTicket,
         observation: PersonalChannelPlaybackObservation,
         reason: PersonalCompletionReason,
+    },
+    NextItem {
+        ticket: PersonalChannelPlaybackTicket,
+        observation: Option<PersonalChannelPlaybackObservation>,
+    },
+    PreviousItem {
+        ticket: PersonalChannelPlaybackTicket,
+        observation: Option<PersonalChannelPlaybackObservation>,
     },
     SkipTurn {
         ticket: PersonalChannelPlaybackTicket,

@@ -21,6 +21,21 @@ pub(super) struct StoredPersonal {
     kind: String,
     pub(super) definition: PersonalChannelDefinitionV2,
     pub(super) session: PersonalChannelSessionV2,
+    /// Actual delivered order, not turn commit order (suspended turns can be revisited).
+    #[serde(default)]
+    navigation: PersonalNavigation,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PersonalNavigation {
+    visits: Vec<PersonalVisit>,
+    position: usize,
+    /// Scheduler frontier retained while replaying earlier visits.
+    frontier: Option<PersonalChannelSessionV2>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PersonalVisit {
+    turn_id: Uuid,
+    item_index: u16,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredPersonalTurn {
@@ -89,6 +104,8 @@ fn empty_session(
             0,
         ),
         current_turn: None,
+        previous_item: None,
+        next_item: None,
         item_index: 0,
         position_ms: 0,
         duration_ms: None,
@@ -218,7 +235,9 @@ impl PostgresChannelRepository {
         id: Uuid,
     ) -> Result<StoredPersonal> {
         let value=sqlx::query_scalar!("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND document->>'kind'='personal'" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
-        Ok(serde_json::from_value(value)?)
+        let mut stored: StoredPersonal = serde_json::from_value(value)?;
+        project_navigation_on(tx, owner, &mut stored).await?;
+        Ok(stored)
     }
     pub(super) async fn store_personal_on(
         &self,
@@ -598,6 +617,7 @@ impl PostgresChannelRepository {
             };
             StoredPersonal {
                 kind: "personal".into(),
+                navigation: PersonalNavigation::default(),
                 session: empty_session(&definition),
                 definition,
             }
@@ -919,6 +939,20 @@ async fn disclose_session_on(
         session.future.turns.clear();
         session.future.stale = true;
     }
+    for projected in [&mut session.previous_item, &mut session.next_item] {
+        if let Some(item) = projected {
+            let valid =
+                match ledger::resolve_on(tx, corpus, item.media_id).await {
+                    Ok((_, key)) => key == item.canonical_media_key,
+                    Err(MediaError::NotFound(_))
+                    | Err(MediaError::Conflict(_)) => false,
+                    Err(error) => return Err(error),
+                };
+            if !valid {
+                *projected = None;
+            }
+        }
+    }
     if let Some(turn) = &mut session.current_turn {
         for (index, item) in turn.items.iter_mut().enumerate() {
             let valid =
@@ -984,6 +1018,8 @@ async fn disclose_command_session_on(
                 }
             }
             session.ticket = None;
+            session.previous_item = None;
+            session.next_item = None;
             session.future.turns.clear();
             session.future.stale = true;
             session.status = PersonalSessionStatus::NeedsAttention;
@@ -1359,7 +1395,11 @@ impl PostgresChannelRepository {
         let replay = receipt(owner, request.command_id, &input, tx).await?;
         let advance_ticket = match &request.command {
             PersonalChannelCommand::CompleteItem { ticket, .. }
-            | PersonalChannelCommand::SkipTurn { ticket, .. } => Some(ticket),
+            | PersonalChannelCommand::SkipTurn { ticket, .. }
+            | PersonalChannelCommand::NextItem { ticket, .. }
+            | PersonalChannelCommand::PreviousItem { ticket, .. } => {
+                Some(ticket)
+            }
             _ => None,
         };
         if let Some(ticket) = advance_ticket {
@@ -1541,12 +1581,13 @@ impl PostgresChannelRepository {
                             stored.session.duration_ms,
                         )
                         .await?;
-                        advance_personal_item_on(
+                        finish_or_navigate_personal_item_on(
                             tx,
-                            owner,
+                            &corpus,
                             target,
                             &mut stored,
                             &mut traversals,
+                            "completed",
                         )
                         .await?;
                     }
@@ -1640,21 +1681,93 @@ impl PostgresChannelRepository {
                     WatchObservationIntent::Eof,
                 )
                 .await?;
-                deliver = advance_personal_item_on(
+                deliver = finish_or_navigate_personal_item_on(
                     tx,
-                    owner,
+                    &corpus,
                     target,
                     &mut stored,
                     &mut traversals,
+                    "completed",
                 )
                 .await?;
                 select = !deliver;
+            }
+            PersonalChannelCommand::NextItem {
+                ticket,
+                observation,
+            }
+            | PersonalChannelCommand::PreviousItem {
+                ticket,
+                observation,
+            } => {
+                check_navigation_ticket_on(
+                    tx,
+                    owner,
+                    &mode,
+                    &stored.session,
+                    ticket,
+                )
+                .await?;
+                if let Some(observation) = observation {
+                    if observation.ticket != *ticket {
+                        return Err(conflict("channel_ticket_mismatch"));
+                    }
+                    observe_current_on(
+                        tx,
+                        &corpus,
+                        &mode,
+                        &mut stored,
+                        observation,
+                        WatchObservationIntent::Skip,
+                    )
+                    .await?;
+                }
+                if matches!(
+                    &request.command,
+                    PersonalChannelCommand::PreviousItem { .. }
+                ) {
+                    let previous =
+                        stored.navigation.position.checked_sub(1).ok_or_else(
+                            || invalid("channel_item_navigation_unavailable"),
+                        )?;
+                    if stored.navigation.visits.get(previous).is_none() {
+                        return Err(invalid(
+                            "channel_item_navigation_unavailable",
+                        ));
+                    }
+                    if stored.navigation.frontier.is_none() {
+                        stored.navigation.frontier =
+                            Some(stored.session.clone());
+                    }
+                    stored.navigation.position = previous;
+                    install_personal_replay_on(tx, &corpus, &mut stored)
+                        .await?;
+                    deliver = true;
+                } else {
+                    activity_skip =
+                        Some(super::activity::personal_skip(&stored)?);
+                    deliver = finish_or_navigate_personal_item_on(
+                        tx,
+                        &corpus,
+                        target,
+                        &mut stored,
+                        &mut traversals,
+                        "superseded",
+                    )
+                    .await?;
+                    select = !deliver;
+                }
             }
             PersonalChannelCommand::SkipTurn {
                 ticket,
                 observation,
             } => {
                 check_current_ticket(&mode, &stored.session, ticket)?;
+                if stored.navigation.frontier.is_some() {
+                    return Err(invalid(
+                        "channel_turn_skip_unavailable_during_item_replay",
+                    ));
+                }
                 activity_skip = Some(super::activity::personal_skip(&stored)?);
                 if let Some(observation) = observation {
                     if observation.ticket != *ticket {
@@ -1889,6 +2002,7 @@ impl PostgresChannelRepository {
         } else if !observation_only {
             stored.session.future.stale = true;
         }
+        project_navigation_on(tx, owner, &mut stored).await?;
         self.store_personal_on(tx, owner, &stored).await?;
         sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" ,owner,serde_json::to_value(&mode)?).execute(&mut **tx).await?;
         let disclosed =
@@ -2192,6 +2306,190 @@ fn check_current_ticket(
     }
     Ok(())
 }
+async fn project_navigation_on(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    stored: &mut StoredPersonal,
+) -> Result<()> {
+    stored.session.previous_item = None;
+    stored.session.next_item = None;
+    if let Some(visit) = stored
+        .navigation
+        .position
+        .checked_sub(1)
+        .and_then(|at| stored.navigation.visits.get(at))
+    {
+        let turn = load_turn_on(tx, owner, visit.turn_id).await?;
+        stored.session.previous_item =
+            turn.turn.items.get(visit.item_index as usize).cloned();
+    }
+    if stored.navigation.frontier.is_some()
+        && let Some(visit) =
+            stored.navigation.visits.get(stored.navigation.position + 1)
+    {
+        let turn = load_turn_on(tx, owner, visit.turn_id).await?;
+        stored.session.next_item =
+            turn.turn.items.get(visit.item_index as usize).cloned();
+    } else {
+        let frontier = stored
+            .navigation
+            .frontier
+            .as_ref()
+            .unwrap_or(&stored.session);
+        if let Some(turn) = &frontier.current_turn {
+            let next = sqlx::query_scalar!("SELECT item_index FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 AND item_index>$3 AND state='pending' ORDER BY item_index LIMIT 1", owner, turn.turn_id, frontier.item_index as i16).fetch_optional(&mut **tx).await?;
+            stored.session.next_item =
+                next.and_then(|at| turn.items.get(at as usize)).cloned();
+        }
+    }
+    Ok(())
+}
+
+/// Pause revokes the executable ticket, but an explicit item command may still use
+/// its exact issued predecessor against the unchanged paused occurrence.
+async fn check_navigation_ticket_on(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    mode: &ChannelMode,
+    session: &PersonalChannelSessionV2,
+    ticket: &PersonalChannelPlaybackTicket,
+) -> Result<()> {
+    if session.status != PersonalSessionStatus::Paused {
+        return check_current_ticket(mode, session, ticket);
+    }
+    let turn = session
+        .current_turn
+        .as_ref()
+        .ok_or_else(|| conflict("channel_turn_missing"))?;
+    let item = turn
+        .items
+        .get(session.item_index as usize)
+        .ok_or_else(|| conflict("channel_turn_corrupt"))?;
+    if mode.active_channel_id != Some(session.channel_id)
+        || mode.device_id.is_none()
+        || ticket.ticket.server_generation.checked_add(1)
+            != Some(mode.generation)
+        || ticket.ticket.session_id != session.id
+        || ticket.ticket.occurrence_id != item.occurrence_id
+        || ticket.viewing_binding.viewing_id != item.viewing_id
+        || ticket.viewing_binding.turn_id != turn.turn_id
+        || ticket.ticket.lease_epoch.is_some()
+    {
+        return Err(conflict("channel_stale_ticket"));
+    }
+    let issued = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND request #> '{personal_command,device_id}'=$2 AND response @> $3) AS "issued!""#, owner, json!(mode.device_id), json!({"directive":ticket})).fetch_one(&mut **tx).await?;
+    if !issued {
+        return Err(conflict("channel_stale_ticket"));
+    }
+    Ok(())
+}
+
+/// Resolve a prior *delivered* visit, never a merely committed or forecast item.
+/// Replays use fresh turn/occurrence/viewing identities; immutable old watch facts remain.
+async fn install_personal_replay_on(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    stored: &mut StoredPersonal,
+) -> Result<()> {
+    let visit = stored
+        .navigation
+        .visits
+        .get(stored.navigation.position)
+        .ok_or_else(|| invalid("channel_item_navigation_unavailable"))?
+        .clone();
+    let prior = load_turn_on(tx, corpus.account_id(), visit.turn_id).await?;
+    let original = prior
+        .turn
+        .items
+        .get(visit.item_index as usize)
+        .ok_or_else(|| conflict("channel_turn_corrupt"))?;
+    let planned = prior
+        .plan
+        .items
+        .get(visit.item_index as usize)
+        .ok_or_else(|| conflict("channel_turn_corrupt"))?
+        .clone();
+    let mut item = original.clone();
+    item.occurrence_id = Uuid::now_v7();
+    item.viewing_id = Uuid::now_v7();
+    item.initial_position_ms = 0;
+    item.notice = None;
+    ledger::prepare_channel_replay_on(
+        tx,
+        corpus,
+        &viewing_target(stored.definition.id, original),
+        &viewing_target(stored.definition.id, &item),
+    )
+    .await?;
+    let mut turn = prior.turn;
+    turn.turn_id = Uuid::now_v7();
+    turn.committed_at = Utc::now().timestamp_millis();
+    turn.items = vec![item.clone()];
+    turn.content_hash = channel_content_hash(&(turn.turn_id, &turn.items))
+        .map_err(contract_error)?;
+    let mut plan = prior.plan;
+    plan.items = vec![planned];
+    plan.repeat_keys.clear();
+    let owner = corpus.account_id();
+    sqlx::query!("INSERT INTO channel_turns(owner_id,turn_id,channel_id,source_id,source_revision,document,content_hash) VALUES($1,$2,$3,$4,$5,$6,$7)", owner, turn.turn_id, stored.definition.id, turn.source_id, ledger::signed(turn.source_revision)?, serde_json::to_value(StoredPersonalTurn { turn: turn.clone(), plan })?, &turn.content_hash).execute(&mut **tx).await?;
+    sqlx::query!("INSERT INTO channel_turn_item_states(owner_id,turn_id,occurrence_id,viewing_id,item_index,position_ms,duration_ms) VALUES($1,$2,$3,$4,0,0,$5)", owner, turn.turn_id, item.occurrence_id, item.viewing_id, item.duration_ms.map(ledger::signed).transpose()?).execute(&mut **tx).await?;
+    stored.session.current_turn = Some(turn);
+    stored.session.item_index = 0;
+    stored.session.position_ms = 0;
+    stored.session.duration_ms = item.duration_ms;
+    stored.session.ticket = None;
+    Ok(())
+}
+
+async fn finish_or_navigate_personal_item_on(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    target: Uuid,
+    stored: &mut StoredPersonal,
+    traversals: &mut BTreeMap<Uuid, PersonalTraversal>,
+    state: &str,
+) -> Result<bool> {
+    if stored.navigation.frontier.is_some() {
+        let turn = stored
+            .session
+            .current_turn
+            .as_ref()
+            .ok_or_else(|| conflict("channel_turn_missing"))?;
+        let item = &turn.items[stored.session.item_index as usize];
+        sqlx::query!("UPDATE channel_turn_item_states SET state=$4,revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'", corpus.account_id(), turn.turn_id, item.occurrence_id, state).execute(&mut **tx).await?;
+        if stored.navigation.position + 1 < stored.navigation.visits.len() {
+            stored.navigation.position += 1;
+            install_personal_replay_on(tx, corpus, stored).await?;
+            return Ok(true);
+        }
+        // The replay has caught up with the suspended scheduler frontier. Its old
+        // occurrence is superseded by this fresh replay, never fabricated as EOF.
+        let frontier =
+            stored.navigation.frontier.take().expect("checked frontier");
+        stored.session.current_turn = frontier.current_turn;
+        stored.session.item_index = frontier.item_index;
+        stored.session.ticket = None;
+        return advance_personal_item_on(
+            tx,
+            corpus.account_id(),
+            target,
+            stored,
+            traversals,
+            "superseded",
+        )
+        .await;
+    }
+    advance_personal_item_on(
+        tx,
+        corpus.account_id(),
+        target,
+        stored,
+        traversals,
+        state,
+    )
+    .await
+}
+
 async fn observe_current_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
@@ -2274,6 +2572,7 @@ async fn advance_personal_item_on(
     target: Uuid,
     stored: &mut StoredPersonal,
     traversals: &mut BTreeMap<Uuid, PersonalTraversal>,
+    state: &str,
 ) -> Result<bool> {
     let turn = stored
         .session
@@ -2282,7 +2581,7 @@ async fn advance_personal_item_on(
         .ok_or_else(|| conflict("channel_turn_missing"))?;
     let at = stored.session.item_index as usize;
     let plan = load_turn_on(tx, owner, turn.turn_id).await?;
-    let changed=sqlx::query!("UPDATE channel_turn_item_states SET state='completed',revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'" ,owner,turn.turn_id,turn.items[at].occurrence_id).execute(&mut **tx).await?.rows_affected();
+    let changed = sqlx::query!("UPDATE channel_turn_item_states SET state=$4,revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'", owner, turn.turn_id, turn.items[at].occurrence_id, state).execute(&mut **tx).await?.rows_affected();
     if changed != 1 {
         return Err(conflict("channel_item_already_advanced"));
     }
@@ -2340,8 +2639,18 @@ async fn deliver_current_on(
     if key != item.canonical_media_key {
         return Err(conflict("channel_source_identity_unavailable"));
     }
+    let visit = PersonalVisit {
+        turn_id: turn.turn_id,
+        item_index: stored.session.item_index,
+    };
     let ticket = bind_current_on(tx, corpus, mode, stored, device).await?;
     stored.session.status = PersonalSessionStatus::Playing;
+    if stored.navigation.frontier.is_none() {
+        if stored.navigation.visits.last() != Some(&visit) {
+            stored.navigation.visits.push(visit);
+        }
+        stored.navigation.position = stored.navigation.visits.len() - 1;
+    }
     Ok(ticket)
 }
 
@@ -2559,6 +2868,7 @@ impl PostgresChannelRepository {
             };
             StoredPersonal {
                 kind: "personal".into(),
+                navigation: PersonalNavigation::default(),
                 session: empty_session(&definition),
                 definition,
             }

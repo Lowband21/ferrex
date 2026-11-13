@@ -203,6 +203,15 @@ pub enum ChannelCommand {
         reason: ChannelAdvanceReason,
         observation: Option<ChannelPlaybackObservation>,
     },
+    /// Explicit item navigation never reports natural completion.
+    NextItem {
+        ticket: ChannelPlaybackTicket,
+        observation: Option<ChannelPlaybackObservation>,
+    },
+    PreviousItem {
+        ticket: ChannelPlaybackTicket,
+        observation: Option<ChannelPlaybackObservation>,
+    },
     ApplyUpcoming {
         channel_id: Uuid,
         occurrence_ids: Vec<Uuid>,

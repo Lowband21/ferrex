@@ -1684,6 +1684,8 @@ async fn home_channels_empty(
                 visited_source_ids: vec![],
             },
             current_turn: None,
+            previous_item: None,
+            next_item: None,
             item_index: 0,
             position_ms: 0,
             duration_ms: None,

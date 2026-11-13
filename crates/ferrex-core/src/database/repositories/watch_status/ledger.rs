@@ -351,6 +351,47 @@ pub(crate) async fn bind_channel_viewing_on(
     sqlx::query!("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,local_engine_generation=NULL,event_sequence=NULL,media_id=$6 WHERE owner_id=$1 AND viewing_id=$2" ,owner,target.viewing_id,device,delivery,signed(generation)?,serde_json::to_value(target.media_id)?).execute(&mut **tx).await?;
     Ok(())
 }
+/// A user-selected channel replay creates a fresh viewing. Retire old delivery
+/// authority without adding a completion, resetting progress or rewriting history.
+/// Caller holds the channel owner and watch-account locks in the same transaction.
+pub(crate) async fn prepare_channel_replay_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    original: &ChannelViewingTarget,
+    fresh: &ChannelViewingTarget,
+) -> Result<()> {
+    let owner = corpus.account_id();
+    let (_, key) = resolve_on(tx, corpus, fresh.media_id).await?;
+    if key != fresh.canonical_key
+        || original.channel_id != fresh.channel_id
+        || original.canonical_key != fresh.canonical_key
+        || original.policy != fresh.policy
+        || original.cursor_id != fresh.cursor_id
+        || original.cursor_cycle != fresh.cursor_cycle
+        || original.viewing_id == fresh.viewing_id
+        || fresh.finite_identity.is_some()
+    {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    let row = viewing_on(tx, owner, original.viewing_id).await?;
+    if row.channel_id != Some(original.channel_id)
+        || row.canonical_media_key != original.canonical_key.storage_key()
+        || row.cursor_id != original.cursor_id
+        || row.cursor_cycle != original.cursor_cycle.map(signed).transpose()?
+    {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    sqlx::query!("UPDATE watch_viewings SET playback_closed=true,delivery_id=NULL,revision=revision+1 WHERE owner_id=$1 AND channel_id=$2 AND canonical_media_key=$3 AND progress_policy=$4 AND cursor_id IS NOT DISTINCT FROM $5 AND cursor_cycle IS NOT DISTINCT FROM $6 AND NOT playback_closed", owner, fresh.channel_id, fresh.canonical_key.storage_key(), match fresh.policy { ChannelProgressPolicy::Ordinary => "ordinary", ChannelProgressPolicy::Independent => "independent" }, fresh.cursor_id, fresh.cursor_cycle.map(signed).transpose()?).execute(&mut **tx).await?;
+    bind_channel_viewing_on(tx, owner, fresh, Uuid::nil(), Uuid::nil(), 0)
+        .await?;
+    if let (Some(cursor), Some(cycle)) = (fresh.cursor_id, fresh.cursor_cycle) {
+        // Retain completion/progress facts, but point future scheduling at the fresh
+        // open replay instead of trying to rebind its immutable closed predecessor.
+        sqlx::query!("UPDATE channel_item_progress SET viewing_id=$5,revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2 AND cycle=$3 AND canonical_media_key=$4", owner, cursor, signed(cycle)?, fresh.canonical_key.storage_key(), fresh.viewing_id).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct ConfirmedObservation {
     pub device_id: Uuid,
