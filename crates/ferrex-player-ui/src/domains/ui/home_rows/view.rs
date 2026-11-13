@@ -109,10 +109,16 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     move |index| {
                         if let Some(slot) = slots.get(index) {
                             return Some(
-                                container(source_channel_card(state, slot))
-                                    .width(geometry.card_width)
-                                    .height(geometry.card_height)
-                                    .into(),
+                                container(source_channel_card(
+                                    state,
+                                    slot,
+                                    section.kind
+                                        == HomeRowKind::ContinueWatching,
+                                    geometry,
+                                ))
+                                .width(geometry.card_width)
+                                .height(geometry.card_height)
+                                .into(),
                             );
                         }
                         let (occurrence, item) =
@@ -248,6 +254,8 @@ pub(super) fn row_geometry(
 fn source_channel_card<'a>(
     state: &'a State,
     slot: &ChannelSlot,
+    continue_watching: bool,
+    geometry: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let card = super::channel_slot_card(state, slot);
@@ -312,44 +320,51 @@ fn source_channel_card<'a>(
         Some(ChannelAction::PlayOrResume) => channel_card::Focus::Playback,
         None => channel_card::Focus::None,
     };
-    channel_card::view(
-        channel_card::Props {
-            layout: channel_card::Layout::Desktop,
-            title: card.map_or(
-                if unavailable {
-                    "Channel unavailable"
-                } else {
-                    "Channel"
-                },
-                |c| c.title,
-            ),
-            current,
-            next,
-            artwork: super::channel_artwork_presentation(state, slot),
-            ids: channel_card::Ids {
-                slot: slot.widget_id(),
-                body: native_id(ChannelAction::Open),
-                playback: native_id(ChannelAction::PlayOrResume),
+    let props = channel_card::Props {
+        layout: channel_card::Layout::Desktop,
+        title: card.map_or(
+            if unavailable {
+                "Channel unavailable"
+            } else {
+                "Channel"
             },
-            open: super::channel_slot_action(state, slot, ChannelAction::Open),
-            playback: super::channel_slot_action(
-                state,
-                slot,
-                ChannelAction::PlayOrResume,
-            )
-            .map(|on_press| channel_card::Playback {
-                label: if card.is_some_and(|c| c.current.is_some()) {
-                    channel_card::PlaybackLabel::Resume
-                } else {
-                    channel_card::PlaybackLabel::Play
-                },
-                on_press,
-            }),
-            focus,
+            |c| c.title,
+        ),
+        current,
+        next,
+        artwork: super::channel_artwork_presentation(state, slot),
+        ids: channel_card::Ids {
+            slot: slot.widget_id(),
+            body: native_id(ChannelAction::Open),
+            playback: native_id(ChannelAction::PlayOrResume),
         },
-        sizes,
-        SurfaceTokens::from_sizes(sizes),
-    )
+        open: super::channel_slot_action(state, slot, ChannelAction::Open),
+        playback: super::channel_slot_action(
+            state,
+            slot,
+            ChannelAction::PlayOrResume,
+        )
+        .map(|on_press| channel_card::Playback {
+            label: if card.is_some_and(|c| c.current.is_some()) {
+                channel_card::PlaybackLabel::Resume
+            } else {
+                channel_card::PlaybackLabel::Play
+            },
+            on_press,
+        }),
+        focus,
+    };
+    if continue_watching {
+        channel_card::view_continue(
+            props,
+            runtime::channels::collage_artwork(state, slot),
+            iced::Size::new(geometry.card_width, geometry.card_height),
+            sizes,
+            SurfaceTokens::from_sizes(sizes),
+        )
+    } else {
+        channel_card::view(props, sizes, SurfaceTokens::from_sizes(sizes))
+    }
 }
 /// Existing wide/reflection and portrait geometry, independently of Channels.
 pub(super) fn layout_card_geometry(

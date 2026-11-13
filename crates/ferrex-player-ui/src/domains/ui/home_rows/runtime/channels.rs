@@ -632,15 +632,24 @@ pub(crate) fn artwork_presentation(
     state: &State,
     slot: &ChannelSlot,
 ) -> super::super::channel_card::ArtworkPresentation {
-    use super::super::channel_card::{Artwork, ArtworkPresentation};
-    use std::hash::{Hash, Hasher};
+    use super::super::channel_card::ArtworkPresentation;
     let Some(card) = slot_card(state, slot) else {
         return ArtworkPresentation::Loading;
     };
     let Some(current) = card.current else {
         return ArtworkPresentation::NoCurrent;
     };
-    let Some(poster) = poster_iid(state, current.media_id) else {
+    item_artwork(state, slot, current.media_id)
+}
+
+fn item_artwork(
+    state: &State,
+    slot: &ChannelSlot,
+    media_id: MediaID,
+) -> super::super::channel_card::ArtworkPresentation {
+    use super::super::channel_card::{Artwork, ArtworkPresentation};
+    use std::hash::{Hash, Hasher};
+    let Some(poster) = poster_iid(state, media_id) else {
         return ArtworkPresentation::Loading;
     };
     let Some(iid) = poster else {
@@ -659,13 +668,7 @@ pub(crate) fn artwork_presentation(
     };
     let draw_id = |role: &str| {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        (
-            "home-channel",
-            slot.row_key(),
-            slot.key(),
-            current.media_id,
-            role,
-        )
+        ("home-channel", slot.row_key(), slot.key(), media_id, role)
             .hash(&mut hash);
         hash.finish()
     };
@@ -674,6 +677,34 @@ pub(crate) fn artwork_presentation(
         poster_id: draw_id("poster"),
         reflection_id: draw_id("reflection"),
     })
+}
+
+/// Only disclosed current/upcoming media may supply the Continue Watching
+/// composition. Repeated series posters occupy one tile, not a fake grid.
+pub(crate) fn collage_artwork(
+    state: &State,
+    slot: &ChannelSlot,
+) -> Vec<super::super::channel_card::Artwork> {
+    use super::super::channel_card::ArtworkPresentation;
+    let Some(card) = slot_card(state, slot) else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    [card.current, card.next]
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let iid = poster_iid(state, item.media_id).flatten()?;
+            if seen.contains(&iid) {
+                return None;
+            }
+            seen.push(iid);
+            match item_artwork(state, slot, item.media_id) {
+                ArtworkPresentation::Loaded(artwork) => Some(artwork),
+                _ => None,
+            }
+        })
+        .collect()
 }
 fn visible_programmes(state: &State) -> Vec<MediaID> {
     let mut ids = Vec::new();
@@ -695,14 +726,23 @@ fn artwork_work(state: &mut State) -> Task<DomainMessage> {
     let Some(projection) = data(state).published else {
         return Task::none();
     };
-    // Only measured visible committed Current supplies image demand. Next may
-    // disclose episode coordinates, but never starts an artwork request.
+    // Visible desktop Continue Watching cards compose disclosed Current/Next
+    // artwork. Other surfaces retain their current-item-only image demand.
     for iid in data(state)
         .visible
         .iter()
-        .filter_map(|slot| {
-            let current = slot_card(state, slot)?.current?;
-            poster_iid(state, current.media_id).flatten()
+        .flat_map(|slot| {
+            let card = slot_card(state, slot);
+            let collage = !state.interface_mode.is_tenfoot()
+                && super::layout::snapshot(state).is_some_and(|snapshot| {
+                    snapshot.wire().rows.iter().any(|row| row.row_key == slot.row_key()
+                        && row.kind == ferrex_core::api::types::home::HomeRowKind::ContinueWatching)
+                });
+            [card.as_ref().and_then(|c| c.current),
+             card.as_ref().filter(|_| collage).and_then(|c| c.next)]
+                .into_iter().flatten()
+                .filter_map(|item| poster_iid(state, item.media_id).flatten())
+                .collect::<Vec<_>>()
         })
         .take(48)
     {

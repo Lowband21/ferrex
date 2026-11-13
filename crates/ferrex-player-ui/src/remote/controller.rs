@@ -521,20 +521,25 @@ pub fn wrap<'a>(
             "remote-play-on",
         ));
     }
-    let body: Element<'a, DomainMessage> = if state.interface_mode.is_tenfoot()
-    {
-        content
-    } else {
-        iced::widget::stack![
-            content,
-            container(entry)
-                .padding(8)
-                .width(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Right)
-        ]
-        .height(Length::Fill)
-        .into()
-    };
+    let in_player = state.windows.is_player_overlay_window(window)
+        || matches!(
+            state.domains.ui.state.view,
+            crate::domains::ui::types::ViewState::Player
+        );
+    let body: Element<'a, DomainMessage> =
+        if state.interface_mode.is_tenfoot() || in_player {
+            content
+        } else {
+            iced::widget::stack![
+                content,
+                container(entry)
+                    .padding(8)
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+            ]
+            .height(Length::Fill)
+            .into()
+        };
     if !state.remote.controller.open {
         return body.into();
     }

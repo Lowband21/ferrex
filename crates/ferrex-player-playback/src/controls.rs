@@ -46,6 +46,7 @@ fn icon_button(
         Icon::Volume2 => "Mute (M)",
         Icon::Gauge => "Video quality",
         Icon::Settings => "Player settings",
+        Icon::Radio => "Now playing on your devices",
         _ => "Player control",
     };
     let btn: iced::widget::Button<
@@ -396,6 +397,11 @@ impl PlayerDomainState {
                         scale_slider(theme::slider_volume(theme, status), scale)
                     });
             let options = row![
+                icon_button(
+                    Icon::Radio,
+                    Some(PlayerMessage::OpenOutputPicker),
+                    scale
+                ),
                 tooltip(
                     button(text("Up next").size(14.0 * scale))
                         .on_press_maybe(

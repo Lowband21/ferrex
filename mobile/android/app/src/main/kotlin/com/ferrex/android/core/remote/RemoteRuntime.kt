@@ -70,7 +70,11 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         initial=DeviceState(friendlyDeviceName(context),false,false,1_000_000u,null),overflow={ lost() },
         outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 },channels=channels)
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
-    private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch { if(!link.connected) retryAt=0L } } }
+    private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch {
+        link.checkLiveness()
+        if(link.terminated) lost()
+        if(!link.connected) retryAt=0L
+    } } }
     init {
         host.onOrdinarySourceSelection=adapter::localSelection
         host.onOrdinaryDiscontinuity=adapter::discontinuity
@@ -79,6 +83,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         scope.launch {
             for(envelope in link.events) {
                 if(!link.current(envelope)) continue
+                recoverLoop("remote event") {
                 when(val event=envelope.event) {
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
@@ -87,10 +92,12 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 RemoteLink.Event.Lost -> lost()
                 is RemoteLink.Event.Frame -> onFrame(event.frame,event.receivedUs)
             }
+                }
         }
         }
         scope.launch {
             while(isActive) {
+                val healthy=recoverLoop("remote connection") {
                 val device=auth.authenticatedDeviceIdentity()
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
                 val definite=definiteIdentityLoss()
@@ -98,6 +105,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; retryAt=0L
                 }
                 val now=now()
+                link.checkLiveness()
                 if(link.terminated) lost()
                 val foreground=PlaybackServiceConnection.isForeground
                 if(!visible && adopted!=null) { if(intents.followed==adopted) intents.followed=null; adopted=null }
@@ -113,10 +121,14 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong(),clock.rttUs()))) }
                 intents.tick(roster.roster.value)
                 adapter.tick()
-                delay(10) // Main-looper work: a frozen application cannot renew presence.
+                }
+                delay(if(healthy) 10 else 250) // Main-looper work: a frozen application cannot renew presence.
             }
         }
-        scope.launch { while(isActive) { adapter.sample(roster.roster.value); delay(if(adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling)) 10 else 250) } }
+        scope.launch { while(isActive) {
+            val healthy=recoverLoop("remote playback sample") { adapter.sample(roster.roster.value) }
+            delay(if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
+        } }
     }
     /** The single main-loop entry for already-decoded pushed server facts. */
     internal fun onFrame(frame: ServerFrame,receivedUs: Long) {
@@ -183,7 +195,20 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
             .maxByOrNull { it.owner_rev.value }?.id ?: return
         adopted=newest; intents.followed=newest
     }
-    private fun lost() { welcomed=false; connecting=false; link.close(); adapter.cancelUnpromoted(); roster.replace(null); retryAt=now()+250 }
+    private inline fun recoverLoop(operation: String, block: () -> Unit): Boolean = try {
+        block(); true
+    } catch(cancelled: CancellationException) { throw cancelled
+    } catch(failure: Exception) {
+        android.util.Log.e("FerrexRemote", "$operation failed; reconnecting", failure)
+        lost(); false
+    }
+    private fun lost() {
+        welcomed=false; connecting=false; link.close(); roster.replace(null); retryAt=now()+250
+        // A native callback failure must not kill the connection owner itself.
+        try { adapter.cancelUnpromoted() }
+        catch(cancelled: CancellationException) { throw cancelled }
+        catch(failure: Exception) { android.util.Log.e("FerrexRemote", "Remote playback cleanup failed", failure) }
+    }
     fun captureSeriesContinuation(expectedLaunch: Long, route: com.ferrex.android.core.playback.PlaybackRouteContract) = adapter.captureSeriesContinuation(expectedLaunch,route)
     fun publishQueue(route: com.ferrex.android.core.playback.PlaybackRouteContract, items: List<Item>) = adapter.publishQueue(route,items)
     fun follow(session: Id) { intents.followed=session }

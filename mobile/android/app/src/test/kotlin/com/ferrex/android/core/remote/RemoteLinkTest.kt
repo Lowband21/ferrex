@@ -9,6 +9,39 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class RemoteLinkTest {
+    @Test fun halfOpenSocketExpiresDespiteAcceptedWritesAndReconnects()=runBlocking {
+        val server=MockWebServer(); val http=OkHttpClient(); var now=0L
+        val link=RemoteLink(http,{now})
+        try {
+            server.enqueue(MockResponse().withWebSocketUpgrade(object: WebSocketListener() {}))
+            link.connect(server.url("/").toString(),"synthetic")
+            val opened=withTimeout(5000) { link.events.receive() }
+            assertEquals(RemoteLink.Event.Open,opened.event)
+            link.opened()
+            // Native TCP/WebSocket stays open and accepts sends, but its peer
+            // no longer services the application protocol.
+            now=29_000_000L
+            assertTrue(link.send(ClientFrame.Ping(PingPayload(now.toULong(),0u))))
+            link.checkLiveness(); assertFalse(link.terminated)
+            now=30_000_000L
+            link.checkLiveness(); assertTrue(link.terminated); assertFalse(link.connected)
+            server.enqueue(MockResponse().withWebSocketUpgrade(object: WebSocketListener() {
+                override fun onOpen(socket: WebSocket,response: Response) {
+                    socket.send(RemoteWire.json.encodeToString<ServerFrame>(ServerFrame.Pong(PongPayload(0u,0u,0u))))
+                }
+            }))
+            link.connect(server.url("/").toString(),"synthetic")
+            withTimeout(5000) {
+                while(true) {
+                    val event=link.events.receive()
+                    assertTrue(link.current(event))
+                    if(event.event is RemoteLink.Event.Frame) break
+                }
+            }
+            link.opened(); assertTrue(link.connected); assertFalse(link.terminated)
+            now=59_000_000L; link.checkLiveness(); assertFalse(link.terminated)
+        } finally { link.close(); server.shutdown(); http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll() }
+    }
     @Test fun saturatedDataQueueStillTerminatesAndNewSocketRecovers()=runBlocking {
         val server=MockWebServer(); val http=OkHttpClient()
         try {

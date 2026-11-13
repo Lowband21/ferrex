@@ -16,6 +16,7 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
     val events=Channel<Envelope>(64)
     fun current(envelope: Envelope)=socket===envelope.socket
     @Volatile private var socket: WebSocket?=null
+    @Volatile private var receivedAtUs=0L
     @Volatile var connected=false
         private set
     val terminal=kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -27,6 +28,7 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
     fun connect(origin: String,bearer: String) {
         close()
         terminal.value=false
+        receivedAtUs=nowUs()
         val url=origin.toHttpUrl().newBuilder().encodedPath("/api/v1/remote").query(null).fragment(null).build().toString()
         socket=http.newWebSocket(com.ferrex.android.core.api.NoReachabilityEvidence.tag(Request.Builder()).url(url).header("Authorization","Bearer $bearer").build(),object:WebSocketListener() {
             private fun deliver(webSocket: WebSocket,event: Event) {
@@ -38,6 +40,7 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
                 if (text.toByteArray().size>RemoteWire.MAX_MESSAGE_BYTES) { terminate(webSocket); return }
                 val frame=runCatching { RemoteWire.json.decodeFromString<ServerFrame>(text) }.getOrNull()
                 if(frame==null) { terminate(webSocket); return }
+                if(socket===webSocket) receivedAtUs=nowUs()
                 deliver(webSocket,Event.Frame(frame,nowUs()))
             }
             override fun onMessage(webSocket: WebSocket,bytes: okio.ByteString) { terminate(webSocket) }
@@ -47,6 +50,12 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
         })
     }
     fun opened() { if(!terminated) connected=true }
+    /** A queued send is not liveness. Includes upgrade/Welcome and half-open
+     * sockets after suspend; the owner's monotonic loop checks on resume too. */
+    fun checkLiveness() {
+        val current=socket ?: return
+        if(nowUs()-receivedAtUs>=30_000_000L) terminate(current)
+    }
     fun send(frame: ClientFrame): Boolean {
         val current=socket ?: return false
         val text=RemoteWire.json.encodeToString(frame)

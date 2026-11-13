@@ -143,6 +143,229 @@ pub struct Props<'a> {
     pub focus: Focus,
 }
 
+/// Continue Watching shares its wide slot with ordinary media. Artwork leads;
+/// the channel and its resumable programme remain readable below the image.
+pub fn view_continue<'a>(
+    props: Props<'a>,
+    artwork: Vec<Artwork>,
+    size: iced::Size,
+    sizes: &SizeProvider,
+    surfaces: SurfaceTokens,
+) -> Element<'a, UiMessage> {
+    let scale = sizes.scale;
+    let primary = surfaces.primary(PRIMARY);
+    let muted = surfaces.secondary(MUTED);
+    let ink = surfaces.background(INK);
+    let focus_color = surfaces.focus(FOCUS);
+    let focus = props.focus;
+    let art_height = size.width * 0.41;
+    let body_height = size.height - sizes.scale(48.0);
+    let current = match props.current {
+        Programme::Item(item) => match (item.series, item.episode_code) {
+            (Some(series), Some(code)) => {
+                format!("{series} · {code}\n{}", item.title)
+            }
+            _ => item.title.to_owned(),
+        },
+        Programme::Status(status) => status.to_owned(),
+    };
+    let next = match props.next {
+        Programme::Item(item) => format!("Next · {}", item.title),
+        Programme::Status(status) => status.to_owned(),
+    };
+    let reading = column![
+        container(
+            text(props.title)
+                .size(sizes.scale_font(20.0))
+                .line_height(1.2)
+                .color(primary)
+                .font(Font {
+                    weight: Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+        )
+        .width(Length::Fill)
+        .height(sizes.scale(48.0))
+        .clip(true),
+        container(
+            text(current)
+                .size(sizes.scale_font(15.0))
+                .line_height(1.25)
+                .color(primary)
+        )
+        .width(Length::Fill)
+        .height(sizes.scale(38.0))
+        .clip(true),
+        clipped_line_owned(next, sizes.scale_font(13.0), muted),
+    ]
+    .spacing(sizes.scale(5.0))
+    .padding([sizes.scale(12.0), sizes.scale(16.0)]);
+    let content = column![
+        collage(artwork, size.width, art_height, ink, scale),
+        reading,
+    ]
+    .width(size.width)
+    .height(body_height);
+    let body = button(content)
+        .padding(0)
+        .width(size.width)
+        .height(body_height)
+        .clip(true)
+        .on_press_maybe(props.open.clone())
+        .style(move |_, status| button::Style {
+            text_color: primary,
+            background: matches!(status, button::Status::Hovered)
+                .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
+            border: Border {
+                color: focus_color,
+                width: if focus == Focus::Body {
+                    2.0 * scale
+                } else {
+                    0.0
+                },
+                radius: surfaces.card_radius(12.0 * scale).into(),
+            },
+            ..Default::default()
+        });
+    let body: Element<'a, UiMessage> = match props.open {
+        Some(message) => {
+            keyboard_action_with_id(body, message, scale, props.ids.body)
+        }
+        None => container(body).id(props.ids.body).into(),
+    };
+    let description = format!(
+        "{}{}{}",
+        props.title,
+        programme_description("Current", props.current),
+        programme_description("Next", props.next)
+    );
+    let body = hint_tooltip(
+        body,
+        text(description).size(sizes.scale_font(16.0)),
+        tooltip::Position::Top,
+        scale,
+    )
+    .snap_within_viewport(true);
+    let controls = playback(
+        props.playback,
+        props.ids.playback,
+        Layout::Desktop,
+        focus,
+        sizes,
+        surfaces,
+    );
+    let foreground = column![body, controls]
+        .width(size.width)
+        .height(size.height);
+    container(stack![
+        reflection(&props.artwork, size, sizes, ink),
+        foreground
+    ])
+    .id(props.ids.slot)
+    .width(size.width)
+    .height(size.height)
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(ink.into()),
+        text_color: Some(primary),
+        border: Border {
+            color: if focus == Focus::None {
+                surfaces.surface(EDGE)
+            } else {
+                focus_color
+            },
+            width: scale,
+            radius: surfaces.card_radius(12.0 * scale).into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn clipped_line_owned<'a>(
+    content: String,
+    size: f32,
+    color: Color,
+) -> Element<'a, UiMessage> {
+    container(
+        text(content)
+            .size(size)
+            .color(color)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .height(size * 1.3)
+    .clip(true)
+    .into()
+}
+
+fn collage<'a>(
+    artwork: Vec<Artwork>,
+    width: f32,
+    height: f32,
+    ink: Color,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let count = artwork.len();
+    let mut tiles = row![];
+    for art in artwork {
+        tiles = tiles.push(
+            iced::widget::image(art.handle)
+                .content_fit(iced::ContentFit::Cover)
+                .width(width / count as f32)
+                .height(height),
+        );
+    }
+    let mut layers = stack![
+        container(tiles)
+            .width(width)
+            .height(height)
+            .style(move |_| container::Style {
+                background: Some(ink.into()),
+                ..Default::default()
+            })
+    ];
+    // A narrow translucent fold softens the join without muddying either image.
+    if count > 1 {
+        let seam_width = 32.0 * scale;
+        for seam in 1..count {
+            let fold = container(Space::new())
+                .width(seam_width)
+                .height(height)
+                .style(move |_| container::Style {
+                    background: Some(
+                        iced::gradient::Linear::new(iced::Radians(0.0))
+                            .add_stop(0.0, ink.scale_alpha(0.0))
+                            .add_stop(0.5, ink.scale_alpha(0.65))
+                            .add_stop(1.0, ink.scale_alpha(0.0))
+                            .into(),
+                    ),
+                    ..Default::default()
+                });
+            layers = layers.push(
+                pin(fold)
+                    .x(width * seam as f32 / count as f32 - seam_width / 2.0)
+                    .width(width)
+                    .height(height),
+            );
+        }
+    }
+    let fade =
+        container(Space::new())
+            .width(width)
+            .height(height)
+            .style(move |_| container::Style {
+                background: Some(
+                    iced::gradient::Linear::new(iced::Radians::PI / 2.0)
+                        .add_stop(0.65, ink.scale_alpha(0.0))
+                        .add_stop(1.0, ink.scale_alpha(0.8))
+                        .into(),
+                ),
+                ..Default::default()
+            });
+    layers.push(fade).width(width).height(height).into()
+}
+
 pub fn view<'a>(
     props: Props<'a>,
     sizes: &SizeProvider,
