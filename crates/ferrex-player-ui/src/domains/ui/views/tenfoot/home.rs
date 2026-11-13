@@ -2089,8 +2089,25 @@ fn view_layout_card<'a>(
         }
     } else {
         let full = TenFootFocusId::Layout(focus.clone());
+        let art = if state.domains.ui.state.poster_menu_open.as_ref()
+            == Some(&key)
+        {
+            // A tall portrait can exceed a short, highly scaled viewport. Keep
+            // each existing shader action fully revealable without shrinking
+            // the browsing posters or changing occurrence/row geometry.
+            let row_height = (components::content_height(state)
+                - 8.0 * layout.scale)
+                .max(1.0);
+            let height = (geometry.card_width * 1.5)
+                .min(row_height / crate::infra::constants::menu::BUTTON_HEIGHT);
+            container(poster(height / 1.5, height, true))
+                .center_x(geometry.card_width)
+                .into()
+        } else {
+            poster(geometry.card_width, geometry.card_width * 1.5, true)
+        };
         container(keyboard_action_with_id(
-            poster(geometry.card_width, geometry.card_width * 1.5, true),
+            art,
             primary.clone().into(),
             layout.scale,
             focus_name(&full),

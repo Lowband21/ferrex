@@ -1203,12 +1203,12 @@ pub(crate) async fn native_visual_home()
             let wire = wire.as_ref().unwrap();
             serde_json::to_vec(&serde_json::json!({"status":"success","data":{
                 "schema_version":1,"server_id":wire.server_id,
-                "home":{"version":1,"row_sources":wire.row_sources}
+                "home":{"version":1,"channel_resume_version":1,"row_sources":wire.row_sources}
             }}))
             .unwrap()
         }),
         Box::new(move |request| {
-            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"));
             serde_json::to_vec(&ApiResponse::success(
                 source_wire.lock().unwrap().clone().unwrap(),
             ))

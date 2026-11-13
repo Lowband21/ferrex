@@ -2392,6 +2392,19 @@ async fn home_portrait_x_flips_in_place_and_back_retains_exact_caller() {
         wire.rows[0].items = vec![item.clone(), item];
     });
     let mut frame = Frame::new(Box::new(state)).await;
+    // This case proves the complete portrait and native action fit. The shared
+    // Frame default is an intentionally short, scaled viewport for form tests.
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.settings.preferences.user_scale =
+        ferrex_core::player_prelude::UserScale::Custom(1.0);
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.state.domains.ui.state.scaled_layout =
+        crate::infra::constants::layout::calculations::ScaledLayout::new(
+            1.0,
+            crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+        );
     for _ in 0..3 {
         frame.layout_tick().await;
     }
@@ -2454,6 +2467,58 @@ async fn home_portrait_x_flips_in_place_and_back_retains_exact_caller() {
     );
     assert_eq!(frame.state.domains.ui.state.tenfoot_home.scroll_y, offset);
     frame.assert_native_action_visible(&Id::from(home::focus_name(&caller)));
+
+    // The same occurrence survives an extreme resize. A complete poster cannot
+    // fit here; the real selected backface action must still fit in full.
+    frame.size = Size::new(960.0, 540.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.settings.preferences.user_scale =
+        ferrex_core::player_prelude::UserScale::Custom(3.0);
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+    frame.state.domains.ui.state.scaled_layout =
+        crate::infra::constants::layout::calculations::ScaledLayout::new(
+            3.0,
+            crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+        );
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&caller)
+    );
+    frame.controller(x).await;
+    let compact_poster = frame
+        .state
+        .domains
+        .ui
+        .state
+        .poster_menu_open
+        .clone()
+        .unwrap();
+    assert_eq!(compact_poster, poster);
+    for button in MenuButton::TENFOOT_ACTIONS {
+        frame.layout_tick().await;
+        frame.assert_control_visible(&poster_reveal::reveal_id(
+            &compact_poster,
+            button,
+        ));
+        if button != MenuButton::Save {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+    }
+    frame.controller(SpatialAction::Back).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert!(frame.state.domains.ui.state.poster_menu_open.is_none());
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&caller)
+    );
 }
 
 #[tokio::test]
