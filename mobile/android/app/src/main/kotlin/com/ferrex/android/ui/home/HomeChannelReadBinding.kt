@@ -25,12 +25,12 @@ internal typealias HomeChannelLocalPlayFactory =
 private data class HomeChannelSourceFrame(val server: String, val authority: HomeAuthority, val layout: Long,
     val catalog: String, val row: HomeRow, val configuredRowKey: String?, val configuredIds: List<String>,
     val continueRowKey: String?, val continueIds: List<String>)
-private fun homeChannelSource(state: HomeState): HomeChannelSourceFrame? {
+private fun homeChannelSource(state: HomeState, includeContinueChannels: Boolean): HomeChannelSourceFrame? {
     val home = state.home?.takeIf { it.channelsSupported } ?: return null
     val configured = home.rows.singleOrNull { it.kind == HomeRowKind.Channels && it.row_key == "channels" &&
         !it.hidden && it.state != HomeRowState.Hidden && it.source is HomeSource.Channels }
     val continuing = home.rows.singleOrNull { it.kind == HomeRowKind.ContinueWatching && !it.hidden && it.state != HomeRowState.Hidden }
-    val resumeIds = if (continuing != null) home.continue_channel_ids.distinct().take(10) else emptyList()
+    val resumeIds = if (includeContinueChannels && continuing != null) home.continue_channel_ids.distinct().take(10) else emptyList()
     val row = configured ?: continuing?.takeIf { resumeIds.isNotEmpty() } ?: return null
     val configuredIds = (configured?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
     val allIds = (resumeIds + configuredIds).distinct()
@@ -56,8 +56,9 @@ private fun hideHomeChannelRead(feature: ChannelFeatureAdapter?, lifetime: HomeC
 @Composable
 internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> HomeState?,
     feature: ChannelFeatureAdapter?, visible: Boolean, refresh: Long, authorityCurrent: () -> Boolean,
-    onImageDemand: (Set<ImageRequestKey>) -> Unit, onReloadHome: () -> Unit = {}): HomeChannelRowReadBinding? {
-    val source = homeChannelSource(rendered)
+    onImageDemand: (Set<ImageRequestKey>) -> Unit, onReloadHome: () -> Unit = {},
+    includeContinueChannels: Boolean = false): HomeChannelRowReadBinding? {
+    val source = homeChannelSource(rendered, includeContinueChannels)
     val ids = (source?.row?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
     var configuredDemand by remember(feature, source) { mutableStateOf(emptyList<String>()) }
     // Resume cards are a bounded read independent of the optional Channels row.
@@ -86,7 +87,7 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     }
     val visit = remember(feature, source, binding, visible, foreground, foregroundVisit) { HomeChannelReadVisit() }
     fun current(): Boolean = visit.active && visible && foreground && authorityCurrent() && source != null &&
-        currentHome()?.let(::homeChannelSource) == source && feature?.snapshot()?.fence?.binding == binding && binding != null
+        currentHome()?.let { homeChannelSource(it, includeContinueChannels) } == source && feature?.snapshot()?.fence?.binding == binding && binding != null
     DisposableEffect(visit) {
         onDispose {
             visit.active = false
@@ -120,7 +121,7 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
         } == true
     fun cardCurrent(card: ChannelHomeCardPresentation) = identityCurrent(card) && currentHome()?.status == HomeStatus.Ready &&
         presentation?.stale == false && presentation.failure == null
-    return HomeChannelRowReadBinding(source.row, ids, presentation, listState, ::current, ::cardCurrent, ::identityCurrent,
+    return HomeChannelRowReadBinding(source.row, ids, presentation.takeIf { current() }, listState, ::current, ::cardCurrent, ::identityCurrent,
         onVisibleChannels = { requested ->
             if (current() && requested.size <= 20 && requested.distinct().size == requested.size && requested.all(ids::contains))
                 configuredDemand = source.configuredIds.filter(requested::contains)

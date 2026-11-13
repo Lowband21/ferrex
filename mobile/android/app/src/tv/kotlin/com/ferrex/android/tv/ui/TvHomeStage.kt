@@ -152,17 +152,27 @@ internal fun TvHomeContent(
                     }
                 }
                 val channelBinding = channelRows[row.key]
-                if (channelBinding != null) {
+                if (row.kind == HomeRowKind.Channels && channelBinding != null) {
                     com.ferrex.android.tv.ui.channels.TvHomeChannelsRow(row.key, row.title, channelBinding,
                         imageResolutions, imageLoader, scope, focusRestorer, preferred == row.surfaceKey,
                         row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                 } else if (row.kind == HomeRowKind.ContinueWatching) {
                     // Pure projection of the row items and action availability; equal inputs keep one list instance.
-                    val entries = remember(row.items) { row.items.map { it.toHomePosterEntry() } }
-                    ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
+                    val entries = remember(row.items, channelBinding) { tvHomeContinueEntries(row, channelBinding) }
+                    val continueState = if (channelBinding?.channelIds?.isNotEmpty() == true &&
+                        row.continueState.status == ContinueWatchingStatus.Empty)
+                        row.continueState.copy(status = ContinueWatchingStatus.Fresh(entries.size)) else row.continueState
+                    ContinueWatchingSection(continueState, entries, imageResolutions, imageLoader, scope,
                         focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
-                            onDetails(entry)
-                        }, listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
+                            val id = entry.channelId
+                            if (id != null && channelBinding != null) {
+                                val play = channelBinding.actions[id]?.play?.enabled == true
+                                com.ferrex.android.tv.ui.channels.tvHomeActivateChannel(channelBinding, id, play)
+                            } else onDetails(entry)
+                        }, enabled = { entry -> entry.channelId?.let { id ->
+                            channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
+                                channelBinding.actions[id]?.onOpen != null)
+                        } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
                         onBrowse = { onOpenGrid(selectedTab) })
                 } else {
                     // Only the actual collection destination can expose See all; no fixture route is promoted.
@@ -237,6 +247,7 @@ internal fun ContinueWatchingSection(
     onSelect: (TvPosterEntry) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     onBrowse: (() -> Unit)? = null,
+    enabled: (TvPosterEntry) -> Boolean = { true },
 ) {
     TvSectionHeader("Continue Watching")
     when (val status = continueState.status) {
@@ -287,6 +298,7 @@ internal fun ContinueWatchingSection(
             onSelect = onSelect,
             wide = true,
             listState = listState,
+            enabled = enabled,
         )
     }
     Spacer(Modifier.height(12.dp))
@@ -488,6 +500,24 @@ private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?)
     if (playRoute != null && actions?.onPlay != null) {
         resumeLabel?.takeIf { it.isNotBlank() } ?: playLabel?.takeIf { it.isNotBlank() }
     } else null
+
+/** Channel identity is separate from its current title, which can also have an ordinary card. */
+internal fun tvHomeContinueEntries(row: HomeFeatureRow,
+    channels: com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding?): List<TvPosterEntry> = buildList {
+    val cards = channels?.presentation?.cards.orEmpty().associateBy { it.channelId }
+    channels?.channelIds.orEmpty().distinct().forEach { id ->
+        val card = cards[id]
+        val poster = card?.current?.posterId?.let { ImageRequestKey(it, com.ferrex.android.core.image.BrowseImageCategory.Poster) }
+        val actions = channels?.actions?.get(id)
+        val play = actions?.play?.enabled == true
+        add(TvPosterEntry("channel:$id", card?.title ?: "Loading channel…",
+            card?.current?.let { listOfNotNull(it.seriesTitle, it.episodeLabel, it.title).joinToString(" · ") } ?: "Channel",
+            null, poster, null, null, badges = listOf("Channel"), backdropKey = poster,
+            actionLabel = if (play) "Resume channel" else if (actions?.onOpen != null) "Open channel" else "Channel unavailable",
+            playbackLabel = "Channel", channelId = id))
+    }
+    addAll(row.items.map { it.toHomePosterEntry() })
+}
 
 private fun HomeFeatureCard.toHomePosterEntry(playbackLabel: String? = null) = TvPosterEntry(
     stableKey = card.stableKey, title = card.title,

@@ -9,6 +9,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TvHomeChannelsBindingTest {
+    @Test fun continueRowKeepsChannelIdentityAndDirectCurrentEpisodeBesideIt() {
+        val current = ChannelHomeItemPresentation(CollectionMediaId("episode", CH_MEDIA), "Current episode", "Series", "S02 E04", null, CH_OCCURRENCE, CH_TURN, CH_SOURCE)
+        val card = ChannelHomeCardPresentation(CH_CHANNEL, HomeChannelKindV1.Personal, "Following", 1,
+            CH_SESSION, 2, HomeChannelServerStateV1.Personal(PersonalSessionStatus.Playing), null, 1, false,
+            current, null, null, false)
+        val presentation = ChannelHomePresentation(null, false, true, false, listOf(card), emptyList(), null, null)
+        val route = com.ferrex.android.core.browse.MediaRouteArgs(com.ferrex.android.core.browse.BrowseMediaType.Episode, CH_MEDIA, null,
+            com.ferrex.android.core.browse.BrowseSourceSurface.HomeContinueWatching)
+        val media = com.ferrex.android.core.browse.LibraryMediaCard(CH_MEDIA, "Current episode", "Series", "", route, null, null, null)
+        val ordinary = HomeFeatureCard(media, route, com.ferrex.android.core.watch.ContinueWatchingCard(CH_MEDIA, media.title, media.subtitle, "", null,
+            com.ferrex.android.core.watch.ContinueWatchingProgressState.InProgress, null, route))
+        val row = HomeFeatureRow("continue_watching", "Continue Watching", "", HomeRowKind.ContinueWatching, HomeRowState.Ready, listOf(ordinary))
+        var plays = 0; var currentVisit = true
+        val binding = TvHomeChannelsRowBinding("visit", listOf(CH_CHANNEL, CH_CHANNEL), presentation, LazyListState(),
+            mapOf(CH_CHANNEL to TvHomeChannelActions({}, TvHomeChannelPlayAction("Resume", true) { plays++ })), { currentVisit }, {})
+        val entries = tvHomeContinueEntries(row, binding)
+        assertEquals(2, entries.size)
+        assertEquals(CH_CHANNEL, entries[0].channelId); assertNull(entries[0].route)
+        assertEquals("channel:$CH_CHANNEL", entries[0].stableKey)
+        assertEquals("Resume channel", entries[0].actionLabel)
+        assertNull(entries[1].channelId); assertEquals(route, entries[1].route)
+        val changed = tvHomeContinueEntries(row, binding.copy(presentation = presentation.copy(cards = listOf(card.copy(current = current.copy(title = "Next episode"))))))
+        assertEquals(entries[0].stableKey, changed[0].stableKey)
+        tvHomeActivateChannel(binding, entries[0].channelId!!, true); assertEquals(1, plays)
+        currentVisit = false; tvHomeActivateChannel(binding, entries[0].channelId!!, true); assertEquals(1, plays)
+    }
+
     /** Summary facts cannot mint Play; selected order/window and captured visible action fence persist. */
     @Test fun admittedActionsAndSelectedWindowStaySeparateFromSummaryAndStaleForecast() {
         val next = ChannelHomeItemPresentation(CollectionMediaId("episode", CH_MEDIA), "Next", "Series", "S02 E04", null, null, null, null)

@@ -13,7 +13,7 @@ internal fun rememberPhoneHomeChannelRows(rendered: HomeState, currentHome: () -
     onOpen: (ChannelFeatureFence, String) -> Unit,
     play: (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Boolean) -> PhoneHomeChannelPlayAction?,
     onChoose: () -> Unit, onImageDemand: (Set<ImageRequestKey>) -> Unit, onReloadHome: () -> Unit = {}): Map<String, PhoneHomeChannelsRowBinding> {
-    val read = rememberHomeChannelRowRead(rendered, currentHome, feature, visible, refresh, authorityCurrent, onImageDemand, onReloadHome)
+    val read = rememberHomeChannelRowRead(rendered, currentHome, feature, visible, refresh, authorityCurrent, onImageDemand, onReloadHome, includeContinueChannels = true)
         ?: return emptyMap()
     val cards = read.presentation?.cards.orEmpty().associateBy { it.channelId }
     val actions = read.channelIds.associateWith { id ->

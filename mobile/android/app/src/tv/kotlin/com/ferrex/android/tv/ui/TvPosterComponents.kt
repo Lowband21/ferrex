@@ -76,6 +76,7 @@ internal fun TvPosterRow(
     onSelect: (TvPosterEntry) -> Unit,
     wide: Boolean = false,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    enabled: (TvPosterEntry) -> Boolean = { true },
 ) {
     if (entries.isEmpty()) return
     val railItems = remember(surfaceKey, entries) {
@@ -86,7 +87,7 @@ internal fun TvPosterRow(
             ),
         ).map { (entry, identity) -> TvRailPosterItem(entry, identity) }
     }
-    val keys = railItems.map { it.identity.renderKey }
+    val keys = railItems.filter { enabled(it.entry) }.map { it.identity.renderKey }
     val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
     // Focus history changes on every D-pad move anywhere on Home; read it only through this derived
     // value so the rail recomposes only when its own restore target changes.
@@ -97,7 +98,7 @@ internal fun TvPosterRow(
     val renderKeysByLazyKey = remember(railItems) { railItems.associate { it.identity.focusKey to it.identity.renderKey } }
     RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
         visibleKeys = { listState.layoutInfo.visibleItemsInfo.mapNotNull { renderKeysByLazyKey[it.key] } },
-        reveal = { listState.scrollToItem(it) },
+        reveal = { index -> listState.scrollToItem(railItems.indexOfFirst { it.identity.renderKey == keys[index] }) },
         request = { key -> requesters[key]?.let { requester -> runCatching { requester.requestFocus(); true }.getOrDefault(false) } ?: false })
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -131,6 +132,7 @@ internal fun TvPosterRow(
                 val itemKey = railItem.identity.renderKey
                 TvPosterCard(
                     entry = entry,
+                    enabled = enabled(entry),
                     posterResolution = imageResolutions.posterResolution(entry),
                     backdropResolution = imageResolutions.backdropResolution(entry),
                     imageLoader = imageLoader,
@@ -406,6 +408,7 @@ internal data class TvPosterEntry(
     val actionLabel: String = "Open",
     val playbackLabel: String? = null,
     val progressFraction: Float? = null,
+    val channelId: String? = null,
 )
 
 internal enum class TvPosterCardDensity {

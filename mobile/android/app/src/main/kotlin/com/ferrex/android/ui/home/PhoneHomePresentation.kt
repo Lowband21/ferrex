@@ -267,23 +267,26 @@ internal fun HomeContinueSection(
                 action = if (row.state == HomeRowState.Unavailable) HomeStageAction("Retry", FerrexActionRole.Retry, onRetry) else null)
         } else {
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
-                items(channels?.channelIds.orEmpty(), key = { "channel:$it" }) { id ->
+                items(channels?.channelIds.orEmpty().distinct(), key = { "channel:$it" }) { id ->
                     val channel = channels?.presentation?.cards?.singleOrNull { it.channelId == id }
                     val actions = channels?.actions?.get(id)
                     val artKey = channel?.current?.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
-                    val art = MediaArtObject.forCategory(BrowseImageCategory.Poster,
+                    val art = MediaArtObject.forCategory(BrowseImageCategory.Backdrop,
                         request = artKey?.let { MediaArtRequest(it) }, fallbackLabel = "Channel",
                         grounding = MediaArtGrounding.Flat,
                         targetIdentity = MediaArtTargetIdentity(row.surfaceKey, "channel:$id", channel?.title ?: "Channel"))
                     FerrexMobileContinueCard(channel?.title ?: "Loading channel…", channel?.current?.let {
                         listOfNotNull(it.seriesTitle, it.episodeLabel, it.title).joinToString(" · ")
                     } ?: "Channel", art, artKey?.let(resolutions::get), imageLoader, scope.canonicalServerUrl,
-                        com.ferrex.android.ui.components.MobileContinueCardState(enabled = actions?.onOpen != null),
+                        MobileMediaCardState(enabled = actions?.onOpen != null),
                         onClick = { actions?.onOpen?.invoke() }, modifier = Modifier.width(180.dp),
                         testTag = "home-continue.channel.$id", onPlay = actions?.play?.takeIf { it.enabled }?.onPlay,
-                        playLabel = actions?.play?.label ?: "Resume channel", resumeLabel = "Resume channel", caption = "Channel")
+                        playLabel = actions?.play?.label ?: "Resume channel", resumeLabel = channel?.current?.let { "Channel · ${it.title}" } ?: "Channel",
+                        caption = com.ferrex.android.core.home.HomeContinueCaption(
+                            if (actions?.onOpen != null) com.ferrex.android.core.home.ContinueDetailsAvailability.Available
+                            else com.ferrex.android.core.home.ContinueDetailsAvailability.Unavailable, "Channel"))
                 }
-                items(row.items, key = { it.card.stableKey }) { item ->
+                items(row.items, key = { "media:${it.card.stableKey}" }) { item ->
                     val card = item.card
                     val artKey = card.backdropKey
                     val art = MediaArtObject.forCategory(BrowseImageCategory.Backdrop,

@@ -659,7 +659,7 @@ internal fun TvHomeScreen(
         authorityCurrent = { nav.caller == homeChannelVisit && childScreen == null && playbackSession?.activeRoute == null &&
             !modalVisible && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
             collectionSaveController?.state?.value?.layer == null },
-        onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } })
+        onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } }, includeContinueChannels = true)
     // Posters mode draws grid cells as posters alone, and TV Home draws backdrops only on its
     // Continue Watching rows; keys for artwork that is never drawn are not requested.
     val imageKeys = remember(homeFeature, gridCardsForImages, browseMode, collectionCards, detailResult, watchState, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
@@ -1193,7 +1193,7 @@ internal fun TvHomeScreen(
         val actions = read.channelIds.associateWith { id ->
             val card = cards[id]?.takeIf(read.identityCurrent)
             fun currentSource() = homeActionAllowed() && read.current() && id in read.channelIds
-            fun currentPlay() = currentSource() && card != null && read.identityCurrent(card)
+            fun currentPlay() = currentSource() && card != null && read.cardCurrent(card)
             val play = card?.let { channelFeature?.captureHomePlay?.invoke(requireNotNull(read.presentation?.key), it, ::currentPlay) {
                 if (read.current()) playbackNotice = "Channel action unavailable. Open the channel to review."
             } }
@@ -1207,10 +1207,19 @@ internal fun TvHomeScreen(
                 if (currentPlay()) admitted.onPlay()
             } })
         }
-        val row = homeFeature.rows.singleOrNull { it.key == read.row.row_key }
-        if (row != null) homeRailStates[row.surfaceKey] = read.listState
-        mapOf(read.row.row_key to com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
-            read.channelIds, read.presentation, read.listState, actions, read.current, read.onVisibleChannels, read.onRetry))
+        buildMap {
+            read.configuredRowKey?.let { key ->
+                homeFeature.rows.singleOrNull { it.key == key }?.let { homeRailStates[it.surfaceKey] = read.listState }
+                put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
+                    read.configuredIds, read.presentation, read.listState, actions, read.current, read.onVisibleChannels, read.onRetry))
+            }
+            read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
+                put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
+                    read.continueIds, read.presentation,
+                    homeRailStates.getOrPut("continue-watching") { androidx.compose.foundation.lazy.LazyListState() },
+                    actions, read.current, {}, read.onRetry))
+            }
+        }
     }.orEmpty()
     fun resolveCollectionMember(member: CollectionMember, play: Boolean) {
         val controller = collectionSaveController ?: return
