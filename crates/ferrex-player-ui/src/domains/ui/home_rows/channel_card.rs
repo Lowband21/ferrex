@@ -158,7 +158,9 @@ pub fn view_continue<'a>(
     let ink = surfaces.background(INK);
     let focus_color = surfaces.focus(FOCUS);
     let focus = props.focus;
-    let art_height = (size.width * 0.41).clamp(sizes.scale(130.0), sizes.scale(220.0));
+    // Let the channel identity sit on its artwork. Keep the same bounded slot
+    // as ordinary Continue Watching cards, with a compact programme strip.
+    let art_height = (size.height - sizes.scale(128.0)).max(sizes.scale(130.0));
     let body_height = size.height - sizes.scale(48.0);
     let current = match props.current {
         Programme::Item(item) => match (item.series, item.episode_code) {
@@ -173,20 +175,45 @@ pub fn view_continue<'a>(
         Programme::Item(item) => format!("Next · {}", item.title),
         Programme::Status(status) => status.to_owned(),
     };
+    let title = container(
+        text(props.title)
+            .size(sizes.scale_font(22.0))
+            .line_height(1.15)
+            .color(primary)
+            .font(Font {
+                weight: Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+    )
+    .width(Length::Fill)
+    .max_height(sizes.scale(54.0))
+    .clip(true);
+    let art = stack![
+        collage(artwork, size.width, art_height, ink, scale),
+        container(title)
+            .padding([sizes.scale(12.0), sizes.scale(16.0)])
+            .width(size.width)
+            .height(art_height)
+            .align_y(Alignment::End),
+        container(Space::new())
+            .width(size.width)
+            .height(art_height)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: focus_color,
+                    width: if focus == Focus::None {
+                        0.0
+                    } else {
+                        2.0 * scale
+                    },
+                    radius: surfaces.card_radius(12.0 * scale).into()
+                },
+                ..Default::default()
+            }),
+    ]
+    .width(size.width)
+    .height(art_height);
     let reading = column![
-        container(
-            text(props.title)
-                .size(sizes.scale_font(20.0))
-                .line_height(1.2)
-                .color(primary)
-                .font(Font {
-                    weight: Weight::Semibold,
-                    ..Font::DEFAULT
-                })
-        )
-        .width(Length::Fill)
-        .height(sizes.scale(48.0))
-        .clip(true),
         container(
             text(current)
                 .size(sizes.scale_font(15.0))
@@ -198,14 +225,9 @@ pub fn view_continue<'a>(
         .clip(true),
         clipped_line_owned(next, sizes.scale_font(13.0), muted),
     ]
-    .spacing(sizes.scale(5.0))
-    .padding([sizes.scale(12.0), sizes.scale(16.0)]);
-    let content = column![
-        collage(artwork, size.width, art_height, ink, scale),
-        reading,
-    ]
-    .width(size.width)
-    .height(body_height);
+    .spacing(sizes.scale(4.0))
+    .padding([sizes.scale(8.0), sizes.scale(16.0)]);
+    let content = column![art, reading].width(size.width).height(body_height);
     let body = button(content)
         .padding(0)
         .width(size.width)
@@ -218,11 +240,7 @@ pub fn view_continue<'a>(
                 .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
             border: Border {
                 color: focus_color,
-                width: if focus == Focus::Body {
-                    2.0 * scale
-                } else {
-                    0.0
-                },
+                width: 0.0,
                 radius: surfaces.card_radius(12.0 * scale).into(),
             },
             ..Default::default()
@@ -260,25 +278,21 @@ pub fn view_continue<'a>(
     // Keep the composed card inside ordinary widget clipping. The legacy
     // reflected-poster shader can paint beyond a scrolled row's bounds.
     container(foreground)
-    .id(props.ids.slot)
-    .width(size.width)
-    .height(size.height)
-    .clip(true)
-    .style(move |_| container::Style {
-        background: Some(ink.into()),
-        text_color: Some(primary),
-        border: Border {
-            color: if focus == Focus::None {
-                surfaces.surface(EDGE)
-            } else {
-                focus_color
+        .id(props.ids.slot)
+        .width(size.width)
+        .height(size.height)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(ink.into()),
+            text_color: Some(primary),
+            border: Border {
+                color: surfaces.surface(EDGE),
+                width: scale,
+                radius: surfaces.card_radius(12.0 * scale).into(),
             },
-            width: scale,
-            radius: surfaces.card_radius(12.0 * scale).into(),
-        },
-        ..Default::default()
-    })
-    .into()
+            ..Default::default()
+        })
+        .into()
 }
 
 fn clipped_line_owned<'a>(
@@ -356,8 +370,9 @@ fn collage<'a>(
             .style(move |_| container::Style {
                 background: Some(
                     iced::gradient::Linear::new(iced::Radians::PI / 2.0)
-                        .add_stop(0.65, ink.scale_alpha(0.0))
-                        .add_stop(1.0, ink.scale_alpha(0.8))
+                        .add_stop(0.4, ink.scale_alpha(0.0))
+                        .add_stop(0.75, ink.scale_alpha(0.65))
+                        .add_stop(1.0, ink.scale_alpha(0.96))
                         .into(),
                 ),
                 ..Default::default()

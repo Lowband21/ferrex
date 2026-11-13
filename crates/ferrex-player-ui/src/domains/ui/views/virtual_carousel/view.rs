@@ -5,7 +5,7 @@
 //! controller are integrated with UI messages and registry.
 
 use iced::{
-    Background, Color, Element, Length, Shadow,
+    Element, Length,
     widget::{
         Space, button, column, container, mouse_area, row, scrollable, text,
     },
@@ -31,6 +31,41 @@ pub fn virtual_carousel<'a, F>(
     fonts: &crate::infra::design_tokens::FontTokens,
     scaled_layout: &ScaledLayout,
     viewport_right_reserved_px: f32,
+) -> Element<'a, UiMessage>
+where
+    F: Fn(usize) -> Option<Element<'a, UiMessage>>,
+{
+    virtual_carousel_with_header(
+        key,
+        title,
+        total_items,
+        state,
+        create_item,
+        is_active,
+        fonts,
+        scaled_layout,
+        viewport_right_reserved_px,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Home supplies qualified row disclosure and collection actions; the carousel
+/// remains the single authority for rail bounds and horizontal navigation.
+pub fn virtual_carousel_with_header<'a, F>(
+    key: CarouselKey,
+    title: &'a str,
+    total_items: usize,
+    state: &VirtualCarouselState,
+    create_item: F,
+    is_active: bool,
+    fonts: &crate::infra::design_tokens::FontTokens,
+    scaled_layout: &ScaledLayout,
+    viewport_right_reserved_px: f32,
+    info: Option<Element<'a, UiMessage>>,
+    see_all: Option<Element<'a, UiMessage>>,
+    disclosure: Option<Element<'a, UiMessage>>,
 ) -> Element<'a, UiMessage>
 where
     F: Fn(usize) -> Option<Element<'a, UiMessage>>,
@@ -101,23 +136,33 @@ where
     let left_padding = base_padding;
     let right_padding = (base_padding - viewport_right_reserved_px).max(0.0);
 
-    let header = container(
-        row![
-            text(title).size(fonts.title).color(title_color),
-            Space::new().width(Length::Fill),
-            row![left_button, Space::new().width(5), right_button]
-                .align_y(iced::Alignment::Center)
-        ]
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(iced::Padding {
-        top: 0.0,
-        right: right_padding,
-        bottom: 0.0,
-        left: left_padding,
-    });
+    let mut heading = row![].spacing(8.0 * scaled_layout.scale);
+    if let Some(info) = info {
+        heading = heading.push(info);
+    }
+    heading = heading
+        .push(text(title).size(fonts.title).color(title_color))
+        .push(Space::new().width(Length::Fill));
+    if let Some(see_all) = see_all {
+        heading = heading.push(see_all);
+    }
+    heading = heading.push(
+        row![left_button, Space::new().width(5), right_button]
+            .align_y(iced::Alignment::Center),
+    );
+    let mut header =
+        column![heading.align_y(iced::Alignment::Center).width(Length::Fill)];
+    if let Some(disclosure) = disclosure {
+        header = header.push(disclosure);
+    }
+    let header = container(header)
+        .width(Length::Fill)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: right_padding,
+            bottom: 0.0,
+            left: left_padding,
+        });
 
     // Build windowed row with spacers
     let stride = state.item_width + state.item_spacing;
@@ -208,22 +253,7 @@ where
         ));
     let section_with_hover = container(section_with_hover).width(Length::Fill);
 
-    if is_active {
-        // Add a slim left accent rail matching the section height
-        let rail_h = (vcl::HEADER_HEIGHT_EST + vcl::HEADER_SCROLL_SPACING)
-            * scaled_layout.scale
-            + scaled_layout.row_height;
-        let rail = container(Space::new().height(Length::Fixed(rail_h)))
-            .width(Length::Fixed(3.0))
-            .style(rail_style);
-        row![rail, section_with_hover].width(Length::Fill).into()
-    } else {
-        let rail_space = Space::new().width(3.0);
-
-        row![rail_space, section_with_hover]
-            .width(Length::Fill)
-            .into()
-    }
+    section_with_hover.into()
 }
 
 fn lucide_font() -> iced::Font {
@@ -231,18 +261,4 @@ fn lucide_font() -> iced::Font {
 }
 fn icon_char(icon: Icon) -> String {
     icon.unicode().to_string()
-}
-
-fn rail_style(_: &iced::Theme) -> iced::widget::container::Style {
-    iced::widget::container::Style {
-        text_color: None,
-        background: Some(Background::Color(accent())),
-        border: iced::Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 0.0.into(),
-        },
-        shadow: Shadow::default(),
-        snap: false,
-    }
 }

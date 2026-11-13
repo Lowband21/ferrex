@@ -61,6 +61,11 @@ fn update_shell_ui_inner(
     message: UiShellMessage,
 ) -> DomainUpdateResult {
     if matches!(message, UiShellMessage::NavigateBack) {
+        if let Some(task) =
+            super::super::home_rows::runtime::dismiss_row_info(state)
+        {
+            return DomainUpdateResult::task(task);
+        }
         if state.domains.ui.state.tenfoot_shell.confirm_sign_out {
             return super::tenfoot::update(
                 state,

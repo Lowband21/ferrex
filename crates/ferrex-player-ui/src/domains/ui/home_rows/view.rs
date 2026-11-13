@@ -59,7 +59,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     let sections = geometry::sections(state, &specs);
     let viewport = runtime::vertical(state);
     let mut content = column![]
-        .spacing(sizes.scale(30.0))
+        .spacing(sizes.scale(16.0))
         .padding([sizes.scale(20.0), 0.0])
         .width(Length::Fill);
     let mut channels = Vec::new();
@@ -101,7 +101,8 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 }));
                 let mut carousel_layout = *layout;
                 carousel_layout.row_height = geometry.card_height;
-                let view = virtual_carousel::virtual_carousel(
+                let (info, see_all, disclosure) = row_header(state, section);
+                let view = virtual_carousel::view::virtual_carousel_with_header(
                     key.clone(),
                     &section.title,
                     total,
@@ -145,6 +146,9 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     &sizes.font,
                     &carousel_layout,
                     grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
+                    info,
+                    see_all,
+                    disclosure,
                 );
                 content = content.push(container(view).height(measured.height));
                 continue;
@@ -159,13 +163,28 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         } else {
             "Nothing here yet."
         };
-        let mut status = column![
-            text(section.title.clone()).size(sizes.font.title),
+        let (info, see_all, disclosure) = row_header(state, section);
+        let mut heading = row![]
+            .spacing(sizes.scale(8.0))
+            .align_y(iced::Alignment::Center);
+        if let Some(info) = info {
+            heading = heading.push(info);
+        }
+        heading = heading
+            .push(text(section.title.clone()).size(sizes.font.title))
+            .push(Space::new().width(Length::Fill));
+        if let Some(see_all) = see_all {
+            heading = heading.push(see_all);
+        }
+        let mut status = column![heading].spacing(sizes.scale(12.0));
+        if let Some(disclosure) = disclosure {
+            status = status.push(disclosure);
+        }
+        status = status.push(
             text(label)
                 .size(sizes.font.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY)
-        ]
-        .spacing(sizes.scale(12.0));
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
         if total == 0 && section.kind == HomeRowKind::ContinueWatching {
             if let Some(destination) =
                 shell_ui::destinations::browse_destination(state)
@@ -589,4 +608,85 @@ fn source_media_card<'a>(
     } else {
         wide
     }
+}
+
+fn row_header<'a>(
+    state: &'a State,
+    section: &'a ferrex_core::api::types::home::HomeRow,
+) -> (
+    Option<Element<'a, UiMessage>>,
+    Option<Element<'a, UiMessage>>,
+    Option<Element<'a, UiMessage>>,
+) {
+    use crate::common::ui_utils::icon_text_with_size;
+    use crate::domains::ui::views::components::primitives::hint_tooltip;
+    use iced::widget::{scrollable, tooltip};
+    let sizes = &state.domains.ui.state.size_provider;
+    let Some(snapshot) = runtime::layout::snapshot(state) else {
+        return (None, None, None);
+    };
+    let visit = runtime::layout::visit(state);
+    let icon = |symbol, name: String, message: Message, id: String| {
+        let message: UiMessage = LibraryUiMessage::HomeRows(message).into();
+        let control = button(icon_text_with_size(symbol, sizes.scale(20.0)))
+            .padding(sizes.scale(8.0))
+            .style(theme::Button::Secondary.style())
+            .on_press(message.clone());
+        hint_tooltip(
+            keyboard_action_with_id(
+                control,
+                message,
+                sizes.scale,
+                Id::from(id),
+            ),
+            text(name).size(sizes.font.body),
+            tooltip::Position::Bottom,
+            sizes.scale,
+        )
+        .into()
+    };
+    let reason = section
+        .reason
+        .as_deref()
+        .filter(|reason| !reason.trim().is_empty());
+    let info = reason.map(|_| {
+        icon(
+            lucide_icons::Icon::Info,
+            format!("About {}", section.title),
+            Message::ToggleRowInfo {
+                visit,
+                snapshot: snapshot.key.clone(),
+                row_key: section.row_key.clone(),
+            },
+            format!("home-row-info:{}", section.row_key),
+        )
+    });
+    let see_all = (section.collection_id.is_some()
+        && matches!(section.state, HomeRowState::Ready | HomeRowState::Empty))
+    .then(|| {
+        icon(
+            lucide_icons::Icon::ArrowRight,
+            format!("See all {}", section.title),
+            Message::OpenRow {
+                visit,
+                snapshot: snapshot.key.clone(),
+                row_key: section.row_key.clone(),
+            },
+            format!("home-row-all:{}", section.row_key),
+        )
+    });
+    let disclosure = reason
+        .filter(|_| runtime::row_info_open(state, &section.row_key))
+        .map(|reason| {
+            container(scrollable(
+                text(reason)
+                    .size(sizes.font.body)
+                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+            ))
+            .padding([sizes.scale(12.0), sizes.scale(8.0)])
+            .height(sizes.scale(96.0))
+            .width(Length::Fill)
+            .into()
+        });
+    (info, see_all, disclosure)
 }

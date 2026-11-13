@@ -76,6 +76,12 @@ pub fn sections(state: &State, specs: &[RowSpec]) -> Vec<Section> {
             } else {
                 104.0 * scale
             };
+            let height = height
+                + if super::runtime::row_info_open(state, &spec.key.query) {
+                    96.0 * scale
+                } else {
+                    0.0
+                };
             let section = Section {
                 descriptor: Descriptor {
                     key: spec.key.clone(),
@@ -85,7 +91,7 @@ pub fn sections(state: &State, specs: &[RowSpec]) -> Vec<Section> {
                 top,
                 height,
             };
-            top += height + 30.0 * scale;
+            top += height + 16.0 * scale;
             section
         })
         .collect()

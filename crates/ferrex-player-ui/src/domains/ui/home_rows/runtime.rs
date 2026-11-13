@@ -29,6 +29,7 @@ pub struct Controller {
     pub actions: super::actions::StateData,
     image_at: Option<Instant>,
     pending_scroll: Option<f32>,
+    row_info: Option<(uuid::Uuid, layout::SnapshotKey, String)>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -39,6 +40,16 @@ pub enum Message {
     ),
     RetryLayout,
     LayoutVisible(layout::DesktopVisibility),
+    ToggleRowInfo {
+        visit: uuid::Uuid,
+        snapshot: layout::SnapshotKey,
+        row_key: String,
+    },
+    OpenRow {
+        visit: uuid::Uuid,
+        snapshot: layout::SnapshotKey,
+        row_key: String,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct RowSpec {
@@ -63,6 +74,7 @@ pub fn start_visit(state: &mut State) {
     layout::revoke(state);
     let home = controller_mut(state);
     home.image_at = None;
+    home.row_info = None;
     home.pending_scroll = None;
     home.actions = Default::default();
 }
@@ -70,6 +82,7 @@ pub fn invalidate(state: &mut State) {
     layout::invalidate(state);
     let home = controller_mut(state);
     home.image_at = None;
+    home.row_info = None;
     home.actions = Default::default();
 }
 pub fn row_key(key: &str) -> CarouselKey {
@@ -296,6 +309,62 @@ pub fn message(value: Message) -> DomainMessage {
 }
 pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
+        Message::ToggleRowInfo {
+            visit,
+            snapshot,
+            row_key,
+        } => {
+            if !active(state) || visit != layout::visit(state) {
+                return Task::none();
+            }
+            let admitted = layout::snapshot(state).is_some_and(|current| {
+                current.key == snapshot
+                    && current.wire().rows.iter().any(|row| {
+                        row.row_key == row_key
+                            && !row.hidden
+                            && row
+                                .reason
+                                .as_deref()
+                                .is_some_and(|reason| !reason.trim().is_empty())
+                    })
+            });
+            if !admitted {
+                return Task::none();
+            }
+            let key = (visit, snapshot, row_key);
+            let home = controller_mut(state);
+            home.row_info = if home.row_info.as_ref() == Some(&key) {
+                None
+            } else {
+                Some(key)
+            };
+            initialize(state);
+            take_scroll_task(state)
+        }
+        Message::OpenRow {
+            visit,
+            snapshot,
+            row_key,
+        } => {
+            if !active(state) || visit != layout::visit(state) {
+                return Task::none();
+            }
+            let id = layout::snapshot(state)
+                .filter(|current| current.key == snapshot)
+                .and_then(|current| {
+                    current.wire().rows.iter().find(|row| {
+                        row.row_key == row_key
+                            && !row.hidden
+                            && matches!(
+                                row.state,
+                                HomeRowState::Ready | HomeRowState::Empty
+                            )
+                    })
+                })
+                .and_then(|row| row.collection_id);
+            id.map_or_else(Task::none, |id| Task::done(DomainMessage::Ui(
+                crate::domains::ui::shell_ui::UiShellMessage::ViewCollection(id).into())))
+        }
         Message::Channels(message) => channels::update(state, message),
         Message::LayoutVisible(report) => {
             layout::install_desktop_visibility(state, report);
@@ -331,4 +400,29 @@ pub fn prefetch(state: &mut State) {
         state.image_service.request_image(request);
     }
     controller_mut(state).image_at = Some(now);
+}
+
+pub fn row_info_open(state: &State, row_key: &str) -> bool {
+    controller(state)
+        .row_info
+        .as_ref()
+        .is_some_and(|(visit, snapshot, key)| {
+            *visit == layout::visit(state)
+                && key == row_key
+                && layout::snapshot(state)
+                    .is_some_and(|current| current.key == *snapshot)
+        })
+}
+pub fn dismiss_row_info(state: &mut State) -> Option<Task<DomainMessage>> {
+    if !active(state) || state.interface_mode.is_tenfoot() {
+        return None;
+    }
+    let (_, _, key) = controller_mut(state).row_info.take()?;
+    initialize(state);
+    Some(Task::batch([
+        take_scroll_task(state),
+        iced::widget::operation::focus(iced::widget::Id::from(format!(
+            "home-row-info:{key}"
+        ))),
+    ]))
 }
