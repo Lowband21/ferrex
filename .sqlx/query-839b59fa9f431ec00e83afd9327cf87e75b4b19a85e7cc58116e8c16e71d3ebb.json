@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_turn_item_states SET state=$4,revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "839b59fa9f431ec00e83afd9327cf87e75b4b19a85e7cc58116e8c16e71d3ebb"
+}

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET playback_closed=true,delivery_id=NULL,revision=revision+1 WHERE owner_id=$1 AND channel_id=$2 AND canonical_media_key=$3 AND progress_policy=$4 AND cursor_id IS NOT DISTINCT FROM $5 AND cursor_cycle IS NOT DISTINCT FROM $6 AND NOT playback_closed",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26dbdec8cc831adb8f8ff1124ffbe07ff04dbecfaa2b2ba48a72d1024c21d155"
+}

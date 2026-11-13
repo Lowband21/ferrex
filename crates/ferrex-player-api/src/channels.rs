@@ -2149,6 +2149,7 @@ impl PersonalChannelCommandPort {
                 | PersonalChannelCommand::RetryCurrent { .. }
                 | PersonalChannelCommand::NextItem { .. }
                 | PersonalChannelCommand::PreviousItem { .. }
+                | PersonalChannelCommand::ResumeRetained { .. }
         );
         if !may_load && response.directive.is_some() {
             return Err(PersonalChannelError::protocol(
@@ -2484,7 +2485,7 @@ mod personal_command_tests {
         );
     }
     #[test]
-    fn item_navigation_replay_resolves_original_without_loading_historical_directive()
+    fn item_navigation_and_retained_resume_replay_resolve_original_without_loading_historical_directive()
      {
         let ticket = runtime_wire_ticket();
         for command in [
@@ -2495,6 +2496,9 @@ mod personal_command_tests {
             PersonalChannelCommand::PreviousItem {
                 ticket: ticket.clone(),
                 observation: None,
+            },
+            PersonalChannelCommand::ResumeRetained {
+                ticket: ticket.clone(),
             },
         ] {
             let request = PersonalChannelCommandRequest {

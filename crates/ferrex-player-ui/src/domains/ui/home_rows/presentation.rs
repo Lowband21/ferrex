@@ -152,6 +152,9 @@ impl ChannelSlot {
     pub fn ordinal(&self) -> usize {
         self.ordinal
     }
+    pub fn scrollable_id(&self) -> iced::widget::Id {
+        channel_scrollable_id(self.row_key())
+    }
     pub fn key(&self) -> Option<ChannelKey> {
         self.key
     }

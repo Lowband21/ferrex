@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_item_progress SET viewing_id=$5,revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2 AND cycle=$3 AND canonical_media_key=$4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "561a31bd86699422e5c770e78cdea58780b4442e2128dcba7217092bcd359146"
+}

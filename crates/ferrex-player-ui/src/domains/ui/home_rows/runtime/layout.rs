@@ -524,11 +524,8 @@ pub fn install(
             layout_revision: response.wire.layout_revision,
             catalog_revision: response.wire.catalog_revision.clone(),
         };
-        let channels = ChannelProjection::from_wire(
-            key.clone(),
-            &response.wire,
-            !state.interface_mode.is_tenfoot(),
-        );
+        let channels =
+            ChannelProjection::from_wire(key.clone(), &response.wire, true);
         Ok(Snapshot {
             key,
             response: Some(response),

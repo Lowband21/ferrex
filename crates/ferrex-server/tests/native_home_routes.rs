@@ -1148,7 +1148,9 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
             .await?
             .into_iter()
             .collect::<std::collections::HashSet<_>>(),
-        [personal[0], active].into_iter().collect()
+        [personal[0], active]
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
     );
     assert!(
         repository.continue_channel_ids(&corpus).await.is_err(),

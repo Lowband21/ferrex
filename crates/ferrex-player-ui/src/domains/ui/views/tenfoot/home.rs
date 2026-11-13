@@ -101,20 +101,49 @@ impl<'a> LayoutHome<'a> {
             snapshot,
             visit: home_layout::visit(state),
             rows,
-            channels: home_rows::configured_channel_slots(state),
+            channels: home_rows::runtime::channels::slots(state),
         })
     }
     fn row(&self, key: &str) -> Option<&'a HomeRow> {
         self.rows.iter().copied().find(|row| row.row_key == key)
     }
+    fn channel_count(&self, row: &HomeRow) -> usize {
+        if row.state == HomeRowState::Unavailable {
+            return 0;
+        }
+        self.channels
+            .iter()
+            .filter(|slot| slot.row_key() == row.row_key)
+            .count()
+    }
+    fn total(&self, row: &HomeRow) -> usize {
+        self.channel_count(row)
+            + if layout_row_has_items(row) {
+                row.items.len()
+            } else {
+                0
+            }
+    }
+    fn ordinal(&self, focus: &LayoutFocusId) -> Option<usize> {
+        match focus {
+            LayoutFocusId::Channel { .. } => {
+                Some(self.channel_slot(focus)?.ordinal())
+            }
+            LayoutFocusId::Item { occurrence, .. } => Some(
+                occurrence.ordinal
+                    + self.channel_count(self.row(&occurrence.row_key)?),
+            ),
+            _ => Some(0),
+        }
+    }
     fn focus(&self, row: &HomeRow, index: usize, menu: bool) -> LayoutFocusId {
-        if row.kind == HomeRowKind::Channels
-            && row.state == HomeRowState::Ready
+        let index = index.min(self.total(row).saturating_sub(1));
+        if index < self.channel_count(row)
             && let Some(slot) = self
                 .channels
                 .iter()
                 .filter(|slot| slot.row_key() == row.row_key)
-                .nth(index.min(self.channels.len().saturating_sub(1)))
+                .nth(index)
         {
             return self.channel_focus(
                 slot,
@@ -129,7 +158,7 @@ impl<'a> LayoutHome<'a> {
             && let Some((occurrence, _)) = self
                 .snapshot
                 .occurrences(row)
-                .nth(index.min(row.items.len().saturating_sub(1)))
+                .nth(index.saturating_sub(self.channel_count(row)))
         {
             return LayoutFocusId::Item {
                 visit: self.visit,
@@ -227,10 +256,8 @@ fn channel_row_ids(row: &HomeRow) -> &[Uuid] {
     }
 }
 
-fn layout_row_has_targets(row: &HomeRow) -> bool {
-    layout_row_has_items(row)
-        || (row.state == HomeRowState::Ready
-            && !channel_row_ids(row).is_empty())
+fn layout_row_has_targets(data: &LayoutHome<'_>, row: &HomeRow) -> bool {
+    data.total(row) > 0
 }
 
 fn layout_notice(state: &State) -> Option<(&'static str, bool)> {
@@ -275,9 +302,13 @@ fn layout_row_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
         } else {
             0.0
         }
-        + if row.kind == HomeRowKind::Channels && layout_row_has_targets(row) {
+        + if row.kind == HomeRowKind::Channels
+            && !home_rows::channel_slots_for_row(state, &row.row_key).is_empty()
+        {
             328.0 * layout.scale + 8.0 * layout.scale
-        } else if layout_row_has_items(row) {
+        } else if layout_row_has_items(row)
+            || !home_rows::channel_slots_for_row(state, &row.row_key).is_empty()
+        {
             layout
                 .cards(row.kind == HomeRowKind::ContinueWatching)
                 .card_height
@@ -289,20 +320,16 @@ fn layout_row_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
 
 fn layout_remembered(
     home: &TenFootHomeState,
-    visit: Uuid,
+    data: &LayoutHome<'_>,
     row: &HomeRow,
 ) -> usize {
-    if home.layout_visit == Some(visit) {
-        if row.kind == HomeRowKind::Channels {
-            return home
-                .channel_remembered
-                .get(&row.row_key)
-                .and_then(|id| {
-                    channel_row_ids(row)
-                        .iter()
-                        .position(|current| current == id)
-                })
-                .unwrap_or(0);
+    if home.layout_visit == Some(data.visit) {
+        if let Some(id) = home.channel_remembered.get(&row.row_key) {
+            if let Some(slot) = data.channels.iter().find(|slot| {
+                slot.row_key() == row.row_key && slot.channel_id() == *id
+            }) {
+                return slot.ordinal();
+            }
         }
         *home.layout_remembered.get(&row.row_key).unwrap_or(&0)
     } else {
@@ -390,16 +417,20 @@ fn layout_resolved_focus(
                     // A pending qualified read temporarily disables every
                     // command. Retain its actual caller until a replacement
                     // primary is available; this is not a removed secondary.
-                    return Some(data.focus(row, occurrence.ordinal, false));
+                    return Some(data.focus(
+                        row,
+                        occurrence.ordinal + data.channel_count(row),
+                        false,
+                    ));
                 }
                 LayoutFocusId::Row { .. }
-                    if layout_row_has_targets(row)
+                    if layout_row_has_targets(&data, row)
                         && row.kind != HomeRowKind::Channels
                         && !layout_row_can_open(row) =>
                 {
                     return Some(data.focus(
                         row,
-                        layout_remembered(home, visit, row),
+                        layout_remembered(home, &data, row),
                         false,
                     ));
                 }
@@ -428,7 +459,8 @@ fn layout_resolved_focus(
             && let Some(row) = data.row(key)
         {
             if matches!(previous, LayoutFocusId::Row { .. })
-                && (layout_row_can_open(row) || !layout_row_has_targets(row))
+                && (layout_row_can_open(row)
+                    || !layout_row_has_targets(&data, row))
             {
                 return Some(LayoutFocusId::Row {
                     visit,
@@ -440,11 +472,16 @@ fn layout_resolved_focus(
                 &row.items,
                 media,
                 ordinal,
-                layout_remembered(home, visit, row),
+                layout_remembered(home, &data, row),
             );
+            let logical_index = if media.is_some() {
+                index + data.channel_count(row)
+            } else {
+                layout_remembered(home, &data, row)
+            };
             let candidate = data.focus(
                 row,
-                index,
+                logical_index,
                 menu && media.is_some_and(|media| {
                     row.items
                         .get(index)
@@ -455,7 +492,7 @@ fn layout_resolved_focus(
                 if matches!(candidate, LayoutFocusId::Item { menu: true, .. })
                     && layout_secondary(state, &candidate).is_none()
                 {
-                    data.focus(row, index, false)
+                    data.focus(row, logical_index, false)
                 } else {
                     candidate
                 },
@@ -466,7 +503,7 @@ fn layout_resolved_focus(
                 data.rows[home.layout_row_ordinal.min(data.rows.len() - 1)];
             return Some(data.focus(
                 row,
-                layout_remembered(home, visit, row),
+                layout_remembered(home, &data, row),
                 false,
             ));
         }
@@ -475,7 +512,7 @@ fn layout_resolved_focus(
         return Some(LayoutFocusId::Retry { visit });
     }
     let row = *data.rows.first()?;
-    Some(data.focus(row, layout_remembered(home, visit, row), false))
+    Some(data.focus(row, layout_remembered(home, &data, row), false))
 }
 
 fn resolved_home_focus(state: &State) -> Option<TenFootFocusId> {
@@ -515,7 +552,7 @@ fn move_home_focus(
                     data.rows.first().map(|row| {
                         TenFootFocusId::Layout(data.focus(
                             row,
-                            layout_remembered(home, data.visit, row),
+                            layout_remembered(home, &data, row),
                             false,
                         ))
                     })
@@ -585,32 +622,38 @@ fn move_home_focus(
         {
             match direction {
                 SpatialDirection::Left => {
-                    return Some(TenFootFocusId::Layout(data.focus(
-                        row,
-                        occurrence.ordinal.saturating_sub(1),
-                        *menu,
-                    )));
+                    return Some(TenFootFocusId::Layout(
+                        data.focus(
+                            row,
+                            (occurrence.ordinal + data.channel_count(row))
+                                .saturating_sub(1),
+                            *menu,
+                        ),
+                    ));
                 }
                 SpatialDirection::Right => {
-                    return Some(TenFootFocusId::Layout(data.focus(
-                        row,
-                        occurrence.ordinal.saturating_add(1),
-                        *menu,
-                    )));
+                    return Some(TenFootFocusId::Layout(
+                        data.focus(
+                            row,
+                            (occurrence.ordinal + data.channel_count(row))
+                                .saturating_add(1),
+                            *menu,
+                        ),
+                    ));
                 }
                 SpatialDirection::Down
                     if !menu && layout_secondary(state, focus).is_some() =>
                 {
                     return Some(TenFootFocusId::Layout(data.focus(
                         row,
-                        occurrence.ordinal,
+                        occurrence.ordinal + data.channel_count(row),
                         true,
                     )));
                 }
                 SpatialDirection::Up if *menu => {
                     return Some(TenFootFocusId::Layout(data.focus(
                         row,
-                        occurrence.ordinal,
+                        occurrence.ordinal + data.channel_count(row),
                         false,
                     )));
                 }
@@ -626,11 +669,11 @@ fn move_home_focus(
         }
         if matches!(focus, LayoutFocusId::Row { .. })
             && direction == SpatialDirection::Down
-            && layout_row_has_targets(row)
+            && layout_row_has_targets(&data, row)
         {
             return Some(TenFootFocusId::Layout(data.focus(
                 row,
-                layout_remembered(home, data.visit, row),
+                layout_remembered(home, &data, row),
                 false,
             )));
         }
@@ -652,7 +695,7 @@ fn move_home_focus(
         let row = data.rows[next];
         return Some(TenFootFocusId::Layout(data.focus(
             row,
-            layout_remembered(home, data.visit, row),
+            layout_remembered(home, &data, row),
             false,
         )));
     }
@@ -673,6 +716,7 @@ pub struct HomeLayoutKey {
     width: u32,
     height: u32,
     scale: u32,
+    continue_channels: Vec<Uuid>,
 }
 impl HomeLayoutKey {
     fn capture(state: &State) -> Option<Self> {
@@ -682,6 +726,10 @@ impl HomeLayoutKey {
             width: state.window_size.width.to_bits(),
             height: state.window_size.height.to_bits(),
             scale: state.domains.ui.state.size_provider.scale.to_bits(),
+            continue_channels: home_layout::snapshot(state)?
+                .wire()
+                .continue_channel_ids
+                .clone(),
         })
     }
 }
@@ -898,15 +946,22 @@ fn layout_window(
     } else {
         None
     };
-    let focused = match focus {
-        Some(LayoutFocusId::Item { occurrence, .. })
-            if occurrence.row_key == row.row_key =>
-        {
-            Some(occurrence.ordinal)
-        }
-        _ => None,
-    };
-    bounded_window_start(old, focused, row.items.len(), visible)
+    let focused = home
+        .channel_construction
+        .as_ref()
+        .filter(|slot| slot.row_key() == row.row_key)
+        .map(ChannelSlot::ordinal)
+        .or_else(|| {
+            focus
+                .as_ref()
+                .filter(|focus| {
+                    data.exact_row(focus).is_some_and(|candidate| {
+                        candidate.row_key == row.row_key
+                    })
+                })
+                .and_then(|focus| data.ordinal(focus))
+        });
+    bounded_window_start(old, focused, data.total(row), visible)
 }
 
 fn layout_card_geometry(layout: Layout, wide: bool) -> SurfaceGeometry {
@@ -938,20 +993,23 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
             let wide = row.kind == HomeRowKind::ContinueWatching;
             let visible = layout.cards(wide).columns;
             let start = layout_window(state, &data, row, visible);
-            let end = start.saturating_add(visible).min(row.items.len());
+            let end = start.saturating_add(visible).min(data.total(row));
+            let offset = data.channel_count(row);
+            let media_start = start.saturating_sub(offset);
+            let media_end = end.saturating_sub(offset);
             let visible_row =
                 top + height >= vertical.start && top <= vertical.end;
             for (occurrence, _) in data
                 .snapshot
                 .occurrences(row)
-                .skip(start.saturating_sub(1))
+                .skip(media_start.saturating_sub(1))
                 .take(
-                    end.saturating_add(1).min(row.items.len())
-                        - start.saturating_sub(1),
+                    media_end.saturating_add(1).min(row.items.len())
+                        - media_start.saturating_sub(1),
                 )
             {
                 let priority = if visible_row
-                    && (start..end).contains(&occurrence.ordinal)
+                    && (start..end).contains(&(occurrence.ordinal + offset))
                 {
                     Priority::Visible
                 } else {
@@ -990,8 +1048,11 @@ fn set_layout_focus(
         } => Some((row_key.clone(), *channel_id)),
         _ => None,
     };
-    let channel_scrollable = home_rows::configured_channels(state)
-        .map(|source| source.scrollable_id());
+    let channel_scrollable = LayoutHome::from_state(state).and_then(|data| {
+        data.channel_slot(&focus).map(ChannelSlot::scrollable_id)
+    });
+    let channel_shelf =
+        channel.as_ref().is_some_and(|(row, _)| row == "channels");
     let visit = home_layout::visit(state);
     let position = match &focus {
         LayoutFocusId::Retry { visit: old }
@@ -1010,13 +1071,7 @@ fn set_layout_focus(
         }
         _ => LayoutHome::from_state(state).and_then(|data| {
             let row = data.exact_row(&focus)?;
-            let ordinal = match &focus {
-                LayoutFocusId::Item { occurrence, .. } => occurrence.ordinal,
-                LayoutFocusId::Channel { .. } => {
-                    data.channel_slot(&focus)?.ordinal()
-                }
-                _ => 0,
-            };
+            let ordinal = data.ordinal(&focus)?;
             let row_index = data
                 .rows
                 .iter()
@@ -1036,11 +1091,7 @@ fn set_layout_focus(
             Some((
                 Some(row.row_key.clone()),
                 ordinal,
-                if row.kind == HomeRowKind::Channels {
-                    channel_row_ids(row).len()
-                } else {
-                    row.items.len()
-                },
+                data.total(row),
                 row_index,
                 top,
                 layout_row_height(state, row, layout),
@@ -1073,7 +1124,7 @@ fn set_layout_focus(
                 *home.layout_windows.get(&key).unwrap_or(&0),
                 Some(ordinal),
                 total,
-                if channel.is_some() {
+                if channel_shelf {
                     layout.channel_columns
                 } else {
                     layout.cards(wide).columns
@@ -1081,6 +1132,10 @@ fn set_layout_focus(
             );
             if let Some((row, id)) = &channel {
                 home.channel_remembered.insert(row.clone(), *id);
+            } else {
+                home.channel_remembered.remove(&key);
+            }
+            if channel_shelf && let Some((row, _)) = &channel {
                 let x = start as f32 * (180.0 * layout.scale + layout.gap);
                 let previous = *home.channel_offsets.get(row).unwrap_or(&0.0);
                 // Retain an already-visible actual offset; reveal only when the
@@ -1438,12 +1493,14 @@ fn remember_channel_point(
     home.layout_remembered
         .insert(slot.row_key().to_owned(), slot.ordinal());
     let offset = *home.channel_offsets.get(slot.row_key()).unwrap_or(&0.0);
-    home.layout_windows.insert(
-        slot.row_key().to_owned(),
-        (offset / (180.0 * layout.scale + layout.gap))
-            .floor()
-            .max(0.0) as usize,
-    );
+    if slot.row_key() == "channels" {
+        home.layout_windows.insert(
+            slot.row_key().to_owned(),
+            (offset / (180.0 * layout.scale + layout.gap))
+                .floor()
+                .max(0.0) as usize,
+        );
+    }
     home.focus_id = Some(TenFootFocusId::Layout(focus));
     home.channel_construction = None;
     true
@@ -1507,8 +1564,10 @@ pub(crate) fn prepare_channel_construction(
     let Some(row) = data.row(slot.row_key()) else {
         return false;
     };
-    if row.kind != HomeRowKind::Channels
-        || row.state != HomeRowState::Ready
+    if !matches!(
+        row.kind,
+        HomeRowKind::Channels | HomeRowKind::ContinueWatching
+    ) || row.state == HomeRowState::Unavailable
         || !data.channels.iter().any(|current| current == slot)
     {
         return false;
@@ -1855,8 +1914,9 @@ fn view_layout_card<'a>(
             .height(layout.cards(wide).card_height)
             .into();
     };
-    let focus = data.focus(row, index, false);
-    let secondary_focus = data.focus(row, index, true);
+    let focus = data.focus(row, index + data.channel_count(row), false);
+    let secondary_focus =
+        data.focus(row, index + data.channel_count(row), true);
     let primary_command = layout_primary(state, &focus);
     let play_command = layout_action_message(state, &focus, Action::Play);
     let primary_available = primary_command.is_some();
@@ -2226,6 +2286,11 @@ fn view_channel_row<'a>(
     layout: Layout,
     focused: Option<&TenFootFocusId>,
 ) -> Element<'a, UiMessage> {
+    let slots = data
+        .channels
+        .iter()
+        .filter(|slot| slot.row_key() == row.row_key)
+        .collect::<Vec<_>>();
     let mut content = column![
         container(label(row.title.clone(), 30.0 * layout.scale))
             .height(64.0 * layout.scale)
@@ -2244,7 +2309,7 @@ fn view_channel_row<'a>(
             .clip(true),
         );
     }
-    if row.state != HomeRowState::Ready || data.channels.is_empty() {
+    if row.state != HomeRowState::Ready || slots.is_empty() {
         return content
             .push(
                 container(label(
@@ -2276,12 +2341,8 @@ fn view_channel_row<'a>(
         .get(&row.row_key)
         .unwrap_or(&0.0);
     let target = channel_construction_ordinal(state, data, row, focused);
-    let ranges = channel_construction_ranges(
-        data.channels.len(),
-        offset,
-        layout,
-        target,
-    );
+    let ranges =
+        channel_construction_ranges(slots.len(), offset, layout, target);
     let mut cards = iced::widget::Row::new().spacing(layout.gap);
     let mut end = 0;
     for range in ranges {
@@ -2290,17 +2351,17 @@ fn view_channel_row<'a>(
                 ((range.start - end) as f32 * stride - layout.gap).max(0.0),
             ));
         }
-        for slot in &data.channels[range.clone()] {
+        for slot in &slots[range.clone()] {
             cards = cards.push(view_channel_card(state, data, slot, focused));
         }
         end = range.end;
     }
-    if end < data.channels.len() {
+    if end < slots.len() {
         cards = cards.push(Space::new().width(
-            ((data.channels.len() - end) as f32 * stride - layout.gap).max(0.0),
+            ((slots.len() - end) as f32 * stride - layout.gap).max(0.0),
         ));
     }
-    let witness = data.channels[0].clone();
+    let witness = (*slots[0]).clone();
     content
         .push(
             scrollable(cards)
@@ -2346,15 +2407,15 @@ fn view_layout_row<'a>(
     ]
     .spacing(12.0 * layout.scale)
     .align_y(iced::Alignment::Center);
-    if layout_row_has_items(row) {
+    if data.total(row) > 0 {
         let visible = layout
             .cards(row.kind == HomeRowKind::ContinueWatching)
             .columns;
         let start = layout_window(state, data, row, visible);
-        let end = start.saturating_add(visible).min(row.items.len());
+        let end = start.saturating_add(visible).min(data.total(row));
         heading = heading.push(
             label(
-                format!("{}–{} / {}", start + 1, end, row.items.len()),
+                format!("{}–{} / {}", start + 1, end, data.total(row)),
                 20.0 * layout.scale,
             )
             .color(components::MUTED),
@@ -2400,15 +2461,50 @@ fn view_layout_row<'a>(
             .clip(true),
         );
     }
-    let body: Element<'a, UiMessage> = if layout_row_has_items(row) {
+    let body: Element<'a, UiMessage> = if data.total(row) > 0 {
         let geometry = layout.cards(row.kind == HomeRowKind::ContinueWatching);
         let start = layout_window(state, data, row, geometry.columns);
-        let end = start.saturating_add(geometry.columns).min(row.items.len());
+        let end = start.saturating_add(geometry.columns).min(data.total(row));
+        let offset = data.channel_count(row);
+        let slots = data
+            .channels
+            .iter()
+            .filter(|slot| slot.row_key() == row.row_key)
+            .collect::<Vec<_>>();
         let cards = iced::widget::row((start..end).map(|index| {
-            view_layout_card(state, data, row, index, layout, focused)
+            if let Some(slot) = slots.get(index) {
+                return container(view_channel_card(
+                    state, data, slot, focused,
+                ))
+                .center_x(geometry.card_width)
+                .center_y(geometry.card_height)
+                .into();
+            }
+            view_layout_card(state, data, row, index - offset, layout, focused)
         }))
         .spacing(layout.gap);
-        cards.into()
+        if let Some(witness) = slots.first() {
+            let witness = (**witness).clone();
+            scrollable(cards)
+                .id(witness.scrollable_id())
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::default()
+                        .width(4.0 * layout.scale)
+                        .scroller_width(4.0 * layout.scale),
+                ))
+                .on_scroll(move |viewport| {
+                    TenFootHomeMessage::ChannelsScrolled {
+                        slot: witness.clone(),
+                        viewport,
+                    }
+                    .into()
+                })
+                .width(Length::Fill)
+                .height(geometry.card_height + 8.0 * layout.scale)
+                .into()
+        } else {
+            cards.into()
+        }
     } else {
         let empty = container(
             label(
@@ -2540,15 +2636,13 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
                     personalized
                         .exact_row(focus)
                         .is_some_and(|current| current.row_key == row.row_key)
-                }) || (row.kind
-                    == HomeRowKind::Channels
-                    && channel_construction_ordinal(
-                        state,
-                        &personalized,
-                        row,
-                        focused.as_ref(),
-                    )
-                    .is_some());
+                }) || (channel_construction_ordinal(
+                    state,
+                    &personalized,
+                    row,
+                    focused.as_ref(),
+                )
+                .is_some());
                 if !construct_target
                     && (top + height < vertical.start - height
                         || top > vertical.end + height)
@@ -2611,7 +2705,7 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
         .into()
     })
     .into();
-    let slots = home_rows::configured_channel_slots(state)
+    let slots = home_rows::runtime::channels::slots(state)
         .into_iter()
         .map(|slot| {
             let id = slot.widget_id();
