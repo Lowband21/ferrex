@@ -85,8 +85,9 @@ async fn serialize_off_thread(
 ) -> Option<String> {
     // Own the permit inside the blocking work. Dropping a socket's await does
     // not cancel spawn_blocking, so it must not release this capacity early.
-    // The existing 64-output capacity bounds both running and queued work.
-    let permit = hub.serialization.clone().try_acquire_owned().ok()?;
+    // Wait for bounded serialization work instead of rejecting another device.
+    // The enclosing lifecycle select still cancels a waiting link promptly.
+    let permit = hub.serialization.clone().acquire_owned().await.ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -94,13 +95,46 @@ async fn serialize_off_thread(
     .await
     .ok()?
 }
+/// Bound encoded bytes without introducing a collection-count quota. An
+/// over-budget roster fails as a whole; supporting it requires protocol paging.
+fn serialize_bounded(frame: &ServerFrame, limit: usize) -> Option<String> {
+    struct Output {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl std::io::Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+                return Err(std::io::Error::other("remote frame byte budget"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = Output {
+        bytes: Vec::new(),
+        limit,
+    };
+    if let Err(error) = serde_json::to_writer(&mut output, frame) {
+        tracing::error!(limit, %error,
+            "Remote frame exceeds transport byte budget; large rosters require protocol paging");
+        return None;
+    }
+    String::from_utf8(output.bytes).ok()
+}
 async fn serialize(hub: &RemoteHub, frame: &ServerFrame) -> Option<String> {
     if matches!(frame, ServerFrame::Pong { .. }) {
         // Keep the inline timestamp exchange independent of serialization work.
         return serde_json::to_string(frame).ok();
     }
     let frame = frame.clone();
-    serialize_off_thread(hub, move || serde_json::to_string(&frame).ok()).await
+    serialize_off_thread(hub, move || {
+        serialize_bounded(&frame, MAX_MESSAGE_BYTES)
+    })
+    .await
 }
 async fn send(
     hub: &RemoteHub,
@@ -110,6 +144,14 @@ async fn send(
     let Some(text) = serialize(hub, frame).await else {
         return false;
     };
+    if text.len() > MAX_MESSAGE_BYTES {
+        tracing::error!(
+            bytes = text.len(),
+            limit = MAX_MESSAGE_BYTES,
+            "Remote frame exceeds transport byte budget; large rosters require protocol paging"
+        );
+        return false;
+    }
     tokio::time::timeout(
         Duration::from_millis(350),
         socket.send(Message::Text(text.into())),
@@ -223,6 +265,31 @@ mod tests {
     type Client = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
+    #[test]
+    fn roster_byte_budget_refuses_the_whole_frame_instead_of_truncating_devices()
+     {
+        let fixtures: Vec<ServerFrame> = serde_json::from_str(include_str!(
+            "../../../../../fixtures/remote/server-v1.json"
+        ))
+        .unwrap();
+        let mut roster = fixtures
+            .into_iter()
+            .find_map(|f| match f {
+                ServerFrame::Roster(r) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        roster.devices = vec![roster.devices[0].clone(); 80];
+        let frame = ServerFrame::Roster(roster);
+        let expected = serde_json::to_string(&frame).unwrap();
+        assert!(serialize_bounded(&frame, expected.len() - 1).is_none());
+        let encoded = serialize_bounded(&frame, expected.len()).unwrap();
+        assert_eq!(encoded, expected);
+        assert_eq!(
+            serde_json::from_str::<ServerFrame>(&encoded).unwrap(),
+            frame
+        );
+    }
     #[tokio::test]
     async fn cancelled_serialization_keeps_its_capacity_until_work_finishes() {
         let hub = RemoteHub::spawn();
@@ -248,9 +315,14 @@ mod tests {
         let _ = waiting.await;
         assert_eq!(hub.serialization.available_permits(), 0);
         assert!(
-            serialize_off_thread(&hub, || Some("overflow".into()))
-                .await
-                .is_none()
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                serialize_off_thread(&hub, || Some(
+                    "waits for capacity".into()
+                ))
+            )
+            .await
+            .is_err()
         );
         // Pool pressure cannot delay the inline clock exchange or shut down hub.
         let pong = ServerFrame::Pong {
@@ -387,7 +459,7 @@ mod tests {
         .unwrap();
         let session = device.state.session.as_mut().unwrap();
         session.queue = Limited::new(vec![session.item.clone(); 64]).unwrap();
-        roster.devices = Limited::new(vec![device; 64]).unwrap();
+        roster.devices = vec![device; 80];
         let frame = ServerFrame::Roster(roster);
         let length = serde_json::to_vec(&frame).unwrap().len();
         assert!(length > 64 * 1024);

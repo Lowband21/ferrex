@@ -47,7 +47,7 @@ struct Output {
     roster: watch::Sender<Option<Roster>>,
     terminal: watch::Sender<Option<ErrorCode>>,
 }
-/// Owns the bounded auth observation from before final eligibility through socket close.
+/// Owns the auth observation from before final eligibility through socket close.
 pub(super) struct Registration {
     pub link: LinkId,
     pub key: DeviceKey,
@@ -189,11 +189,7 @@ impl RemoteHub {
         let (terminal, observed) = watch::channel(None);
         let display_name = NameSlot::default();
         let mut links = self.security.lock().unwrap();
-        if links.len() >= 65 {
-            terminal.send_replace(Some(ErrorCode::Overflow));
-        } else {
-            links.insert(link, (key, terminal.clone(), display_name.clone()));
-        }
+        links.insert(link, (key, terminal.clone(), display_name.clone()));
         Registration {
             link,
             key,
@@ -274,12 +270,6 @@ async fn run(
                 match input {
                     Some(Input::Attach { link, key, hello, display_name, output }) => {
                         if *output.terminal.borrow()==Some(ErrorCode::Revoked) { security.lock().unwrap().remove(&link); continue; }
-                        // A link consumes a core device slot. Reject excess sockets without retaining them.
-                        if outputs.len() >= 64 && !outputs.values().any(|old| old.key == key) {
-                            output.terminal.send_replace(Some(ErrorCode::Overflow));
-                            security.lock().unwrap().remove(&link);
-                            continue;
-                        }
                         outputs.insert(link, output);
                         let mut events = vec![Event::Connect { key, link, hello }];
                         if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
@@ -305,7 +295,7 @@ async fn run(
                     .as_millis() as u64,
             };
             let effects = core.step(event, now);
-            // Only keys already admitted by the bounded pure core are retained;
+            // Only keys currently retained by the pure core are observed;
             // offline revocations coalesce without depending on socket presence.
             {
                 let keys = core.device_keys();
@@ -360,7 +350,7 @@ async fn run(
 mod registration_tests {
     use super::*;
     #[tokio::test]
-    async fn pre_hello_observation_storage_is_bounded_and_released_by_its_owner()
+    async fn pre_hello_observation_accepts_more_than_sixty_four_and_releases_owners()
      {
         let hub = RemoteHub::spawn();
         let key = DeviceKey {
@@ -368,15 +358,77 @@ mod registration_tests {
             client_device_id: Uuid::new_v4(),
         };
         let registrations: Vec<_> =
-            (0..65).map(|_| hub.register(key)).collect();
-        assert_eq!(hub.security.lock().unwrap().len(), 65);
-        let excess = hub.register(key);
-        assert_eq!(*excess.observed.borrow(), Some(ErrorCode::Overflow));
-        assert_eq!(hub.security.lock().unwrap().len(), 65);
+            (0..80).map(|_| hub.register(key)).collect();
+        assert_eq!(hub.security.lock().unwrap().len(), 80);
+        assert!(registrations.iter().all(|r| r.observed.borrow().is_none()));
         drop(registrations);
         assert!(hub.security.lock().unwrap().is_empty());
-        drop(excess);
-        assert!(hub.security.lock().unwrap().is_empty());
+        hub.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod device_count_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn eighty_attached_devices_receive_the_complete_account_roster() {
+        let hub = RemoteHub::spawn();
+        let account_id = Uuid::new_v4();
+        let mut attached = Vec::new();
+        for _ in 0..80 {
+            let registration = hub.register(DeviceKey {
+                account_id,
+                client_device_id: Uuid::new_v4(),
+            });
+            let incoming = hub
+                .attach(
+                    &registration,
+                    Hello {
+                        protocol: PROTOCOL,
+                        run: Uuid::new_v4(),
+                        roles: Limited::new(vec![LinkRole::Controller])
+                            .unwrap(),
+                        platform: Text::new("count-regression").unwrap(),
+                        caps: Caps {
+                            video: true,
+                            audio: false,
+                        },
+                        state: DeviceState {
+                            name: Text::new("device").unwrap(),
+                            accepts_remote_start: true,
+                            background: false,
+                            volume_ppm: 1_000_000,
+                            session: None,
+                            last_intents: Limited::default(),
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            attached.push((registration, incoming));
+        }
+        let (_, last) = attached.last_mut().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if last
+                    .roster
+                    .borrow_and_update()
+                    .as_ref()
+                    .is_some_and(|r| r.devices.len() == 80)
+                {
+                    break;
+                }
+                last.roster.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            attached
+                .iter()
+                .all(|(_, incoming)| incoming.terminal.borrow().is_none())
+        );
         hub.shutdown();
     }
 }

@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 pub const PROTOCOL: u16 = 1;
 pub const MAX_HISTORY: usize = 64;
-/// JSON worst-case ceiling: 64 devices with 64 failed receipts (1024 UTF-8 bytes,
-/// up to six JSON bytes each), keys and syntax; per-device session/queue64 and name.
+/// Independent transport byte safety budget; this is not a device-count policy.
+/// A roster beyond this budget needs protocol paging, never device truncation.
 /// Keep the equivalent Kotlin RemoteWire constant in sync.
-pub const MAX_MESSAGE_BYTES: usize = 4096 + 64 * (32768 + MAX_HISTORY * 8192);
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The decoder rejects the first excess element instead of collecting an unbounded array.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -472,7 +472,7 @@ fn default_platform() -> Text {
 pub struct Roster {
     pub boot_id: Uuid,
     pub rev: u64,
-    pub devices: Limited<Device, 64>,
+    pub devices: Vec<Device>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorCode {

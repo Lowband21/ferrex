@@ -205,12 +205,7 @@ impl Sim {
         }
         let effects = self.hub.step(event, self.now);
         let counts = self.hub.counts();
-        assert!(
-            counts.0 <= MAX_DEVICES
-                && counts.1 <= MAX_FLOORS
-                && counts.2 <= MAX_PENDING
-                && counts.3 <= MAX_RESULTS
-        );
+        assert!(counts.2 <= MAX_PENDING && counts.3 <= MAX_RESULTS);
         let mut receipt_reports = Vec::new();
         // Deliver each link's effects in emission order. A Close never overtakes its
         // preceding terminal; delayed old-link callbacks are rejected at consumption.

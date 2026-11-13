@@ -512,12 +512,12 @@ async fn cancellation_and_redemption_have_one_terminal_winner(
     Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn max_device_admission_is_serialized_at_redemption(
+async fn concurrent_tv_redemptions_accept_more_than_ten_devices(
     pool: PgPool,
 ) -> Result<()> {
     let (s, c) = service(pool.clone())?;
     let a = owner(&pool, &c).await?;
-    for _ in 0..9 {
+    for _ in 0..11 {
         let id = Uuid::now_v7();
         sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,trusted_until) VALUES($1,$2,$3,'Existing','trusted',$2,now()+interval '1 day')").bind(id).bind(a.user_id).bind(id.simple().to_string().repeat(2)).execute(&pool).await?;
     }
@@ -544,14 +544,15 @@ async fn max_device_admission_is_serialized_at_redemption(
             Default::default()
         )
     );
-    assert_ne!(x.is_ok(), y.is_ok());
+    assert!(x.is_ok(), "{:?}", x.as_ref().err());
+    assert!(y.is_ok(), "{:?}", y.as_ref().err());
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_device_sessions WHERE user_id=$1",
     )
     .bind(a.user_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(count, 10);
+    assert_eq!(count, 13);
     Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

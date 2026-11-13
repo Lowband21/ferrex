@@ -84,12 +84,12 @@ class RemoteLinkTest {
             link.connect(server.url("/").toString(),"synthetic")
             withTimeout(5000) { link.terminal.first { it } };assertFalse(link.connected)
         } finally { link.close(); server.shutdown(); http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll() }
-    }    @Test fun legalSixDeviceFullHistoryRosterKeepsProductionLinkUsable()=runBlocking {
+    }    @Test fun legalEightyDeviceFullHistoryRosterKeepsProductionLinkUsable()=runBlocking {
         val server=MockWebServer();val http=OkHttpClient();val link=RemoteLink(http,{0L})
         fun id()=Id(java.util.UUID.randomUUID().toString())
         val key=DeviceKey(id(),id())
         val history=List(64) { Remembered(IntentKey(key,id()),IntentOutcome.Done) }
-        val frame=ServerFrame.Roster(RosterPayload(id(),1u,List(6) { Device(DeviceKey(key.account_id,id()),Presence.Online,Caps(true,false),DeviceState("fixture",true,false,1_000_000u,null,history)) }))
+        val frame=ServerFrame.Roster(RosterPayload(id(),1u,List(80) { Device(DeviceKey(key.account_id,id()),Presence.Online,Caps(true,false),DeviceState("fixture",true,false,1_000_000u,null,history)) }))
         val text=RemoteWire.json.encodeToString<ServerFrame>(frame)
         assertTrue(text.toByteArray().size>65536);assertTrue(text.toByteArray().size<RemoteWire.MAX_MESSAGE_BYTES)
         try {

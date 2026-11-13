@@ -425,12 +425,7 @@ impl AuthenticationService {
             .find_by_id(owner)
             .await?
             .ok_or(TvAuthError::Forbidden)?;
-        if !user.is_active()
-            || user.is_locked()
-            || (old.is_none()
-                && all.iter().filter(|d| !d.is_revoked()).count()
-                    >= user.max_devices() as usize)
-        {
+        if !user.is_active() || user.is_locked() {
             return Err(TvAuthError::Forbidden);
         }
         Ok(old)

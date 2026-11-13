@@ -78,7 +78,6 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                     row.pin_updated_at,
                     row.pin_client_salt,
                     HashMap::new(),
-                    10, // max_devices hardcoded for now
                     row.last_login,
                 );
                 Ok(Some(user_auth))
@@ -131,7 +130,6 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
                     row.pin_updated_at,
                     row.pin_client_salt,
                     HashMap::new(),
-                    10, // max_devices hardcoded for now
                     row.last_login,
                 );
                 Ok(Some(user_auth))

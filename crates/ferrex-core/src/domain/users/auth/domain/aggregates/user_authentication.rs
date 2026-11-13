@@ -32,9 +32,6 @@ pub enum UserAuthenticationError {
     #[error("Device not found")]
     DeviceNotFound,
 
-    #[error("Too many devices")]
-    TooManyDevices,
-
     #[error("Invalid device session")]
     InvalidDeviceSession(
         #[from]
@@ -81,9 +78,6 @@ pub struct UserAuthentication {
     /// Device sessions by device fingerprint
     device_sessions: HashMap<String, DeviceSession>,
 
-    /// Maximum devices per user
-    max_devices: usize,
-
     /// Last successful login
     last_login: Option<DateTime<Utc>>,
 
@@ -107,7 +101,6 @@ impl UserAuthentication {
         pin_updated_at: Option<DateTime<Utc>>,
         pin_client_salt: Vec<u8>,
         device_sessions: HashMap<String, DeviceSession>,
-        max_devices: usize,
         last_login: Option<DateTime<Utc>>,
     ) -> Self {
         Self {
@@ -122,19 +115,13 @@ impl UserAuthentication {
             pin_updated_at,
             pin_client_salt,
             device_sessions,
-            max_devices,
             last_login,
             events: Vec::new(),
         }
     }
 
     /// Create a new user authentication aggregate
-    pub fn new(
-        user_id: Uuid,
-        username: String,
-        password_hash: String,
-        max_devices: usize,
-    ) -> Self {
+    pub fn new(user_id: Uuid, username: String, password_hash: String) -> Self {
         let mut salt = vec![0u8; 16];
         rand::rng().fill_bytes(&mut salt);
 
@@ -150,7 +137,6 @@ impl UserAuthentication {
             pin_updated_at: None,
             pin_client_salt: salt,
             device_sessions: HashMap::new(),
-            max_devices,
             last_login: None,
             events: Vec::new(),
         }
@@ -315,17 +301,6 @@ impl UserAuthentication {
             // Update activity
             session.update_activity();
             return Ok(());
-        }
-
-        // Check device limit
-        let active_devices = self
-            .device_sessions
-            .values()
-            .filter(|s| s.status() != DeviceStatus::Revoked)
-            .count();
-
-        if active_devices >= self.max_devices {
-            return Err(UserAuthenticationError::TooManyDevices);
         }
 
         // Create new device session
@@ -542,10 +517,6 @@ impl UserAuthentication {
     pub fn last_login(&self) -> Option<DateTime<Utc>> {
         self.last_login
     }
-
-    pub fn max_devices(&self) -> usize {
-        self.max_devices
-    }
 }
 
 #[cfg(test)]
@@ -574,7 +545,6 @@ mod tests {
             Uuid::now_v7(),
             "testuser".to_string(),
             password_hash,
-            5,
         );
 
         let crypto = AuthCrypto::new("pepper", "token-key").unwrap();

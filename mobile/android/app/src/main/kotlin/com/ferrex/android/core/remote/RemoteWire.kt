@@ -8,7 +8,8 @@ import kotlinx.serialization.json.*
 
 /** Production wire model used directly by the fixture suites and future adapters. */
 object RemoteWire {
-    const val MAX_MESSAGE_BYTES = 4096 + 64 * (32768 + 64 * 8192)
+    // Independent byte budget: oversized rosters need paging, never truncation.
+    const val MAX_MESSAGE_BYTES = 64 * 1024 * 1024
  val json = Json { ignoreUnknownKeys = true; encodeDefaults = true } }
 @Serializable @JvmInline value class Id(val value: String) { init { UUID.fromString(value) } }
 @Serializable @JvmInline value class OwnerRev(val value: ULong)
@@ -65,7 +66,7 @@ object RemoteWire {
 @Serializable data class ChannelSession(val channel_id: Id, val kind: ChannelKind, val title: String)
 @Serializable data class ExitChannel(val session: Id, val channel: ChannelSession)
 @Serializable data class LoadChannel(val session: Id, val owner_rev: OwnerRev, val channel: ChannelSession, val start: Start)
-@Serializable data class RosterPayload(val boot_id: Id, val rev: ULong, val devices: List<Device>) { init { require(devices.size <= 64) } }
+@Serializable data class RosterPayload(val boot_id: Id, val rev: ULong, val devices: List<Device>)
 @Serializable data class CommandPayload(val id: Id, val intent: IntentKey?, val body: CommandBody)
 @Serializable data class Load(val session: Id, val owner_rev: OwnerRev, val item: Item, val from: From,
     val start: Start, val queue: List<Item>, val role: Role = Role.Leader, val leader: DeviceKey? = null, val timeline: Timeline? = null) { init { require(queue.size <= 64) } }

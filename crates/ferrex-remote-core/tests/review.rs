@@ -158,7 +158,7 @@ fn floor_and_device_saturation_reclaim_abandoned_state_then_allow_fresh_play() {
     let mut s = Sim::new();
     s.add(1, idle());
     s.add(2, idle());
-    for id in 0..MAX_FLOORS * 2 {
+    for id in 0..512 {
         s.players.get_mut(&link(2)).unwrap().state.session =
             Some(session(10_000 + id as u128, Rendering::Paused));
         s.report(link(2));
@@ -171,7 +171,7 @@ fn floor_and_device_saturation_reclaim_abandoned_state_then_allow_fresh_play() {
     s.drain();
     assert_eq!(s.outcomes[&(link(1), uuid(800))], Status::Done);
     let mut s = Sim::new();
-    for id in 1..=MAX_DEVICES {
+    for id in 1..=80 {
         s.add(id as u128, idle());
     }
     s.advance(25_000_000); // existing Ping and Reconnecting bounds, no reclamation timer
@@ -350,7 +350,7 @@ fn unreferenced_floor_is_reclaimed_but_in_flight_load_floor_remains_reachable()
     s.intent(1, 800, play(2));
     s.traffic.clear();
     assert_eq!(s.hub.counts().1, 1);
-    for id in 0..MAX_FLOORS * 2 {
+    for id in 0..512 {
         s.players.get_mut(&link(3)).unwrap().state.session =
             Some(session(20_000 + id as u128, Rendering::Paused));
         s.report(link(3));

@@ -2,8 +2,6 @@ use crate::wire::*;
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
-pub const MAX_DEVICES: usize = 64;
-pub const MAX_FLOORS: usize = 256;
 pub const MAX_PENDING: usize = 128;
 pub const MAX_RESULTS: usize = 256;
 pub const LINK_QUEUE: usize = 64;
@@ -177,8 +175,9 @@ struct Completed {
     key: IntentKey,
     outcome: IntentOutcome,
 }
-/// All maps have admission limits. Offline reports are a reclaimable cache. Live/reconnecting reports and pending
-/// commands retain their referenced ownership facts until they become unreachable.
+/// Devices and reachable ownership floors have no count quota. Offline reports
+/// are a reclaimable cache; live/reconnecting reports and pending commands retain
+/// their referenced ownership facts until they become unreachable.
 #[derive(Debug)]
 pub struct HubCore {
     boot_id: Uuid,
@@ -295,10 +294,6 @@ impl HubCore {
         if before_rev != self.roster_rev {
             self.publish(now);
         }
-        debug_assert!(
-            self.devices.len() <= MAX_DEVICES
-                && self.floors.len() <= MAX_FLOORS
-        );
         debug_assert!(
             self.pending.len() <= MAX_PENDING
                 && self.results.len() <= MAX_RESULTS
@@ -442,19 +437,12 @@ impl HubCore {
             self.close(link, ErrorCode::InvalidData, now);
             return;
         }
-        if !self.devices.contains_key(&key) && self.devices.len() == MAX_DEVICES
-        {
+        // Offline, unreferenced reports are only a cache. Reclaim using the
+        // existing safe criteria on new admission, independently of any quota.
+        if !self.devices.contains_key(&key) {
             self.reclaim_devices(now);
         }
-        if !self.devices.contains_key(&key) && self.devices.len() == MAX_DEVICES
-        {
-            self.close(link, ErrorCode::Overflow, now);
-            return;
-        }
-        if !self.ensure_floor(key.account_id, hello.state.session.as_ref()) {
-            self.close(link, ErrorCode::Overflow, now);
-            return;
-        }
+        self.ensure_floor(key.account_id, hello.state.session.as_ref());
         if let Some(old) = self.devices.get(&key).and_then(|d| d.link) {
             self.close(old, ErrorCode::Replaced, now);
         }
@@ -487,24 +475,14 @@ impl HubCore {
         );
         self.changed();
     }
-    fn ensure_floor(
-        &mut self,
-        account: Uuid,
-        session: Option<&Session>,
-    ) -> bool {
+    fn ensure_floor(&mut self, account: Uuid, session: Option<&Session>) {
         if let Some(s) = session {
             let key = (account, s.id);
-            if !self.floors.contains_key(&key)
-                && self.floors.len() == MAX_FLOORS
-            {
-                return false;
-            }
             self.floors
                 .entry(key)
                 .and_modify(|r| *r = (*r).max(s.owner_rev))
                 .or_insert(s.owner_rev);
         }
-        true
     }
     fn frame(
         &mut self,
@@ -543,10 +521,7 @@ impl HubCore {
                     self.close(link, ErrorCode::InvalidData, now);
                     return;
                 }
-                if !self.ensure_floor(key.account_id, state.session.as_ref()) {
-                    self.close(link, ErrorCode::Overflow, now);
-                    return;
-                }
+                self.ensure_floor(key.account_id, state.session.as_ref());
                 for p in self.pending.values_mut().filter(|p| p.target == key) {
                     let loading = state.session.as_ref().is_some_and(|s| {
                         if s.rendering != Rendering::Loading {
@@ -604,9 +579,6 @@ impl HubCore {
         now: Now,
     ) -> Option<OwnerRev> {
         let key = (account, session);
-        if !self.floors.contains_key(&key) && self.floors.len() == MAX_FLOORS {
-            return None;
-        }
         let value = self
             .floors
             .get(&key)
@@ -2357,16 +2329,16 @@ impl HubCore {
                 roster: Roster {
                     boot_id: self.boot_id,
                     rev: self.roster_rev,
-                    devices: Limited::new(devices).unwrap(),
+                    devices,
                 },
             });
         }
     }
-    /// Stable keys for bounded shell revocation delivery, including cached offline rows.
+    /// Stable keys for shell revocation delivery, including cached offline rows.
     pub fn device_keys(&self) -> Vec<DeviceKey> {
         self.devices.keys().copied().collect()
     }
-    /// Observable bounded-state counts for simulator assertions and shell diagnostics.
+    /// Observable retained-state counts for simulator assertions and shell diagnostics.
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         (
             self.devices.len(),

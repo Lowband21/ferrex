@@ -33,8 +33,6 @@ pub enum DeviceTrustError {
     DeviceAlreadyTrusted,
     #[error("Device has been revoked")]
     DeviceRevoked,
-    #[error("Too many devices registered (limit {limit})")]
-    TooManyDevices { limit: usize },
     #[error("Device not trusted")]
     DeviceNotTrusted,
     #[error("Database error: {0}")]
@@ -142,18 +140,6 @@ impl DeviceTrustService {
             self.session_repo.save(&session).await?;
             Ok(session)
         } else {
-            // Enforce per-user device limit before creating a new session.
-            let sessions = self.session_repo.find_by_user_id(user_id).await?;
-            let limit = user.max_devices();
-            let active_count = sessions
-                .iter()
-                .filter(|session| !session.is_revoked())
-                .count();
-
-            if active_count >= limit {
-                return Err(DeviceTrustError::TooManyDevices { limit });
-            }
-
             self.create_new_session(
                 user_id,
                 fingerprint,
@@ -723,14 +709,9 @@ mod tests {
         }
     }
 
-    fn sample_user(max_devices: usize) -> UserAuthentication {
+    fn sample_user() -> UserAuthentication {
         let user_id = Uuid::now_v7();
-        UserAuthentication::new(
-            user_id,
-            "user".to_string(),
-            "hash".to_string(),
-            max_devices,
-        )
+        UserAuthentication::new(user_id, "user".to_string(), "hash".to_string())
     }
 
     fn sample_fingerprint() -> DeviceFingerprint {
@@ -785,7 +766,7 @@ mod tests {
 
     #[tokio::test]
     async fn register_device_creates_pending_session_and_logs_event() {
-        let user = sample_user(3);
+        let user = sample_user();
         let (
             service,
             device_repo,
@@ -823,57 +804,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_device_enforces_device_limit() {
-        let user = sample_user(1);
-        let (
-            service,
-            device_repo,
-            _event_repo,
-            _session_repo,
-            _refresh_repo,
-            user_id,
-        ) = build_service(user);
-
-        let fingerprint = sample_fingerprint();
-        let mut session = DeviceSession::new(
-            user_id,
-            fingerprint.clone(),
-            "Existing".to_string(),
-        );
-        let _ = session.take_events();
-        // No user-level PIN needed for device limit tests; inserting a device session is sufficient
-        let _ = session.take_events();
-        device_repo.save(&session).await.unwrap();
-
-        let new_fingerprint = DeviceFingerprint::new(
-            "Linux".to_string(),
-            Some("CPU2".to_string()),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-
-        let result = service
-            .register_device(
-                user_id,
-                new_fingerprint,
-                "Overflow".to_string(),
+    async fn registration_accepts_more_than_ten_devices() {
+        let (service, device_repo, _, _, _, user_id) =
+            build_service(sample_user());
+        for index in 0..12 {
+            let fingerprint = DeviceFingerprint::new(
+                "Linux".to_string(),
+                Some(format!("CPU{index}")),
+                None,
+                None,
                 None,
             )
-            .await;
-
-        match result {
-            Err(DeviceTrustError::TooManyDevices { limit }) => {
-                assert_eq!(limit, 1)
-            }
-            other => panic!("unexpected result: {other:?}"),
+            .unwrap();
+            service
+                .register_device(
+                    user_id,
+                    fingerprint,
+                    format!("Device {index}"),
+                    None,
+                )
+                .await
+                .unwrap();
         }
+        assert_eq!(
+            device_repo.find_by_user_id(user_id).await.unwrap().len(),
+            12
+        );
     }
 
     #[tokio::test]
     async fn revoke_device_marks_session_and_logs_reason() {
-        let user = sample_user(3);
+        let user = sample_user();
         let (
             service,
             device_repo,
@@ -930,7 +891,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_device_cascades_to_session_and_refresh_records() {
-        let user = sample_user(3);
+        let user = sample_user();
         let (
             service,
             device_repo,
@@ -976,7 +937,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_all_devices_revokes_sessions_and_refresh_records() {
-        let user = sample_user(3);
+        let user = sample_user();
         let (
             service,
             _device_repo,

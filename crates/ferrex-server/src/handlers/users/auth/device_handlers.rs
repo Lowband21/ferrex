@@ -937,9 +937,6 @@ fn map_device_trust_error(err: DeviceTrustError) -> AppError {
         E::DeviceRevoked => {
             AppError::forbidden("Device has been revoked".to_string())
         }
-        E::TooManyDevices { .. } => {
-            AppError::conflict("Too many devices registered".to_string())
-        }
         E::DeviceNotTrusted => {
             AppError::forbidden("Device is not trusted".to_string())
         }

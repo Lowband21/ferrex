@@ -540,12 +540,7 @@ mod tests {
 
     fn sample_user() -> UserAuthentication {
         let user_id = Uuid::now_v7();
-        UserAuthentication::new(
-            user_id,
-            "user".to_string(),
-            "hash".to_string(),
-            5,
-        )
+        UserAuthentication::new(user_id, "user".to_string(), "hash".to_string())
     }
 
     fn sample_fingerprint() -> DeviceFingerprint {

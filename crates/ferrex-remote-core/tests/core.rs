@@ -513,7 +513,7 @@ fn timeline_discontinuities_and_30_seconds_without_state() {
     );
 }
 #[test]
-fn invalid_state_and_all_resource_caps_reset_only_offending_link() {
+fn invalid_state_and_pending_work_caps_reset_only_offending_link() {
     let mut s = Sim::new();
     s.add(1, idle());
     s.add(2, idle());
@@ -527,7 +527,7 @@ fn invalid_state_and_all_resource_caps_reset_only_offending_link() {
         matches!(e[0], Effect::Send { link: l, frame: ServerFrame::Error { code: ErrorCode::InvalidData } } if l == link(2))
     );
     s.add(2, idle());
-    for id in 0..MAX_FLOORS {
+    for id in 0..256 {
         s.players.get_mut(&link(2)).unwrap().state.session =
             Some(session(10_000 + id as u128, Rendering::Paused));
         s.report(link(2));
@@ -557,17 +557,6 @@ fn invalid_state_and_all_resource_caps_reset_only_offending_link() {
             .any(|e| matches!(e, Effect::Close { link: l } if *l == link(1)))
     );
     assert_eq!(s.hub.counts().2, MAX_PENDING);
-    let mut s = Sim::new();
-    for n in 1..=MAX_DEVICES {
-        s.add(n as u128, idle());
-    }
-    s.add(100, idle());
-    assert_eq!(s.hub.counts().0, MAX_DEVICES);
-    assert!(
-        s.trace
-            .iter()
-            .any(|e| matches!(e, Effect::Close { link: l } if *l == link(100)))
-    );
 }
 #[test]
 fn queue_overflow_and_invalid_decode_reset_are_explicit() {
@@ -960,4 +949,45 @@ fn shared_play_session_traces_match_hub_assignment_without_wire_or_history_state
     assert_eq!(terminal(&rehydrated, 800), Some(Status::Done));
     assert_eq!(play_session(intent_key), assigned);
     assert!(commands(&rehydrated).is_empty());
+}
+
+#[test]
+fn more_than_256_live_devices_retain_all_ownership_floors_and_wire_entries() {
+    let mut hub = HubCore::new(uuid(999));
+    let now = Now {
+        us: 0,
+        unix_ms: 1000,
+    };
+    let mut effects = Vec::new();
+    for id in 1..=300 {
+        let mut state = idle();
+        state.session = Some(session(10_000 + id, Rendering::Paused));
+        effects = hub.step(
+            Event::Connect {
+                key: key(id),
+                link: link(id),
+                hello: hello(state),
+            },
+            now,
+        );
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Close { .. })));
+    }
+    assert_eq!(hub.counts().0, 300);
+    assert_eq!(hub.counts().1, 300);
+    let roster = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Roster { roster, .. } => Some(roster.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(roster.devices.len(), 300);
+    let text =
+        serde_json::to_string(&ServerFrame::Roster(roster.clone())).unwrap();
+    assert!(text.len() < MAX_MESSAGE_BYTES);
+    let ServerFrame::Roster(decoded) = serde_json::from_str(&text).unwrap()
+    else {
+        panic!("roster")
+    };
+    assert_eq!(decoded, roster);
 }
