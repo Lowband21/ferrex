@@ -968,6 +968,9 @@ internal class ChannelController(
         val currentBinding = mutableState.value.binding?.takeIf { ChannelJournalScope.from(it) == ChannelJournalScope.from(binding) && current(it) } ?: return
         // Capture native/input identity before this receipt publishes its own new mode/generation.
         val nativeContinuationCurrent = runCatching(submission.nativeContinuationCurrent).getOrDefault(false)
+        // Publishing the acknowledged next generation can synchronously retire the old
+        // native source. Capture its ownership before publishing our own transition.
+        val runtimePlaybackCurrent = submission.runtime?.let { runCatching { playbackCurrent(it) }.getOrDefault(false) }
         readSerial++; pendingOrigin = null
         change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }
         var sourceContinuation: ChannelPlaybackContext? = null
@@ -995,7 +998,7 @@ internal class ChannelController(
                     val originCurrent = if (submission.sourceContinuation != null) response.receipt?.replayed != true &&
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
                         else if (submission.runtime == null) submission.livePlaybackIntent && (submission.remoteOrigin || mutableState.value.scene == submission.scene)
-                        else playbackCurrent(submission.runtime)
+                        else runtimePlaybackCurrent == true
                     if (directive != null && response.receipt?.directive_current != false && originCurrent && nativeContinuationCurrent &&
                         (!submission.remoteOrigin || remotePlaybackAllowed(mutation.operationId)) && directive.identity !in delivered) {
                         delivered += directive.identity; if (delivered.size > 256) delivered.remove(delivered.first())

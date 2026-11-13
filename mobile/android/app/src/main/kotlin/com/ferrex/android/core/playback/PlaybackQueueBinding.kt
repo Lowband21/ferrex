@@ -105,11 +105,18 @@ internal class PlaybackQueueBinding(
         return snapshot?.let { project(it, this.offset) }.also { mutable.value = it }
     }
 
+    private fun canRestart(): Boolean {
+        val player = host.player ?: return false
+        return player.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
+            !com.ferrex.presentation.ffi.playbackAtBeginning(player.currentPosition.coerceAtLeast(0).toULong(),
+                player.duration.takeIf { it > 0 }?.toULong(), PlayIntentPolicy.resume)
+    }
+
     override fun canSubmit(control: PlaybackControl): Boolean {
         if (pending || follower()) return false
         val queue = mutable.value ?: return false
         return when (control) {
-            PlaybackControl.Previous -> queue.canPrevious
+            PlaybackControl.Previous -> canRestart() || queue.canPrevious
             PlaybackControl.Next -> queue.canNext
             is PlaybackControl.QueueJump -> queue.canJump && snapshot?.items?.any {
                 it.key == control.key && it.available && it.mediaId != null
@@ -121,6 +128,9 @@ internal class PlaybackQueueBinding(
     override fun submit(control: PlaybackControl, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean {
         if (!current() || !canSubmit(control)) { complete(PlaybackControlResult.Rejected); return false }
         val queue = mutable.value ?: return false
+        if (control == PlaybackControl.Previous && canRestart()) {
+            return host.dispatchControl(PlaybackControl.Seek(0), stillCurrent = current, completed = complete)
+        }
         if (queue.facts.source == QueueSource.CHANNEL) {
             val accepted = control == PlaybackControl.Next && channelNext?.invoke() == true
             complete(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)

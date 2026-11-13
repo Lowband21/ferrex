@@ -27,6 +27,16 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     // Source/playlist lifetime belongs to the service and server-issued preparations.
     override fun prepare() {}
     override fun release() {}
+    override fun getAvailableCommands(): Player.Commands = source.availableCommands.buildUpon().apply {
+        val previous = queueCurrent() && queueEnabled(PlaybackControl.Previous)
+        val next = queueCurrent() && queueEnabled(PlaybackControl.Next)
+        if (previous) { add(Player.COMMAND_SEEK_TO_PREVIOUS); add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) }
+        else { remove(Player.COMMAND_SEEK_TO_PREVIOUS); remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) }
+        if (next) { add(Player.COMMAND_SEEK_TO_NEXT); add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) }
+        else { remove(Player.COMMAND_SEEK_TO_NEXT); remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) }
+    }.build()
+    override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
     private fun navigate(control: PlaybackControl) { if (queueCurrent() && queueEnabled(control)) dispatch(control) }
     internal fun jumpToQueue(key: String): Boolean {
         val control = PlaybackControl.QueueJump(key)

@@ -139,6 +139,15 @@ fn share_at_least(part: Ms, whole: Ms, bp: u32) -> bool {
     u128::from(part) * WHOLE_BP >= u128::from(whole) * u128::from(bp)
 }
 
+/// Whether the actual playhead is below the shared starting-progress lower bounds.
+/// Completion, pending writes and remaining runtime do not describe the beginning.
+pub fn at_beginning(position_ms: Ms, duration_ms: Option<Ms>, policy: &ResumePolicy) -> bool {
+    position_ms < policy.min_position_ms
+        || duration_ms.filter(|duration| *duration > 0).is_some_and(|duration| {
+            !share_at_least(position_ms, duration, policy.min_progress_bp)
+        })
+}
+
 /// The row counts as watched: recorded so, or at or past the policy's
 /// completion share or the end of a known duration (D16).
 pub fn counts_as_watched(row: &ProgressRow, policy: &ResumePolicy) -> bool {
@@ -180,12 +189,11 @@ pub fn start_choice(fact: &ProgressFact, policy: &ResumePolicy) -> StartChoice {
         return StartChoice::Beginning;
     };
     let resumable = row.position_ms > 0
-        && row.position_ms >= policy.min_position_ms
+        && !at_beginning(row.position_ms, row.duration_ms, policy)
         && !row.pending_mutation
         && !counts_as_watched(row, policy)
         && row.duration_ms.is_none_or(|duration| {
-            share_at_least(row.position_ms, duration, policy.min_progress_bp)
-                && duration - row.position_ms >= policy.min_remaining_ms
+            duration - row.position_ms >= policy.min_remaining_ms
         });
     if resumable {
         StartChoice::Resume {

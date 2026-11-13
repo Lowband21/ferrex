@@ -232,6 +232,12 @@ pub fn start_choice(fact: ProgressFact, policy: ResumePolicy) -> StartChoice {
     play_intent::start_choice(&fact, &policy)
 }
 
+/// Beginning/restart control uses the same starting bounds as watch progress.
+#[uniffi::export]
+pub fn playback_at_beginning(position_ms: u64, duration_ms: Option<u64>, policy: ResumePolicy) -> bool {
+    play_intent::at_beginning(position_ms, duration_ms, &policy)
+}
+
 /// The server's default resume thresholds (D9), until a server response
 /// carries them.
 #[uniffi::export]
