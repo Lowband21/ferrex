@@ -2452,6 +2452,18 @@ async fn install_personal_replay_on(
         &viewing_target(stored.definition.id, &item),
     )
     .await?;
+    if let (Some(cursor), Some(cycle)) = (item.cursor_id, item.cursor_cycle) {
+        // Replay-from-zero is an explicit cursor change, not a new completion.
+        // The fresh viewing is open at zero; retaining its predecessor's EOF
+        // position here would later resume this unfinished independent replay at EOF.
+        // Keep is_completed and every old viewing/event untouched.
+        let changed = sqlx::query!("UPDATE channel_item_progress SET position_ms=0,revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2 AND cycle=$3 AND canonical_media_key=$4 AND viewing_id=$5",
+            corpus.account_id(), cursor, ledger::signed(cycle)?, item.canonical_media_key.storage_key(), item.viewing_id)
+            .execute(&mut **tx).await?.rows_affected();
+        if changed != 1 {
+            return Err(conflict("channel_cursor_progress_changed"));
+        }
+    }
     let mut turn = prior.turn;
     turn.turn_id = Uuid::now_v7();
     turn.committed_at = Utc::now().timestamp_millis();

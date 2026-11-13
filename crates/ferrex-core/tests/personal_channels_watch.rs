@@ -2198,6 +2198,18 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
         .directive
         .unwrap();
         assert_eq!(back_a.ticket.media_id, a.episodes[0]);
+        let unfinished_a_viewing = back_a.viewing_binding.viewing_id;
+        if policy == ChannelProgressPolicy::Independent {
+            let progress: (Uuid, i64, bool) = sqlx::query_as("SELECT viewing_id,position_ms,is_completed FROM channel_item_progress WHERE owner_id=$1 AND cursor_id=$2 AND cycle=$3 AND canonical_media_key=$4")
+                .bind(user).bind(back_a.viewing_binding.cursor_id.unwrap())
+                .bind(back_a.viewing_binding.cursor_cycle.unwrap() as i64)
+                .bind(back_a.viewing_binding.canonical_media_key.storage_key()).fetch_one(&pool).await?;
+            assert_eq!(
+                progress,
+                (unfinished_a_viewing, 0, true),
+                "{policy:?}: active replay starts at zero while prior completion remains true"
+            );
+        }
         let forward_b = cmd(
             &repo,
             user,
@@ -2255,7 +2267,70 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
             },
         )
         .await?;
-        assert!(ended.directive.is_none());
+        if policy == ChannelProgressPolicy::Independent {
+            // BackA -> NextB left a real, unfinished independent rewatch open.
+            // Its prior completion stays counted, but the scheduler resumes that
+            // exact viewing instead of dropping it or inheriting the old EOF cursor.
+            let unfinished = ended
+                .directive
+                .clone()
+                .expect("independent unfinished A replay remains eligible");
+            assert_eq!(unfinished.ticket.media_id, a.episodes[0], "{policy:?}");
+            assert_eq!(unfinished.ticket.resume_position_ms, 0, "{policy:?}");
+            assert_eq!(
+                unfinished.viewing_binding.viewing_id, unfinished_a_viewing,
+                "{policy:?}"
+            );
+            assert_eq!(
+                global(&watch, &corpus, a.episodes[0])
+                    .await?
+                    .completion_count,
+                1
+            );
+            let caught_up = cmd(
+                &repo,
+                user,
+                device,
+                &def,
+                PersonalChannelCommand::CompleteItem {
+                    ticket: unfinished.clone(),
+                    observation: observation(unfinished, 600_000, 1),
+                    reason: PersonalCompletionReason::Eof,
+                },
+            )
+            .await?;
+            assert!(
+                caught_up.directive.is_none(),
+                "{policy:?}: completing the unfinished rewatch must reach Waiting"
+            );
+            assert_eq!(
+                caught_up.session.unwrap().status,
+                PersonalSessionStatus::Waiting
+            );
+            assert_eq!(
+                global(&watch, &corpus, a.episodes[0])
+                    .await?
+                    .completion_count,
+                2
+            );
+        } else {
+            // Shared ordinary history stays watched; an abandoned replay cannot
+            // make this source eligible again without another explicit replay action.
+            assert!(
+                ended.directive.is_none(),
+                "{policy:?}: watched ordinary sources must wait"
+            );
+            assert_eq!(
+                ended.session.unwrap().status,
+                PersonalSessionStatus::Waiting
+            );
+            assert_eq!(
+                global(&watch, &corpus, a.episodes[0])
+                    .await?
+                    .completion_count,
+                1
+            );
+        }
         assert_eq!(
             global(&watch, &corpus, c.episodes[0])
                 .await?
