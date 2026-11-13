@@ -282,14 +282,16 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
             .await?;
     let origin = format!("http://127.0.0.1:{port}");
     let gate = root.join("gate-stream-bytes");
+    let delay = root.join("stream-chunk-delay-ms");
     let stop = root.join("STOP");
     let gate_copy = gate.clone();
+    let delay_copy = delay.clone();
     let stop_copy = stop.clone();
     // Fault injection wraps only an already-authenticated production stream
     // body. Tickets, routes, ranges and all control/authority requests stay real.
     let router: Router = router.with_state(state.clone()).layer(middleware::from_fn(move |request: Request, next: Next| {
         let media = request.uri().path().strip_prefix("/api/v1/stream/").is_some_and(|id| Uuid::parse_str(id).is_ok());
-        let gate = gate_copy.clone(); let stop = stop_copy.clone();
+        let gate = gate_copy.clone(); let stop = stop_copy.clone(); let delay = delay_copy.clone();
         async move {
             let response: Response = next.run(request).await;
             if !media { return response; }
@@ -297,6 +299,11 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
                 let mut stream = body.into_data_stream();
                 while let Some(chunk) = stream.next().await {
                     while gate.exists() && !stop.exists() { tokio::time::sleep(Duration::from_millis(200)).await; }
+                    // Controlled delivery makes a genuine native buffering target
+                    // observable without inventing progress in the player.
+                    if let Some(ms) = fs::read_to_string(&delay).ok().and_then(|value| value.trim().parse::<u64>().ok()).filter(|ms| *ms <= 5_000) {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
                     yield chunk;
                 }
             }))
