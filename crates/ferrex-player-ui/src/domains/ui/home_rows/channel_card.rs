@@ -158,7 +158,7 @@ pub fn view_continue<'a>(
     let ink = surfaces.background(INK);
     let focus_color = surfaces.focus(FOCUS);
     let focus = props.focus;
-    let art_height = size.width * 0.41;
+    let art_height = (size.width * 0.41).clamp(sizes.scale(130.0), sizes.scale(220.0));
     let body_height = size.height - sizes.scale(48.0);
     let current = match props.current {
         Programme::Item(item) => match (item.series, item.episode_code) {
@@ -249,7 +249,7 @@ pub fn view_continue<'a>(
     let controls = playback(
         props.playback,
         props.ids.playback,
-        Layout::Desktop,
+        props.layout,
         focus,
         sizes,
         surfaces,
@@ -257,10 +257,9 @@ pub fn view_continue<'a>(
     let foreground = column![body, controls]
         .width(size.width)
         .height(size.height);
-    container(stack![
-        reflection(&props.artwork, size, sizes, ink),
-        foreground
-    ])
+    // Keep the composed card inside ordinary widget clipping. The legacy
+    // reflected-poster shader can paint beyond a scrolled row's bounds.
+    container(foreground)
     .id(props.ids.slot)
     .width(size.width)
     .height(size.height)

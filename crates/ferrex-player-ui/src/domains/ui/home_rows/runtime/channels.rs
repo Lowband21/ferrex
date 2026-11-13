@@ -733,8 +733,7 @@ fn artwork_work(state: &mut State) -> Task<DomainMessage> {
         .iter()
         .flat_map(|slot| {
             let card = slot_card(state, slot);
-            let collage = !state.interface_mode.is_tenfoot()
-                && super::layout::snapshot(state).is_some_and(|snapshot| {
+            let collage = super::layout::snapshot(state).is_some_and(|snapshot| {
                     snapshot.wire().rows.iter().any(|row| row.row_key == slot.row_key()
                         && row.kind == ferrex_core::api::types::home::HomeRowKind::ContinueWatching)
                 });

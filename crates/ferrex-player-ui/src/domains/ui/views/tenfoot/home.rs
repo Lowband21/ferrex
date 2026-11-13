@@ -2145,6 +2145,7 @@ fn view_channel_card<'a>(
     data: &LayoutHome<'_>,
     slot: &ChannelSlot,
     focused: Option<&TenFootFocusId>,
+    wide_size: Option<iced::Size>,
 ) -> Element<'a, UiMessage> {
     let card = home_rows::channel_slot_card(state, slot);
     let loading = matches!(
@@ -2194,53 +2195,56 @@ fn view_channel_card<'a>(
             slot.channel_id()
         ))
     };
-    channel_card::view(
-        channel_card::Props {
-            layout: channel_card::Layout::TenFoot,
-            title: card.map_or(
-                if loading {
-                    "Loading channel…"
-                } else {
-                    "Channel unavailable"
-                },
-                |card| card.title,
-            ),
-            current,
-            next,
-            artwork: home_rows::channel_artwork_presentation(state, slot),
-            ids: channel_card::Ids {
-                slot: slot.widget_id(),
-                body: slot
-                    .action_id(ChannelAction::Open)
-                    .unwrap_or_else(|| inactive_id("open")),
-                playback: slot
-                    .action_id(ChannelAction::PlayOrResume)
-                    .unwrap_or_else(|| inactive_id("play")),
-            },
-            open: command(ChannelAction::Open),
-            playback: command(ChannelAction::PlayOrResume).map(|on_press| {
-                channel_card::Playback {
-                    label: if card.is_some_and(|card| card.current.is_some()) {
-                        channel_card::PlaybackLabel::Resume
-                    } else {
-                        channel_card::PlaybackLabel::Play
-                    },
-                    on_press,
-                }
-            }),
-            focus: if focused == Some(&body_focus) {
-                channel_card::Focus::Body
-            } else if focused == Some(&play_focus) {
-                channel_card::Focus::Playback
+    let props = channel_card::Props {
+        layout: channel_card::Layout::TenFoot,
+        title: card.map_or(
+            if loading {
+                "Loading channel…"
             } else {
-                channel_card::Focus::None
+                "Channel unavailable"
             },
-        },
-        &state.domains.ui.state.size_provider,
-        crate::infra::design_tokens::SurfaceTokens::from_sizes(
-            &state.domains.ui.state.size_provider,
+            |card| card.title,
         ),
-    )
+        current,
+        next,
+        artwork: home_rows::channel_artwork_presentation(state, slot),
+        ids: channel_card::Ids {
+            slot: slot.widget_id(),
+            body: slot
+                .action_id(ChannelAction::Open)
+                .unwrap_or_else(|| inactive_id("open")),
+            playback: slot
+                .action_id(ChannelAction::PlayOrResume)
+                .unwrap_or_else(|| inactive_id("play")),
+        },
+        open: command(ChannelAction::Open),
+        playback: command(ChannelAction::PlayOrResume).map(|on_press| {
+            channel_card::Playback {
+                label: if card.is_some_and(|card| card.current.is_some()) {
+                    channel_card::PlaybackLabel::Resume
+                } else {
+                    channel_card::PlaybackLabel::Play
+                },
+                on_press,
+            }
+        }),
+        focus: if focused == Some(&body_focus) {
+            channel_card::Focus::Body
+        } else if focused == Some(&play_focus) {
+            channel_card::Focus::Playback
+        } else {
+            channel_card::Focus::None
+        },
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes);
+    if let Some(size) = wide_size {
+        channel_card::view_continue(props,
+            home_rows::runtime::channels::collage_artwork(state, slot),
+            size, sizes, surfaces)
+    } else {
+        channel_card::view(props, sizes, surfaces)
+    }
 }
 
 fn channel_construction_ordinal(
@@ -2378,7 +2382,7 @@ fn view_channel_row<'a>(
             ));
         }
         for slot in &slots[range.clone()] {
-            cards = cards.push(view_channel_card(state, data, slot, focused));
+            cards = cards.push(view_channel_card(state, data, slot, focused, None));
         }
         end = range.end;
     }
@@ -2501,6 +2505,7 @@ fn view_layout_row<'a>(
             if let Some(slot) = slots.get(index) {
                 return container(view_channel_card(
                     state, data, slot, focused,
+                    (row.kind == HomeRowKind::ContinueWatching).then_some(iced::Size::new(geometry.card_width, geometry.card_height)),
                 ))
                 .center_x(geometry.card_width)
                 .center_y(geometry.card_height)

@@ -3834,7 +3834,8 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
             include_bytes!(
                 "../../../../../../../design/assets/fonts/Inter.ttf"
             )
-            .as_slice().into(),
+            .as_slice()
+            .into(),
         );
         fonts.load_font(lucide_icons::lucide_font_bytes().into());
     }
@@ -3882,6 +3883,33 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
             [2, 1, 0, 2],
             "only distinct disclosed loaded artwork may paint the collage"
         );
+        // Admission/metadata alone are insufficient: prove the production root
+        // actually selected Home and laid out a visible real channel action
+        // before producing any screenshot artifact.
+        assert!(!frame.state.loading);
+        let texts = frame.text_bounds();
+        for label in ["Continue Watching", "Evening cinema", "Resume"] {
+            assert!(
+                texts.0.iter().any(|(text, bounds)| text == label
+                    && bounds.x >= 0.0
+                    && bounds.y >= 0.0
+                    && bounds.x + bounds.width <= size.width + 0.1
+                    && bounds.y + bounds.height <= size.height + 0.1),
+                "{name}: actual visible Home text missing: {label}"
+            );
+        }
+        assert!(
+            !texts
+                .0
+                .iter()
+                .any(|(text, _)| text.starts_with("Loading library")),
+            "{name}: startup loading is not a Home visual receipt"
+        );
+        frame.assert_native_action_visible(
+            &slots[0]
+                .action_id(home_rows::ChannelAction::PlayOrResume)
+                .expect("qualified first Resume action"),
+        );
         frame.capture_native_root(&output.join(format!("{name}.png")));
         if mode.is_tenfoot() {
             use crate::domains::ui::views::tenfoot::home::{
@@ -3911,9 +3939,25 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                 .focus_id
                 .clone()
                 .expect("production Home focus");
-            let id = Id::from(
-                crate::domains::ui::views::tenfoot::home::focus_name(&focused),
-            );
+            let TenFootFocusId::Layout(LayoutFocusId::Channel {
+                row_key,
+                channel_id,
+                action,
+                ..
+            }) = &focused
+            else {
+                panic!(
+                    "Right must remain on a qualified channel action: {focused:?}"
+                );
+            };
+            assert_eq!(row_key, "continue_watching");
+            assert_eq!(*channel_id, slots[1].channel_id());
+            assert_eq!(*action, home_rows::ChannelAction::PlayOrResume);
+            let id = slots[1]
+                .action_id(*action)
+                .expect("actual native channel Resume ID");
+            // Channel actions keep their source-qualified native identity; the
+            // generic Home focus_name belongs only to ordinary item controls.
             frame.assert_native_action_visible(&id);
             frame
                 .capture_native_root(&output.join("tenfoot-mixed-focused.png"));

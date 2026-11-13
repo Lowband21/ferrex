@@ -1399,4 +1399,11 @@ pub(crate) async fn install_native_visual_cards(
     super::data_mut(state).artwork_read = None;
     super::super::initialize(state);
     assert_eq!(super::slots_for_row(state, "continue_watching").len(), 4);
+    assert!(state.is_authenticated);
+    assert_eq!(state.domains.ui.state.scope, Scope::Home);
+    assert!(super::super::layout::snapshot(state).is_some());
+    // The catalog is explicitly initialized empty above, and Home has now
+    // completed its real SDK admission. Desktop's ordinary library shell must
+    // receive that settled startup state too; TenFoot alone ignores this gate.
+    state.loading = false;
 }
