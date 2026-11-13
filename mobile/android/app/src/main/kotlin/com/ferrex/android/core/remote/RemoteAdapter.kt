@@ -17,7 +17,9 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private val outputUncertaintyUs: () -> Long = { 0 },
     private val channels: ChannelRemotePlaybackPort? = null) {
     /** Follow only: muted acquisition against the leader's timeline. */
-    private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null,var channelSettled: Boolean=false)
+    private data class Pending(val command: CommandPayload,var applied: Long,var acquisition: Acquisition?=null,var channelSettled: Boolean=false,
+        val seek: SeekFence?=null)
+    private data class SeekFence(val session: Id,val owner: OwnerRev,val item: Item,val launch: Long,val generation: Long,val input: Long)
     /** Native latency learned on this output across moves. Seeded from a current phone,
      *  where a Media3 start lands 446-478 ms after the request; measurement replaces it. */
     private val lead=Lead(460_000,460_000)
@@ -62,6 +64,24 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var lastSample: Long?=null
     private var discontinuityAt: Long?=null
     fun discontinuity() { discontinuityAt=nowUs() }
+    /** Called synchronously by the host before its EOF continuation retires the old item. */
+    fun nativePlaybackEnded(end: NativePlaybackEnd) {
+        val p=pending ?: return
+        val fence=p.seek ?: return
+        val control=(p.command.body as? CommandBody.Control)?.value ?: return
+        val seek=(control.action as? Action.Seek)?.value ?: return
+        val owner=template ?: return
+        if(control.session!=fence.session || seek.item!=fence.item.id || owner.id!=fence.session || owner.owner_rev!=fence.owner || owner.item!=fence.item ||
+            end.launch!=fence.launch || host.launchId!=fence.launch || end.generation!=fence.generation || host.nativeGeneration!=fence.generation ||
+            host.localMutationSequence!=fence.input || host.activeRoute!=end.route || end.route.logicalMediaId!=fence.item.id.value) return
+        val duration=end.durationMs.takeIf {it>0}?.toULong()?.times(1000uL)
+        val reachedTarget=abs(end.positionMs.coerceIn(0,Long.MAX_VALUE/1000)*1000-seek.us.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())<250_000
+        if((duration!=null && seek.us>=duration) || reachedTarget) {
+            pending=null
+            complete(p.command,CommandResult.Ok)
+        }
+    }
+
     /** A continuation consumes only the existing rendering owner, never a follower. */
     fun captureSeriesContinuation(expectedLaunch: Long, route: PlaybackRouteContract): RemoteSeriesContinuation? {
         val session=template?.takeIf {it.channel==null && it.role==Role.Leader && it.item.id.value==route.logicalMediaId} ?: return null
@@ -288,6 +308,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     command(command.copy(body=CommandBody.Load(load)))
                     return
                 }
+                if(value.action is Action.Seek && template?.item?.id!=value.action.value.item) { reject(command,"Playback changed"); return }
+                // Capture and install the pending seek before the native setter:
+                // Media3 may deliver EOF inline and the owner may exit immediately.
+                host.beforeLocalMutation()
+                val seekPending=(value.action as? Action.Seek)?.let { action ->
+                    template?.takeIf {it.item.id==action.value.item}?.let { owner ->
+                        Pending(command,nowUs(),seek=SeekFence(owner.id,owner.owner_rev,owner.item,host.launchId,host.nativeGeneration,host.localMutationSequence))
+                    }
+                }
+                if(seekPending!=null) pending=seekPending
                 val applied=when(val action=value.action) {
                     Action.Play -> host.dispatchControl(PlaybackControl.SetPlaying(true),origin=PlaybackInputOrigin.Receiver)
                     Action.Pause -> host.dispatchControl(PlaybackControl.SetPlaying(false),origin=PlaybackInputOrigin.Receiver)
@@ -295,7 +325,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     is Action.Next -> false
                 }
                 if(applied) {
-                    pending=Pending(command,nowUs())
+                    if(seekPending==null) pending=Pending(command,nowUs())
                     if(following!=null) {
                         // Fallback replaces Follow, so its fade can no longer
                         // restore acquisition gain. Do so before awaiting native
@@ -304,11 +334,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                         restoreOutput()
                         host.setOrdinaryRate(following.timeline.rate_ppm.takeIf {it>0}?.div(1_000_000f) ?: 1f)
                     }
-                    // Human controller input invalidates the same existing EOF/
-                    // successor continuation as local input, without cancelling
-                    // this Receiver-origin command or acquisition Follow traffic.
-                    host.beforeLocalMutation()
-                } else reject(command,"Playback control could not be applied.")
+                } else {
+                    if(pending===seekPending) pending=null
+                    reject(command,"Playback control could not be applied.")
+                }
             }
             is CommandBody.Volume -> { if(host.dispatchControl(PlaybackControl.Volume(body.value.ppm.toFloat()/1_000_000),origin=PlaybackInputOrigin.Receiver)) pending=Pending(command,nowUs()) else reject(command,"Volume could not be applied.") }
             is CommandBody.QueueNext -> { template=template?.copy(queue=(template!!.queue+body.value.item).take(64)); complete(command,CommandResult.Ok) }
@@ -349,7 +378,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 else Session(Id(UUID.randomUUID().toString()),OwnerRev(1u),Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),channel=channel)
         }
         val template=template?.takeIf {channelLoad==null || pending?.channelSettled==true && channel?.channel_id==channelLoad.channel.channel_id}
-        if(native!=null && template!=null && native.logicalId==template.item.id.value && native.sampledUs!=lastSample) {
+        if(native!=null && template!=null && native.launch==host.launchId && native.launch==launched && native.logicalId==template.item.id.value && native.sampledUs!=lastSample) {
             lastSample=native.sampledUs
             val server=clock.server(native.sampledUs) ?: return
             val rendering=when { native.loading -> Rendering.Loading; native.playing && native.rendered -> Rendering.Playing; native.paused && native.rendered -> Rendering.Paused; else -> Rendering.Buffering }
@@ -377,7 +406,12 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                         (if(body.value.start==Start.Paused) rendering==Rendering.Paused else rendering==Rendering.Playing)
                     is CommandBody.ExitChannel -> false
                     is CommandBody.Adopt -> actual.role==Role.Leader && rendering in setOf(Rendering.Playing,Rendering.Paused)
-                    is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> abs(position-action.value.us.toLong())<250_000; is Action.Next -> actual.channel!=null && actual.item.id!=action.value.from_item }
+                    is CommandBody.Control -> when(val action=body.value.action) { Action.Play -> rendering==Rendering.Playing; Action.Pause -> rendering==Rendering.Paused; is Action.Seek -> {
+                        val requested=action.value.us.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                        val effective=native.durationUs?.takeIf {it>0}?.let {requested.coerceAtMost(it)} ?: requested
+                        p.seek?.let {it.launch==native.launch && it.generation==host.nativeGeneration && it.input==host.localMutationSequence &&
+                            it.session==actual.id && it.owner==actual.owner_rev && it.item==actual.item}==true && abs(position-effective)<250_000
+                    }; is Action.Next -> actual.channel!=null && actual.item.id!=action.value.from_item }
                     is CommandBody.Follow -> follow(p,body.value.timeline,rendering,native,server)
                     is CommandBody.Volume -> abs(native.volume-body.value.ppm.toFloat()/1_000_000)<0.001f
                     else -> false

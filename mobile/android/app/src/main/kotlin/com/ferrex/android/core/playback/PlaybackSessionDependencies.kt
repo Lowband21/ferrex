@@ -224,6 +224,10 @@ internal class PlaybackSessionDependencies(
                             if (result is ApiResult.Success) continuation.advance() else continuation.failed()
                         }
                     }
+                } else if (continuation != null) {
+                    // Native EOF is authoritative even when the stream did not
+                    // publish a duration. Do not invent a progress payload.
+                    processScope.launch { if (segmentCurrent()) continuation.advance() }
                 }
             },
         )

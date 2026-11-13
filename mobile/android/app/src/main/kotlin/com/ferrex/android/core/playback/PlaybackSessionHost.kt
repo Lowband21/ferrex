@@ -23,6 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.companion.ReceivedSessionPlayback
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 
+/** A positively delivered end from the exact installed native owner. */
+internal data class NativePlaybackEnd(val route: PlaybackRouteContract, val launch: Long,
+    val generation: Long, val positionMs: Long, val durationMs: Long)
+
 /** One service-owned runtime. UI attachment never creates, prepares, or disposes an engine. */
 internal class PlaybackSessionHost(
     private val bind: (PlaybackRouteContract) -> BoundPlaybackSession?,
@@ -38,6 +42,7 @@ internal class PlaybackSessionHost(
     var onPlaybackChanged: () -> Unit = {}
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
+    internal var onNativePlaybackEnded: (NativePlaybackEnd) -> Unit = {}
     internal var channelControl: ((PlaybackControl, ChannelExecutionContext, PlaybackInputOrigin, () -> Boolean, (PlaybackControlResult) -> Unit) -> Boolean)? = null
     internal var channelRecoveryCurrent: (ChannelExecutionContext) -> Boolean = { false }
     internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
@@ -439,7 +444,10 @@ internal class PlaybackSessionHost(
                 override fun ended() {
                     if (accepts(id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported) {
                         session.terminalReported = true
-                        dependencies.ended(player.positionMs, player.durationMs)
+                        // Resolve the exact seek before ended() can install a
+                        // successor or clear this route, including inline EOF.
+                        onNativePlaybackEnded(NativePlaybackEnd(route, id, nativeGeneration, player.positionMs, player.durationMs))
+                        if (accepts(id) && live === session) dependencies.ended(player.positionMs, player.durationMs)
                     }
                 }
                 override fun paused() {

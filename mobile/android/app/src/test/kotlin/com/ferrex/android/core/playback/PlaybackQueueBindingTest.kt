@@ -208,4 +208,47 @@ class PlaybackQueueBindingTest {
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
 
+    @Test fun ordinaryTerminalWithoutQueueOrSeriesReturnReleasesInsteadOfRetainingEndedVideo() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            for (source in listOf<QueueSource?>(null, QueueSource.ONE_OFF, QueueSource.SERIES)) {
+                val queue = PlaybackQueueBinding(native.host, read = {
+                    source?.let { PlaybackQueueSnapshot(QueueFacts(it, "Terminal", id(1), 1u, null, null, false,
+                        upNext = null, channelNextTurn = false), listOf(row(1))) }
+                }, start = { _, _, _ -> error("No successor may be invented") })
+                native.host.queueBinding = queue
+                native.launch(route(1)); runCurrent()
+                assertTrue(queue.ended(route(1)))
+                assertNull(native.host.activeRoute)
+                assertTrue(native.host.state.value is PlaybackPlayerState.Idle)
+            }
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun failedSuccessorPreparationRetiresOnlyItsStillCurrentEndedLaunch() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            var completion: ((String?) -> Unit)? = null
+            val rows = listOf(row(1), row(2))
+            val queue = PlaybackQueueBinding(native.host, read = {
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, rows[1], false,
+                    upNext = null, channelNextTurn = false), rows, mapOf(id(2) to route(2)))
+            }, start = { _, _, complete -> completion = complete; true })
+            native.host.queueBinding = queue
+            native.launch(route(1)); runCurrent()
+            val ended = async { queue.ended(route(1)) }; runCurrent()
+            requireNotNull(completion)("Next episode is unavailable")
+            assertTrue(ended.await())
+            assertNull(native.host.activeRoute)
+            native.launch(route(1)); runCurrent()
+            val stale = async { queue.ended(route(1)) }; runCurrent()
+            native.launch(route(3)); runCurrent()
+            requireNotNull(completion)("Late old preparation failure")
+            stale.await()
+            assertEquals(route(3), native.host.activeRoute)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
 }

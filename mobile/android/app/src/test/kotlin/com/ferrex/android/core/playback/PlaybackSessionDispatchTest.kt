@@ -75,6 +75,34 @@ class PlaybackSessionDispatchTest {
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
 
+    @Test fun nativeEofWithoutDurationContinuesWithoutInventingProgress() = runTest {
+        val dependencies = dependencies(this, StandardTestDispatcher(testScheduler))
+        var continued = 0
+        dependencies.captureQueueEof = { _, current ->
+            PlaybackQueueEofCapture(advance = { assertTrue(current()); continued++; true }, failed = { fail("No progress was submitted") })
+        }
+        dependencies.bind(route)!!.ended(0, 0)
+        runCurrent()
+        assertEquals(1, continued)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun uncertainEofReceiptRunsFailureWithoutReplayingItsOriginalWrite() = runBlocking {
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dependencies = dependencies(process, Dispatchers.IO)
+            val failed = CompletableDeferred<Unit>()
+            dependencies.captureQueueEof = { _, _ ->
+                PlaybackQueueEofCapture(advance = { fail("Uncertain progress cannot advance"); false }, failed = { failed.complete(Unit) })
+            }
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            dependencies.bind(route)!!.ended(100_000, 100_000)
+            withTimeout(7_000) { failed.await() }
+            assertTrue(dependencies.bind(route)!!.progress!!.reportProgress(route, 2.0, 100.0) is ApiResult.NetworkError)
+            assertEquals(1, server.requestCount)
+        } finally { process.cancel() }
+    }
+
     @Test fun queuedTicketResumeAndProgressCannotBorrowReplacementLoginOrOrigin() = runTest {
         for (replacementUrl in listOf(server.url("/").toString(), other.url("/").toString())) {
             for (operation in listOf("ticket", "resume", "progress")) {

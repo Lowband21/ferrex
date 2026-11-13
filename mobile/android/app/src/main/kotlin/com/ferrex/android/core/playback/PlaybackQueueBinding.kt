@@ -49,7 +49,9 @@ internal fun queueEofCapture(host: PlaybackSessionHost, queue: PlaybackQueueBind
     if (installed == null || host.context is ChannelExecutionContext || follower()) null else {
         val current = { installed.current() && segmentCurrent() && !follower() }
         PlaybackQueueEofCapture(advance = { queue.ended(installed.route, installed.launchId, current) }, failed = {
-            if (current()) host.queueProblem("Playback progress could not be confirmed. Try Next or return to the series.")
+            // The original progress receipt stays with its writer. An uncertain
+            // write forbids replay, not retiring this ended native surface.
+            if (current()) host.finish(installed.launchId, priorityStop = true)
         })
     }
 }
@@ -161,14 +163,25 @@ internal class PlaybackQueueBinding(
         return accepted
     }
 
-    /** Called by the ordinary owner only after its exact EOF receipt is committed. */
+    /** Called by the ordinary owner after its terminal receipt, or native EOF with no duration. */
     suspend fun ended(route: PlaybackRouteContract, expectedLaunch: Long = host.launchId, stillCurrent: () -> Boolean = { true }): Boolean {
         if (follower() || host.launchId != expectedLaunch || host.activeRoute != route || !stillCurrent()) return false
         refresh()
-        val queue = mutable.value?.takeIf { it.facts.source == QueueSource.SERIES } ?: return false
-        if (host.activeRoute != route) return false
-        if (!queue.canNext) {
-            snapshot?.returnTarget?.let { host.requestQueueReturn(route, it) }
+        val queue = mutable.value
+        // Channel EOF belongs exclusively to its identified service owner.
+        if (queue?.facts?.source == QueueSource.CHANNEL || host.context is ChannelExecutionContext) return false
+        if (host.activeRoute != route || !stillCurrent()) return false
+        fun exitEnded() {
+            if (host.launchId == expectedLaunch && host.activeRoute == route && stillCurrent() && !follower()) {
+                val target = snapshot?.returnTarget
+                if (target != null) host.requestQueueReturn(route, target)
+                // The retained request can navigate after native release. UI
+                // attachment is never required to retire an ended surface.
+                host.finish(expectedLaunch, priorityStop = true)
+            }
+        }
+        if (queue?.facts?.source != QueueSource.SERIES || !queue.canNext) {
+            exitEnded()
             return true
         }
         val result = CompletableDeferred<PlaybackControlResult>()
@@ -177,13 +190,16 @@ internal class PlaybackQueueBinding(
         val input = host.localMutationSequence
         val accepted = submit(PlaybackControl.Next, { host.activeRoute == route && host.launchId == launch &&
             host.nativeGeneration == generation && host.localMutationSequence == input && stillCurrent() }) { result.complete(it) }
-        if (!accepted) { host.queueProblem("The next episode could not start. Retry Next or go back to the series."); return false }
+        if (!accepted) { exitEnded(); return true }
         return coroutineScope {
             val cancelled = launch {
                 host.state.first { host.activeRoute != route || it is PlaybackPlayerState.Idle }
                 result.complete(PlaybackControlResult.Rejected)
             }
-            try { result.await() == PlaybackControlResult.Applied } finally { cancelled.cancel(); pending = false }
+            try {
+                if (result.await() != PlaybackControlResult.Applied) exitEnded()
+                true
+            } finally { cancelled.cancel(); pending = false }
         }
     }
 }

@@ -398,17 +398,65 @@ class RemoteAdapterCancellationTest {
         assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
         gate.complete(Unit);sampling.join();assertEquals(next.id.value,host.activeRoute?.logicalMediaId)
     }
+    @Test fun seekOvershootInlineEofAcknowledgesExactCommandBeforeOwnerExits()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L
+        val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},
+            DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={
+                OrdinaryPlaybackFacts(host.launchId,item.id.value,at,at,0,0,true,false,false,true,1f,1f,null,10_000_000)
+            })
+        host.onNativePlaybackEnded=adapter::nativePlaybackEnded
+        adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
+        val seek=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Seek(Seek(item.id,30_000_000u)))))
+        val native=made.single();native.duration=10_000;native.position=10_000
+        native.onSeek={
+            // A late event from an older launch cannot resolve this new seek.
+            adapter.nativePlaybackEnded(NativePlaybackEnd(route(item),host.launchId-1,host.nativeGeneration,10_000,10_000))
+            assertTrue(results.none {it.first.id==seek.id})
+            native.events.ended()
+            host.finish(priorityStop=true)
+        }
+        adapter.command(seek)
+        assertNull(host.activeRoute)
+        assertEquals(CommandResult.Ok,results.single {it.first.id==seek.id}.second)
+        at=10_000_000;adapter.sample(null);adapter.tick()
+        assertEquals(1,results.count {it.first.id==seek.id})
+        adapter.command(seek)
+        assertEquals(CommandResult.Ok,results.last().second)
+        assertEquals(1,native.seekPositions.size)
+    }
+
+    @Test fun overshootSeekUsesFreshNativeDurationButStaleLaunchSampleCannotAcknowledge()=runTest(dispatcher) {
+        val host=host(backgroundScope,native=true);val session=id();val item=Item(id(),Kind.Video)
+        val clock=RemoteClock().also {it.observe(boot,0,0,0,0)};var at=0L;var stale=false;var position=0L
+        val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
+        val adapter=RemoteAdapter(host,backgroundScope,clock,{boot},{at},{admitted(host,route(it))},{},{c,r->results+=c to r},
+            DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={
+                OrdinaryPlaybackFacts(host.launchId-if(stale) 1 else 0,item.id.value,at,at,0,position,true,false,false,true,1f,1f,null,10_000_000)
+            })
+        adapter.command(load(session,item,Role.Leader));runCurrent();at=1;adapter.sample(null)
+        val seek=CommandPayload(id(),null,CommandBody.Control(Control(session,Action.Seek(Seek(item.id,30_000_000u)))))
+        adapter.command(seek);position=10_000_000;stale=true;at=2;adapter.sample(null)
+        assertTrue(results.none {it.first.id==seek.id})
+        stale=false;at=3;adapter.sample(null)
+        assertEquals(CommandResult.Ok,results.single {it.first.id==seek.id}.second)
+    }
+
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         val nativeCalls=mutableListOf<String>()
         val seekPositions=mutableListOf<Long>()
         var speed=1f
         var volume=1f
+        var position=0L;var duration=0L
+        lateinit var events: SessionPlayer.Events
+        var onSeek: () -> Unit = {}
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
             when(method.name) {
                 "setPlaybackParameters" -> {speed=(args?.get(0) as androidx.media3.common.PlaybackParameters).speed;null}
                 "setPlayWhenReady" -> {nativeCalls+="playing:${args?.get(0)}";null}
-                "seekTo" -> {nativeCalls+="seekTo";seekPositions+=(args?.last() as Number).toLong();null}
+                "seekTo" -> {nativeCalls+="seekTo";seekPositions+=(args?.last() as Number).toLong();onSeek();null}
                 "isCommandAvailable" -> true
                 "getAvailableCommands" -> androidx.media3.common.Player.Commands.Builder().addAll(
                     androidx.media3.common.Player.COMMAND_PLAY_PAUSE,
@@ -418,7 +466,8 @@ class RemoteAdapterCancellationTest {
                     androidx.media3.common.Player.COMMAND_SET_SPEED_AND_PITCH).build()
                 "setVolume" -> {volume=args?.get(0) as Float;null}
                 "getVolume" -> volume
-                "getDuration","getCurrentPosition" -> 0L
+                "getDuration" -> duration
+                "getCurrentPosition" -> position
                 "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
                 "getPlayWhenReady","isPlaying" -> true
                 "hashCode" -> System.identityHashCode(self)
@@ -426,12 +475,12 @@ class RemoteAdapterCancellationTest {
                 else -> null
             }
         } as androidx.media3.common.Player
-        override val positionMs=0L
-        override val durationMs=0L
+        override val positionMs get()=position
+        override val durationMs get()=duration
         override val playing=false
         var preparations=0;var releases=0
         override fun prepare(playback: PreparedPlayback) { preparations++ }
-        override fun listen(events: SessionPlayer.Events) {}
+        override fun listen(events: SessionPlayer.Events) { this.events=events }
         override fun release() { releases++ }
     }
 }
