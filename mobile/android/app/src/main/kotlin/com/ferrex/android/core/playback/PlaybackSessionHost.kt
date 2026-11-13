@@ -190,7 +190,7 @@ internal class PlaybackSessionHost(
 
     private class Live(
         val id: Long,
-        val context: PlaybackContext?,
+        var context: PlaybackContext?,
         val dependencies: BoundPlaybackSession,
         var player: SessionPlayer?,
         val scope: CoroutineScope,
@@ -200,6 +200,7 @@ internal class PlaybackSessionHost(
         val startState: PlaybackStartState? = null,
     ) {
         var screenPlayer: Player? = null
+        var sourceEpoch = 0L
         var preparation = -1L
         var terminalReported = false
     }
@@ -340,27 +341,18 @@ internal class PlaybackSessionHost(
                     if (actual.volume != level) actual.volume = level
                 } else { volumeBeforeMute = actual.volume; deviceVolumeKnown = true }
             }
-            session.screenPlayer = player.media3?.let { actual ->
-                FencedPlaybackPlayer(actual, {
-                    accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
-                        (!session.terminalReported || session.context is ChannelExecutionContext || dependencies.preparationSource == null)
-                }, dispatch = { control -> dispatchControl(control, stillCurrent = {
-                    live === session && session.player?.media3 === actual &&
-                        (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(id))
-                }) }, replay = { requestReplay(id, actual) },
-                    queueEnabled = { queueBinding?.canSubmit(it) == true },
-                    queueCurrent = { queueStartCurrent(session) && session.player?.media3 === actual })
-            }
+            session.screenPlayer = player.media3?.let { actual -> screenControls(session, actual) }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
                 private val audioOwner = Any()
                 override fun audioDecoderRetryAuthorization(): (() -> Boolean)? {
                     val generation = nativeGeneration
+                    val capturedContext = session.context
                     val mutation = localMutationSequence
                     val controls = controlGeneration
                     val preparation = session.preparation
                     val receiverOwner = receiverAudioRecoveryAllowed
-                    fun current() = accepts(id) && live === session && session.player === player && context === session.context &&
+                    fun current() = accepts(id) && live === session && session.player === player && capturedContext === session.context &&
                         !cleared && !remoteSelected && !transferSuspended && !nativeObservationPending && !allocationPending &&
                         !session.terminalReported && state.value is PlaybackPlayerState.Ready && generation == nativeGeneration &&
                         mutation == localMutationSequence && controls == controlGeneration && preparation == session.preparation &&
@@ -383,7 +375,7 @@ internal class PlaybackSessionHost(
                 override fun changed() {
                     if (accepts(id)) {
                         _updates.value += 1
-                        player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, context, ++eventSequence, it, muted) }
+                        player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, session.context, ++eventSequence, it, muted) }
                         onPlaybackChanged()
                         savePlace(session)
                     }
@@ -572,6 +564,45 @@ internal class PlaybackSessionHost(
     /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
     fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
         !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(id) && (live?.terminalReported == false || context is ChannelExecutionContext) && context == expectedContext && state.value is PlaybackPlayerState.Ready
+
+    private fun screenControls(session: Live, actual: Player): Player {
+        val epoch = session.sourceEpoch
+        fun currentSource() = live === session && session.sourceEpoch == epoch && session.player?.media3 === actual
+        return FencedPlaybackPlayer(actual, {
+            currentSource() && accepts(session.id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
+                (!session.terminalReported || session.context is ChannelExecutionContext || session.dependencies.preparationSource == null)
+        }, dispatch = { control -> dispatchControl(control, stillCurrent = {
+            currentSource() && (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(session.id))
+        }) }, replay = { if (currentSource()) requestReplay(session.id, actual) else false },
+            queueEnabled = { queueBinding?.canSubmit(it) == true },
+            queueCurrent = { currentSource() && queueStartCurrent(session) })
+    }
+
+    /** Rebind acknowledged channel authority without touching the prepared native item or buffer. */
+    internal fun adoptRetainedChannelSource(old: ChannelExecutionContext, next: ChannelExecutionContext,
+        expectedPlayer: Player, current: () -> Boolean, updateReporter: () -> Unit): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        val session = live ?: return false
+        if (!current() || cleared || remoteSelected || session.context !== old || session.player?.media3 !== expectedPlayer ||
+            session.terminalReported || transferSuspended || nativeObservationPending || audioDecoderRecoveryPending ||
+            state.value !is PlaybackPlayerState.Ready || expectedPlayer.playbackState != Player.STATE_READY || expectedPlayer.playWhenReady ||
+            !expectedPlayer.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) return false
+        updateReporter()
+        session.context = next
+        // Source authority changed; retain the measured native sample without pretending
+        // that a new preparation/output observation occurred.
+        _engine.value = _engine.value?.copy(context = next)
+        session.sourceEpoch++
+        session.screenPlayer = screenControls(session, expectedPlayer)
+        controlGeneration++
+        _feedback.value = PlaybackFeedback()
+        _controlProblem.value = null
+        _updates.value++
+        onLocalPlayerChanged(expectedPlayer)
+        expectedPlayer.playWhenReady = true
+        onPlaybackChanged()
+        return true
+    }
 
     /** A canonical source context/readiness update is factual, with no human intent or native event synthesized. */
     internal fun refreshReceiverContext(id: Long, expectedContext: PlaybackContext) {

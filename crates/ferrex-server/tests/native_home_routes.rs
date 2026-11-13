@@ -1004,9 +1004,11 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
         channel: Option<Uuid>,
         observed: bool,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,event_sequence) VALUES($1,$2,'v1:tmdb:movie:2',$3,'ordinary',$4,$5)")
+        // A retained unknown-duration observation after rebind has no engine sequence,
+        // while an issued-but-unobserved Begin may have a positive revision only.
+        sqlx::query("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,event_sequence,position_ms,revision) VALUES($1,$2,'v1:tmdb:movie:2',$3,'ordinary',$4,NULL,$5,19)")
             .bind(owner).bind(Uuid::now_v7()).bind(serde_json::to_value(MediaID::Movie(MovieID(id(2))))?)
-            .bind(channel).bind(observed.then_some(1_i64)).execute(pool).await?;
+            .bind(channel).bind(if observed {42_000_i64} else {0}).execute(pool).await?;
         Ok(())
     }
     let personal = management_retained_channels(&pool, owner, 4).await?;
@@ -1070,6 +1072,9 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
     ] {
         viewing(&pool, owner, Some(channel), true).await?;
     }
+    // Completion is independently retained evidence, even at zero/unknown duration.
+    sqlx::query("UPDATE watch_viewings SET position_ms=0,completion_recorded=true WHERE owner_id=$1 AND channel_id=$2")
+        .bind(owner).bind(personal[0]).execute(&pool).await?;
     viewing(&pool, owner, Some(active), true).await?; // Two member viewings still nominate one channel identity.
     viewing(&pool, owner, Some(personal[1]), false).await?; // Issued Begin, no native observation.
     // personal[2] is a saved/previewed channel with no viewing at all.

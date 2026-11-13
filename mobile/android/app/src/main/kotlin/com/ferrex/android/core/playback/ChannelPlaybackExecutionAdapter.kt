@@ -64,8 +64,10 @@ internal class ChannelPlaybackExecutionAdapter(
     private val port: ChannelPlaybackRuntimePort,
     private val processScope: CoroutineScope,
 ) {
-    private class Attempt(val context: ChannelExecutionContext, val route: PlaybackRouteContract) {
+    private class Attempt(var context: ChannelExecutionContext, val route: PlaybackRouteContract) {
         var generation: Long? = null
+        var sourceEpoch = 0L
+        var continuationCurrent: () -> Boolean = { true }
         var sequence = 0L
         var steeringConsumed = false
         var serviceCheckpoint: ServiceCheckpoint? = null
@@ -101,25 +103,29 @@ internal class ChannelPlaybackExecutionAdapter(
         if (context.modeRevision < 0 || context.sessionRevision < 0) return false
         val route = port.resolveRoute(context) ?: return false
         if (route.logicalMediaId != ticket.media_id.id || route.mediaType.routeValue != ticket.media_id.kind) return false
-        val attempt = Attempt(ChannelExecutionContext(context, issued), route)
-        fun current() = port.isCurrent(context) && continuationCurrent()
-        fun sample(position: Long, duration: Long?): ChannelRuntimeCommand? {
+        val attempt = Attempt(ChannelExecutionContext(context, issued), route).also { it.continuationCurrent = continuationCurrent }
+        fun sourceCurrent(source: ChannelPlaybackContext, epoch: Long) = attempt.sourceEpoch == epoch &&
+            attempt.context.channel == source && port.isCurrent(source) && attempt.continuationCurrent()
+        fun current() = sourceCurrent(attempt.context.channel, attempt.sourceEpoch)
+        fun sample(source: ChannelPlaybackContext, epoch: Long, position: Long, duration: Long?): ChannelRuntimeCommand? {
             val generation = attempt.generation ?: return null
-            if (!current()) return null
+            if (!sourceCurrent(source, epoch)) return null
             val sequence = ++attempt.sequence
-            return when (context) {
+            return when (source) {
                 is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Checkpoint(
-                    FiniteObservation(context.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
+                    FiniteObservation(source.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
                 is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Checkpoint(
-                    PersonalObservation(context.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
+                    PersonalObservation(source.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
             }
         }
         fun terminal(position: Long, duration: Long, eof: Boolean) {
+            val source = attempt.context.channel
+            val epoch = attempt.sourceEpoch
             val bounded = if (eof && duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
-            val observation = sample(bounded, duration)
+            val observation = sample(source, epoch, bounded, duration)
             if (observation == null && eof) return
             val command = when (observation) {
-                null -> when (context) {
+                null -> when (source) {
                     is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Exit())
                     is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Exit())
                 }
@@ -134,7 +140,7 @@ internal class ChannelPlaybackExecutionAdapter(
             }
             // Capture the entire outgoing context/observation before any dispatcher hop or replacement.
             processScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                if (!eof || current()) port.submit(context, command)
+                if (!eof || sourceCurrent(source, epoch)) port.submit(source, command)
             }
         }
         val binding = BoundPlaybackSession(
@@ -143,8 +149,10 @@ internal class ChannelPlaybackExecutionAdapter(
                 override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
                     if (attempt.steeringConsumed) return ApiResult.Success(Unit)
                     if (route != attempt.route || active !== attempt || !current()) return stale()
-                    val command = sample((positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong()) ?: return stale()
-                    return port.submit(context, command)
+                    val source = attempt.context.channel
+                    val epoch = attempt.sourceEpoch
+                    val command = sample(source, epoch, (positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong()) ?: return stale()
+                    return port.submit(source, command)
                 }
             },
             isCurrent = ::current,
@@ -156,7 +164,7 @@ internal class ChannelPlaybackExecutionAdapter(
                 if (!current()) return@PlaybackPreparationSource stale()
                 val first = attempt.generation == null
                 attempt.generation = host.launchId
-                port.prepare(context, route, if (first && issued != null) issued.resumePositionMs else position)
+                port.prepare(attempt.context.channel, route, if (first && issued != null) issued.resumePositionMs else position)
             },
         )
         val execution = PlaybackExecution(attempt.context, route, binding, port.changes, startState)
@@ -173,6 +181,53 @@ internal class ChannelPlaybackExecutionAdapter(
     fun ownsPlayback(context: ChannelPlaybackContext): Boolean = active?.let {
         (it.context.channel == context || it.context.receiverSourceContext() == context) && it.generation == host.launchId && host.context == it.context
     } == true
+
+    internal class RetainedResume internal constructor(
+        val source: ChannelPlaybackContext, val execution: ChannelExecutionContext,
+        val player: androidx.media3.common.Player, internal val current: () -> Boolean,
+        internal val epoch: Long,
+    )
+
+    fun captureRetainedResume(source: ChannelPlaybackContext): RetainedResume? {
+        val attempt = active ?: return null
+        val player = host.player ?: return null
+        if (!ownsPlayback(source) || !port.isCurrent(source) || host.state.value !is PlaybackPlayerState.Ready ||
+            player.playbackState != androidx.media3.common.Player.STATE_READY || player.playWhenReady || player.playerError != null) return null
+        val execution = attempt.context; val launch = host.launchId; val generation = host.nativeGeneration
+        val controls = host.controlGeneration; val input = host.localMutationSequence; val epoch = attempt.sourceEpoch
+        fun current() = active === attempt && attempt.context === execution && attempt.sourceEpoch == epoch &&
+            host.context === execution && host.player === player && host.launchId == launch && host.nativeGeneration == generation &&
+            host.controlGeneration == controls && host.localMutationSequence == input && !host.remoteControlSelected &&
+            host.state.value is PlaybackPlayerState.Ready && player.playbackState == androidx.media3.common.Player.STATE_READY &&
+            !player.playWhenReady && player.playerError == null && host.activeRoute?.let(host.definiteAuthorityLoss) == null
+        return RetainedResume(source, execution, player, ::current, epoch).takeIf { current() }
+    }
+
+    fun sameRetainedItem(old: ChannelPlaybackContext, next: ChannelPlaybackContext): Boolean {
+        if (old.binding != next.binding || next.modeRevision <= old.modeRevision || next.sessionRevision <= old.sessionRevision) return false
+        fun same(a: FinitePlaybackTicket, b: FinitePlaybackTicket) = a.channel_id == b.channel_id && a.session_id == b.session_id &&
+            a.occurrence_id == b.occurrence_id && a.media_id == b.media_id && a.lease_epoch == b.lease_epoch &&
+            b.server_generation > a.server_generation && b.directive_id != a.directive_id
+        return when {
+            old is ChannelPlaybackContext.Finite && next is ChannelPlaybackContext.Finite -> same(old.ticket, next.ticket)
+            old is ChannelPlaybackContext.Personal && next is ChannelPlaybackContext.Personal ->
+                same(old.ticket.ticket, next.ticket.ticket) && old.ticket.viewing_binding == next.ticket.viewing_binding
+            else -> false
+        }
+    }
+
+    fun adoptRetainedResume(capture: RetainedResume, next: ChannelPlaybackContext): Boolean {
+        val attempt = active ?: return false
+        if (!capture.current() || !sameRetainedItem(capture.source, next) || !port.isCurrent(next)) return false
+        val execution = ChannelExecutionContext(next)
+        return host.adoptRetainedChannelSource(capture.execution, execution, capture.player, capture.current) {
+            attempt.context = execution
+            attempt.sourceEpoch++
+            attempt.continuationCurrent = { true }
+            attempt.steeringConsumed = false
+            attempt.serviceCheckpoint = null
+        }
+    }
 
     /** Canonical normal ACK updates current source CAS only; issued authority and the bound player stay immutable. */
     fun acknowledgedSource(binding: ChannelBinding, response: ChannelCommandResponse) {

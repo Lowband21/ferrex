@@ -1,12 +1,13 @@
 -- Set-based Continue identity/target eligibility. No summary or rich metadata.
 -- $1 account, $2 permitted libraries, $3 position, $4 ratio, $5 remaining,
 -- $6 completion: all thresholds are captured from WatchResumePolicy once.
--- Issuance alone is not viewing evidence. Duration survives a delivery rebind,
--- which clears event_sequence, so previously observed direct playback stays eligible.
+-- Issuance/revision alone is not viewing evidence. Rebinding clears event_sequence,
+-- but acknowledged duration, positive position or completion survive. Keep unknown-
+-- duration observed origins without treating a fresh zero-position Begin as playback.
 WITH observed_origins AS (
     SELECT canonical_media_key,bool_or(channel_id IS NULL) direct
     FROM watch_viewings
-    WHERE owner_id=$1 AND progress_policy='ordinary' AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL)
+    WHERE owner_id=$1 AND progress_policy='ordinary' AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL OR position_ms > 0 OR completion_recorded)
     GROUP BY canonical_media_key
 ), permitted AS (
     SELECT e.kind,e.media_id,e.library_id

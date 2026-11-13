@@ -758,6 +758,13 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         repositories::watch_status::PostgresWatchStatusRepository,
         repository_ports::watch_status::WatchStatusRepository,
     };
+    use ferrex_core::{
+        database::repository_ports::watch_status::IdentifiedWatchStatusRepository,
+        domain::watch::{
+            BeginOrdinaryViewingRequest, OrdinaryViewingObservationRequest,
+            OrdinaryViewingStartIntent, OrdinaryViewingTerminal,
+        },
+    };
     let (server, state, _temp, owner, auth) =
         app(&pool, "home_continue_origins").await?;
     let libs = Libraries::new();
@@ -825,9 +832,7 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         )
         .await?;
     }
-    for (n, observed, rebound) in
-        [(2, true, false), (4, false, false), (6, true, true)]
-    {
+    for (n, observed, rebound) in [(6, true, true)] {
         origin(
             &pool,
             owner,
@@ -900,6 +905,73 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         )
         .await?;
     }
+    // Real ordinary Begin -> unknown-duration observation -> rebind must retain
+    // direct origin even though the engine sequence is reset on the same viewing.
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(owner)
+        .await?;
+    let device = Uuid::now_v7();
+    let begin = |media_id, resume_viewing_id| BeginOrdinaryViewingRequest {
+        command_id: Uuid::now_v7(),
+        media_id,
+        resume_viewing_id,
+        intent: OrdinaryViewingStartIntent::Resume,
+    };
+    let binding = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            device,
+            &begin(movie(2), None),
+        )
+        .await?;
+    watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            device,
+            binding.viewing_id,
+            &OrdinaryViewingObservationRequest {
+                command_id: Uuid::now_v7(),
+                expected_viewing_revision: binding.revision,
+                binding: binding.clone(),
+                local_engine_generation: 1,
+                event_sequence: 1,
+                position_ms: 200_000,
+                duration_ms: None,
+                terminal: OrdinaryViewingTerminal::Heartbeat,
+            },
+        )
+        .await?;
+    let rebound = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            device,
+            &begin(movie(2), Some(binding.viewing_id)),
+        )
+        .await?;
+    assert_eq!(rebound.viewing_id, binding.viewing_id);
+    let retained: (Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT event_sequence,duration_ms,position_ms FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(owner).bind(rebound.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(retained, (None, None, 200_000));
+    // A real issued Begin increments revision without establishing direct playback.
+    let unobserved = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            device,
+            &begin(movie(4), None),
+        )
+        .await?;
+    assert!(unobserved.revision > 0);
+    // Equivalent retained unknown-duration channel/series origins exercise both
+    // query paths without rewriting any ledger facts in production.
+    sqlx::query("UPDATE watch_viewings SET event_sequence=NULL,duration_ms=NULL,position_ms=200000 WHERE owner_id=$1 AND ((channel_id IS NULL AND canonical_media_key=ANY($2)) OR (channel_id IS NOT NULL AND canonical_media_key=ANY($3)))")
+        .bind(owner)
+        .bind(vec!["v1:tmdb:episode:1000005:1:1"])
+        .bind(vec!["v1:tmdb:movie:1", "v1:tmdb:episode:1000001:1:1"])
+        .execute(&pool).await?;
     fixture::refresh(&pool).await?;
     let expected = [
         movie(2),

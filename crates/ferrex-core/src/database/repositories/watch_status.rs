@@ -766,6 +766,9 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
     ) -> Result<Vec<ContinueWatchingItem>> {
         self.ensure_current_corpus(corpus).await?;
         let policy = Self::watch_policy();
+        // Positive acknowledged position/completion survive delivery rebind even
+        // with unknown duration and cleared engine counters. Issuance/revision alone
+        // cannot prove observation: fresh Begin rows keep position 0 and completion false.
         // Origin controls only Continue participation. Shared completion and
         // Next Up keep their existing projections and selection queries.
         // A series participates when any historical episode has direct or
@@ -776,7 +779,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                 SELECT canonical_media_key, bool_or(channel_id IS NULL) direct
                 FROM watch_viewings
                 WHERE owner_id = $1 AND progress_policy = 'ordinary'
-                  AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL)
+                  AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL OR position_ms > 0 OR completion_recorded)
                 GROUP BY canonical_media_key
             )
             SELECT history.tmdb_series_id AS "tmdb_series_id!"
@@ -799,10 +802,10 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
             corpus.library_ids().iter().map(|id| id.0).collect();
         let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) AND (
             NOT EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=$1 AND v.channel_id IS NOT NULL AND v.progress_policy = 'ordinary'
-                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL)
+                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL OR v.position_ms > 0 OR v.completion_recorded)
                 AND v.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id))
             OR EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=$1 AND v.channel_id IS NULL
-                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL)
+                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL OR v.position_ms > 0 OR v.completion_recorded)
                 AND v.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id))
         ) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
         let mut items = Vec::new();

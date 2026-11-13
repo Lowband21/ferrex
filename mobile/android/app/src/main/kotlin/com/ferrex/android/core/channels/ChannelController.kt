@@ -17,6 +17,7 @@ internal class ChannelController(
     private val effects: ChannelEffects,
     private val playbackCurrent: (ChannelPlaybackContext) -> Boolean = { false },
     private val now: () -> Long = System::currentTimeMillis,
+    private val beforeCommandPublication: (ChannelBinding, ChannelMutation, ChannelCommandResponse) -> Unit = { _, _, _ -> },
 ) : ChannelRuntimeSourcePort {
     private val lock = Any()
     internal data class Settlement(val operationId: String, val result: ChannelResult<Unit>)
@@ -995,6 +996,9 @@ internal class ChannelController(
             is ChannelMutationValue.Command -> {
                 val response = value.value
                 if ((retainedMode?.revision ?: -1) <= response.mode.revision) {
+                    // One exact live resume may pin its outgoing prepared source across this
+                    // publication; the hook cannot mint a directive or bypass receipt admission.
+                    runCatching { beforeCommandPublication(currentBinding, mutation, response) }
                     retainedMode = response.mode; response.session?.let { retainedSessions[it.channelId] = it }
                     change { it.copy(mode = response.mode) }
                     if (mutableState.value.scene == submission.scene) change { it.copy(mode = response.mode,

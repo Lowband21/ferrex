@@ -51,6 +51,23 @@ internal class ChannelRuntimeControllerBinding(
     private var launchPreparationAttempt = 0L
     private var launchPreparation: Job? = null
     private var lastAcknowledgedModeCommand: Pair<String, ChannelCommandResponse>? = null
+    private class RetainedResumeIntent(val commandId: String, val capture: ChannelPlaybackExecutionAdapter.RetainedResume,
+        val continuationCurrent: () -> Boolean) { var publishing = false; var adopted = false }
+    private var retainedResumeIntent: RetainedResumeIntent? = null
+    private fun retainedResumeCurrent(intent: RetainedResumeIntent): Boolean = intent.capture.current() &&
+        authorityCurrent(intent.capture.source.binding) && controller.admittedState().binding == intent.capture.source.binding &&
+        intent.continuationCurrent()
+    private fun pinRetainedResumePublication(binding: ChannelBinding, mutation: ChannelMutation, response: ChannelCommandResponse) {
+        val intent = retainedResumeIntent?.takeIf { it.commandId == mutation.operationId } ?: return
+        if (!retainedResumeCurrent(intent) || binding != intent.capture.source.binding || response.receipt?.directive_current == false) return
+        val revision = response.session?.revision ?: return
+        val next = when (val directive = response.directive) {
+            is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(binding, response.mode.revision, revision, directive.ticket)
+            is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(binding, response.mode.revision, revision, directive.ticket)
+            null -> return
+        }
+        if (response.mode.device_id == binding.deviceId && adapter.sameRetainedItem(intent.capture.source, next)) intent.publishing = true
+    }
 
     val controller: ChannelController = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
@@ -59,6 +76,18 @@ internal class ChannelRuntimeControllerBinding(
             }
             override fun onPlaybackWithState(context: ChannelPlaybackContext, startPaused: Boolean, remoteOrigin: Boolean, commandId: String?) {
                 val operation = commandId?.let(remoteOperations::get)
+                val retained = retainedResumeIntent?.takeIf { it.commandId == commandId }
+                if (retained != null) {
+                    if (retained.publishing && !startPaused && retainedResumeCurrent(retained) && adapter.adoptRetainedResume(retained.capture, context)) {
+                        retained.adopted = true
+                        operation?.nativeExecution = host.context as? ChannelExecutionContext
+                    } else {
+                        refusedLaunch = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
+                        launchRejected(context)
+                        reportLoadFailed(context)
+                    }
+                    return
+                }
                 operation?.metadataPending = true
                 launchLocally(context, startPaused, if (remoteOrigin) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
                     allowed = { !remoteOrigin || commandId != null && (operation?.let { !it.cancelled } ?: controller.remotePlaybackAllowed(commandId)) },
@@ -75,12 +104,13 @@ internal class ChannelRuntimeControllerBinding(
                     }
                     if (remoteOperations[mutation.operationId]?.cancelled == true || !controller.remotePlaybackAllowed(mutation.operationId)) cleanupCancelledRemote(mutation, value.value)
                 }
+                if (retainedResumeIntent?.commandId == mutation.operationId) retainedResumeIntent = null
                 acknowledged(binding, mutation, value)
             }
         },
         playbackCurrent = { context ->
             controller.admittedState().binding?.let { authorityCurrent(it) && ChannelJournalScope.from(it) == ChannelJournalScope.from(context.binding) } == true && (admitting == context || adapter.ownsPlayback(context))
-        }, now = now,
+        }, now = now, beforeCommandPublication = ::pinRetainedResumePublication,
     )
 
     private val runtimeChanges = combine(host.state, host.updates, host.controlChanges, refusedChanges) { _, _, _, _ -> Unit }
@@ -295,6 +325,11 @@ internal class ChannelRuntimeControllerBinding(
         val state = controller.admittedState()
         val binding = state.binding?.takeIf { authorityCurrent(it) && ChannelJournalScope.from(it) == ChannelJournalScope.from(context.binding) } ?: return false
         val mode = state.mode ?: return false
+        // Only the acknowledged operation currently publishing its replacement ticket can
+        // preserve this exact paused native source until its same-item adoption callback.
+        retainedResumeIntent?.takeIf { it.publishing && it.capture.source == context }?.let {
+            if (retainedResumeCurrent(it)) return true
+        }
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket
             is ChannelPlaybackContext.Personal -> context.ticket.ticket
@@ -557,18 +592,48 @@ internal class ChannelRuntimeControllerBinding(
         val binding = controller.admittedState().binding ?: return stale()
         if (!authorityCurrent(binding) || ChannelJournalScope.from(binding) != ChannelJournalScope.from(context.binding)) return stale()
         val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id }
+        val retained = if (controller.admittedState().capabilities?.retained_resume_version == 1 && retainedPausedItem(context))
+            adapter.captureRetainedResume(context) else null
+        val commandId = java.util.UUID.randomUUID().toString()
+        val intent = retained?.let { RetainedResumeIntent(commandId, it, nativeContinuationCurrent) }
+        if (intent != null) retainedResumeIntent = intent
         val accepted = when (context) {
-            is ChannelPlaybackContext.Finite -> controller.finite(binding, id, FiniteCommand.Resume(id), remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
+            is ChannelPlaybackContext.Finite -> controller.finite(binding, id,
+                if (retained != null) FiniteCommand.ResumeRetained(context.ticket) else FiniteCommand.Resume(id),
+                commandId = commandId, remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
             is ChannelPlaybackContext.Personal -> {
                 val session = (recoverySession(context) as? ChannelSessionDocument.Personal)?.session
-                controller.personal(binding, id, session?.ticket?.let(PersonalCommand::RetryCurrent) ?: PersonalCommand.Resume(id), remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
+                controller.personal(binding, id, if (retained != null) PersonalCommand.ResumeRetained(context.ticket)
+                    else session?.ticket?.let(PersonalCommand::RetryCurrent) ?: PersonalCommand.Resume(id),
+                    commandId = commandId, remoteOrigin = remoteOrigin, nativeContinuationCurrent = nativeContinuationCurrent)
             }
         }
-        if (!accepted) return stale()
-        val operation = controller.admittedState().pending?.mutation?.operationId ?: return stale()
-        return when (val result = controller.settlement.first { it?.operationId == operation }!!.result) {
-            is ChannelResult.Success -> ApiResult.Success(Unit)
+        if (!accepted) {
+            if (retainedResumeIntent === intent) retainedResumeIntent = null
+            return stale()
+        }
+        val settled = controller.settlement.first { it?.operationId == commandId }!!
+        if (controller.admittedState().pending?.mutation?.operationId != commandId && retainedResumeIntent === intent) retainedResumeIntent = null
+        return when (val result = settled.result) {
+            is ChannelResult.Success -> if (intent != null && !intent.adopted) stale() else ApiResult.Success(Unit)
             is ChannelResult.Failure -> ApiResult.HttpError(result.error.httpStatus ?: 503, result.error.displayMessage)
+        }
+    }
+
+    private fun retainedPausedItem(context: ChannelPlaybackContext): Boolean {
+        val mode = controller.admittedState().mode ?: return false
+        return when (context) {
+            is ChannelPlaybackContext.Finite -> (controller.retainedSession(context.ticket.channel_id) as? ChannelSessionDocument.Finite)?.session?.let {
+                it.status == FiniteSessionStatus.Paused && it.ticket == context.ticket && mode.generation == context.ticket.server_generation
+            } == true
+            is ChannelPlaybackContext.Personal -> (controller.retainedSession(context.ticket.ticket.channel_id) as? ChannelSessionDocument.Personal)?.session?.let { session ->
+                val ticket = context.ticket
+                val turn = session.current_turn
+                val item = turn?.items?.getOrNull(session.item_index)
+                session.status == PersonalSessionStatus.Paused && session.ticket == null && session.id == ticket.ticket.session_id &&
+                    mode.generation == ticket.ticket.server_generation + 1 && turn?.turn_id == ticket.viewing_binding.turn_id &&
+                    item?.occurrence_id == ticket.ticket.occurrence_id && item?.viewing_id == ticket.viewing_binding.viewing_id
+            } == true
         }
     }
 

@@ -232,7 +232,7 @@ impl HomeRepository {
              AND NOT COALESCE((ch.document->'definition'->>'archived')::boolean,false)
              AND COALESCE(ch.document->'session'->>'status','') <> 'exhausted'
              AND EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=ch.owner_id
-                 AND v.channel_id=ch.id AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL))
+                 AND v.channel_id=ch.id AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL OR v.position_ms > 0 OR v.completion_recorded))
              ORDER BY ch.updated_at DESC, ch.id LIMIT 100",
             c.account_id()
         ).fetch_all(&mut *tx).await?;
