@@ -83,6 +83,8 @@ pub struct HomeQuery {
     pub limit: Option<u32>,
     /// Absent is legacy v1. Only Some(2) admits Channels source rows.
     pub sources_version: Option<u32>,
+    /// Opt in to distinct channel resume cards; requires sources_version=2.
+    pub channel_resume_version: Option<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

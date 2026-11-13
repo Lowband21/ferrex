@@ -160,7 +160,8 @@ internal class HomeController(
             return HomeActionResult.Rejected("Unsupported Home service")
         }
         val sourceAware = cap.data.home?.row_sources?.let { it.version == 1L && it.channels?.supported == true } == true
-        val response = transport.read(b, if (sourceAware) 2 else 1)
+        val channelResume = cap.data.home?.channel_resume_version?.takeIf { sourceAware && it == 1 }
+        val response = transport.read(b, if (sourceAware) 2 else 1, channelResume)
         if (response !is ApiResult.Success) return readFailure(b, response, "home")
         val home = response.data
         var validationStage = "schema"

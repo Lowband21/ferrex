@@ -1101,8 +1101,21 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
             .collect::<std::collections::HashSet<_>>(),
         expected
     );
+    for path in ["/api/v1/home", "/api/v1/home?sources_version=2"] {
+        let legacy =
+            server.get(path).add_header("authorization", &bearer).await;
+        legacy.assert_status_ok();
+        assert!(
+            legacy
+                .json::<ApiResponse<HomeResponse>>()
+                .data
+                .unwrap()
+                .continue_channel_ids
+                .is_empty()
+        );
+    }
     let response = server
-        .get("/api/v1/home?sources_version=2")
+        .get("/api/v1/home?sources_version=2&channel_resume_version=1")
         .add_header("authorization", &bearer)
         .await;
     response.assert_status_ok();

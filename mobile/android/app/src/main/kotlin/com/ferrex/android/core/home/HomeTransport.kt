@@ -20,6 +20,8 @@ internal interface HomeTransport {
     suspend fun read(binding: HomeBinding): ApiResult<HomeResponse>
     suspend fun read(binding: HomeBinding, sourcesVersion: Int): ApiResult<HomeResponse> =
         if (sourcesVersion == 1) read(binding) else ApiResult.ParseError("Source-aware Home read unavailable")
+    suspend fun read(binding: HomeBinding, sourcesVersion: Int, channelResumeVersion: Int?): ApiResult<HomeResponse> =
+        if (channelResumeVersion == null) read(binding, sourcesVersion) else ApiResult.ParseError("Unsupported Home channel resume version")
     suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult>
 }
 /** Each call captures bearer/epoch before IO. Never install the application's refreshing client. */
@@ -34,6 +36,10 @@ internal class OkHttpHomeTransport(
     override suspend fun read(binding: HomeBinding, sourcesVersion: Int): ApiResult<HomeResponse> =
         if (sourcesVersion == 2) execute(binding, "/api/v1/home?include_hidden=true&limit=20&sources_version=2")
         else if (sourcesVersion == 1) read(binding) else ApiResult.ParseError("Unsupported Home source version")
+    override suspend fun read(binding: HomeBinding, sourcesVersion: Int, channelResumeVersion: Int?): ApiResult<HomeResponse> =
+        if (channelResumeVersion == null) read(binding, sourcesVersion)
+        else if (sourcesVersion == 2 && channelResumeVersion == 1) execute(binding, "/api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1")
+        else ApiResult.ParseError("Unsupported Home channel resume version")
     override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> {
         try { command.validate() } catch (_: Exception) { return ApiResult.ParseError("Invalid Home command; not submitted") }
         return when (command.kind) {

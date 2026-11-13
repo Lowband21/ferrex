@@ -246,7 +246,7 @@ pub async fn get_continue_watching_handler(
     let items = state
         .unit_of_work()
         .watch_status
-        .get_continue_watching_authorized(&corpus, params.limit.min(100))
+        .get_continue_watching_authorized(&corpus, params.limit.min(100), false)
         .await
         .map_err(|e| {
             (

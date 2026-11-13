@@ -34,6 +34,7 @@ pub struct HomeLayoutReadRequest {
 struct HomeSourcesProof {
     authority: crate::content_access::ContentAccessReceipt,
     session_fence: CardSessionFence,
+    channel_resume: bool,
 }
 impl HomeLayoutReadRequest {
     /// Include hidden preferences for faithful layout readback, with 20 items per row.
@@ -66,6 +67,7 @@ impl HomeLayoutReadRequest {
         self.sources_v2 = Some(HomeSourcesProof {
             authority: advertised.authority.clone(),
             session_fence: advertised.session_fence.clone(),
+            channel_resume: advertised.channel_resume,
         });
         Ok(self)
     }
@@ -100,7 +102,11 @@ impl HomeLayoutReadRequest {
             || wire.catalog_revision.is_empty()
             || wire.catalog_revision.len() > 128
             || wire.continue_channel_ids.len() > 10
-            || (!source_aware && !wire.continue_channel_ids.is_empty())
+            || (!self
+                .sources_v2
+                .as_ref()
+                .is_some_and(|proof| proof.channel_resume)
+                && !wire.continue_channel_ids.is_empty())
             || wire.continue_channel_ids.iter().any(uuid::Uuid::is_nil)
             || wire
                 .continue_channel_ids
@@ -204,6 +210,7 @@ pub struct HomeLayoutReadResponse {
     authority: crate::content_access::ContentAccessReceipt,
     session_fence: CardSessionFence,
     write_proof: write::HomeReadProof,
+    channel_resume: bool,
 }
 impl HomeLayoutReadResponse {
     /// Complete saved selection for Set editing, never the authorized display subset.
@@ -320,6 +327,7 @@ impl ApiClient {
                     .is_some_and(HomeRowSourceSupport::supports_sources_v2)
                     .then(|| HomeSourcesProof {
                         authority: request.authority.clone(),
+                        channel_resume: home.channel_resume_version == Some(1),
                         session_fence: CardSessionFence::new(
                             client.clone(),
                             lineage.clone(),
@@ -333,6 +341,13 @@ impl ApiClient {
             ];
             if request.sources_v2.is_some() {
                 query.push(("sources_version", "2".into()));
+                if request
+                    .sources_v2
+                    .as_ref()
+                    .is_some_and(|proof| proof.channel_resume)
+                {
+                    query.push(("channel_resume_version", "1".into()));
+                }
             }
             let wire: HomeResponse = tokio::time::timeout_at(
                 deadline,
@@ -364,6 +379,10 @@ impl ApiClient {
                 write::HomeReadProof::new(&client, &lineage, &request, &wire)
                     .map_err(|_| invalid())?;
             Ok(HomeLayoutReadResponse {
+                channel_resume: request
+                    .sources_v2
+                    .as_ref()
+                    .is_some_and(|proof| proof.channel_resume),
                 wire,
                 write_proof,
                 authority: request.authority,

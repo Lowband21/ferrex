@@ -702,7 +702,7 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
     let started = Instant::now();
     let mut last_snapshot = None;
     while !stop.exists()
-        && started.elapsed() < Duration::from_secs(3600)
+        && started.elapsed() < Duration::from_secs(2 * 60 * 60)
         && !server.is_finished()
     {
         let changed = fs::metadata(root.join("SNAPSHOT"))
@@ -724,7 +724,7 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
     )?;
     ensure!(
         !exited_early,
-        "QA server exited before stop/one-hour deadline"
+        "QA server exited before stop/two-hour deadline"
     );
     Ok(())
 }

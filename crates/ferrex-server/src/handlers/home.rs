@@ -275,6 +275,16 @@ pub async fn read(
             ));
         }
     };
+    let separate_channel_resume = match q.channel_resume_version {
+        None => false,
+        Some(1) if source_aware => true,
+        _ => {
+            return Err(AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "home_unsupported_channel_resume_version",
+            ));
+        }
+    };
     let (
         layout_revision,
         prefs,
@@ -437,7 +447,11 @@ pub async fn read(
                     let watch = state
                         .unit_of_work()
                         .watch_status
-                        .get_continue_watching_authorized(&c, limit as usize)
+                        .get_continue_watching_authorized(
+                            &c,
+                            limit as usize,
+                            separate_channel_resume,
+                        )
                         .await?;
                     row.items = watch
                         .iter()
@@ -522,7 +536,7 @@ pub async fn read(
         }
         rows.push(row);
     }
-    let continue_channel_ids = if source_aware {
+    let continue_channel_ids = if separate_channel_resume {
         repo.continue_channel_ids(&c).await.map_err(error)?
     } else {
         Vec::new()

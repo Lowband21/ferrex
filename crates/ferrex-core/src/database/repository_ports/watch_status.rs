@@ -19,10 +19,13 @@ pub trait WatchStatusRepository: Send + Sync {
             "Authorized watch reads are not configured".into(),
         ))
     }
+    /// Set separate_channel_resume only when this response also supplies typed
+    /// channel resume cards; ordinary-only and legacy consumers pass false.
     async fn get_continue_watching_authorized(
         &self,
         _corpus: &crate::domain::content_access::AuthorizedCorpus,
         _limit: usize,
+        _separate_channel_resume: bool,
     ) -> Result<Vec<ContinueWatchingItem>> {
         Err(crate::error::MediaError::Internal(
             "Authorized watch reads are not configured".into(),

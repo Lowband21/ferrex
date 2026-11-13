@@ -1596,40 +1596,67 @@ async fn home_write_keep_without_management_and_complete_fresh_set_admission() {
 #[tokio::test]
 async fn native_capabilities_choose_one_home_evaluation_for_new_and_legacy_servers()
  {
-    for source_aware in [false, true] {
+    for (source_aware, channel_resume_version) in [
+        (false, None),
+        (true, None),
+        (true, Some(1)),
+        (true, Some(99)),
+    ] {
         let request = request().negotiate_sources();
         let capabilities = serde_json::json!({ "status": "success", "data": {
             "schema_version": 1, "server_id": request.authority.server_id,
-            "home": { "version": 1, "row_sources": source_aware.then(|| ferrex_core::domain::home::source_support(true)) }
+            "home": { "version": 1, "channel_resume_version": channel_resume_version, "row_sources": source_aware.then(|| ferrex_core::domain::home::source_support(true)) }
         }});
-        let expected = if source_aware {
+        let mut expected = if source_aware {
             sources_v2_wire(&request)
         } else {
             wire(&request)
         };
-        let (url, server) = home_sequence_server(vec![
+        if channel_resume_version == Some(1) {
+            expected.continue_channel_ids = vec![Uuid::from_u128(919)];
+        }
+        let home_path = format!(
+            "/api/v1/home?include_hidden=true&limit=20{}",
+            if !source_aware {
+                ""
+            } else if channel_resume_version == Some(1) {
+                "&sources_version=2&channel_resume_version=1"
+            } else {
+                "&sources_version=2"
+            }
+        );
+        let mut replies = vec![
             (
                 serde_json::to_vec(&capabilities).unwrap(),
                 "/api/v1/native-capabilities".into(),
             ),
-            (
-                body(expected.clone()),
-                format!(
-                    "/api/v1/home?include_hidden=true&limit=20{}",
-                    if source_aware {
-                        "&sources_version=2"
-                    } else {
-                        ""
-                    }
-                ),
-            ),
-        ]);
+            (body(expected.clone()), home_path.clone()),
+        ];
+        if channel_resume_version == Some(1) {
+            replies.push((body(expected.clone()), home_path));
+        }
+        let (url, server) = home_sequence_server(replies);
         let client = ApiClient::new(url);
         client
             .set_token(Some(token(request.authority.account_id, "captured")))
             .await;
+        let retained = HomeLayoutReadRequest::new(request.authority.clone());
         let response = client.read_home_layout(request).await.unwrap();
+        if channel_resume_version == Some(1) {
+            let refreshed = client
+                .read_home_layout(retained.with_sources_v2(&response).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                refreshed.wire.continue_channel_ids,
+                expected.continue_channel_ids
+            );
+        }
         assert_eq!(response.wire.schema_version, expected.schema_version);
+        assert_eq!(
+            response.wire.continue_channel_ids,
+            expected.continue_channel_ids
+        );
         assert_eq!(
             serde_json::to_value(response.wire.rows).unwrap(),
             serde_json::to_value(expected.rows).unwrap()

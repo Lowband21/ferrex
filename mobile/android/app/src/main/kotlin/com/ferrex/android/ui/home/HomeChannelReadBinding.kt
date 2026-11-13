@@ -111,6 +111,16 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
         feature?.homeSummarySnapshot()?.takeIf { it.key?.binding == binding && it.key?.channelIds == demand &&
             demand.all(ids::contains) }
     }
+    // Bounded state transitions expose cold-start admission stalls without logging identities.
+    if (com.ferrex.android.BuildConfig.DEBUG) {
+        val diagnostic = "visible=$visible foreground=$foreground source=${source != null} " +
+            "bound=${model?.fence?.binding != null} bindingMatches=${binding != null} " +
+            "authority=${authorityCurrent()} current=$admitted home=${rendered.status} " +
+            "viewport=${configuredViewport.size} demand=${demand.size} " +
+            "summary=${presentation != null} loading=${presentation?.loading} cards=${presentation?.cards?.size ?: 0} " +
+            "failure=${presentation?.failure != null}"
+        LaunchedEffect(diagnostic) { android.util.Log.d("FerrexHomeChannels", diagnostic) }
+    }
     SideEffect {
         presentation?.key?.takeIf { visit.active && lifetime.current === visit }?.let { visit.key = it }
         val keys = if (current()) presentation?.cards.orEmpty().filter { it.channelId in ids }

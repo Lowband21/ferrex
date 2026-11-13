@@ -990,18 +990,22 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
     ]
     .into_iter()
     .collect::<std::collections::HashSet<_>>();
+    let legacy_expected = (1..=6)
+        .flat_map(|n| [movie(n), series(n)])
+        .collect::<std::collections::HashSet<_>>();
+    // The indexed/native ordinary API has no channel payload and stays legacy.
     let indexed = read(
         &server,
         &auth,
         &request(vec![window(HomeRowKey::ContinueWatching, 0, 50)]),
     )
     .await;
-    assert_eq!(indexed.windows[0].total, Some(expected.len() as u32));
+    assert_eq!(indexed.windows[0].total, Some(legacy_expected.len() as u32));
     assert_eq!(
         ids(&indexed.windows[0])
             .into_iter()
             .collect::<std::collections::HashSet<_>>(),
-        expected
+        legacy_expected
     );
     for (s, ep) in [(2, 2), (3, 3), (5, 3), (6, 2)] {
         let card = indexed.windows[0]
@@ -1035,7 +1039,69 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
                 other => panic!("unexpected continue type {other:?}"),
             })
             .collect::<std::collections::HashSet<_>>(),
-        expected
+        legacy_expected
+    );
+    for (path, filtered) in [
+        ("/api/v1/home", false),
+        ("/api/v1/home?sources_version=2", false), // 9f8 source-aware client
+        (
+            "/api/v1/home?sources_version=2&channel_resume_version=1",
+            true,
+        ),
+    ] {
+        let response =
+            server.get(path).add_header("authorization", &auth).await;
+        response.assert_status_ok();
+        let home = response
+            .json::<ferrex_core::api::ApiResponse<
+                ferrex_core::api::types::home::HomeResponse,
+            >>()
+            .data
+            .unwrap();
+        let cards = home
+            .rows
+            .iter()
+            .find(|row| row.row_key == "continue_watching")
+            .unwrap();
+        assert_eq!(
+            cards
+                .items
+                .iter()
+                .map(|card| card.media_id)
+                .collect::<std::collections::HashSet<_>>(),
+            if filtered {
+                expected.clone()
+            } else {
+                legacy_expected.clone()
+            },
+            "{path}"
+        );
+        if !filtered {
+            assert!(home.continue_channel_ids.is_empty());
+        }
+    }
+    for path in [
+        "/api/v1/home?channel_resume_version=1",
+        "/api/v1/home?sources_version=2&channel_resume_version=2",
+    ] {
+        server
+            .get(path)
+            .add_header("authorization", &auth)
+            .await
+            .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let discovery = server
+        .get(v1::discovery::RESUME)
+        .add_header("authorization", &auth)
+        .await;
+    discovery.assert_status_ok();
+    let discovery: Value = discovery.json();
+    assert_eq!(
+        discovery["data"]["sections"][0]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        legacy_expected.len()
     );
     // Series detail/Next Up still follows shared ordinary history for every series,
     // including those whose sole played episode originated in a channel.

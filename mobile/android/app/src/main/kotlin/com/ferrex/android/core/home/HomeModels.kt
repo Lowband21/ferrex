@@ -25,7 +25,8 @@ internal data class HomeBinding(val route: RouteRestoreBinding, val policyRevisi
 /** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
 internal class HomeCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
 @Serializable internal data class HomeServiceVersion(val version: Int,
-    @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null)
+    @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null,
+    val channel_resume_version: Int? = null)
 @Serializable internal data class HomeCapabilities(val schema_version: Int, val server_id: String, val home: HomeServiceVersion? = null)
 @Serializable internal data class HomeAuthority(val policy_revision: Long, val corpus_revision: Long)
 @Serializable internal data class HomeTaste(val supported: Boolean, val enabled: Boolean)

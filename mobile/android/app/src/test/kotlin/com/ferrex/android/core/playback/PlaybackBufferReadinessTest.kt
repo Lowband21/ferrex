@@ -3,7 +3,8 @@ package com.ferrex.android.core.playback
 
 import androidx.media3.common.C
 import androidx.media3.common.Timeline
-import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import org.robolectric.RuntimeEnvironment
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
@@ -19,19 +20,34 @@ import org.robolectric.annotation.Config
 class PlaybackBufferReadinessTest {
     private val targetBytes = 1024 * 1024
     private val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
-    private val control = DefaultLoadControl.Builder().setAllocator(allocator)
-        .setBufferDurationsMs(30_000, 120_000, 2_500, 8_000)
-        .setTargetBufferBytes(targetBytes).setPrioritizeTimeOverSizeThresholds(false).build()
-        .also { it.onPrepared(PlayerId.UNSET) }
     private val progress = PlaybackBufferReadiness()
+    private var clockMs = 0L
+    private val control = PlaybackReadinessLoadControl(targetBytes, progress,
+        nowMs = { clockMs }, allocator = allocator).also { it.onPrepared(PlayerId.UNSET) }
+
+    @Test fun productionLoadControlSupportsRealPlayerConstructionAndLifecycle() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication())
+            .setLoadControl(PlaybackReadinessLoadControl(targetBytes, PlaybackBufferReadiness()))
+            .build()
+        try {
+            assertEquals(0L, control.getBackBufferDurationUs(PlayerId.UNSET))
+            assertFalse(control.retainBackBufferFromKeyframe(PlayerId.UNSET))
+            val params = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),
+                0, 0, 1f, true, false, C.TIME_UNSET)
+            assertTrue(control.shouldContinueLoading(params))
+            control.onStopped(PlayerId.UNSET)
+            control.onReleased(PlayerId.UNSET)
+        } finally {
+            player.release()
+        }
+    }
 
     private fun record(bufferUs: Long, rebuffer: Boolean = false, speed: Float = 1f,
         liveOffsetUs: Long = C.TIME_UNSET, now: Long = 0): Boolean {
         val params = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),
             0, bufferUs, speed, true, rebuffer, liveOffsetUs)
-        val ready = control.shouldStartPlayback(params)
-        progress.record(params, ready, allocator.totalBytesAllocated, targetBytes, 2500, 8000, now)
-        return ready
+        clockMs = now
+        return control.shouldStartPlayback(params)
     }
 
     @Test fun actualStartRebufferSpeedAndLiveThresholdsDriveMeasuredProgress() {

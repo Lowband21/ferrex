@@ -190,6 +190,40 @@ class ChannelRuntimeControllerBindingTest {
         } finally { Dispatchers.setMain(dispatcher) }
     }
 
+    @Test fun coldEofPreparationSurvivesQueuedRetirementOfItsAcknowledgedOutgoingPlayer() = runTest(dispatcher) {
+        // Real Main collectors may retire the old engine AFTER route preparation suspended.
+        // The next directive's explicit transition token must bridge that exact retirement.
+        for (personal in listOf(false, true)) for (closeDuringPreparation in listOf(false, true)) {
+            val f = Fixture(this, StandardTestDispatcher(testScheduler),
+                transportPort = { playbackTransport(personal, it, advanceAtEof = true) })
+            val metadata = CompletableDeferred<Unit>()
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                    else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                runCurrent()
+                val visit = f.host.presentationVisit!!; visit.orientationLocked = true
+                f.routeReady = false
+                f.resolveColdRoute = { metadata.await(); f.routeReady = true; true }
+                f.events.ended(); runCurrent()
+                assertEquals(1, f.routeRequests)
+                assertNull(f.host.context)
+                assertSame(visit, f.host.presentationVisit)
+                if (closeDuringPreparation) f.host.finish()
+                metadata.complete(Unit); runCurrent()
+                if (closeDuringPreparation) {
+                    assertEquals("Back must fence late metadata", 1, f.preparations)
+                    assertNull(f.host.context); assertNull(f.host.presentationVisit)
+                } else {
+                    assertEquals("Cold issued item must survive normal outgoing retirement", 2, f.preparations)
+                    assertTrue(f.host.state.value is PlaybackPlayerState.Ready)
+                    assertSame(visit, f.host.presentationVisit)
+                    assertTrue(visit.orientationLocked)
+                }
+            } finally { metadata.complete(Unit); f.close(); runCurrent() }
+        }
+    }
+
     @Test fun acknowledgedEofCannotReopenAfterBackOrReplaceANewerExecutionWithEagerObservers() = runTest(dispatcher) {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {

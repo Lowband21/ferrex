@@ -138,7 +138,7 @@ internal class ChannelRuntimeControllerBinding(
                         transition?.let(host::completePresentationTransition)
                         if (visitTransition === transition) visitTransition = null
                     },
-                    onNativeAttempt = { operation?.nativeExecution = it })
+                    onNativeAttempt = { operation?.nativeExecution = it }, transition = transition)
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
                 if (value is ChannelMutationValue.Command) {
@@ -239,7 +239,8 @@ internal class ChannelRuntimeControllerBinding(
         }
     }
     private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
-        allowed: () -> Boolean = { true }, finished: () -> Unit = {}, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean {
+        allowed: () -> Boolean = { true }, finished: () -> Unit = {}, onNativeAttempt: (ChannelExecutionContext) -> Unit = {},
+        transition: PlaybackSessionHost.PresentationTransition? = null): Boolean {
         if (!allowed()) { finished(); return false }
         val attempt = ++launchPreparationAttempt
         launchPreparation?.cancel()
@@ -249,11 +250,15 @@ internal class ChannelRuntimeControllerBinding(
         val captured = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
         val nativeGeneration = host.nativeGeneration
         val scene = controller.state.value.scene
-        fun stillCurrent() = allowed() && attempt == launchPreparationAttempt && controller.state.value.scene == scene &&
-            controller.isIssuedPlaybackCurrent(context) && current(context) &&
+        // An acknowledged item handoff may retire its outgoing player while metadata awaits.
+        // Its exact transition token spans that retirement and still rejects Back, replacement,
+        // input/authority changes and a later directive. Unrelated launches keep the raw fence.
+        fun nativeContinuationCurrent() = transition?.current?.invoke() ?: (
             host.launchId == captured.launchId && host.nativeGeneration == nativeGeneration &&
             host.context == captured.previousContext && host.activeRoute == captured.previousRoute &&
-            (outgoing == null || adapter.ownsPlayback(outgoing))
+            (outgoing == null || adapter.ownsPlayback(outgoing)))
+        fun stillCurrent() = allowed() && attempt == launchPreparationAttempt && controller.state.value.scene == scene &&
+            controller.isIssuedPlaybackCurrent(context) && current(context) && nativeContinuationCurrent()
         refusedLaunch = null
         var immediateResult: Boolean? = null
         launchPreparation = scope.launch(start = CoroutineStart.UNDISPATCHED) {

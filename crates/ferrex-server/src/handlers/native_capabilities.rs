@@ -15,6 +15,7 @@ pub async fn get(
         server_id: c.server_id(),
         home: Some(HomeServiceCapabilities {
             version: 1,
+            channel_resume_version: Some(1),
             row_sources: Some(ferrex_core::domain::home::source_support(true)),
         }),
         history: Some(HistoryCapability {

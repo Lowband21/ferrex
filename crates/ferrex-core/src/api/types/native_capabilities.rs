@@ -15,6 +15,8 @@ pub struct ArtworkServiceCapabilities {
 pub struct HomeServiceCapabilities {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_resume_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_sources: Option<super::home::HomeRowSourceSupport>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -70,6 +70,20 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
 }
 class HomeControllerTest {
+    @Test fun channelResumeOptInIsSentOnlyWhenTheServerAdvertisesItsExactVersion() = runBlocking {
+        for (version in listOf(null, 1, 99)) {
+            val h = HomeHarness()
+            try {
+                h.home = homeFixture().copy(row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+                h.sourceHome = h.home.copy(schema_version = 2, channels_config_v1 = HomeChannelsConfigState.NotConfigured)
+                h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1, h.home.row_sources, version))
+                h.ready()
+                assertEquals(listOf("/api/v1/home?include_hidden=true&limit=20&sources_version=2" +
+                    if (version == 1) "&channel_resume_version=1" else ""), h.reads.toList())
+            } finally { h.close() }
+        }
+    }
+
     @Test fun sourceAwareHomeKeepsUnavailableIdsAndReplaysExactSelectionBeyondOneSummaryWindow() = runBlocking {
         val h = HomeHarness()
         try {

@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.common.util.Util
 import kotlin.math.roundToInt
@@ -94,11 +95,9 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes memoryClassMb=$memory tv=$tv")
         val startBufferMs = 2_500
         val rebufferMs = 8_000
-        val nativeLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, startBufferMs, rebufferMs)
-            .setTargetBufferBytes(bufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
+        val nativeLoadControl = PlaybackReadinessLoadControl(
+            bufferBytes, readiness, startBufferMs, rebufferMs,
+        )
         media3 = ExoPlayer.Builder(context, renderers)
             .apply { if (!tv) { setSeekBackIncrementMs(15_000); setSeekForwardIncrementMs(30_000) } }
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
@@ -106,14 +105,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setTrackSelector(selector)
             .setMediaSourceFactory(mediaSource)
-            .setLoadControl(object : LoadControl by nativeLoadControl {
-                override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
-                    val ready = nativeLoadControl.shouldStartPlayback(parameters)
-                    readiness.record(parameters, ready, nativeLoadControl.allocator.totalBytesAllocated,
-                        bufferBytes, startBufferMs, rebufferMs, SystemClock.elapsedRealtime())
-                    return ready
-                }
-            })
+            .setLoadControl(nativeLoadControl)
             .build()
             .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
                 it.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
@@ -294,4 +286,23 @@ internal class PlaybackBufferReadiness {
     // A callback is absent if another readiness stage is blocking. Do not retain an old target
     // through that stage or a later seek; the next active native decision supplies a fresh sample.
     fun percent(nowMs: Long): Int? = sample?.takeIf { nowMs - it.atMs in 0..500 }?.percent
+}
+
+/** Inherit Media3's lifecycle and Java default-method implementations as one load control. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class PlaybackReadinessLoadControl(
+    private val targetBytes: Int,
+    private val readiness: PlaybackBufferReadiness,
+    private val startBufferMs: Int = 2_500,
+    private val rebufferMs: Int = 8_000,
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+    allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+) : DefaultLoadControl(allocator, 30_000, 120_000, startBufferMs, rebufferMs,
+    targetBytes, false, 0, false) {
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        val ready = super.shouldStartPlayback(parameters)
+        readiness.record(parameters, ready, allocator.totalBytesAllocated,
+            targetBytes, startBufferMs, rebufferMs, nowMs())
+        return ready
+    }
 }
