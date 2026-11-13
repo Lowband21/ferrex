@@ -17,6 +17,7 @@ use ferrex_core::{
     },
     database::repositories::channels::PostgresChannelRepository,
 };
+use ferrex_flatbuffers::{fb, uuid_helpers::fb_to_uuid};
 use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID, SeriesID};
 use ferrex_server::{
     handlers::users::{CreateUserParams, UserService},
@@ -103,6 +104,12 @@ async fn seed_media(
     libraries: fixture::Libraries,
 ) -> Result<()> {
     fixture::seed(pool, libraries, 0, 1, false).await?;
+    // Bulk SeasonReferenceRow requires a real created timestamp; episode fallback
+    // to Utc::now would otherwise make rebuilt fixture archives nondeterministic.
+    sqlx::query("UPDATE season_references SET created_at=discovered_at WHERE series_id=$1 AND created_at IS NULL")
+        .bind(fixture::id(1)).execute(pool).await?;
+    sqlx::query("UPDATE episode_references SET created_at=discovered_at WHERE series_id=$1 AND created_at IS NULL")
+        .bind(fixture::id(1)).execute(pool).await?;
     for library in [libraries.movies, libraries.series] {
         sqlx::query("UPDATE libraries SET name=$2,paths=ARRAY[$3],auto_scan=false,watch_for_changes=false WHERE id=$1")
             .bind(library).bind(if library == libraries.movies { "QA Movies" } else { "QA Episodes" })
@@ -163,7 +170,127 @@ async fn seed_media(
         .bind(fixture::id(1)).bind(poster).execute(pool).await?;
     sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('name','QA EOF Series','number_of_seasons',1,'number_of_episodes',3,'primary_poster_iid',$2::uuid) WHERE media_kind='series' AND media_id=$1")
         .bind(fixture::id(1)).bind(poster).execute(pool).await?;
+    // Single episode JSON hydration does not visit its season. The Android
+    // resolver also loads the real series bundle, whose season metadata is required.
+    sqlx::query("INSERT INTO season_metadata(season_id,tmdb_id,name,episode_count,overview,primary_poster_image_id) VALUES($1,9200001,'QA Season 1',3,'Generated H.264/AAC native playback fixture',$2)")
+        .bind(fixture::season(1)).bind(poster).execute(pool).await?;
     fixture::refresh(pool).await?;
+    Ok(())
+}
+
+/// Match Android's real episode admission path: typed FlatBuffers series, season,
+/// and concrete episode/file identities, not merely a non-null JSON reference.
+async fn verify_android_series_bundle(
+    client: &Client,
+    origin: &str,
+    token: &str,
+    library: Uuid,
+    clips: &[Clip],
+) -> Result<()> {
+    let response = client.post(format!("{origin}/api/v1/libraries/{library}/series-bundles:fetch"))
+        .bearer_auth(token).header("accept", ferrex_flatbuffers::FLATBUFFERS_MIME)
+        .header("content-type", ferrex_flatbuffers::FLATBUFFERS_MIME)
+        .body(ferrex_flatbuffers::conversions::batch_sync::serialize_series_bundle_fetch_request(&[fixture::id(1)]))
+        .send().await?;
+    ensure!(
+        response.status().is_success(),
+        "Android series-bundle admission HTTP {}",
+        response.status()
+    );
+    ensure!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            == Some(ferrex_flatbuffers::FLATBUFFERS_MIME),
+        "Android series-bundle response MIME mismatch"
+    );
+    let bytes = response.bytes().await?;
+    let decoded =
+        flatbuffers::root::<fb::library::SeriesBundleFetchResponse>(&bytes)?;
+    let bundles = decoded
+        .bundles()
+        .context("Android series bundles missing")?;
+    ensure!(bundles.len() == 1, "Expected one Android series bundle");
+    let bundle = bundles.get(0);
+    ensure!(
+        fb_to_uuid(bundle.series_id()) == fixture::id(1),
+        "Android bundle series identity mismatch"
+    );
+    let items = bundle.items().context("Android bundle items missing")?;
+    ensure!(
+        items.len() == 5,
+        "Android bundle must contain exactly one series, one season and three episodes"
+    );
+    let mut series = 0;
+    let mut seasons = 0;
+    let mut episodes = std::collections::BTreeSet::new();
+    for item in items {
+        if let Some(reference) = item.variant_as_series_reference() {
+            ensure!(
+                fb_to_uuid(reference.id()) == fixture::id(1)
+                    && fb_to_uuid(reference.library_id()) == library,
+                "Android series owner/identity mismatch"
+            );
+            series += 1;
+        } else if let Some(reference) = item.variant_as_season_reference() {
+            ensure!(
+                fb_to_uuid(reference.id()) == fixture::season(1)
+                    && fb_to_uuid(reference.library_id()) == library,
+                "Android season owner/identity mismatch"
+            );
+            ensure!(
+                reference.created_at().is_some()
+                    && reference.details().is_some(),
+                "Android season hydration incomplete"
+            );
+            seasons += 1;
+        } else if let Some(reference) = item.variant_as_episode_reference() {
+            let number = reference.episode_number() as usize;
+            ensure!(
+                (1..=clips.len()).contains(&number),
+                "Unexpected Android episode number"
+            );
+            let id = fixture::episode(1, number as u128);
+            ensure!(
+                fb_to_uuid(reference.id()) == id
+                    && fb_to_uuid(reference.library_id()) == library
+                    && fb_to_uuid(reference.series_id()) == fixture::id(1)
+                    && fb_to_uuid(reference.season_id()) == fixture::season(1),
+                "Android episode parent/owner/identity mismatch"
+            );
+            ensure!(
+                reference
+                    .details()
+                    .and_then(|d| d.name())
+                    .is_some_and(|name| !name.is_empty()),
+                "Android episode metadata incomplete"
+            );
+            let file = reference
+                .file()
+                .context("Android episode playable file absent")?;
+            ensure!(
+                fb_to_uuid(file.id())
+                    == fixture::episode_file(1, number as u128)
+                    && file.library_id().map(fb_to_uuid) == Some(library)
+                    && file.media_id_uuid().map(fb_to_uuid) == Some(id)
+                    && file.media_id_type()
+                        == fb::common::VideoMediaType::Episode,
+                "Android episode playable-file binding mismatch"
+            );
+            ensure!(
+                file.metadata().is_some_and(
+                    |m| m.duration() == clips[number - 1].seconds as f64
+                ),
+                "Android episode measured duration mismatch"
+            );
+            ensure!(episodes.insert(id), "Duplicate Android episode identity");
+        }
+    }
+    ensure!(
+        series == 1 && seasons == 1 && episodes.len() == 3,
+        "Android bundle must contain series, season and all three playable episodes"
+    );
     Ok(())
 }
 
@@ -397,6 +524,42 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
             negotiation,
         )
         .await?;
+    let independent_preview = repository
+        .personal_preview(
+            user.id,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title: "QA Personal - independent EOF".into(),
+                    source_order: SourceOrder::Ordered,
+                    turn_length: TurnLength::EpisodeCount { episodes: 3 },
+                    sources: vec![SourceEntryDraft {
+                        source_id: Uuid::now_v7(),
+                        source: PersonalChannelSource::Series {
+                            media_id: MediaID::Series(SeriesID(fixture::id(1))),
+                        },
+                        collection_processing:
+                            CollectionProcessing::AfterEpisode,
+                        progress_policy: ChannelProgressPolicy::Independent,
+                        independent_start: Some(IndependentStart::Beginning),
+                        caught_up: CaughtUpBehavior::Wait,
+                    }],
+                },
+            },
+            negotiation,
+        )
+        .await?;
+    let independent_personal = repository
+        .save_personal(
+            user.id,
+            SaveChannelRequest {
+                preview_id: independent_preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            negotiation,
+        )
+        .await?;
     let home: HomeResponse = api(
         &client,
         &origin,
@@ -436,7 +599,11 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
             rows,
             suggestion_action: Some(HomeSuggestionAction::SaveChoices),
             channels: HomeChannelsChangeV1::Set {
-                channel_ids: vec![finite.id, personal.id],
+                channel_ids: vec![
+                    finite.id,
+                    personal.id,
+                    independent_personal.id,
+                ],
             },
         })?),
     )
@@ -452,6 +619,14 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
             .all(|item| !item["reference"].is_null()),
         "native reference hydration unavailable"
     );
+    verify_android_series_bundle(
+        &client,
+        &origin,
+        token,
+        libraries.series,
+        &media.files,
+    )
+    .await?;
     let file = fixture::movie_file(1003);
     let ticket: Value = api(
         &client,
@@ -516,8 +691,8 @@ async fn native_playback_qa_server(pool: PgPool) -> Result<()> {
         "android_component":"com.ferrex.android.debug/com.ferrex.android.MainActivity","entry":"normal username/password login; production MainActivity only",
         "media_manifest":root.join("media.json"),"movies_library_id":libraries.movies,"series_library_id":libraries.series,
         "ordinary_movie":MediaID::Movie(MovieID(fixture::id(1003))),"series":MediaID::Series(SeriesID(fixture::id(1))),"episodes":episodes,
-        "finite_channel_id":finite.id,"personal_channel_id":personal.id,"stop_file":stop,"stream_gate_file":gate,
-        "snapshot_request_file":root.join("SNAPSHOT"),"self_checks":["real login","current Home source configuration","ordinary reference hydration","ticket and exact HTTP 206 range","no seeded native observations"],
+        "finite_channel_id":finite.id,"personal_channel_id":personal.id,"independent_personal_channel_id":independent_personal.id,"stop_file":stop,"stream_gate_file":gate,
+        "snapshot_request_file":root.join("SNAPSHOT"),"self_checks":["real login","current Home source configuration","ordinary reference hydration","typed Android FlatBuffers series/season/episode/file admission","ticket and exact HTTP 206 range","no seeded native observations"],
         "limits":["synthetic SDR media only","normal production route factory with NoopStartupHooks; no scanner or external provider workers","generated placeholder artwork identity, not artwork acceptance","this readiness is not native playback acceptance"]}),
     )?;
     println!(
