@@ -2912,8 +2912,9 @@ mod tests {
             let row = data.rows[0];
             data.focus(row, row.items.len() - 1, false)
         };
-        // This is the same primary-factory message used by the rendered card.
-        let rendered = layout_primary(&state, &focus)
+        // Capture the real Play overlay command. The card primary opens Details,
+        // whose target is unchanged when only the supplied episode changes.
+        let rendered = layout_action_message(&state, &focus, Action::Play)
             .expect("supplied exact Play target admitted");
         let key = if let LayoutFocusId::Item { occurrence, .. } = &focus {
             occurrence.clone()
@@ -2964,7 +2965,7 @@ mod tests {
             !state.domains.ui.state.home_rows.actions.has_pending_read(),
             "a delayed pointer command must not rebuild against a same-key changed target"
         );
-        let fresh = layout_primary(&state, &focus)
+        let fresh = layout_action_message(&state, &focus, Action::Play)
             .expect("current target remains available");
         let result = update_tenfoot_home(
             &mut state,
