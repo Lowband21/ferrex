@@ -178,28 +178,74 @@ class OrdinaryPlaybackOwnerTest {
         } finally { f.host.close(); process.cancel() }
     }
 
-    @Test fun followerEofWaitsForTheOriginalUncertainHeartbeatEvenAfterAuthorityReturns() = runTest(dispatcher) {
+    @Test fun followerEofBehindUncertainHeartbeatRetiresWithoutQueueAuthorityOrReplay() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)
         try {
             val issued = f.start(); runCurrent()
             var follower = true; var advances = 0
-            f.owner.onQueueEofCommitted = { if (follower) false else { advances++; f.host.finish(authorized = false, priorityStop = true); true } }
+            f.owner.onQueueEofCommitted = { if (follower) false else { advances++; true } }
             f.loseObservation = true
             f.events.paused(); runCurrent()
             val original = f.observations.single()
             f.position = 100_000; f.events.ended(); runCurrent()
             val launch = f.host.launchId; val native = f.host.nativeGeneration
+            assertNull(f.host.activeRoute)
             follower = false
             assertFalse(f.host.resumeRetainedNativeEnd(launch, native))
             assertEquals(0, advances)
             assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
             assertEquals(original, f.observations[1])
             assertEquals(OrdinaryTerminal.Eof, f.observations[2].terminal)
-            assertEquals(1, advances)
+            assertEquals(0, advances)
             assertNull(f.host.activeRoute)
-            assertFalse(f.host.resumeRetainedNativeEnd(launch, native))
             assertEquals(3, f.observations.size)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun leaderEofExitsImmediatelyBehindThirtySecondUncertainBarrierAndLaterReconcilesWithoutAutoplay() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var advances = 0
+            f.owner.onQueueEofCommitted = { advances++; true }
+            f.beforeObservation = { f.loseObservation = true }
+            f.events.paused(); runCurrent()
+            val original = f.observations.single()
+            // Exercise the actual retry worker until its next wakeup is30s
+            // away. No explicit retry is used before or after native EOF.
+            for (wait in listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L)) {
+                advanceTimeBy(wait); runCurrent()
+            }
+            assertTrue(f.observations.size >= 6)
+            assertTrue(f.observations.all { it == original })
+            val beforeEof = f.observations.size
+            val originalBody = f.owner.recoverFacts(issued.operationId)!!.pending!!.body
+            f.position = 100_000; f.events.ended(); runCurrent()
+            assertNull("native EOF must not wait for a backoff timer", f.host.activeRoute)
+            assertEquals(beforeEof, f.observations.size)
+            val retained = f.owner.recoverFacts(issued.operationId)!!
+            assertEquals(originalBody, retained.pending!!.body)
+            val eof = retained.terminalIntent!!
+            assertEquals(100_000L, eof.positionMs)
+            assertEquals(0, advances)
+            f.nativeOwned = false
+            f.beforeObservation = null
+            advanceTimeBy(29_999); runCurrent()
+            assertEquals(beforeEof, f.observations.size)
+            advanceTimeBy(1); runCurrent()
+            assertEquals(beforeEof + 2, f.observations.size)
+            assertEquals(original, f.observations[beforeEof])
+            val terminal = f.observations.last()
+            assertEquals(eof.commandId, terminal.commandId)
+            assertEquals(eof.eventSequence, terminal.eventSequence)
+            assertEquals(100_000L, terminal.positionMs)
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertEquals(0, advances)
+            assertEquals(1, f.preparations)
+            assertEquals(1, f.beginBodies.size)
+            assertNull(f.host.activeRoute)
         } finally { f.host.close(); process.cancel() }
     }
 

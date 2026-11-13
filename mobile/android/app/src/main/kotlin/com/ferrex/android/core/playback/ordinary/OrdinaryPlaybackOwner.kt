@@ -309,6 +309,12 @@ internal class OrdinaryPlaybackOwner(
                 try {
                     persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
                     if (session.record.pending == null) sendTerminal(session)
+                    else if (session.record.pending?.uncertain == true) {
+                        // The original observation is already unresolved. Its
+                        // retry backoff cannot keep this ended native surface
+                        // attached; retain both exact operations for recovery.
+                        queueEofFailed(session)
+                    }
                 } catch (_: Exception) { mutable.value = session.staged ?: session.record; queueEofFailed(session) }
             }
         }
