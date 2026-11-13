@@ -3,6 +3,7 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.mapSuccess
 import com.ferrex.android.core.channels.*
+import kotlinx.serialization.decodeFromString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
@@ -54,19 +55,49 @@ internal class ChannelRuntimeControllerBinding(
     private class RetainedResumeIntent(val commandId: String, val capture: ChannelPlaybackExecutionAdapter.RetainedResume,
         val continuationCurrent: () -> Boolean) { var publishing = false; var adopted = false }
     private var retainedResumeIntent: RetainedResumeIntent? = null
+    private var visitTransition: PlaybackSessionHost.PresentationTransition? = null
     private fun retainedResumeCurrent(intent: RetainedResumeIntent): Boolean = intent.capture.current() &&
         authorityCurrent(intent.capture.source.binding) && controller.admittedState().binding == intent.capture.source.binding &&
         intent.continuationCurrent()
     private fun pinRetainedResumePublication(binding: ChannelBinding, mutation: ChannelMutation, response: ChannelCommandResponse) {
-        val intent = retainedResumeIntent?.takeIf { it.commandId == mutation.operationId } ?: return
-        if (!retainedResumeCurrent(intent) || binding != intent.capture.source.binding || response.receipt?.directive_current == false) return
+        if (response.receipt?.directive_current == false) return
         val revision = response.session?.revision ?: return
         val next = when (val directive = response.directive) {
             is ChannelDirective.Finite -> ChannelPlaybackContext.Finite(binding, response.mode.revision, revision, directive.ticket)
             is ChannelDirective.Personal -> ChannelPlaybackContext.Personal(binding, response.mode.revision, revision, directive.ticket)
             null -> return
         }
-        if (response.mode.device_id == binding.deviceId && adapter.sameRetainedItem(intent.capture.source, next)) intent.publishing = true
+        val intent = retainedResumeIntent?.takeIf { it.commandId == mutation.operationId }
+        if (intent != null) {
+            if (retainedResumeCurrent(intent) && binding == intent.capture.source.binding && response.mode.device_id == binding.deviceId &&
+                adapter.sameRetainedItem(intent.capture.source, next)) intent.publishing = true
+            return
+        }
+        // Keep the logical UI visit across acknowledged automatic item preparation. This does
+        // not keep the outgoing executable ticket current or prevent normal native retirement.
+        if (mutation.commandKind !in setOf("complete_item", "advance", "next_item", "previous_item", "skip_turn")) return
+        val outgoing = host.context as? ChannelExecutionContext ?: return
+        if (outgoing.channel.binding != binding || !adapter.ownsPlayback(outgoing.channel)) return
+        val submittedTicket = when (outgoing.channel) {
+            is ChannelPlaybackContext.Finite -> channelRequestJson.decodeFromString<FiniteCommandRequest>(mutation.body).command.let { command -> when (command) {
+                is FiniteCommand.Advance -> command.ticket
+                is FiniteCommand.NextItem -> command.ticket
+                is FiniteCommand.PreviousItem -> command.ticket
+                else -> null
+            } }
+            is ChannelPlaybackContext.Personal -> channelRequestJson.decodeFromString<PersonalCommandRequest>(mutation.body).command.let { command -> when (command) {
+                is PersonalCommand.CompleteItem -> command.ticket.ticket
+                is PersonalCommand.NextItem -> command.ticket.ticket
+                is PersonalCommand.PreviousItem -> command.ticket.ticket
+                is PersonalCommand.SkipTurn -> command.ticket.ticket
+                else -> null
+            } }
+        }
+        val oldTicket = when (val source = outgoing.channel) { is ChannelPlaybackContext.Finite -> source.ticket; is ChannelPlaybackContext.Personal -> source.ticket.ticket }
+        if (submittedTicket != oldTicket) return
+        visitTransition = host.beginPresentationTransition(mutation.operationId, outgoing, next) {
+            authorityCurrent(binding) && controller.admittedState().binding == binding && controller.remotePlaybackAllowed(mutation.operationId)
+        }
     }
 
     val controller: ChannelController = ChannelController(transport, pendingStore, scope, authorityCurrent,
@@ -97,10 +128,16 @@ internal class ChannelRuntimeControllerBinding(
                     }
                     return
                 }
+                val transition = visitTransition?.takeIf { it.operationId == commandId }
                 operation?.metadataPending = true
                 launchLocally(context, startPaused, if (remoteOrigin) PlaybackInputOrigin.Receiver else PlaybackInputOrigin.Local,
-                    allowed = { !remoteOrigin || commandId != null && (operation?.let { !it.cancelled } ?: controller.remotePlaybackAllowed(commandId)) },
-                    finished = { operation?.metadataPending = false },
+                    allowed = { (transition?.current?.invoke() != false) &&
+                        (!remoteOrigin || commandId != null && (operation?.let { !it.cancelled } ?: controller.remotePlaybackAllowed(commandId))) },
+                    finished = {
+                        operation?.metadataPending = false
+                        transition?.let(host::completePresentationTransition)
+                        if (visitTransition === transition) visitTransition = null
+                    },
                     onNativeAttempt = { operation?.nativeExecution = it })
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {

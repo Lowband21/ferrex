@@ -188,6 +188,45 @@ internal class PlaybackSessionHost(
     val remoteControlSelected get() = remoteSelected
 
 
+    /** UI visit state carries no executable route, ticket or playback authority. */
+    internal class PresentationVisit { var orientationLocked by mutableStateOf(false) }
+    internal class PresentationTransition internal constructor(val operationId: String,
+        internal val visit: PresentationVisit, internal val outgoing: PlaybackContext,
+        internal val target: com.ferrex.android.core.channels.ChannelPlaybackContext,
+        internal val allowed: () -> Boolean) {
+        internal var releasedGeneration: Long? = null
+        internal var installed: PlaybackContext? = null
+        internal var installedLaunch = 0L
+        internal lateinit var current: () -> Boolean
+    }
+    internal var presentationVisit: PresentationVisit? by mutableStateOf(null)
+        private set
+    private var presentationTransition: PresentationTransition? = null
+
+    internal fun beginPresentationTransition(operationId: String, outgoing: ChannelExecutionContext,
+        target: com.ferrex.android.core.channels.ChannelPlaybackContext, allowed: () -> Boolean): PresentationTransition? {
+        val session = live?.takeIf { it.context === outgoing } ?: return null
+        val visit = presentationVisit ?: return null
+        val generation = nativeGeneration; val input = localMutationSequence; val controls = controlGeneration
+        val sourcePlayer = session.player; val route = activeRoute ?: return null
+        if (!allowed() || definiteAuthorityLoss(route) != null || remoteSelected) return null
+        val token = PresentationTransition(operationId, visit, outgoing, target, allowed)
+        token.current = {
+            !cleared && !remoteSelected && presentationVisit === visit && allowed() && definiteAuthorityLoss(route) == null &&
+                (if (token.installed != null) context === token.installed && launchId == token.installedLaunch
+                else presentationTransition === token && localMutationSequence == input && controlGeneration == controls &&
+                    (if (live === session) session.context === outgoing && session.player === sourcePlayer && nativeGeneration == generation
+                    else live == null && allocated == null && nativeGeneration == token.releasedGeneration))
+        }
+        presentationTransition = token
+        return token
+    }
+    internal fun completePresentationTransition(token: PresentationTransition) {
+        if (presentationTransition !== token) return
+        presentationTransition = null
+        if (token.installed == null && live == null) presentationVisit = null
+    }
+
     private class Live(
         val id: Long,
         var context: PlaybackContext?,
@@ -277,6 +316,8 @@ internal class PlaybackSessionHost(
                 return PlaybackAdmission.Refused(PlaybackAdmissionFailure.NativeChanged)
             allocated.also { allocated = null }
         } else null
+        val transition = presentationTransition?.takeIf { context is ChannelExecutionContext && it.target == context.channel && it.current() }
+        val visit = (if (live != null) presentationVisit else transition?.visit) ?: PresentationVisit()
         finish(priorityStop = true, reason = PlaybackEndReason.Replaced, flushChannel = context !is ChannelExecutionContext)
         retainedPausedRoute = null
         feedbackMemory = PlaybackFeedbackMemory(clock())
@@ -309,6 +350,9 @@ internal class PlaybackSessionHost(
         )
         val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
         live = session
+        presentationVisit = visit
+        transition?.let { it.installed = context; it.installedLaunch = id }
+        presentationTransition = null
         activeRoute = route
         dependencies.onInstalled()
         _queueReturnRequest.value = null
@@ -374,6 +418,7 @@ internal class PlaybackSessionHost(
                 }
                 override fun changed() {
                     if (accepts(id)) {
+                        clearRecoveredInterruption(player)
                         _updates.value += 1
                         player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, session.context, ++eventSequence, it, muted) }
                         onPlaybackChanged()
@@ -519,6 +564,12 @@ internal class PlaybackSessionHost(
         if(!priorityStop && authorized) onOrdinarySourceSelection()
         val session = live?.takeIf { it.id == id }
         if (session == null) {
+            if (id == launchId && live == null && reason != PlaybackEndReason.Replaced && !keepPlace && presentationVisit != null) {
+                if (authorized && !cleared) beforeLocalMutation()
+                presentationTransition = null
+                presentationVisit = null
+                _updates.value++
+            }
             if (!keepPlace && id == launchId && live == null && retainedPausedRoute != null) {
                 retainedPausedRoute = null; activeRoute = null; onPlaceChanged(null, 0, true, reason)
                 _state.value = PlaybackPlayerState.Idle; _feedback.value = PlaybackFeedback(); _updates.value++
@@ -531,6 +582,9 @@ internal class PlaybackSessionHost(
             }
             return
         }
+        val transition = presentationTransition?.takeIf { it.outgoing === session.context && it.current() }
+        val preserveVisit = keepPlace || reason == PlaybackEndReason.Replaced || (!authorized && reason == PlaybackEndReason.AuthorityLost && transition != null)
+        if (!preserveVisit) { presentationTransition = null; presentationVisit = null }
         PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} launch=${session.id} positionMs=${session.player?.positionMs ?: 0}")
         if (keepPlace) savePlace(session) else { retainedPausedRoute = null; onPlaceChanged(null, 0, true, reason) }
         if (authorized && !cleared) beforeLocalMutation()
@@ -540,6 +594,7 @@ internal class PlaybackSessionHost(
         audioRecoveryOwner = null
         audioDecoderRecoveryPending = false
         rotateNativeOwnership()
+        if (preserveVisit) transition?.releasedGeneration = nativeGeneration
         currentAttachment = null
         activeRoute = if (keepPlace) retainedPausedRoute else null
         _engine.value = null
@@ -564,6 +619,17 @@ internal class PlaybackSessionHost(
     /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
     fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
         !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(id) && (live?.terminalReported == false || context is ChannelExecutionContext) && context == expectedContext && state.value is PlaybackPlayerState.Ready
+
+    /** Native events dismiss recoverable text as promptly as the native spinner. */
+    private fun clearRecoveredInterruption(player: SessionPlayer) {
+        if (_feedback.value.kind !in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem)) return
+        val native = player.media3 ?: return
+        if (!native.playWhenReady || native.isPlaying || native.playbackState != Player.STATE_BUFFERING) {
+            _feedback.value = PlaybackFeedback()
+            feedbackMemory = feedbackMemory.copy(bufferingSinceMs = null, spinnerSinceMs = null, connectionSinceMs = null,
+                readsExpectedSinceMs = null, autoRecovered = false, lastByteAtRecoveryMs = null)
+        }
+    }
 
     private fun screenControls(session: Live, actual: Player): Player {
         val epoch = session.sourceEpoch

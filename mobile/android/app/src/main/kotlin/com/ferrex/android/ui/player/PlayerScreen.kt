@@ -322,7 +322,7 @@ fun PlayerScreen(
     tvControlsContent: TvPlayerControlsContent? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
-    if (session.activeRoute == null) return
+    val visit = session.presentationVisit ?: return
     val launchId = session.launchId
     val playerState by session.state.collectAsState()
     val feedback by session.feedback.collectAsState()
@@ -335,7 +335,7 @@ fun PlayerScreen(
     }
     // Keep the lock for this player visit, including automatic item transitions.
     // A new visit starts unlocked; rotation is handled by MainActivity without recreation.
-    var phoneOrientationLocked by remember { mutableStateOf(false) }
+    var phoneOrientationLocked by visit::orientationLocked
     val windowPolicy = PlaybackWindowPolicy.forPlayback(
         surface = chrome.surfaceKind(),
         phoneOrientationLocked = phoneOrientationLocked,
@@ -355,7 +355,12 @@ fun PlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         when (val state = playerState) {
-            PlaybackPlayerState.Idle, is PlaybackPlayerState.Loading -> PlaybackStatus(
+            PlaybackPlayerState.Idle -> if (session.activeRoute == null) {
+                // An accepted next item is resolving its route. Retain only this UI visit,
+                // orientation and exit action; no outgoing ticket/player is kept executable.
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+            is PlaybackPlayerState.Loading -> PlaybackStatus(
                 feedback = feedback.takeUnless { it.kind == PlaybackFeedbackKind.None }
                     ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
                 chrome = chrome, fullScreen = true, onBack = ::exitPlayback,

@@ -297,6 +297,7 @@ internal fun PhoneHomeScreen(
     val seriesFilter by routes::seriesFilter
     val selectedDetailRoute by routes::selectedDetailRoute
     val activePlaybackContract by routes::activePlaybackContract
+    val playerVisible = activePlaybackContract != null || playbackSession?.presentationVisit != null
     val restoredPlayback = ordinaryPlayback?.restored?.collectAsState()?.value
     LaunchedEffect(restoredPlayback, shell?.admissionGeneration) {
         val restored = restoredPlayback ?: return@LaunchedEffect
@@ -471,7 +472,7 @@ internal fun PhoneHomeScreen(
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope, syncSeriesSelected = false)
     }
-    val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && activePlaybackContract == null
+    val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && !playerVisible
     LaunchedEffect(homeController, state.sessionKey, indexAuthority.epoch, homeVisible,
         homeFeature.status == HomeStatus.Unbound, homeFeature.status == HomeStatus.Idle) {
         if (homeVisible && homeFeature.status == HomeStatus.Idle) homeController?.loadIfNeeded()?.await()
@@ -502,9 +503,9 @@ internal fun PhoneHomeScreen(
         val host = playbackSession?.host ?: return@LaunchedEffect
         com.ferrex.android.ui.player.completeQueueReturn(routes.navigation,queueReturnOrigin,request,host)
     }
-    val endedLayer = if (activePlaybackContract == null && queueReturn == null) routes.navigation.installedLayer else null
-    LaunchedEffect(activePlaybackContract == null, queueReturn) {
-        if (activePlaybackContract == null) endedLayer?.let(routes.navigation::installedPlaybackEnded)
+    val endedLayer = if (!playerVisible && queueReturn == null) routes.navigation.installedLayer else null
+    LaunchedEffect(playerVisible, queueReturn) {
+        if (!playerVisible) endedLayer?.let(routes.navigation::installedPlaybackEnded)
         else routes.navigation.playbackInstalledHere()
     }
 
@@ -1542,17 +1543,16 @@ internal fun PhoneHomeScreen(
         color = MaterialTheme.colorScheme.background,
     ) {
         // One persistent remote player for every surface; the phone's own player hides it.
-        com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip.takeIf { activePlaybackContract == null },
-            companionRoot.nowPlaying && activePlaybackContract == null,
+        com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip.takeIf { !playerVisible },
+            companionRoot.nowPlaying && !playerVisible,
             { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) {
         SelectedBackgroundHost(
-            enabled = activePlaybackContract == null && selectedDetailRoute == null &&
+            enabled = !playerVisible && selectedDetailRoute == null &&
                 (collectionState.inspection != null || selectedDestination in setOf(
                     PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)),
         ) {
-        val playbackContract = activePlaybackContract
         if (
-            playbackContract != null && playbackSession != null &&
+            playerVisible && playbackSession != null &&
             playbackTicketTransport != null &&
             playbackStreamUrlFactory != null &&
             streamingHttpClient != null

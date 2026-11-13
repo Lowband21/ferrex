@@ -13,6 +13,9 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
 import android.view.View
+import android.view.ViewGroup
+import android.view.Gravity
+import android.widget.TextView
 import android.widget.ImageButton
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -30,19 +33,29 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val orientation = action(PhonePlayerGlyph.Orientation)
     private val display = action(PhonePlayerGlyph.Display)
     private val queueAction = action(PhonePlayerGlyph.Queue)
+    private val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
+    private val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
+    private val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
+    private val footerHeight = footerLayout.height
+    private val footerMargins = Rect(footerLayout.leftMargin, footerLayout.topMargin, footerLayout.rightMargin, footerLayout.bottomMargin)
+    private val footerPadding = Rect(footer.paddingLeft, footer.paddingTop, footer.paddingRight, footer.paddingBottom)
+    private val center = findViewById<LinearLayout>(Media3R.id.exo_center_controls)
+    private val transport = (0 until center.childCount).map(center::getChildAt)
+    private val transportLayouts = transport.associateWith { LinearLayout.LayoutParams(it.layoutParams as LinearLayout.LayoutParams) }
+    private val time = findViewById<LinearLayout>(Media3R.id.exo_time)
+    private val timeSeparator = time.getChildAt(1)
+    private val timeOrientation = time.orientation
+    private val timeGravity = time.gravity
+    private val progress = findViewById<View>(Media3R.id.exo_progress)
+    private val progressBottom = (progress.layoutParams as FrameLayout.LayoutParams).bottomMargin
+    private var compact = false
+    private var safeBottom = 0
 
     init {
         // Use Media3's centered item controls. They remain visible when unavailable,
         // and their enabled state follows the fenced player command availability.
         setShowPreviousButton(true)
         setShowNextButton(true)
-        val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
-        val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
-        val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
-        val footerHeight = footerLayout.height
-        val footerMargins = Rect(footerLayout.leftMargin, footerLayout.topMargin,
-            footerLayout.rightMargin, footerLayout.bottomMargin)
-        val footerPadding = Rect(footer.paddingLeft, footer.paddingTop, footer.paddingRight, footer.paddingBottom)
         // Media3 lays its scrim across the full controller; insets position input safely,
         // but must not clip that background to the padded content rectangle.
         controls.clipToPadding = false
@@ -54,8 +67,9 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             // Extend the existing footer backing into the safe area. Matching inner padding
             // preserves action positions, while Media3 still owns the bar and its animation.
+            safeBottom = safe.bottom
             footer.updateLayoutParams<FrameLayout.LayoutParams> {
-                height = if (footerHeight >= 0) footerHeight + safe.bottom else footerHeight
+                height = if (footerHeight >= 0) fittedFooterHeight() + safe.bottom else footerHeight
                 leftMargin = footerMargins.left - safe.left
                 rightMargin = footerMargins.right - safe.right
                 bottomMargin = footerMargins.bottom - safe.bottom
@@ -64,7 +78,69 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
                 footerPadding.right + safe.right, footerPadding.bottom + safe.bottom)
             insets
         }
+        // Media3's minimal mode hides the entire footer and all item/jump buttons.
+        // Adapt the existing controls before measuring instead of losing those actions.
+        footer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateFooterGeometry() }
     }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = View.MeasureSpec.getSize(widthMeasureSpec) - controls.paddingLeft - controls.paddingRight
+        val normalTransportWidth = transportLayouts.values.sumOf { it.width + it.leftMargin + it.rightMargin }
+        val normalTimeWidth = (0 until time.childCount).sumOf { index ->
+            val child = time.getChildAt(index)
+            if (child is TextView) kotlin.math.ceil(child.paint.measureText(child.text.toString())).toInt() + child.paddingLeft + child.paddingRight else 0
+        } + time.paddingLeft + time.paddingRight
+        val needsCompact = available <= maxOf(normalTransportWidth + dp(16), normalTimeWidth + dp(48))
+        if (compact != needsCompact) reflowTransport(needsCompact)
+        updateFooterGeometry()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun reflowTransport(useCompact: Boolean) {
+        compact = useCompact
+        transport.forEach { (it.parent as? ViewGroup)?.removeView(it) }
+        center.removeAllViews()
+        center.orientation = if (compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (compact) {
+            val main = LinearLayout(context).apply { gravity = Gravity.CENTER }
+            val jumps = LinearLayout(context).apply { gravity = Gravity.CENTER }
+            center.addView(main, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            center.addView(jumps, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            // Keep Media3's very same listeners and seek amounts; only placement changes.
+            transport.forEachIndexed { index, view ->
+                val params = LinearLayout.LayoutParams(transportLayouts.getValue(view)).apply {
+                    width = maxOf(dp(48), width); height = maxOf(dp(48), height)
+                    leftMargin = dp(4); rightMargin = dp(4)
+                }
+                (if (index in listOf(0, 2, 4)) main else jumps).addView(view, params)
+            }
+        } else transport.forEach { center.addView(it, LinearLayout.LayoutParams(transportLayouts.getValue(it))) }
+        time.orientation = if (compact) LinearLayout.VERTICAL else timeOrientation
+        time.gravity = if (compact) Gravity.CENTER else timeGravity
+        timeSeparator.visibility = if (compact) View.GONE else View.VISIBLE
+    }
+
+    private fun fittedFooterHeight(): Int {
+        if (!compact || footerHeight < 0) return footerHeight
+        val textHeight = (0 until time.childCount).sumOf { index ->
+            val child = time.getChildAt(index)
+            if (child is TextView && child !== timeSeparator) {
+                kotlin.math.ceil((child.paint.fontMetrics.bottom - child.paint.fontMetrics.top).toDouble()).toInt() + child.paddingTop + child.paddingBottom
+            } else 0
+        }
+        return maxOf(footerHeight, textHeight + time.paddingTop + time.paddingBottom + dp(8))
+    }
+
+    private fun updateFooterGeometry() {
+        val fitted = fittedFooterHeight()
+        val height = if (fitted >= 0) fitted + safeBottom else fitted
+        if (footer.layoutParams.height != height) footer.updateLayoutParams<FrameLayout.LayoutParams> { this.height = height }
+        val margin = progressBottom + if (fitted >= 0 && footerHeight >= 0) fitted - footerHeight else 0
+        if ((progress.layoutParams as FrameLayout.LayoutParams).bottomMargin != margin)
+            progress.updateLayoutParams<FrameLayout.LayoutParams> { bottomMargin = margin }
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     fun updateActions(
         onOpenNowPlaying: (() -> Unit)?,
