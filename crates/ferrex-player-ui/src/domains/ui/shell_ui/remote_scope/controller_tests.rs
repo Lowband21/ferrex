@@ -3589,8 +3589,7 @@ async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identi
         short.key.client_device_id = uuid::Uuid::new_v4();
         short.display_name = Some(wire::Text::new("Z study desktop").unwrap());
         short.platform = wire::Text::new("desktop").unwrap();
-        roster.devices =
-            wire::Limited::new(vec![long.clone(), short.clone()]).unwrap();
+        roster.devices = vec![long.clone(), short.clone()];
         let task =
             frame.output(DomainMessage::Remote(crate::remote::Message::Wire {
                 frame: wire::ServerFrame::Roster(roster),

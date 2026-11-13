@@ -227,6 +227,7 @@ pub fn update_player(
     state: &mut State,
     message: PlayerMessage,
 ) -> DomainUpdateResult {
+    crate::remote::observe_ended(state, &message);
     if matches!(message, PlayerMessage::OpenOutputPicker) {
         return DomainUpdateResult::task(crate::remote::update(
             state,

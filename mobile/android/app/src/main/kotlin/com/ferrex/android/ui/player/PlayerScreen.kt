@@ -100,6 +100,9 @@ import com.ferrex.android.core.playback.PlaybackFailure
 import com.ferrex.android.core.playback.PlaybackFailureKind
 import com.ferrex.android.core.playback.PlaybackFailureMapper
 import com.ferrex.android.core.playback.PlaybackPlayerState
+import com.ferrex.android.core.playback.PhonePlaybackOrientation
+import com.ferrex.android.core.playback.PhonePlaybackOrientationPreference
+import com.ferrex.android.core.playback.PhonePlaybackOrientationStore
 import com.ferrex.android.core.playback.PlaybackOrientationRequest
 import com.ferrex.android.core.playback.PlaybackRecoveryActions
 import com.ferrex.android.core.playback.PlaybackSurfaceKind
@@ -333,12 +336,21 @@ fun PlayerScreen(
         if (session.launchId == launchId && session.host.returnFromSeriesQueue()) return
         session.exitToCaller(launchId, onBack)
     }
-    // Keep the lock for this player visit, including automatic item transitions.
-    // A new visit starts unlocked; rotation is handled by MainActivity without recreation.
-    var phoneOrientationLocked by visit::orientationLocked
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val orientationStore = remember(context, chrome) {
+        if (chrome == PlayerChrome.Phone) PhonePlaybackOrientationStore(context) else null
+    }
+    // Device preference survives visits and process restarts. MainActivity handles configuration
+    // changes without recreation; presentation changes never touch the retained player.
+    var phoneOrientation by remember(visit, orientationStore) {
+        mutableStateOf(orientationStore?.read() ?: PhonePlaybackOrientationPreference())
+    }
+    val phoneOrientationLocked = phoneOrientation.locked
     val windowPolicy = PlaybackWindowPolicy.forPlayback(
         surface = chrome.surfaceKind(),
         phoneOrientationLocked = phoneOrientationLocked,
+        phoneLockedOrientation = phoneOrientation.orientation,
     )
 
     PlaybackWindowPolicyEffect(windowPolicy, chrome)
@@ -373,7 +385,12 @@ fun PlayerScreen(
                 chrome = chrome,
                 windowPolicy = windowPolicy,
                 phoneOrientationLocked = phoneOrientationLocked,
-                onPhoneOrientationLockChange = { phoneOrientationLocked = it },
+                onPhoneOrientationLockChange = { locked ->
+                    val portrait = context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+                    val rotation = activity?.windowManager?.defaultDisplay?.rotation ?: 0
+                    phoneOrientation = phoneOrientation.withLock(locked, PhonePlaybackOrientation.fromDisplay(portrait, rotation))
+                    orientationStore?.write(phoneOrientation)
+                },
                 onBack = ::exitPlayback,
 
                 tvControlsContent = tvControlsContent,
@@ -498,9 +515,10 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision, chr
     LaunchedEffect(activity, policy.orientationRequest) {
         if (activity == null) return@LaunchedEffect
         when (policy.orientationRequest) {
-            PlaybackOrientationRequest.LockedCurrent -> {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
-            }
+            PlaybackOrientationRequest.LockedPortrait -> activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            PlaybackOrientationRequest.LockedLandscape -> activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            PlaybackOrientationRequest.LockedReversePortrait -> activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            PlaybackOrientationRequest.LockedReverseLandscape -> activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
             PlaybackOrientationRequest.UserControlled -> {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
             }

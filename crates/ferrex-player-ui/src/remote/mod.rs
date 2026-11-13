@@ -103,6 +103,12 @@ struct Pending {
     previous_native:
         Option<ferrex_player_playback::contract::SessionGeneration>,
 }
+#[derive(Clone, Copy)]
+struct SeekObservation {
+    command: Uuid,
+    generation: ferrex_player_playback::contract::SessionGeneration,
+    sequence: u64,
+}
 pub struct Owner {
     run: Uuid,
     tx: mpsc::Sender<ClientFrame>,
@@ -119,6 +125,7 @@ pub struct Owner {
     envelope: timeline::Envelope,
     template: Option<Session>,
     pending: Option<Pending>,
+    seek_observation: Option<SeekObservation>,
     queue: VecDeque<Command>,
     completed: VecDeque<(Command, CommandResult)>,
     arrivals: BTreeMap<Uuid, (Instant, bool)>,
@@ -171,6 +178,7 @@ impl Default for Owner {
             envelope: timeline::Envelope::default(),
             template: None,
             pending: None,
+            seek_observation: None,
             queue: VecDeque::new(),
             completed: VecDeque::new(),
             arrivals: BTreeMap::new(),
@@ -287,6 +295,31 @@ pub fn observe_input(state: &mut State, input: &PlayerMessage) {
         state.remote.discontinuity_at = Some(Instant::now());
         state.remote.envelope.reset();
     }
+}
+
+/// Native EOF can replace the route before the next position sample. Resolve
+/// only the exact seek whose post-dispatch terminal event reached its end.
+pub fn observe_ended(state: &mut State, input: &PlayerMessage) {
+    use ferrex_player_playback::contract::{EndReason, PlaybackState};
+    let PlayerMessage::PlaybackEnded { attempt, generation, sequence } = input else { return };
+    let Some(observation) = state.remote.seek_observation else { return };
+    let Some(pending) = state.remote.pending.as_ref() else { return };
+    let CommandBody::Control { session, action: Action::Seek { item, us } } = &pending.command.body else { return };
+    let player = &state.domains.player.state;
+    let Some((origin, snapshot)) = player.pending_eof.as_ref() else { return };
+    if observation.command != pending.command.id
+        || observation.generation != *generation || *sequence <= observation.sequence
+        || *attempt != player.playback_attempt || origin != attempt
+        || snapshot.generation != *generation
+        || snapshot.last_sequence.map_or(0, |value| value.get()) != *sequence
+        || snapshot.state != PlaybackState::Ended || snapshot.end_reason != Some(EndReason::Eof)
+        || !snapshot.duration.is_some_and(|duration| !duration.is_zero() && u128::from(*us) >= duration.as_micros())
+        || player.current_media_id.as_ref().map(|id| id.as_uuid()) != Some(item)
+        || !state.remote.template.as_ref().is_some_and(|current| current.id == *session && current.item.id == *item)
+    { return }
+    let pending = state.remote.pending.take().unwrap();
+    state.remote.seek_observation = None;
+    state.remote.finish(pending.command, CommandResult::Ok);
 }
 
 fn player(state: &mut State, message: PlayerMessage) -> Task<DomainMessage> {
@@ -1454,6 +1487,12 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 }
                 Action::Next { .. } => PlayerMessage::NextEpisode,
             };
+            state.remote.seek_observation = matches!(action, Action::Seek { .. })
+                .then(|| state.domains.player.state.playback_snapshot().map(|snapshot| SeekObservation {
+                    command: command.id,
+                    generation: snapshot.generation,
+                    sequence: snapshot.last_sequence.map_or(0, |sequence| sequence.get()),
+                })).flatten();
             state.remote.pending = Some(Pending {
                 command,
                 applied: Instant::now(),
@@ -2136,7 +2175,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                                         native
                                             .timeline
                                             .position_us
-                                            .abs_diff(*us)
+                                            .abs_diff(native.duration_us.filter(|duration| *duration > 0)
+                                                .map_or(*us, |duration| (*us).min(duration)))
                                             < 250_000
                                     }
                                     Action::Next { from_item } => {

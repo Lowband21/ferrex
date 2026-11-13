@@ -74,7 +74,7 @@ class PlaybackRoutePersistenceTest {
         assertTrue(lockedPhone.immersiveFullscreen)
         assertTrue(lockedPhone.transientSystemBarsBySwipe)
         assertTrue(lockedPhone.showsOrientationLockControl)
-        assertEquals(PlaybackOrientationRequest.LockedCurrent, lockedPhone.orientationRequest)
+        assertEquals(PlaybackOrientationRequest.LockedLandscape, lockedPhone.orientationRequest)
         assertEquals(PlaybackOrientationRequest.UserControlled, unlockedPhone.orientationRequest)
         assertTrue(unlockedPhone.showsOrientationLockControl)
         assertTrue(tv.immersiveFullscreen)

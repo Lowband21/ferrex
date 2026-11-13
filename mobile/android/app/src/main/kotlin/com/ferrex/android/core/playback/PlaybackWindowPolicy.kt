@@ -7,7 +7,10 @@ enum class PlaybackSurfaceKind {
 
 enum class PlaybackOrientationRequest {
     None,
-    LockedCurrent,
+    LockedPortrait,
+    LockedLandscape,
+    LockedReversePortrait,
+    LockedReverseLandscape,
     UserControlled,
 }
 
@@ -22,12 +25,18 @@ object PlaybackWindowPolicy {
     fun forPlayback(
         surface: PlaybackSurfaceKind,
         phoneOrientationLocked: Boolean,
+        phoneLockedOrientation: PhonePlaybackOrientation = PhonePlaybackOrientation.Landscape,
     ): PlaybackWindowPolicyDecision = when (surface) {
         PlaybackSurfaceKind.Phone -> PlaybackWindowPolicyDecision(
             immersiveFullscreen = true,
             transientSystemBarsBySwipe = true,
             orientationRequest = if (phoneOrientationLocked) {
-                PlaybackOrientationRequest.LockedCurrent
+                when (phoneLockedOrientation) {
+                    PhonePlaybackOrientation.Portrait -> PlaybackOrientationRequest.LockedPortrait
+                    PhonePlaybackOrientation.Landscape -> PlaybackOrientationRequest.LockedLandscape
+                    PhonePlaybackOrientation.ReversePortrait -> PlaybackOrientationRequest.LockedReversePortrait
+                    PhonePlaybackOrientation.ReverseLandscape -> PlaybackOrientationRequest.LockedReverseLandscape
+                }
             } else {
                 PlaybackOrientationRequest.UserControlled
             },
