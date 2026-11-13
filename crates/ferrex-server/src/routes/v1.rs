@@ -757,6 +757,12 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             axum::routing::delete(admin_handlers::remove_admin_session),
         )
         .route(
+            "/api/v1/admin/discovery/model",
+            get(crate::handlers::discovery_settings::get_model_settings)
+                .put(crate::handlers::discovery_settings::update_model_settings)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             v1::admin::security::SETTINGS,
             get(security_settings_handlers::get_security_settings)
                 .put(security_settings_handlers::update_security_settings),

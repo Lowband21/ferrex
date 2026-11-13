@@ -767,7 +767,7 @@ impl RouterClient {
         unreachable!("bounded attempt loop always returns")
     }
 
-    async fn quote(
+    pub(super) async fn quote(
         &self,
         model: &str,
         provider: &str,
@@ -2502,6 +2502,78 @@ mod tests {
         endpoint["provider_name"] = json!("Inception");
         endpoint["pricing"] = json!({"prompt":"0.0000001","completion":"0.00000035","input_cache_read":"0.00000001"});
         manifest
+    }
+
+    #[tokio::test]
+    async fn hot_model_override_preserves_active_configuration_and_all_shared_runtime_owners()
+     {
+        use crate::api::types::discovery_settings::DiscoveryModelOverride;
+        let directory = tempfile::tempdir().unwrap();
+        let (active, transport) = luna_provider(&directory, vec![]);
+        let before = active.budget_snapshot().unwrap();
+        *transport.endpoint_manifest.lock().await = Some(mercury_manifest());
+        let value = DiscoveryModelOverride {
+            model: "inception/mercury-3".into(),
+            provider: "inception".into(),
+        };
+        let next = active.with_model_override(Some(&value)).unwrap();
+        next.validate_hosted_configuration().await.unwrap();
+        assert_eq!(active.inner.config.planning.model, LUNA_MODEL);
+        assert_eq!(next.effective_models().planning, value);
+        assert_eq!(next.effective_models().selection, value);
+        assert_eq!(next.effective_models().research, value);
+        assert!(Arc::ptr_eq(&active.inner.transport, &next.inner.transport));
+        assert!(Arc::ptr_eq(&active.inner.workers, &next.inner.workers));
+        assert!(Arc::ptr_eq(&active.inner.quotes, &next.inner.quotes));
+        assert!(Arc::ptr_eq(
+            &active.inner.research_locks,
+            &next.inner.research_locks
+        ));
+        assert_eq!(
+            active.inner.config.budget_ledger,
+            next.inner.config.budget_ledger
+        );
+        assert_eq!(
+            active.inner.config.research_cache,
+            next.inner.config.research_cache
+        );
+        assert_eq!(next.budget_snapshot().unwrap(), before);
+        assert!(
+            transport.posts.lock().await.is_empty(),
+            "settings validation must never infer or reserve paid work"
+        );
+        assert!(transport.funds_gets.lock().await.is_empty());
+        assert_eq!(
+            transport.gets.lock().await.as_slice(),
+            ["v1/models/inception/mercury-3/endpoints"]
+        );
+        active.inner.stop.cancel();
+        assert!(
+            next.inner.stop.is_cancelled(),
+            "model changes cannot escape an existing stop token"
+        );
+        active
+            .inner
+            .budget
+            .stop("provider_credentials_or_credits")
+            .unwrap();
+        assert_eq!(
+            active.budget_snapshot().unwrap(),
+            next.budget_snapshot().unwrap()
+        );
+        let rejected = DiscoveryModelOverride {
+            model: "vendor/unsupported".into(),
+            provider: "absent".into(),
+        };
+        assert!(
+            active
+                .with_model_override(Some(&rejected))
+                .unwrap()
+                .validate_hosted_configuration()
+                .await
+                .is_err()
+        );
+        assert_eq!(active.inner.config.planning.model, LUNA_MODEL);
     }
 
     fn mercury_response() -> Value {

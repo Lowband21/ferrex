@@ -125,16 +125,8 @@ impl IntelligenceRunManager {
     pub(super) fn discovery_reliability_provider(
         &self,
     ) -> Result<Arc<dyn pipeline::DiscoveryPipelineProvider>> {
-        let mut cache = self
-            .reliability_provider
-            .lock()
-            .map_err(|_| invalid("Discovery provider cache lock failed"))?;
-        if cache.is_none() {
-            *cache = crate::infra::intelligence::DiscoveryReliabilityProvider::from_env()
-                .map_err(|error| invalid(sanitized_provider_error(&error).message))?
-                .map(|provider| Arc::new(provider) as Arc<dyn pipeline::DiscoveryPipelineProvider>);
-        }
-        cache.clone().ok_or_else(|| invalid("The reliability pipeline is disabled or has no shared experiment budget"))
+        self.current_discovery_settings_provider()
+            .map_err(|error| invalid(sanitized_provider_error(&error).message))
     }
 
     pub(super) fn hosted_stage_settings(
@@ -474,8 +466,17 @@ impl IntelligenceRunManager {
             |message: &str| IntelligenceProviderError::InvalidRequest {
                 message: message.into(),
             };
-        let hosted =
-            self.hosted_stage_settings(DiscoveryGenerationStage::Selection);
+        let hosted = run
+            .reliability
+            .as_ref()
+            .and_then(|provider| {
+                provider.hosted_settings(DiscoveryGenerationStage::Selection)
+            })
+            .ok_or_else(|| {
+                invalid_request(
+                    "Hosted comparison has no captured routing settings",
+                )
+            })?;
         if request.model.as_deref() != Some(hosted.model.as_str()) {
             return Err(invalid_request(
                 "Hosted comparison has an unexpected model binding",

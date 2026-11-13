@@ -685,6 +685,19 @@ async fn wire_app_resources(
         None
     };
 
+    // Read the durable override before publishing any Discovery runtime to HTTP.
+    let discovery_settings = ferrex_core::database::repositories::discovery_settings::DiscoveryModelSettingsRepository::new(postgres_backend.pool().clone())
+        .get().await.context("failed to load durable Discovery model settings")?;
+    if let (Some(runtime), Some(value)) =
+        (&discovery_runtime, &discovery_settings.model_override)
+    {
+        let prepared = runtime
+            .prepare_discovery_model_settings(Some(value))
+            .context("failed to restore durable Discovery model settings")?;
+        // Previously validated configuration restores without an external request.
+        runtime.apply_discovery_model_settings(prepared);
+    }
+
     let local_discovery_runtime =
         build_local_discovery_run_manager(&config, unit_of_work.clone())?
             .map(Arc::new);

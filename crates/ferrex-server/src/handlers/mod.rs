@@ -43,3 +43,6 @@ pub mod collection_authoring;
 mod watch_target;
 
 pub mod artwork;
+
+/// Admin-only server Discovery model settings.
+pub mod discovery_settings;

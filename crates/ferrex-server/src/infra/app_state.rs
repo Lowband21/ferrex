@@ -38,6 +38,7 @@ use crate::demo::DemoCoordinator;
 #[derive(Clone)]
 pub struct AppState {
     context: Arc<AppContext>,
+    pub(crate) discovery_model_settings_lock: Arc<Mutex<()>>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     local_discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     discovery_tmdb: Option<Arc<TmdbApiProvider>>,
@@ -88,6 +89,7 @@ impl AppState {
     ) -> Self {
         Self {
             context,
+            discovery_model_settings_lock: Arc::new(Mutex::new(())),
             discovery_runtime: None,
             local_discovery_runtime: None,
             discovery_tmdb: None,

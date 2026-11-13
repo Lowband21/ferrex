@@ -63,6 +63,8 @@ use crate::{
 };
 
 mod lab;
+mod discovery_settings;
+pub use discovery_settings::PreparedDiscoveryModelSettings;
 pub mod semantic_discovery;
 pub use lab::CheckpointSelectionRun;
 pub use semantic_discovery::PreparedDiscoveryRun;

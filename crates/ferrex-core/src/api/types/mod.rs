@@ -9,6 +9,7 @@ mod collection_rule_validation;
 pub mod collections;
 pub mod demo;
 pub mod discovery;
+pub mod discovery_settings;
 pub mod filters;
 pub mod intelligence;
 pub mod library;

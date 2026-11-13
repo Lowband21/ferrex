@@ -246,6 +246,74 @@ impl DiscoveryReliabilityProvider {
         }
     }
 
+    /// Snapshot the configured hosted stages without exposing credentials or state paths.
+    pub fn effective_models(
+        &self,
+    ) -> crate::api::types::discovery_settings::DiscoveryEffectiveModels {
+        use crate::api::types::discovery_settings::{
+            DiscoveryEffectiveModels, DiscoveryModelOverride,
+        };
+        let stage = |value: &DiscoveryStageSettings| DiscoveryModelOverride {
+            model: value.model.clone(),
+            provider: value.provider.clone(),
+        };
+        DiscoveryEffectiveModels {
+            planning: stage(&self.inner.config.planning),
+            selection: stage(&self.inner.config.selection),
+            research: stage(&self.inner.config.research),
+        }
+    }
+
+    /// Fork only immutable routing configuration. Existing operations keep their old Arc;
+    /// budget, transport, concurrency, research locks/cache and stop token remain shared.
+    pub fn with_model_override(
+        &self,
+        value: Option<
+            &crate::api::types::discovery_settings::DiscoveryModelOverride,
+        >,
+    ) -> IntelligenceProviderResult<Self> {
+        if let Some(value) = value {
+            value.validate().map_err(invalid)?;
+        }
+        let mut inner = (*self.inner).clone();
+        for (name, stage) in [
+            ("PLANNING", &mut inner.config.planning),
+            ("SELECTION", &mut inner.config.selection),
+            ("RESEARCH", &mut inner.config.research),
+        ] {
+            *stage = match value {
+                Some(value) => DiscoveryStageSettings {
+                    model: value.model.clone(),
+                    provider: value.provider.clone(),
+                },
+                None => Self::configured_stage(name)?,
+            };
+            validate_stage_settings(stage)?;
+        }
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
+    }
+
+    /// Read-only capability/pricing lookup. No reservation, inference or paid probe.
+    pub async fn validate_hosted_configuration(
+        &self,
+    ) -> IntelligenceProviderResult<()> {
+        let mut checked = std::collections::HashSet::new();
+        for stage in [
+            &self.inner.config.planning,
+            &self.inner.config.selection,
+            &self.inner.config.research,
+        ] {
+            if checked.insert((&stage.model, &stage.provider)) {
+                self.inner
+                    .quote(&stage.model, &stage.provider, true)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn budget_snapshot(
         &self,
     ) -> IntelligenceProviderResult<DiscoveryBudgetSnapshot> {

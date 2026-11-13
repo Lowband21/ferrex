@@ -397,6 +397,33 @@ You may use planning_clarification at most once for a general conceptual ambigui
 /// the typed Decisions/chat adapters with one shared durable paid ledger.
 #[async_trait]
 pub trait DiscoveryPipelineProvider: Send + Sync {
+    fn effective_models(
+        &self,
+    ) -> Option<crate::api::types::discovery_settings::DiscoveryEffectiveModels>
+    {
+        None
+    }
+    fn with_model_override(
+        &self,
+        _value: Option<
+            &crate::api::types::discovery_settings::DiscoveryModelOverride,
+        >,
+    ) -> IntelligenceProviderResult<Arc<dyn DiscoveryPipelineProvider>> {
+        Err(IntelligenceProviderError::InvalidRequest {
+            message:
+                "This Discovery provider does not support hosted model settings"
+                    .into(),
+        })
+    }
+    async fn validate_hosted_configuration(
+        &self,
+    ) -> IntelligenceProviderResult<()> {
+        Err(IntelligenceProviderError::InvalidRequest {
+            message:
+                "This Discovery provider does not support hosted model settings"
+                    .into(),
+        })
+    }
     /// The server policy also governs availability and pre-reservation admission.
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryEvaluationPolicy::default()
@@ -438,6 +465,27 @@ pub trait DiscoveryPipelineProvider: Send + Sync {
 }
 #[async_trait]
 impl DiscoveryPipelineProvider for DiscoveryReliabilityProvider {
+    fn effective_models(
+        &self,
+    ) -> Option<crate::api::types::discovery_settings::DiscoveryEffectiveModels>
+    {
+        Some(DiscoveryReliabilityProvider::effective_models(self))
+    }
+    fn with_model_override(
+        &self,
+        value: Option<
+            &crate::api::types::discovery_settings::DiscoveryModelOverride,
+        >,
+    ) -> IntelligenceProviderResult<Arc<dyn DiscoveryPipelineProvider>> {
+        Ok(Arc::new(DiscoveryReliabilityProvider::with_model_override(
+            self, value,
+        )?))
+    }
+    async fn validate_hosted_configuration(
+        &self,
+    ) -> IntelligenceProviderResult<()> {
+        DiscoveryReliabilityProvider::validate_hosted_configuration(self).await
+    }
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryReliabilityProvider::evaluation_policy(self)
     }

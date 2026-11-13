@@ -338,7 +338,8 @@ impl IntelligenceRunManager {
                     self.hosted_discovery_profile()
                 }
             };
-            if profile.is_none_or(|profile| profile.model != context.model)
+            if (context.request.profile == DiscoveryComparisonProfile::Local
+                && profile.is_none_or(|profile| profile.model != context.model))
                 || background
                 || refinement.is_some()
                 || plan_edit.is_some()
@@ -375,6 +376,12 @@ impl IntelligenceRunManager {
         } else {
             None
         };
+        if hosted_comparison && comparison.as_ref().is_some_and(|context| {
+            reliability.as_ref().and_then(|provider| provider.hosted_settings(crate::infra::intelligence::DiscoveryGenerationStage::Selection))
+                .is_none_or(|settings| settings.model != context.model)
+        }) {
+            return Err(MediaError::Conflict("Discovery model settings changed during comparison preparation. Start the comparison again.".into()).into());
+        }
         if comparison.is_none()
             && reliability
                 .as_ref()
@@ -434,7 +441,8 @@ impl IntelligenceRunManager {
                     Some(
                         match request.pipeline.planner_profile {
                             DiscoveryPipelineProfile::Hosted => {
-                                self.hosted_stage_settings(crate::infra::intelligence::DiscoveryGenerationStage::Planning).model
+                                reliability.as_ref().and_then(|provider| provider.hosted_settings(crate::infra::intelligence::DiscoveryGenerationStage::Planning))
+                                    .map(|settings|settings.model).unwrap_or_else(|| self.config.default_model.clone().unwrap_or_default())
                             }
                             DiscoveryPipelineProfile::Super => NEMOTRON_MODEL.to_owned(),
                             DiscoveryPipelineProfile::Astra => {
@@ -741,7 +749,8 @@ impl IntelligenceRunManager {
                 .map(|context| context.request.profile)
             {
                 Some(DiscoveryComparisonProfile::Local) => "local".to_owned(),
-                Some(DiscoveryComparisonProfile::Hosted) => self.hosted_stage_settings(crate::infra::intelligence::DiscoveryGenerationStage::Selection).provider,
+                Some(DiscoveryComparisonProfile::Hosted) => run.reliability.as_ref().and_then(|provider| provider.hosted_settings(crate::infra::intelligence::DiscoveryGenerationStage::Selection))
+                    .map(|settings|settings.provider).unwrap_or_default(),
                 None => NEMOTRON_PROVIDER.to_owned(),
             }
             .into(),
