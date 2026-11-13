@@ -14,6 +14,28 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     private val queueEnabled: (PlaybackControl) -> Boolean = { false },
     private val queueCurrent: () -> Boolean = canControl,
 ) : ForwardingPlayer(source) {
+    private val queueListeners = linkedSetOf<Player.Listener>()
+    private var announcedCommands: Player.Commands? = null
+    override fun addListener(listener: Player.Listener) {
+        queueListeners += listener
+        super.addListener(listener)
+    }
+    override fun removeListener(listener: Player.Listener) {
+        queueListeners -= listener
+        super.removeListener(listener)
+    }
+    /** Native playlists have one item; publish owner-derived command changes to Media3 controls. */
+    internal fun refreshQueueCommands() {
+        val commands = availableCommands
+        if (commands == announcedCommands) return
+        announcedCommands = commands
+        val events = Player.Events(androidx.media3.common.FlagSet.Builder()
+            .add(Player.EVENT_AVAILABLE_COMMANDS_CHANGED).build())
+        queueListeners.toList().forEach { listener ->
+            listener.onAvailableCommandsChanged(commands)
+            listener.onEvents(this, events)
+        }
+    }
     private fun submit(control: PlaybackControl) { if (canControl()) dispatch(control) }
     private fun replayEnded() = source.playbackState == Player.STATE_ENDED && replay()
     override fun play() { if (!replayEnded()) submit(PlaybackControl.SetPlaying(true)) }

@@ -275,6 +275,26 @@ internal class ChannelPlaybackExecutionAdapter(
         return port.submit(context, command).also { if (it !is ApiResult.Success) attempt.steeringConsumed = false }
     }
 
+    /** Centered transport moves one occurrence and never fabricates an EOF. */
+    suspend fun navigateItem(previous: Boolean): ApiResult<Unit> {
+        val attempt = active ?: return stale()
+        val context = attempt.context.channel
+        val generation = attempt.generation ?: return stale()
+        if (attempt.steeringConsumed || !port.isCurrent(context) || !host.acceptsExecution(generation, attempt.context)) return stale()
+        val sample = capturedObservation(context) ?: return stale()
+        val command = when (sample) {
+            is ChannelSourceSample.Finite -> ChannelRuntimeCommand.Finite(if (previous)
+                FiniteCommand.PreviousItem(sample.observation.ticket, sample.observation)
+                else FiniteCommand.NextItem(sample.observation.ticket, sample.observation))
+            is ChannelSourceSample.Personal -> ChannelRuntimeCommand.Personal(if (previous)
+                PersonalCommand.PreviousItem(sample.observation.ticket, sample.observation)
+                else PersonalCommand.NextItem(sample.observation.ticket, sample.observation))
+        }
+        attempt.steeringConsumed = true
+        host.applyAuthorizedControl(PlaybackControl.SetPlaying(false), host.nativeGeneration) { ownsPlayback(context) }
+        return port.submit(context, command).also { if (it !is ApiResult.Success) attempt.steeringConsumed = false }
+    }
+
     fun capturedObservation(context: ChannelPlaybackContext): ChannelSourceSample? {
         val attempt = active?.takeIf { ownsPlayback(context) } ?: return null
         val generation = attempt.generation ?: return null

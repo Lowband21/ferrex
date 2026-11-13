@@ -1,7 +1,14 @@
 -- Set-based Continue identity/target eligibility. No summary or rich metadata.
 -- $1 account, $2 permitted libraries, $3 position, $4 ratio, $5 remaining,
 -- $6 completion: all thresholds are captured from WatchResumePolicy once.
-WITH permitted AS (
+-- Issuance alone is not viewing evidence. Duration survives a delivery rebind,
+-- which clears event_sequence, so previously observed direct playback stays eligible.
+WITH observed_origins AS (
+    SELECT canonical_media_key,bool_or(channel_id IS NULL) direct
+    FROM watch_viewings
+    WHERE owner_id=$1 AND progress_policy='ordinary' AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL)
+    GROUP BY canonical_media_key
+), permitted AS (
     SELECT e.kind,e.media_id,e.library_id
     FROM catalog_index_entries e
     JOIN catalog_index_ready r
@@ -17,7 +24,8 @@ WITH permitted AS (
       AND f.is_available AND f.tombstoned_at IS NULL
     JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
       AND p.library_id=mr.library_id
-    WHERE w.user_id=$1 AND w.media_type=0
+    LEFT JOIN observed_origins o ON o.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id)
+    WHERE w.user_id=$1 AND w.media_type=0 AND coalesce(o.direct,true)
     UNION ALL
     SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,
            false,w.media_uuid
@@ -28,14 +36,15 @@ WITH permitted AS (
       AND mr.library_id=f.library_id
     JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
       AND p.library_id=mr.library_id
-    WHERE w.user_id=$1 AND w.media_type=0
+    LEFT JOIN observed_origins o ON o.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id)
+    WHERE w.user_id=$1 AND w.media_type=0 AND coalesce(o.direct,true)
 ), movie_latest AS (
     SELECT DISTINCT ON (media_id,library_id) * FROM movie_aliases
     ORDER BY media_id,library_id,last_watched DESC,logical DESC,alias_id
 ), episode_history AS (
     SELECT er.series_id,er.id episode_id,s.library_id,er.file_id,
            er.discovered_at,ues.position,ues.duration,ues.last_watched,
-           ues.is_completed
+           ues.is_completed,coalesce(o.direct,true) ordinary_continue
     FROM user_episode_state ues
     JOIN episode_references er ON er.tmdb_series_id=ues.tmdb_series_id
       AND er.season_number=ues.season_number
@@ -46,9 +55,11 @@ WITH permitted AS (
       AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
     JOIN permitted p ON p.kind='series' AND p.media_id=s.id
       AND p.library_id=s.library_id
+    LEFT JOIN observed_origins o ON o.canonical_media_key=concat('v1:tmdb:episode:',ues.tmdb_series_id,':',ues.season_number,':',ues.episode_number)
     WHERE ues.user_id=$1
 ), series_activity AS (
     SELECT series_id,library_id,bool_or(is_completed) has_completed,
+      bool_or(ordinary_continue) ordinary_continue,
       max(last_watched) FILTER (WHERE is_completed OR (
         duration>0 AND duration<'Infinity'::real
         AND position>=0 AND position<'Infinity'::real AND (
@@ -106,6 +117,8 @@ WITH permitted AS (
       AND r.library_id=a.library_id AND r.ranking=1
     LEFT JOIN next_ranked n ON n.series_id=a.series_id
       AND n.library_id=a.library_id AND n.ranking=1
-    WHERE a.last_watched IS NOT NULL
+    -- Participation belongs to the series: a direct completed episode can
+    -- nominate its unseen Next Up target even when later history came from a channel.
+    WHERE a.ordinary_continue AND a.last_watched IS NOT NULL
       AND coalesce(r.episode_id,n.episode_id) IS NOT NULL
 )

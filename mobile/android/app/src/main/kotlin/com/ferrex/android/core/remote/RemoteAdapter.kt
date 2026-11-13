@@ -276,7 +276,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 if(template?.id!=value.session) { reject(command,"Playback changed"); return }
                 if(value.action is Action.Next && template?.channel!=null) {
                     if(template?.item?.id!=value.action.value.from_item) {reject(command,"Channel item changed.");return}
-                    pending=Pending(command,nowUs());host.skipChannel();return
+                    pending=Pending(command,nowUs());host.nextChannelItem();return
                 }
                 if(value.action is Action.Next) {
                     val current=template!!

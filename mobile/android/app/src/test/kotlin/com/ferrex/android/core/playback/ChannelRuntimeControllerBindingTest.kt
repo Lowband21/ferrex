@@ -90,16 +90,17 @@ class ChannelRuntimeControllerBindingTest {
     }
 
     /** Stateful factual reads for both wire families, with the actual command path held at HTTP. */
-    private fun playbackTransport(personal: Boolean, delegate: FakeChannelTransport,
+    private fun playbackTransport(personal: Boolean, delegate: FakeChannelTransport, advanceAtEof: Boolean = false,
         beforeMutation: suspend (ChannelMutation) -> ChannelResult<ChannelMutationValue>? = { null }): ChannelTransport {
         val ticket = finiteTicket()
         val entry = FiniteEntry(CH_OCCURRENCE, ticket.media_id, "Derek", 1000, 700, ticket.media_id)
+        val entries = if (advanceAtEof) listOf(entry, entry.copy(occurrence_id = CH_SOURCE), entry.copy(occurrence_id = CH_VIEWING)) else listOf(entry)
         val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite playback", CH_CHANNEL,
-            source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+            source = FiniteSource.Manual(entries.map { it.source_media_id })), entries, emptyList())
         val definition = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false))
         var mode = ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3)
         var session: ChannelSessionDocument = if (personal) ChannelSessionDocument.Personal(personalSession()) else
-            ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", listOf(entry)),
+            ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", entries),
                 0, true, 700, 1000, FiniteSessionStatus.Playing, ticket))
         return object : ChannelTransport by delegate {
             override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = if (personal) delegate.list(binding, negotiation) else ChannelResult.Success(listOf(definition))
@@ -109,7 +110,31 @@ class ChannelRuntimeControllerBindingTest {
             override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
                 delegate.mutations += mutation
                 beforeMutation(mutation)?.let { return it }
-                val response = if (personal) {
+                val response = if (advanceAtEof && mutation.commandKind in setOf("advance", "complete_item")) {
+                    val revision = mutation.expectedModeRevision!! + 1
+                    val generation = mode.generation + 1
+                    val nextSession: ChannelSessionDocument
+                    val directive: ChannelDirective
+                    when (val previous = session) {
+                        is ChannelSessionDocument.Personal -> {
+                            val old = previous.session.ticket!!
+                            val next = old.copy(ticket = old.ticket.copy(directive_id = mutation.operationId, server_generation = generation),
+                                viewing_binding = old.viewing_binding.copy(viewing_id = mutation.operationId))
+                            nextSession = ChannelSessionDocument.Personal(previous.session.copy(revision = previous.revision + 1, ticket = next,
+                                current_turn = previous.session.current_turn!!.let { turn -> turn.copy(items = turn.items.map { it.copy(viewing_id = next.viewing_binding.viewing_id) }) }))
+                            directive = ChannelDirective.Personal(next)
+                        }
+                        is ChannelSessionDocument.Finite -> {
+                            val cursor = previous.session.cursor + 1
+                            val next = previous.session.ticket!!.copy(directive_id = mutation.operationId, server_generation = generation,
+                                occurrence_id = entries[cursor].occurrence_id)
+                            nextSession = ChannelSessionDocument.Finite(previous.session.copy(revision = previous.revision + 1, ticket = next, cursor = cursor))
+                            directive = ChannelDirective.Finite(next)
+                        }
+                    }
+                    ChannelCommandResponse(ChannelMode(revision, CH_CHANNEL, CH_DEVICE, generation), nextSession, directive,
+                        ChannelCommandReceipt(mutation.operationId, revision, nextSession.revision, false, true))
+                } else if (personal) {
                     ((delegate.acknowledge(mutation, directive = mutation.commandKind == "resume") as ChannelResult.Success).value as ChannelMutationValue.Command).value
                 } else {
                     val request = channelJson.decodeFromString<FiniteCommandRequest>(mutation.body)
@@ -124,6 +149,81 @@ class ChannelRuntimeControllerBindingTest {
                 return ChannelResult.Success(ChannelMutationValue.Command(response))
             }
         }
+    }
+
+    @Test fun eofAcknowledgementInstallsTwoSuccessiveIssuedItemsWithEagerNativeAuthorityObservation() = runTest(dispatcher) {
+        // Mutations run on the queued dispatcher, while native authority collectors resume
+        // immediately on publication, matching Main.immediate rather than hiding the handoff.
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            for (personal in listOf(false, true)) {
+                val f = Fixture(this, StandardTestDispatcher(testScheduler),
+                    transportPort = { playbackTransport(personal, it, advanceAtEof = true) })
+                try {
+                    f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                    assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                        else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                    runCurrent()
+                    val identities = mutableSetOf((f.host.context as ChannelExecutionContext).channel)
+                    repeat(2) { index ->
+                        val outgoing = f.host.context as ChannelExecutionContext
+                        val launch = f.host.launchId
+                        f.events.ended(); runCurrent()
+                        assertEquals("Acknowledged EOF must install the next issued source", index + 2, f.preparations)
+                        val installed = f.host.context as ChannelExecutionContext
+                        assertNotSame(outgoing, installed)
+                        assertTrue(f.host.launchId > launch)
+                        assertTrue(identities.add(installed.channel))
+                        val issued = when (val channel = installed.channel) {
+                            is ChannelPlaybackContext.Finite -> channel.ticket
+                            is ChannelPlaybackContext.Personal -> channel.ticket.ticket
+                        }
+                        val command = f.transport.mutations.last { it.commandKind in setOf("advance", "complete_item") }
+                        assertEquals(command.operationId, issued.directive_id)
+                        assertEquals(index + 4L, issued.server_generation)
+                        assertTrue(f.host.state.value is PlaybackPlayerState.Ready)
+                    }
+                    assertEquals(0, f.ordinary); assertTrue(f.rejectedLoads.isEmpty())
+                    assertNull(f.binding.controller.admittedState().pending)
+                } finally { f.close(); runCurrent() }
+            }
+        } finally { Dispatchers.setMain(dispatcher) }
+    }
+
+    @Test fun acknowledgedEofCannotReopenAfterBackOrReplaceANewerExecutionWithEagerObservers() = runTest(dispatcher) {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            for (personal in listOf(false, true)) for (replace in listOf(false, true)) {
+                val reply = CompletableDeferred<Unit>(); val entered = CompletableDeferred<Unit>()
+                val f = Fixture(this, StandardTestDispatcher(testScheduler), transportPort = { delegate ->
+                    playbackTransport(personal, delegate, advanceAtEof = true) { mutation ->
+                        if (mutation.commandKind in setOf("advance", "complete_item")) { entered.complete(Unit); reply.await() }
+                        null
+                    }
+                })
+                try {
+                    f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                    assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                        else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                    runCurrent(); f.events.ended(); runCurrent(); assertTrue(entered.isCompleted)
+                    val replacement = object : PlaybackContext { override val kind = PlaybackContextKind.Ordinary }
+                    if (replace) {
+                        val route = PlaybackRouteContract("replacement", CH_MEDIA, BrowseMediaType.Episode, 0.0, false, "replacement")
+                        val bound = BoundPlaybackSession(null, null, null, object : PlaybackProgressReporter {
+                            override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double) = ApiResult.Success(Unit)
+                        }, { true }, {}, {}, { _, _ -> }, preparationSource = PlaybackPreparationSource {
+                            ApiResult.Success(PreparedPlayback(route, "https://example.test/replacement", 0, 60))
+                        })
+                        assertTrue(f.host.launchExecution(PlaybackExecution(replacement, route, bound, f.changes))); runCurrent()
+                    } else { f.host.finish(); runCurrent() }
+                    val preparations = f.preparations; val launch = f.host.launchId
+                    reply.complete(Unit); runCurrent()
+                    assertEquals(preparations, f.preparations); assertEquals(launch, f.host.launchId)
+                    if (replace) assertSame(replacement, f.host.context) else assertNull(f.host.activeRoute)
+                    assertNull(f.binding.controller.admittedState().pending)
+                } finally { reply.complete(Unit); f.close(); runCurrent() }
+            }
+        } finally { Dispatchers.setMain(dispatcher) }
     }
 
     @Test fun cancelledFiniteAndPersonalStreamPreparationCannotReachNativeWhileCleanupIsHeldOrUncertain() = runTest(dispatcher) {

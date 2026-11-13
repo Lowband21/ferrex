@@ -125,6 +125,8 @@ internal class ChannelRuntimeControllerBinding(
             if (!controller.retryPending()) (host.context as? ChannelExecutionContext)?.channel?.let { resumeChannelLocal(it) }
         } }
         host.skipChannel = { scope.launch { skipCurrent() } }
+        host.nextChannelItem = { scope.launch { adapter.navigateItem(previous = false) } }
+        host.previousChannelItem = { scope.launch { adapter.navigateItem(previous = true) } }
         host.discardChannel = { controller.discardAndReload() }
         scope.launch {
             combine(controller.state, host.updates, host.state) { state, _, _ -> state }.collect { state ->

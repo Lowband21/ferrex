@@ -176,7 +176,7 @@ pub fn queue_window(
     items: &[QueueItem],
 ) -> Queue {
     let current = facts.current_key.as_deref();
-    let can_previous = facts.source == QueueSource::Series
+    let can_previous = matches!(facts.source, QueueSource::Series | QueueSource::Channel)
         && current.is_some()
         && playable_neighbor(&facts.previous, current);
     let can_next = current.is_some()

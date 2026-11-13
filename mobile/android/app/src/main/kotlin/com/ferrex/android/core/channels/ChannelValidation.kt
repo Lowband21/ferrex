@@ -225,6 +225,8 @@ internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: F
         is FiniteCommand.Checkpoint -> ticket(command.observation.ticket)
         is FiniteCommand.Pause -> ticket(command.observation.ticket)
         is FiniteCommand.Advance -> ticket(command.ticket)
+        is FiniteCommand.NextItem -> ticket(command.ticket)
+        is FiniteCommand.PreviousItem -> ticket(command.ticket)
         is FiniteCommand.LoadFailed -> ticket(command.ticket)
         is FiniteCommand.ApplyUpcoming -> require(command.channel_id == id && session != null)
     }
@@ -246,6 +248,8 @@ internal fun personalCommandCurrent(id: String, command: PersonalCommand, sessio
         is PersonalCommand.CompleteItem -> ticket(command.ticket)
         is PersonalCommand.SkipTurn -> ticket(command.ticket)
         is PersonalCommand.RetryCurrent -> ticket(command.ticket)
+        is PersonalCommand.NextItem -> ticket(command.ticket)
+        is PersonalCommand.PreviousItem -> ticket(command.ticket)
         is PersonalCommand.LoadFailed -> ticket(command.ticket)
     }
 }.isSuccess

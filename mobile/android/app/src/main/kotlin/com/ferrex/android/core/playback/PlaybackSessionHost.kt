@@ -44,6 +44,8 @@ internal class PlaybackSessionHost(
     internal var channelDeviceName: (String) -> String? = { null }
     internal var retryChannel: () -> Unit = {}
     internal var skipChannel: () -> Unit = {}
+    internal var nextChannelItem: () -> Unit = {}
+    internal var previousChannelItem: () -> Unit = {}
     internal var discardChannel: () -> Unit = {}
 
     var definiteAuthorityLoss: (PlaybackRouteContract) -> PlaybackEndReason? = { null }
@@ -164,6 +166,7 @@ internal class PlaybackSessionHost(
     private var cleared = false
     internal val ordinaryRenderingObserved get() = live?.player?.renderingObserved == true
     val player: Player? get() = live?.player?.media3 ?: allocated?.media3
+    internal fun refreshQueueCommands() { (live?.screenPlayer as? FencedPlaybackPlayer)?.refreshQueueCommands() }
     val screenPlayer: Player? get() = live?.screenPlayer
     val context: PlaybackContext? get() = live?.context
     internal val playbackAuthorityCurrent get() = live?.dependencies?.isCurrent() ?: (context == null)
@@ -454,6 +457,7 @@ internal class PlaybackSessionHost(
                         wanted = if (state is PlaybackPlayerState.Loading && session.preparation < 0)
                             session.startState?.playing ?: true else nativeSignals.wanted, failure = failure)
                         ?: PlaybackFeedbackSignals(now, preparing = true, wanted = true, failure = failure)
+                    refreshQueueCommands()
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback

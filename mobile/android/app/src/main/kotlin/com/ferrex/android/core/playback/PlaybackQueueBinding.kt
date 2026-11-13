@@ -60,6 +60,7 @@ internal class PlaybackQueueBinding(
     private val read: () -> PlaybackQueueSnapshot?,
     private val start: (PlaybackRouteContract, () -> Boolean, (String?) -> Unit) -> Boolean,
     private val channelNext: (() -> Boolean)? = null,
+    private val channelPrevious: (() -> Boolean)? = null,
     private val queueArtwork: () -> PlaybackQueueArtwork? = { null },
     private val follower: () -> Boolean = { false },
     private val requestRefresh: () -> Unit = {},
@@ -87,6 +88,7 @@ internal class PlaybackQueueBinding(
             offset = queueWindowOffset(index.coerceAtLeast(0).toUInt()).toInt()
         }
         mutable.value = actual?.let { project(it, offset) }
+        host.refreshQueueCommands()
     }
 
     private fun project(source: PlaybackQueueSnapshot, requestedOffset: Int): Queue {
@@ -132,7 +134,11 @@ internal class PlaybackQueueBinding(
             return host.dispatchControl(PlaybackControl.Seek(0), stillCurrent = current, completed = complete)
         }
         if (queue.facts.source == QueueSource.CHANNEL) {
-            val accepted = control == PlaybackControl.Next && channelNext?.invoke() == true
+            val accepted = when (control) {
+                PlaybackControl.Next -> channelNext?.invoke() == true
+                PlaybackControl.Previous -> channelPrevious?.invoke() == true
+                else -> false
+            }
             complete(if (accepted) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
             return accepted
         }

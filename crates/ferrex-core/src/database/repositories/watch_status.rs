@@ -673,6 +673,7 @@ impl PostgresWatchStatusRepository {
         library_id: LibraryId,
         limit: usize,
         policy: &WatchResumePolicy,
+        ordinary_series_ids: Option<&HashSet<u64>>,
     ) -> Result<Vec<SeriesContinueWatchingItem>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -684,6 +685,11 @@ impl PostgresWatchStatusRepository {
         let mut items: Vec<SeriesContinueWatchingItem> = Vec::new();
 
         for candidate in candidates {
+            if ordinary_series_ids
+                .is_some_and(|ids| !ids.contains(&candidate.tmdb_series_id))
+            {
+                continue;
+            }
             if items.len() >= limit
                 && candidate.last_watched < items[limit - 1].last_watched
             {
@@ -760,9 +766,45 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
     ) -> Result<Vec<ContinueWatchingItem>> {
         self.ensure_current_corpus(corpus).await?;
         let policy = Self::watch_policy();
+        // Origin controls only Continue participation. Shared completion and
+        // Next Up keep their existing projections and selection queries.
+        // A series participates when any historical episode has direct or
+        // legacy progress, even if its unseen next episode has no viewing yet.
+        let ordinary_series_ids: HashSet<u64> = sqlx::query!(
+            r#"
+            WITH observed_origins AS (
+                SELECT canonical_media_key, bool_or(channel_id IS NULL) direct
+                FROM watch_viewings
+                WHERE owner_id = $1 AND progress_policy = 'ordinary'
+                  AND (event_sequence IS NOT NULL OR duration_ms IS NOT NULL)
+                GROUP BY canonical_media_key
+            )
+            SELECT history.tmdb_series_id AS "tmdb_series_id!"
+            FROM user_episode_state history
+            LEFT JOIN observed_origins o ON o.canonical_media_key = concat(
+                'v1:tmdb:episode:', history.tmdb_series_id, ':',
+                history.season_number, ':', history.episode_number)
+            WHERE history.user_id = $1
+            GROUP BY history.tmdb_series_id
+            HAVING bool_or(coalesce(o.direct, true))
+            "#,
+            corpus.account_id()
+        )
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(|row| row.tmdb_series_id as u64)
+        .collect();
         let ids: Vec<Uuid> =
             corpus.library_ids().iter().map(|id| id.0).collect();
-        let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
+        let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) AND (
+            NOT EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=$1 AND v.channel_id IS NOT NULL AND v.progress_policy = 'ordinary'
+                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL)
+                AND v.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id))
+            OR EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=$1 AND v.channel_id IS NULL
+                AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL)
+                AND v.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id))
+        ) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
         let mut items = Vec::new();
         for row in rows {
             let position = row.position;
@@ -793,6 +835,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
                     *library_id,
                     limit,
                     &policy,
+                    Some(&ordinary_series_ids),
                 )
                 .await?
             {
@@ -1139,6 +1182,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
             library_id,
             limit,
             &Self::watch_policy(),
+            None,
         )
         .await
     }

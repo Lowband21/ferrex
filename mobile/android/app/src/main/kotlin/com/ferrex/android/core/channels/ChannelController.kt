@@ -968,8 +968,9 @@ internal class ChannelController(
         val currentBinding = mutableState.value.binding?.takeIf { ChannelJournalScope.from(it) == ChannelJournalScope.from(binding) && current(it) } ?: return
         // Capture native/input identity before this receipt publishes its own new mode/generation.
         val nativeContinuationCurrent = runCatching(submission.nativeContinuationCurrent).getOrDefault(false)
-        // Publishing the acknowledged next generation can synchronously retire the old
-        // native source. Capture its ownership before publishing our own transition.
+        // Our acknowledged next generation invalidates the outgoing native source. Decide
+        // whether that source still owns this continuation before publishing the new mode:
+        // Main.immediate collectors can retire it synchronously during that publication.
         val runtimePlaybackCurrent = submission.runtime?.let { runCatching { playbackCurrent(it) }.getOrDefault(false) }
         readSerial++; pendingOrigin = null
         change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }

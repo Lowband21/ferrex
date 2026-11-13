@@ -751,6 +751,233 @@ async fn home_library_title_search_keeps_unicode_case_parity_boundary(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_continue_groups_channel_origins_without_suppressing_direct_or_legacy_history(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::{
+        repositories::watch_status::PostgresWatchStatusRepository,
+        repository_ports::watch_status::WatchStatusRepository,
+    };
+    let (server, state, _temp, owner, auth) =
+        app(&pool, "home_continue_origins").await?;
+    let libs = Libraries::new();
+    fixture::seed(&pool, libs, 6, 6, false).await?;
+    permit(&state, owner, libs).await?;
+    let channel = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO channels(id,owner_id,document) VALUES($1,$2,'{}')",
+    )
+    .bind(channel)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+
+    async fn origin(
+        pool: &PgPool,
+        owner: Uuid,
+        channel: Option<Uuid>,
+        key: String,
+        media: MediaID,
+        observed: bool,
+        rebound: bool,
+    ) -> Result<()> {
+        // Rebinding a previously observed player clears its event sequence,
+        // while its acknowledged duration and progress remain in the same viewing.
+        sqlx::query("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,event_sequence,duration_ms) VALUES($1,$2,$3,$4,'ordinary',$5,$6,$7)")
+            .bind(owner).bind(Uuid::now_v7()).bind(key).bind(serde_json::to_value(media)?)
+            .bind(channel).bind((observed && !rebound).then_some(1_i64))
+            .bind(observed.then_some(1_000_000_i64)).execute(pool).await?;
+        Ok(())
+    }
+    for n in 1..=6 {
+        fixture::movie_progress(
+            &pool,
+            owner,
+            id(n),
+            200.0,
+            1000.0,
+            100 + n as i64,
+            0,
+        )
+        .await?;
+        fixture::episode_progress(
+            &pool,
+            owner,
+            n as i64,
+            1,
+            1000.0,
+            1000.0,
+            200 + n as i64,
+            true,
+            episode(n, 1),
+        )
+        .await?;
+    }
+    for n in [1, 2, 4, 6] {
+        origin(
+            &pool,
+            owner,
+            Some(channel),
+            format!("v1:tmdb:movie:{n}"),
+            movie(n),
+            true,
+            false,
+        )
+        .await?;
+    }
+    for (n, observed, rebound) in
+        [(2, true, false), (4, false, false), (6, true, true)]
+    {
+        origin(
+            &pool,
+            owner,
+            None,
+            format!("v1:tmdb:movie:{n}"),
+            movie(n),
+            observed,
+            rebound,
+        )
+        .await?;
+    }
+    // Unobserved channel issuance cannot relabel existing ordinary progress.
+    origin(
+        &pool,
+        owner,
+        Some(channel),
+        "v1:tmdb:movie:5".into(),
+        movie(5),
+        false,
+        false,
+    )
+    .await?;
+    for n in [1, 2, 4, 5] {
+        origin(
+            &pool,
+            owner,
+            Some(channel),
+            format!("v1:tmdb:episode:{}:1:1", 1_000_000 + n),
+            MediaID::Episode(EpisodeID(episode(n, 1))),
+            true,
+            false,
+        )
+        .await?;
+    }
+    for (n, observed) in [(2, true), (4, false), (5, true)] {
+        origin(
+            &pool,
+            owner,
+            None,
+            format!("v1:tmdb:episode:{}:1:1", 1_000_000 + n),
+            MediaID::Episode(EpisodeID(episode(n, 1))),
+            observed,
+            false,
+        )
+        .await?;
+    }
+    // A later channel episode must not erase either direct or legacy series
+    // participation. The nominated Next Up episode itself has never been played.
+    for n in [3, 5] {
+        fixture::episode_progress(
+            &pool,
+            owner,
+            n as i64,
+            2,
+            1000.0,
+            1000.0,
+            300 + n as i64,
+            true,
+            episode(n, 2),
+        )
+        .await?;
+        origin(
+            &pool,
+            owner,
+            Some(channel),
+            format!("v1:tmdb:episode:{}:1:2", 1_000_000 + n),
+            MediaID::Episode(EpisodeID(episode(n, 2))),
+            true,
+            false,
+        )
+        .await?;
+    }
+    fixture::refresh(&pool).await?;
+    let expected = [
+        movie(2),
+        movie(3),
+        movie(5),
+        movie(6),
+        series(2),
+        series(3),
+        series(5),
+        series(6),
+    ]
+    .into_iter()
+    .collect::<std::collections::HashSet<_>>();
+    let indexed = read(
+        &server,
+        &auth,
+        &request(vec![window(HomeRowKey::ContinueWatching, 0, 50)]),
+    )
+    .await;
+    assert_eq!(indexed.windows[0].total, Some(expected.len() as u32));
+    assert_eq!(
+        ids(&indexed.windows[0])
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    for (s, ep) in [(2, 2), (3, 3), (5, 3), (6, 2)] {
+        let card = indexed.windows[0]
+            .members
+            .iter()
+            .find(|card| card.media_id == series(s))
+            .unwrap();
+        let playback = card.playback.as_ref().unwrap();
+        assert_eq!(
+            playback.media_id,
+            MediaID::Episode(EpisodeID(episode(s, ep)))
+        );
+        assert_eq!(playback.hint, DiscoveryPlaybackHint::NextEpisode);
+    }
+    let response = server
+        .get(v1::watch::CONTINUE)
+        .add_header("authorization", &auth)
+        .await;
+    response.assert_status_ok();
+    let json: Value = response.json();
+    let ordinary: Vec<ferrex_core::domain::watch::ContinueWatchingItem> =
+        serde_json::from_value(json["data"].clone())?;
+    assert_eq!(
+        ordinary
+            .iter()
+            .map(|card| match card.media_type {
+                ferrex_model::VideoMediaType::Movie =>
+                    MediaID::Movie(MovieID(card.card_media_id)),
+                ferrex_model::VideoMediaType::Series =>
+                    MediaID::Series(SeriesID(card.card_media_id)),
+                other => panic!("unexpected continue type {other:?}"),
+            })
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    // Series detail/Next Up still follows shared ordinary history for every series,
+    // including those whose sole played episode originated in a channel.
+    let shared = PostgresWatchStatusRepository::new(pool.clone())
+        .get_library_series_continue_watching(
+            owner,
+            LibraryId(libs.series),
+            100,
+        )
+        .await?;
+    assert_eq!(shared.len(), 6);
+    assert!(shared.iter().any(|card| card.series_id == id(1)
+        && card.action_episode_id == Some(episode(1, 2))));
+    assert!(shared.iter().any(|card| card.series_id == id(4)
+        && card.action_episode_id == Some(episode(4, 2))));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_continue_uses_configured_policy_aliases_and_owned_episode_targets(
     pool: PgPool,
 ) -> Result<()> {

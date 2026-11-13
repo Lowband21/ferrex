@@ -28,4 +28,32 @@ class FencedQueueControlTest {
         assertEquals(8, controls.size)
         assertEquals(0, nativeCalls)
     }
+    @Test fun nativeSingleItemCommandsExposeOwnerNavigationAndNotifyWhenItsFenceChanges() {
+        var current = true
+        var previous = false
+        val nativeCommands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        val source = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            if (method.name == "getAvailableCommands") nativeCommands else null
+        } as Player
+        val routed = mutableListOf<PlaybackControl>()
+        val fenced = FencedPlaybackPlayer(source, { current }, { routed += it },
+            queueEnabled = { it == PlaybackControl.Next || previous })
+        val seen = mutableListOf<Player.Commands>()
+        fenced.addListener(object : Player.Listener {
+            override fun onAvailableCommandsChanged(commands: Player.Commands) { seen += commands }
+        })
+        fenced.refreshQueueCommands()
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+        assertFalse(fenced.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
+        previous = true; fenced.refreshQueueCommands()
+        assertTrue(seen.last().contains(Player.COMMAND_SEEK_TO_PREVIOUS))
+        fenced.seekToPrevious(); fenced.seekToNext()
+        assertEquals(listOf(PlaybackControl.Previous, PlaybackControl.Next), routed)
+        current = false; fenced.refreshQueueCommands()
+        assertFalse(seen.last().contains(Player.COMMAND_SEEK_TO_NEXT))
+        fenced.seekToNext()
+        assertEquals(2, routed.size)
+        assertTrue(fenced.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
+    }
+
 }

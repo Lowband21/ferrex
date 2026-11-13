@@ -14,6 +14,8 @@ import java.util.UUID
     @Serializable @SerialName("exit") data class Exit(val observation: FiniteObservation? = null) : FiniteCommand()
     @Serializable @SerialName("advance") data class Advance(val ticket: FinitePlaybackTicket, val reason: FiniteAdvanceReason, val observation: FiniteObservation? = null) : FiniteCommand()
     @Serializable @SerialName("apply_upcoming") data class ApplyUpcoming(val channel_id: String, val occurrence_ids: List<String>) : FiniteCommand()
+    @Serializable @SerialName("next_item") data class NextItem(val ticket: FinitePlaybackTicket, val observation: FiniteObservation? = null) : FiniteCommand()
+    @Serializable @SerialName("previous_item") data class PreviousItem(val ticket: FinitePlaybackTicket, val observation: FiniteObservation? = null) : FiniteCommand()
     @Serializable @SerialName("load_failed") data class LoadFailed(val ticket: FinitePlaybackTicket) : FiniteCommand()
 }
 @Serializable internal enum class FiniteAdvanceReason { @SerialName("eof") Eof, @SerialName("user_skip") UserSkip, @SerialName("unavailable") Unavailable }
@@ -28,6 +30,8 @@ import java.util.UUID
     @Serializable @SerialName("complete_item") data class CompleteItem(val ticket: PersonalPlaybackTicket, val observation: PersonalObservation, val reason: PersonalCompletionReason = PersonalCompletionReason.Eof) : PersonalCommand()
     @Serializable @SerialName("skip_turn") data class SkipTurn(val ticket: PersonalPlaybackTicket, val observation: PersonalObservation? = null) : PersonalCommand()
     @Serializable @SerialName("retry_current") data class RetryCurrent(val ticket: PersonalPlaybackTicket) : PersonalCommand()
+    @Serializable @SerialName("next_item") data class NextItem(val ticket: PersonalPlaybackTicket, val observation: PersonalObservation? = null) : PersonalCommand()
+    @Serializable @SerialName("previous_item") data class PreviousItem(val ticket: PersonalPlaybackTicket, val observation: PersonalObservation? = null) : PersonalCommand()
     @Serializable @SerialName("load_failed") data class LoadFailed(val ticket: PersonalPlaybackTicket) : PersonalCommand()
 }
 @Serializable internal enum class PersonalCompletionReason { @SerialName("eof") Eof }
@@ -54,6 +58,8 @@ internal fun FiniteCommand.validate() {
         is FiniteCommand.Exit -> observation?.validate()
         is FiniteCommand.Advance -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
         is FiniteCommand.ApplyUpcoming -> { channelUuid(channel_id); require(occurrence_ids.size <= 50 && occurrence_ids.distinct().size == occurrence_ids.size); occurrence_ids.forEach(::channelUuid) }
+        is FiniteCommand.NextItem -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
+        is FiniteCommand.PreviousItem -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
         is FiniteCommand.LoadFailed -> ticket.validate()
     }
 }
@@ -69,11 +75,13 @@ internal fun PersonalCommand.validate() {
         is PersonalCommand.CompleteItem -> { ticket.validate(); observation.validate(); require(observation.ticket == ticket) }
         is PersonalCommand.SkipTurn -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
         is PersonalCommand.RetryCurrent -> ticket.validate()
+        is PersonalCommand.NextItem -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
+        is PersonalCommand.PreviousItem -> { ticket.validate(); observation?.let { it.validate(); require(it.ticket == ticket) } }
         is PersonalCommand.LoadFailed -> ticket.validate()
     }
 }
-internal val FiniteCommand.mayLoad get() = this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.TakeOver || this is FiniteCommand.Switch || this is FiniteCommand.Advance
-internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.TakeOver || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
+internal val FiniteCommand.mayLoad get() = this is FiniteCommand.NextItem || this is FiniteCommand.PreviousItem || this is FiniteCommand.Start || this is FiniteCommand.Resume || this is FiniteCommand.TakeOver || this is FiniteCommand.Switch || this is FiniteCommand.Advance
+internal val PersonalCommand.mayLoad get() = this is PersonalCommand.NextItem || this is PersonalCommand.PreviousItem || this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.TakeOver || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
 
 @Serializable internal enum class ChannelArchiveTarget { Finite, Personal }
 @Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive, Follow }
@@ -150,7 +158,7 @@ internal val ChannelMutation.commandKind: String? get() = runCatching {
     channelRequestJson.parseToJsonElement(body).jsonObject["command"]?.jsonObject?.get("kind")?.jsonPrimitive?.content
 }.getOrNull()
 internal val ChannelMutation.checkpoint get() = commandKind == "checkpoint"
-internal val ChannelMutation.critical get() = commandKind in setOf("complete_item", "skip_turn", "advance", "exit")
+internal val ChannelMutation.critical get() = commandKind in setOf("complete_item", "skip_turn", "advance", "next_item", "previous_item", "exit")
 internal val ChannelMutation.expectedModeRevision: Long? get() = runCatching {
     channelRequestJson.parseToJsonElement(body).jsonObject["expected_mode_revision"]?.jsonPrimitive?.long
 }.getOrNull()

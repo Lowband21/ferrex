@@ -589,7 +589,12 @@ internal class AndroidConnectedPlaybackRoot(
         }, channelNext = {
             val context = (host.context as? ChannelExecutionContext)?.channel
             if (context == null) false else {
-                host.skipChannel()
+                host.nextChannelItem()
+                true
+            }
+        }, channelPrevious = {
+            if (host.context !is ChannelExecutionContext) false else {
+                host.previousChannelItem()
                 true
             }
         }, queueArtwork = {
