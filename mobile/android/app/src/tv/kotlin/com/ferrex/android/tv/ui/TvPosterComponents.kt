@@ -3,6 +3,11 @@ package com.ferrex.android.tv.ui
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -112,17 +117,14 @@ internal fun TvPosterRow(
         val columns = tvPosterColumns(maxWidth)
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
         val railPadding = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset
-        // Three existing 200dp Resume cards; further entries remain in the retained horizontal rail.
-        val railWidth = if (wide) minOf(maxWidth, TvCompactGeometry.continueWidth * TvCompactGeometry.continueColumns +
-            TvCompactGeometry.gridGap * (TvCompactGeometry.continueColumns - 1) + railPadding * 2) else maxWidth
-        val resumeWidth = (railWidth - TvCompactGeometry.gridGap * (TvCompactGeometry.continueColumns - 1) - railPadding * 2) /
-            TvCompactGeometry.continueColumns
+        // Artwork keeps its established size; every rail shares the full viewport.
+        val resumeWidth = TvCompactGeometry.continueWidth
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
             contentPadding = PaddingValues(railPadding),
             modifier = Modifier
-                .width(railWidth)
+                .fillMaxWidth()
                 .tvCompactFocusViewport()
                 .testTag(FerrexQaTags.Tv.surface(surfaceKey))
                 .focusGroup(),
@@ -168,6 +170,7 @@ internal fun TvPosterCard(
     enabled: Boolean = true,
 ) {
     val imageResolutions = rememberEntryImages(entry, posterResolution, backdropResolution)
+    var artFocused by remember { mutableStateOf(false) }
     TvFocusableSurface(
         onClick = onSelect,
         semanticLabel = entry.contentDescription(semanticLabel, entry.actionLabel),
@@ -182,21 +185,23 @@ internal fun TvPosterCard(
         compact = true,
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         containerShape = RectangleShape,
+        showFocusDecoration = false,
+        onFocusStateChanged = { artFocused = it },
     ) {
         when (density) {
             TvPosterCardDensity.Standard -> StandardTvPosterCardContent(
-                entry = entry,
+                entry = entry, focused = artFocused,
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 scope = scope,
             )
             TvPosterCardDensity.DenseGrid -> DenseTvPosterCardContent(
-                entry = entry,
+                entry = entry, focused = artFocused,
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 scope = scope,
             )
-            TvPosterCardDensity.Continue -> ContinueTvPosterCardContent(entry, imageResolutions, imageLoader, scope)
+            TvPosterCardDensity.Continue -> ContinueTvPosterCardContent(entry, imageResolutions, imageLoader, scope, artFocused)
         }
     }
 }
@@ -204,19 +209,19 @@ internal fun TvPosterCard(
 @Composable
 private fun StandardTvPosterCardContent(
     entry: TvPosterEntry,
+    focused: Boolean,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
-            imageKey = entry.imageKey,
-            title = entry.title,
-            fallbackPath = entry.publicFallbackPath,
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            scope = scope,
-        )
+        Box(Modifier.fillMaxWidth().clip(TvCompactGeometry.artShape)
+            .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
+            if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
+                imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
+                imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
+            )
+        }
         TvPosterCaption(entry, showTertiary = true)
     }
 }
@@ -224,6 +229,7 @@ private fun StandardTvPosterCardContent(
 @Composable
 private fun DenseTvPosterCardContent(
     entry: TvPosterEntry,
+    focused: Boolean,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
@@ -231,14 +237,13 @@ private fun DenseTvPosterCardContent(
     Column(
         modifier = Modifier.fillMaxWidth(),
     ) {
-        if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
-            imageKey = entry.imageKey,
-            title = entry.title,
-            fallbackPath = entry.publicFallbackPath,
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            scope = scope,
-        )
+        Box(Modifier.fillMaxWidth().clip(TvCompactGeometry.artShape)
+            .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
+            if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
+                imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
+                imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
+            )
+        }
         TvPosterCaption(entry, showTertiary = false)
     }
 }
@@ -261,8 +266,9 @@ private fun ContinueTvPosterCardContent(
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
+    focused: Boolean,
 ) {
-    TvResumeWideContent(entry, imageResolutions, imageLoader, scope)
+    TvResumeWideContent(entry, imageResolutions, imageLoader, scope, focused)
 }
 
 @Composable

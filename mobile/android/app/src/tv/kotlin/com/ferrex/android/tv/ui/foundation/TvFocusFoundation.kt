@@ -321,6 +321,8 @@ fun TvFocusableSurface(
     contentColor: Color? = null,
     presentation: TvControlPresentation? = null,
     containerShape: Shape? = null,
+    showFocusDecoration: Boolean = true,
+    onFocusStateChanged: (Boolean) -> Unit = {},
     content: @Composable RowScope.() -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -335,7 +337,7 @@ fun TvFocusableSurface(
     val toneColors = tone.colors()
     val colors = tvFocusableColors(style = style, tone = tone, focused = focused, enabled = enabled)
     val border = when {
-        useCompact -> null
+        useCompact || !showFocusDecoration -> null
         focused -> BorderStroke(focusTreatment.focusedBorder, toneColors.accent)
         focusTreatment.restingBorder.value > 0f && enabled -> BorderStroke(
             focusTreatment.restingBorder,
@@ -355,12 +357,13 @@ fun TvFocusableSurface(
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged {
                 focused = it.isFocused
+                onFocusStateChanged(it.isFocused)
                 if (it.isFocused) onFocused()
             }
             .scale(scale)
             .drawWithContent {
                 drawContent()
-                if (useCompact && focused) {
+                if (useCompact && focused && showFocusDecoration) {
                     val width = 1.5.dp.toPx()
                     val gap = 3.dp.toPx() + width / 2
                     drawRoundRect(ModernBrowseTheme.Teal, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2),

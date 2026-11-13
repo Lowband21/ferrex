@@ -30,6 +30,26 @@ class TvHomeFocusLifetimeTest {
         return HomeFeatureRow(id, id, "", HomeRowKind.Collection, HomeRowState.Ready, cards)
     }
 
+    @Test fun descriptionOnlyHeaderRestoresItsInfoOpenerWithoutInventingCollectionNavigation() {
+        val source = row("described", 2).copy(subtitle = "Available selections from this collection")
+        val home = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(source))
+        val focus = TvFocusRestorer("home")
+        val header = homeRowHeaderSurface(source.surfaceKey)
+        focus.record(header, "info")
+        assertEquals(header, tvHomePreferredSurface(home, header, false, false))
+        assertEquals("info", focus.restoreItem(header, homeRowHeaderKeys(source.subtitle, false), "info"))
+        // A later destination admission keeps this exact information opener.
+        assertEquals("info", focus.restoreItem(header, homeRowHeaderKeys(source.subtitle, true), "see-all"))
+        // Removing description retires only that opener, within the same header.
+        assertEquals("see-all", focus.restoreItem(header, homeRowHeaderKeys("", true), "see-all"))
+        val withoutDescription = home.copy(rows = listOf(source.copy(subtitle = "")))
+        assertEquals(source.surfaceKey, tvHomePreferredSurface(withoutDescription, header, false, false))
+        // Channel status text is rendered by its own owner, not a phantom header.
+        val channels = source.copy(kind = HomeRowKind.Channels)
+        assertEquals(channels.surfaceKey, tvHomePreferredSurface(home.copy(rows = listOf(channels)), header, false, false,
+            additionalSurfaces = setOf(channels.surfaceKey)))
+    }
+
     /** Actual production effect/remount: vanished Retry/row, offscreen reveal and exact rail retention. */
     @Test fun readyFallbackAndDetailsReturnKeepRailIdentityAndRevealBeforeFocus() = runTest {
         val a = row("a", 12); val b = row("b", 3)

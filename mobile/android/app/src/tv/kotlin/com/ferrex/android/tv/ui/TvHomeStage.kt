@@ -134,7 +134,7 @@ internal fun TvHomeContent(
     TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
         allowCompactFocusOverflow = sharedBackground) {
         Column(Modifier.fillMaxSize().tvCompactFocusViewport().verticalScroll(scrollState)
-            .padding(TvCompactGeometry.focusViewportInset), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            .padding(TvCompactGeometry.focusViewportInset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (connectionStatus.visible) TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
                 actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
                     enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
@@ -173,7 +173,8 @@ internal fun TvHomeContent(
                             channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
                                 channelBinding.actions[id]?.onOpen != null)
                         } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
-                        onBrowse = { onOpenGrid(selectedTab) })
+                        onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title, description = row.subtitle,
+                        headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey))
                 } else {
                     // Only the actual collection destination can expose See all; no fixture route is promoted.
                     TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
@@ -248,8 +249,12 @@ internal fun ContinueWatchingSection(
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     onBrowse: (() -> Unit)? = null,
     enabled: (TvPosterEntry) -> Boolean = { true },
+    rowTitle: String = "Continue Watching",
+    description: String = "",
+    headerAutoFocus: Boolean = false,
 ) {
-    TvSectionHeader("Continue Watching")
+    TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
+        headerAutoFocus, description)
     when (val status = continueState.status) {
         ContinueWatchingStatus.Idle,
         ContinueWatchingStatus.Loading -> TvStateCopy(
@@ -301,7 +306,6 @@ internal fun ContinueWatchingSection(
             enabled = enabled,
         )
     }
-    Spacer(Modifier.height(12.dp))
 }
 
 @Composable
@@ -318,14 +322,13 @@ internal fun TvShelfSection(
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
-    TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus)
+    TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus, shelf.subtitle)
     if (entries.isEmpty()) {
-        shelf.subtitle.takeIf { it.isNotBlank() }?.let { TvCompactText(it) }
         return
     }
     TvPosterRow(
         title = null,
-        supportingText = shelf.subtitle,
+        supportingText = "",
         entries = entries,
         imageResolutions = imageResolutions,
         imageLoader = imageLoader,
@@ -337,7 +340,6 @@ internal fun TvShelfSection(
         wide = false,
         listState = listState,
     )
-    Spacer(Modifier.height(12.dp))
 }
 
 @Composable

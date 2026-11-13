@@ -660,6 +660,7 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             match result {
                 Ok(data) => {
                     w.accept_loaded_identity(&data);
+                    reconcile_discovery_read(w, &data);
                     seed(w, &data);
                     w.loaded = data;
                 }
@@ -1556,6 +1557,24 @@ fn discovery_update(d: &Draft) -> Result<DiscoveryModelSettingsUpdate, String> {
     Ok(update)
 }
 
+fn reconcile_discovery_read(w: &mut Workspace, data: &Loaded) {
+    if w.route != Route::Discovery { return; }
+    let Some(draft) = w.drafts.get(&Route::Discovery) else { return; };
+    let Ok(actual) = serde_json::from_value::<DiscoveryModelSettingsResponse>(data.data.clone()) else { return; };
+    if actual.revision == draft.revision { return; }
+    if actual.revision > draft.revision && discovery_update(draft).is_ok_and(|desired| desired.model_override == actual.model_override) {
+        // This is positive state reconciliation, including after a lost write/read
+        // response. No mutation is dispatched, and another admin's write is not
+        // attributed to this client.
+        w.drafts.remove(&Route::Discovery);
+        w.conflict = false;
+        w.notice = Some("Current server settings match your choice.".into());
+    } else {
+        w.conflict = true;
+        w.notice = Some("Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving.".into());
+    }
+}
+
 impl std::fmt::Debug for Workspace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountWorkspace")
@@ -1699,6 +1718,26 @@ mod tests {
             assert!(!out.verified);
             assert!(out.notice.contains("draft is retained"));
             assert_eq!(server.join().unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn discovery_refresh_reconciles_a_saved_choice_or_requires_explicit_revision_review() {
+        for matching in [true, false] {
+            let draft = Draft { revision:7, fields:BTreeMap::from([
+                ("use_defaults".into(), "false".into()),
+                ("model".into(), "vendor/mine".into()),
+                ("provider".into(), "mine-provider".into()),
+            ]), ..Default::default() };
+            let choice = if matching { json!({"model":"vendor/mine", "provider":"mine-provider"}) }
+                else { json!({"model":"vendor/other", "provider":"other-provider"}) };
+            let data = Loaded { data:discovery_settings(8, choice)["data"].clone(), ..Default::default() };
+            let mut w = Workspace { route:Route::Discovery, drafts:BTreeMap::from([(Route::Discovery,draft)]), ..Default::default() };
+            reconcile_discovery_read(&mut w, &data);
+            seed(&mut w, &data);
+            assert_eq!(w.conflict, !matching);
+            assert_eq!(w.draft().revision, if matching { 8 } else { 7 });
+            assert_eq!(w.draft().text("model"), "vendor/mine");
         }
     }
 

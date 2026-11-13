@@ -3,6 +3,13 @@ package com.ferrex.android.tv.ui
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +24,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.ferrex.android.ui.components.BrowseIcon
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
@@ -200,7 +218,13 @@ internal fun TvSectionHeader(title: String) {
 
 internal fun homeRowHeaderSurface(surfaceKey: String): String = "$surfaceKey:header"
 
-/** The supplied callback is admitted by the root for a real collection destination. */
+/** Stable row actions; removing an action falls back within this same header. */
+internal fun homeRowHeaderKeys(description: String, canOpen: Boolean): List<String> = buildList {
+    if (description.isNotBlank()) add("info")
+    if (canOpen) add("see-all")
+}
+
+/** Icons keep the row's actual description and admitted collection destination on demand. */
 @Composable
 internal fun TvHomeRowHeader(
     title: String,
@@ -208,24 +232,95 @@ internal fun TvHomeRowHeader(
     focusRestorer: TvFocusRestorer,
     surfaceKey: String,
     autoFocus: Boolean,
+    description: String = "",
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f), maxLines = 2)
-        if (onSeeAll != null) {
-            val headerSurface = homeRowHeaderSurface(surfaceKey)
-            val requester = remember(headerSurface) { FocusRequester() }
-            val focusAllowed = LocalTvFocusAllowed.current
-            LaunchedEffect(focusAllowed, autoFocus, headerSurface) {
-                if (focusAllowed && autoFocus) runCatching { requester.requestFocus() }
-            }
-            TvCompactButton(
-                label = "See all",
-                onClick = onSeeAll,
-                focusRequester = requester,
-                testTag = FerrexQaTags.Tv.action(headerSurface, "see-all"),
-                onFocused = { focusRestorer.record(headerSurface, "see-all") },
-            )
+    val headerSurface = homeRowHeaderSurface(surfaceKey)
+    val keys = homeRowHeaderKeys(description, onSeeAll != null)
+    val infoRequester = remember(headerSurface) { FocusRequester() }
+    val allRequester = remember(headerSurface) { FocusRequester() }
+    var infoOpen by remember(headerSurface) { mutableStateOf(false) }
+    var restoreInfo by remember(headerSurface) { mutableIntStateOf(0) }
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, headerSurface, keys, restoreInfo) {
+        if (focusAllowed && !infoOpen && (autoFocus || restoreInfo > 0) && keys.isNotEmpty()) {
+            val item = if (restoreInfo > 0 && "info" in keys) "info" else
+                focusRestorer.restoreItem(headerSurface, keys, keys.first())
+            runCatching { (if (item == "info") infoRequester else allRequester).requestFocus() }
+            restoreInfo = 0
         }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if ("info" in keys) TvCompactButton(
+            label = "About $title", contentDescription = "About $title",
+            modifier = Modifier.size(48.dp).focusProperties { if (onSeeAll != null) right = allRequester },
+            onClick = { infoOpen = true }, focusRequester = infoRequester,
+            testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
+            onFocused = { focusRestorer.record(headerSurface, "info") },
+        ) { TvRowInfoIcon() }
+        TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f), maxLines = 2)
+        if (onSeeAll != null) TvCompactButton(
+            label = "See all $title", contentDescription = "See all $title", onClick = onSeeAll,
+            modifier = Modifier.size(48.dp).focusProperties { if ("info" in keys) left = infoRequester },
+            focusRequester = allRequester, testTag = FerrexQaTags.Tv.action(headerSurface, "see-all"),
+            onFocused = { focusRestorer.record(headerSurface, "see-all") },
+        ) { BrowseIcon("browse", size = 16.dp) }
+    }
+    if (infoOpen && description.isNotBlank()) {
+        fun closeInfo() { infoOpen = false; restoreInfo++ }
+        Dialog(onDismissRequest = ::closeInfo, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            val descriptionRequester = remember { FocusRequester() }
+            val descriptionScroll = rememberScrollState()
+            val dialogScope = rememberCoroutineScope()
+            var readingFocused by remember { mutableStateOf(false) }
+            val stepPixels = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+            LaunchedEffect(Unit) { descriptionRequester.requestFocus() }
+            Surface(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Drawer,
+                contentColor = com.ferrex.android.ui.theme.ModernBrowseTheme.Text) {
+                // Footer focus must not scroll the beginning of the information
+                // away. The bounded reading viewport owns only its own scroll.
+                Column(Modifier.widthIn(max = 420.dp).heightIn(max = 360.dp).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvCompactText(title, TvCompactTextRole.Section)
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)
+                        .focusRequester(descriptionRequester)
+                        .onFocusChanged { readingFocused = it.isFocused }
+                        .border(1.dp, if (readingFocused) com.ferrex.android.ui.theme.ModernBrowseTheme.Teal else
+                            androidx.compose.ui.graphics.Color.Transparent, TvCompactGeometry.artShape)
+                        .onPreviewKeyEvent { event ->
+                            val delta = when {
+                                event.key == Key.DirectionDown && descriptionScroll.canScrollForward -> stepPixels
+                                event.key == Key.DirectionUp && descriptionScroll.canScrollBackward -> -stepPixels
+                                else -> 0f
+                            }
+                            if (event.type == KeyEventType.KeyDown && delta != 0f) {
+                                dialogScope.launch { descriptionScroll.scrollBy(delta) }; true
+                            } else false
+                        }
+                        .focusable()
+                        .verticalScroll(descriptionScroll)
+                        .padding(4.dp)
+                        .testTag(FerrexQaTags.Tv.action(headerSurface, "info-reading"))) {
+                        TvCompactText(description)
+                    }
+                    TvCompactButton("Close", ::closeInfo, modifier = Modifier.heightIn(min = 48.dp),
+                        testTag = FerrexQaTags.Tv.action(headerSurface, "info-close"))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvRowInfoIcon() {
+    val color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text
+    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+        val stroke = 1.1.dp.toPx()
+        drawCircle(color, radius = size.minDimension / 2 - stroke, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        drawCircle(color, radius = stroke / 1.5f, center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height * .30f))
+        drawLine(color, androidx.compose.ui.geometry.Offset(size.width / 2, size.height * .46f),
+            androidx.compose.ui.geometry.Offset(size.width / 2, size.height * .72f), strokeWidth = stroke,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }
 

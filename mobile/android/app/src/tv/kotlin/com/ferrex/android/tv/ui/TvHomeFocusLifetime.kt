@@ -50,7 +50,8 @@ internal fun tvHomePreferredSurface(home: HomeFeatureState, last: String?, conne
             if (row.items.isNotEmpty() || (row.kind == HomeRowKind.ContinueWatching &&
                     row.continueState.status.let { it == ContinueWatchingStatus.Empty || it is ContinueWatchingStatus.ErrorRetryable }))
                 add(row.surfaceKey)
-            if (row.kind != HomeRowKind.ContinueWatching && row.destination is HomeRowDestination.Collection && rowOpeningBound)
+            if (row.kind != HomeRowKind.Channels && (row.subtitle.isNotBlank() ||
+                row.kind != HomeRowKind.ContinueWatching && row.destination is HomeRowDestination.Collection && rowOpeningBound))
                 add(homeRowHeaderSurface(row.surfaceKey))
         }
         if (status) add("home-service-status")

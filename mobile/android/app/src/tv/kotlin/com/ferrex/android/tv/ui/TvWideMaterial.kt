@@ -2,6 +2,8 @@ package com.ferrex.android.tv.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,9 +18,10 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 /** Shared normal Wide substrate: the same sharp source and reflected reading-plane treatment. */
 @Composable
 internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
-    scope: ServerCacheScope, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    scope: ServerCacheScope, modifier: Modifier = Modifier, artworkFocused: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     Column(modifier) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(TvCompactGeometry.artShape)
+            .then(if (artworkFocused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.fillMaxSize(), placeholderLabel = if (entry.artworkNotLoaded) "Artwork not loaded" else "No backdrop",
                 shape = RectangleShape, aspect = 16f / 9f) // exactly this Box's ratio: no subcomposition
@@ -41,8 +44,8 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
 /** Resume is the normal Wide material with its synopsis/second action omitted. */
 @Composable
 internal fun TvResumeWideContent(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>,
-    loader: ImageLoader?, scope: ServerCacheScope) {
-    TvWideMaterial(entry, images, loader, scope, Modifier.fillMaxWidth()) {
+    loader: ImageLoader?, scope: ServerCacheScope, focused: Boolean = false) {
+    TvWideMaterial(entry, images, loader, scope, Modifier.fillMaxWidth(), artworkFocused = focused) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Text reserves measured line slots at the current font scale for the whole rail.
             TvCompactText(entry.title, TvCompactTextRole.WideTitle, maxLines = 2, minLines = 2)
