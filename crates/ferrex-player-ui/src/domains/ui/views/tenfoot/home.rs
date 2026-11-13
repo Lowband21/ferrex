@@ -22,6 +22,7 @@ use crate::{
         tabs::{TabId, TabState},
         types::ViewState,
         views::library_surface::{self, SurfaceGeometry},
+        widgets::keyboard_action::keyboard_action_with_id,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -1245,6 +1246,12 @@ fn layout_primary(state: &State, focus: &LayoutFocusId) -> Option<UiMessage> {
 
 /// true opens the existing complete flip menu; false is a Details-only action.
 fn layout_secondary(state: &State, focus: &LayoutFocusId) -> Option<bool> {
+    // Portrait actions live on the backface, reached by the semantic Menu
+    // action (controller X). Only wide cards retain a separate action shelf.
+    let data = LayoutHome::from_state(state)?;
+    if data.exact_row(focus)?.kind != HomeRowKind::ContinueWatching {
+        return None;
+    }
     if layout_full_menu(state, focus) {
         return Some(true);
     }
@@ -1927,7 +1934,7 @@ fn view_layout_card<'a>(
     let is_focused = focused == Some(&TenFootFocusId::Layout(focus.clone()))
         || focused == Some(&TenFootFocusId::Layout(secondary_focus.clone()));
     let mut commands = row![].spacing(6.0 * layout.scale);
-    if primary_available {
+    if wide && primary_available {
         let title = "Details";
         let full = TenFootFocusId::Layout(focus.clone());
         commands = commands.push(
@@ -2081,12 +2088,14 @@ fn view_layout_card<'a>(
             card
         }
     } else {
-        column![
+        let full = TenFootFocusId::Layout(focus.clone());
+        container(keyboard_action_with_id(
             poster(geometry.card_width, geometry.card_width * 1.5, true),
-            container(commands)
-                .height(components::poster_actions_height(layout.scale))
-        ]
-        .spacing(4.0 * layout.scale)
+            primary.clone().into(),
+            layout.scale,
+            focus_name(&full),
+        ))
+        .id(reveal_id(&full))
         .width(geometry.card_width)
         .height(geometry.card_height)
         .into()
@@ -2857,8 +2866,8 @@ mod tests {
             let focus = data.focus(row, row.items.len() - 1, true);
             assert_eq!(
                 layout_secondary(&state, &focus),
-                Some(true),
-                "the original supplied Series action has a complete real menu"
+                None,
+                "portrait has no shelf stop even when its real menu is available"
             );
             focus
         };

@@ -334,7 +334,15 @@ pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
         / columns as f32)
         .max(1.0);
     let card_height = if constrained(state) {
-        compact_primary_height(state) + 60.0 * scale
+        if mode == ViewMode::Posters {
+            if state.domains.ui.state.poster_menu_open.is_some() {
+                228.0 * scale
+            } else {
+                compact_primary_height(state)
+            }
+        } else {
+            compact_primary_height(state) + 60.0 * scale
+        }
     } else if mode == ViewMode::Wide {
         (card_width * 0.41).clamp(130.0 * scale, 220.0 * scale) + 236.0 * scale
     } else {
@@ -514,7 +522,8 @@ fn media_card<'a>(
                     state.domains.ui.state.tenfoot_library.selected_menu,
                 ),
                 context_menu: true,
-                native_caption: mode == ViewMode::Posters,
+                native_caption: mode == ViewMode::Posters
+                    && !constrained(state),
             },
         )
     };
@@ -527,6 +536,19 @@ fn media_card<'a>(
         scale,
     );
     if constrained(state) {
+        if mode == ViewMode::Posters
+            && state.domains.ui.state.poster_menu_open.as_ref() == Some(&key)
+        {
+            return container(keyboard_action_with_id(
+                make_poster(152.0 * scale, 228.0 * scale),
+                details.clone(),
+                scale,
+                nav::widget_id(&primary_key),
+            ))
+            .center_x(geometry.card_width)
+            .height(geometry.card_height)
+            .into();
+        }
         // Keep the actual media occurrence and poster; the two existing actions
         // have separate native bounds that each fit the short viewport.
         let primary_height =
@@ -565,6 +587,13 @@ fn media_card<'a>(
             scale,
             nav::widget_id(&primary_key),
         );
+        if mode == ViewMode::Posters {
+            return container(primary)
+                .padding([4.0 * scale, 0.0])
+                .id(input_focus::reveal_id(&primary_key))
+                .height(geometry.card_height)
+                .into();
+        }
         return column![
             container(primary)
                 .padding([4.0 * scale, 0.0])
@@ -622,14 +651,9 @@ fn media_card<'a>(
             wide
         }
     } else {
-        column![
-            make_poster(geometry.card_width, geometry.card_width * 1.5),
-            container(title_actions)
-                .height(components::poster_actions_height(scale))
-        ]
-        .spacing(4.0 * scale)
-        .height(geometry.card_height)
-        .into()
+        container(make_poster(geometry.card_width, geometry.card_width * 1.5))
+            .height(geometry.card_height)
+            .into()
     };
     keyboard_action_with_id(
         frame(content, focused, scale),
@@ -1243,6 +1267,8 @@ pub fn scene(state: &State) -> Scene {
     let constrained = constrained(state);
     let details_height = if constrained {
         compact_primary_height(state)
+    } else if mode == ViewMode::Posters {
+        geometry.card_height
     } else {
         (geometry.card_height - 64.0 * scale).max(1.0)
     };
@@ -1285,6 +1311,9 @@ pub fn scene(state: &State) -> Scene {
         target.horizontal_ends = Some((index % geometry.columns == 0, row_end));
         target.item = Some(item.clone());
         targets.push(target.clone());
+        if mode == ViewMode::Posters {
+            continue;
+        }
         target.node.id = focus_key(media, &item, "menu");
         target.parent = Some(details);
         target.node.rect = FocusRect::new(
@@ -1609,22 +1638,13 @@ mod scene_tests {
             Some("details"),
         ),
     ];
-    const CONSTRAINED_POSTERS_FIRST_TITLE: [Sample; 2] = [
-        (
-            "details",
-            [0, 1125646336, 1143128064, 1119879168],
-            Some((true, true)),
-            Some((0, 1125908480)),
-            None,
-        ),
-        (
-            "menu",
-            [0, 1132199936, 1143128064, 1111490560],
-            Some((true, true)),
-            Some((0, 1125908480)),
-            Some("details"),
-        ),
-    ];
+    const CONSTRAINED_POSTERS_FIRST_TITLE: [Sample; 1] = [(
+        "details",
+        [0, 1125646336, 1143128064, 1119879168],
+        Some((true, true)),
+        Some((0, 1119879168)),
+        None,
+    )];
     fn assert_sample(
         scene: &Scene,
         media: MediaKey,
@@ -1713,8 +1733,31 @@ mod scene_tests {
                 );
                 assert!(actual.modal_close.is_none(), "{case}");
                 let signature = signature(&actual);
-                assert_eq!(signature.len(), g_targets, "{case}");
-                assert_eq!(signature_hash(&signature), g_hash, "{case}");
+                if mode == ViewMode::Wide {
+                    assert_eq!(signature.len(), g_targets, "{case}");
+                    assert_eq!(signature_hash(&signature), g_hash, "{case}");
+                } else {
+                    let media_targets = actual
+                        .targets
+                        .iter()
+                        .filter(|t| {
+                            matches!(t.subject, Some(Subject::Browse(_)))
+                        })
+                        .collect::<Vec<_>>();
+                    // Each former two-stop portrait now has one exact caller.
+                    assert_eq!(
+                        signature.len() + media_targets.len(),
+                        g_targets,
+                        "{case}"
+                    );
+                    for target in media_targets {
+                        assert_eq!(target.node.id.action, "details", "{case}");
+                        assert!(
+                            target.parent.is_none() && target.menu.is_some(),
+                            "{case}"
+                        );
+                    }
+                }
                 assert_eq!(count(state, id), expected_count, "{case}");
                 for (index, expected) in
                     [0, 1, 6, 40, 41].into_iter().zip(expected_media)

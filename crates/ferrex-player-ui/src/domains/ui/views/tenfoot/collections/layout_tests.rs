@@ -574,7 +574,7 @@ async fn d6_collections_native_long_title_actions_reflow_and_return_keep_identit
         .clone();
     assert_eq!(details.region, format!("collection:{id}"));
     assert_eq!(details.action, "details");
-    for action in ["details", "menu"] {
+    for action in ["details"] {
         let key = state
             .domains
             .ui
@@ -599,14 +599,8 @@ async fn d6_collections_native_long_title_actions_reflow_and_return_keep_identit
             find(&mut ui, &renderer, Id::from(nav::widget_id(&key))).unwrap();
         fully_visible(native.bounds(), native.visible_bounds());
         cache = ui.into_cache();
-        if action == "details" {
-            let task =
-                input(&mut state, SpatialAction::Move(SpatialDirection::Down))
-                    .task;
-            cache = settle(&mut state, &mut renderer, cache, task).await;
-        }
     }
-    let task = input(&mut state, SpatialAction::Activate).task;
+    let task = input(&mut state, SpatialAction::Menu).task;
     drop(task);
     assert!(state.domains.ui.state.poster_menu_open.is_some());
     let mut ui = UserInterface::build(

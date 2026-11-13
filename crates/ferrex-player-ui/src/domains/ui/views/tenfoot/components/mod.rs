@@ -46,7 +46,6 @@ pub fn portrait_card_height(width: f32, scale: f32) -> f32 {
     let art_height = (width - 2.0 * focus_padding).max(1.0) * 1.5;
     art_height
         + poster_caption_height(scale)
-        + poster_actions_height(scale)
         + 2.0 * 4.0 * scale
         + 2.0 * focus_padding
 }

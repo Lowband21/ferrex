@@ -37,6 +37,7 @@ pub enum ControllerButton {
     DPadRight,
     South,
     East,
+    West,
     Start,
     Select,
 }
@@ -50,7 +51,7 @@ impl ControllerButton {
             Self::DPadRight => SpatialAction::Move(SpatialDirection::Right),
             Self::South => SpatialAction::Activate,
             Self::East => SpatialAction::Back,
-            Self::Start => SpatialAction::Menu,
+            Self::West | Self::Start => SpatialAction::Menu,
             Self::Select => SpatialAction::Search,
         }
     }
@@ -171,6 +172,12 @@ mod tests {
                 ControllerButton::East,
             )),
             SpatialAction::Back
+        );
+        assert_eq!(
+            mapper.handle_event(ControllerEvent::ButtonPressed(
+                ControllerButton::West,
+            )),
+            SpatialAction::Menu
         );
         assert_eq!(
             mapper.handle_event(ControllerEvent::ButtonPressed(

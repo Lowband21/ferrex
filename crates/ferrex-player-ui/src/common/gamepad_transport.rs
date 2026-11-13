@@ -43,7 +43,7 @@ const REPEAT_DELAY: Duration = Duration::from_millis(350);
 const MOVE_INTERVAL: Duration = Duration::from_millis(80);
 const NEUTRAL: f32 = 0.25;
 const DEFLECTED: f32 = 0.60;
-const BUTTONS: [ControllerButton; 8] = [
+const BUTTONS: [ControllerButton; 9] = [
     ControllerButton::DPadUp,
     ControllerButton::DPadDown,
     ControllerButton::DPadLeft,
@@ -52,11 +52,12 @@ const BUTTONS: [ControllerButton; 8] = [
     ControllerButton::East,
     ControllerButton::Start,
     ControllerButton::Select,
+    ControllerButton::West,
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Levels {
-    buttons: [bool; 8],
+    buttons: [bool; 9],
     stick: [f32; 2],
 }
 
@@ -91,7 +92,7 @@ impl Levels {
 #[derive(Debug)]
 struct Held {
     previous: Levels,
-    blocked: [bool; 8],
+    blocked: [bool; 9],
     stick_armed: bool,
     direction: Option<ControllerButton>,
     first_move: bool,
@@ -255,7 +256,7 @@ mod native {
     const MAX_HOTPLUG: usize = 16;
     const MAX_BATCHES: usize = 4;
     const MAX_EVENTS: usize = 256;
-    const KEYS: [KeyCode; 8] = [
+    const KEYS: [KeyCode; 9] = [
         KeyCode::BTN_DPAD_UP,
         KeyCode::BTN_DPAD_DOWN,
         KeyCode::BTN_DPAD_LEFT,
@@ -264,6 +265,7 @@ mod native {
         KeyCode::BTN_EAST,
         KeyCode::BTN_START,
         KeyCode::BTN_SELECT,
+        KeyCode::BTN_WEST,
     ];
     const AXES: [Axis; 4] =
         [Axis::ABS_X, Axis::ABS_Y, Axis::ABS_HAT0X, Axis::ABS_HAT0Y];
@@ -285,7 +287,7 @@ mod native {
     }
     #[derive(Debug, Default)]
     struct Physical {
-        buttons: [bool; 8],
+        buttons: [bool; 9],
         axes: [f32; 4],
         ranges: [Option<Range>; 4],
     }
@@ -628,7 +630,8 @@ mod tests {
                 SpatialAction::Activate,
                 SpatialAction::Back,
                 SpatialAction::Menu,
-                SpatialAction::Search
+                SpatialAction::Search,
+                SpatialAction::Menu
             ]
         );
         assert!(packets.iter().all(|packet| !packet.repeat));

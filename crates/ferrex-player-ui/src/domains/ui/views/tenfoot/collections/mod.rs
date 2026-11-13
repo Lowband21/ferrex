@@ -125,9 +125,19 @@ pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
         geometry.columns = 1;
         geometry.card_width =
             (width - 2.0 * browse::inset(state, width)).max(1.0);
-        geometry.card_height = (96.0 * scale)
-            .min((components::content_height(state) - 8.0 * scale).max(1.0))
-            + 60.0 * scale;
+        geometry.card_height = if mode == ViewMode::Posters
+            && state.domains.ui.state.poster_menu_open.is_some()
+        {
+            228.0 * scale
+        } else {
+            (96.0 * scale)
+                .min((components::content_height(state) - 8.0 * scale).max(1.0))
+                + if mode == ViewMode::Wide {
+                    60.0 * scale
+                } else {
+                    0.0
+                }
+        };
         geometry.row_height = geometry.card_height + geometry.gap;
     }
     geometry
@@ -658,6 +668,19 @@ fn member_card<'a>(
         )
     };
     if layout::constrained(state) && actionable(member) {
+        if mode == ViewMode::Posters
+            && state.domains.ui.state.poster_menu_open.as_ref() == Some(&key)
+        {
+            return container(keyboard_action_with_id(
+                make_poster(152.0 * scale, 228.0 * scale),
+                details.clone(),
+                scale,
+                nav::widget_id(&primary_key),
+            ))
+            .center_x(geometry.card_width)
+            .height(geometry.card_height)
+            .into();
+        }
         let primary_height = (96.0 * scale)
             .min((components::content_height(state) - 8.0 * scale).max(1.0));
         let inner_height = (primary_height - 16.0 * scale).max(1.0);
@@ -692,6 +715,12 @@ fn member_card<'a>(
             scale,
             nav::widget_id(&primary_key),
         );
+        if mode == ViewMode::Posters {
+            return container(primary)
+                .padding([4.0 * scale, 0.0])
+                .height(geometry.card_height)
+                .into();
+        }
         let secondary: Element<'a, UiMessage> = menu(id, member).map_or_else(
             || Space::new().height(56.0 * scale).into(),
             |menu| {
@@ -793,27 +822,10 @@ fn member_card<'a>(
             wide
         }
     } else {
-        // Portrait keeps enough width for one visible action; Play and Save are
-        // on the same native back face reached by Title actions or remote Menu.
-        let actions = if let Some(menu) = menu(id, member) {
-            action(
-                "Title actions",
-                nav::widget_id(&menu_key),
-                UiMessage::PosterMenu(PosterMenuMessage::Open(menu.poster)),
-                false,
-                nav::focused(state, &menu_key),
-                scale,
-            )
-        } else {
-            actions
-        };
-        column![
-            make_poster(geometry.card_width, geometry.card_width * 1.5),
-            container(actions).height(components::poster_actions_height(scale))
-        ]
-        .spacing(4.0 * scale)
-        .height(geometry.card_height)
-        .into()
+        // X/Menu reveals the existing native poster backface in place.
+        container(make_poster(geometry.card_width, geometry.card_width * 1.5))
+            .height(geometry.card_height)
+            .into()
     };
     let body = frame(body, focused, scale);
     if actionable(member) {
@@ -1227,7 +1239,11 @@ pub fn scene(state: &State) -> Scene {
                         } + 8.0
                             + top,
                         geometry.card_width,
-                        (geometry.card_height - 64.0 * scale).max(1.0),
+                        if mode == ViewMode::Posters {
+                            geometry.card_height
+                        } else {
+                            (geometry.card_height - 64.0 * scale).max(1.0)
+                        },
                     ),
                     member_action(id, member, false),
                 );
@@ -1242,7 +1258,7 @@ pub fn scene(state: &State) -> Scene {
                         || index + 1 == input.rows.len(),
                 ));
                 targets.push(target.clone());
-                if target.menu.is_some() {
+                if target.menu.is_some() && mode == ViewMode::Wide {
                     target.node.id = member_key(id, member, "menu");
                     target.parent = Some(member_key(id, member, "details"));
                     target.node.rect = FocusRect::new(
@@ -1427,7 +1443,11 @@ fn scene_target_count(state: &State) -> usize {
         {
             let play = usize::from(mode == ViewMode::Wide && !constrained);
             for member in input.rows.iter().filter(|m| actionable(m)) {
-                count += 1 + if has_menu(member) { 1 + play } else { 0 };
+                count += 1 + if has_menu(member) && mode == ViewMode::Wide {
+                    1 + play
+                } else {
+                    0
+                };
             }
             if tab
                 .and_then(|t| t.item_states.get(&id))

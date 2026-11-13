@@ -1205,26 +1205,10 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
         Some(&details)
     );
     frame.assert_native_action_visible(&Id::from(nav::widget_id(&details)));
-    frame
-        .controller(SpatialAction::Move(SpatialDirection::Down))
-        .await;
-    frame.reveal_browse().await;
-    let menu = frame
-        .state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focused()
-        .unwrap()
-        .clone();
-    assert_eq!(menu.action, "menu");
-    frame.assert_native_action_visible(&Id::from(nav::widget_id(&menu)));
-
-    // The existing shader menu must reveal its first and later commands in the
-    // same virtual scroll surface, then restore this exact occurrence/control.
-    frame.controller(SpatialAction::Activate).await;
+    let menu = details.clone();
+    // X uses the existing Menu action directly from the poster. There is no
+    // second shelf focus stop, including in the compact viewport.
+    frame.controller(SpatialAction::Menu).await;
     let poster = browse::poster_key(media);
     for button in crate::domains::ui::menu::MenuButton::TENFOOT_ACTIONS {
         frame.layout_tick().await;
@@ -2386,6 +2370,90 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         "Cancel restores the still-valid Change server opener rather than the first Retry action"
     );
     frame.assert_control_visible(&input_focus::reveal_id(&opener));
+}
+
+#[tokio::test]
+async fn home_portrait_x_flips_in_place_and_back_retains_exact_caller() {
+    use crate::common::controller_input::{
+        ControllerButton, ControllerEvent, ControllerInputMapper,
+    };
+    use crate::domains::ui::{
+        home_rows::runtime::layout as home_layout,
+        menu::MenuButton,
+        views::tenfoot::{
+            components::poster_reveal,
+            home::{self, LayoutFocusId, TenFootFocusId},
+        },
+    };
+    let mut state = home_layout::tests::fixture().await;
+    home_layout::tests::mutate_projection(&mut state, |wire| {
+        wire.rows[0].collection_id = None;
+        let item = wire.rows[0].items[2].clone();
+        wire.rows[0].items = vec![item.clone(), item];
+    });
+    let mut frame = Frame::new(Box::new(state)).await;
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let caller = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    assert!(
+        matches!(&caller, TenFootFocusId::Layout(LayoutFocusId::Item { occurrence, menu: false, .. }) if occurrence.ordinal == 1)
+    );
+    let offset = frame.state.domains.ui.state.tenfoot_home.scroll_y;
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&caller)));
+    assert!(
+        !frame
+            .text_bounds()
+            .0
+            .iter()
+            .any(|(text, _)| text == "Title actions" || text == "Details")
+    );
+    let x = ControllerInputMapper::new()
+        .handle_event(ControllerEvent::ButtonPressed(ControllerButton::West));
+    frame.controller(x).await;
+    let poster = frame
+        .state
+        .domains
+        .ui
+        .state
+        .poster_menu_open
+        .clone()
+        .expect("X flips the focused qualified occurrence");
+    for button in MenuButton::TENFOOT_ACTIONS {
+        frame.layout_tick().await;
+        frame
+            .assert_control_visible(&poster_reveal::reveal_id(&poster, button));
+        if button != MenuButton::Save {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+    }
+    frame.controller(SpatialAction::Back).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert!(frame.state.domains.ui.state.poster_menu_open.is_none());
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&caller)
+    );
+    assert_eq!(frame.state.domains.ui.state.tenfoot_home.scroll_y, offset);
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&caller)));
 }
 
 #[tokio::test]
