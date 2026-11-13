@@ -2400,7 +2400,7 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
             device,
             &def,
             PersonalChannelCommand::Pause {
-                observation: observation(original.clone(), 590_000, 1),
+                observation: observation(original.clone(), 595_000, 1),
             },
         )
         .await?;
@@ -2430,8 +2430,11 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
         let session = resumed.session.unwrap();
         assert_eq!(ticket.ticket.occurrence_id, original.ticket.occurrence_id);
         assert_eq!(ticket.ticket.session_id, original.ticket.session_id);
-        assert_eq!(ticket.ticket.media_id, show.episodes[0]);
-        assert_eq!(ticket.ticket.resume_position_ms, 590_000);
+        assert_eq!(
+            ticket.ticket.media_id, show.episodes[0],
+            "{policy:?}: retained resume must not cold-advance"
+        );
+        assert_eq!(ticket.ticket.resume_position_ms, 595_000, "{policy:?}");
         assert_eq!(ticket.viewing_binding, original.viewing_binding);
         assert_ne!(ticket.ticket.directive_id, original.ticket.directive_id);
         assert!(
@@ -2472,7 +2475,9 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
         )
         .await?;
         let other_device = Uuid::now_v7();
-        // Cold takeover deliberately retains its existing near-end advancement policy.
+        // Watch completion and cold near-end advancement are different policies:
+        // 590/600 seconds is watched, but outside the cold 99%/five-second window.
+        // Both progress policies must retain this same occurrence/viewing here.
         let taken = cmd(
             &repo,
             user,
@@ -2481,9 +2486,22 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
             PersonalChannelCommand::TakeOver { channel_id: def.id },
         )
         .await?;
+        let taken_ticket = taken.directive.clone().unwrap();
         assert_eq!(
-            taken.directive.as_ref().unwrap().ticket.media_id,
-            show.episodes[1]
+            taken_ticket.ticket.media_id, show.episodes[0],
+            "{policy:?}: cold takeover outside near-end window must retain A"
+        );
+        assert_eq!(
+            taken_ticket.ticket.resume_position_ms, 590_000,
+            "{policy:?}"
+        );
+        assert_eq!(
+            taken_ticket.ticket.occurrence_id, ticket.ticket.occurrence_id,
+            "{policy:?}"
+        );
+        assert_eq!(
+            taken_ticket.viewing_binding, ticket.viewing_binding,
+            "{policy:?}"
         );
         assert!(
             cmd(
@@ -2499,6 +2517,31 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
         assert_eq!(
             repo.mode_negotiated(user, negotiation()).await?.mode,
             taken.mode
+        );
+        // Inside the actual cold window, generic takeover still advances. In
+        // contrast, the retained resume above kept the same A at this position.
+        cmd(
+            &repo,
+            user,
+            other_device,
+            &def,
+            PersonalChannelCommand::Pause {
+                observation: observation(taken_ticket, 595_000, 1),
+            },
+        )
+        .await?;
+        let advanced = cmd(
+            &repo,
+            user,
+            Uuid::now_v7(),
+            &def,
+            PersonalChannelCommand::TakeOver { channel_id: def.id },
+        )
+        .await?;
+        assert_eq!(
+            advanced.directive.as_ref().unwrap().ticket.media_id,
+            show.episodes[1],
+            "{policy:?}: cold takeover inside the existing near-end window must advance to B"
         );
         assert_eq!(
             global(&watch, &corpus, show.episodes[0])
