@@ -885,6 +885,284 @@ async fn optional_resume_projects_episode_without_operational_playback_state(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_continue_channels_require_observed_playback_without_a_channels_shelf(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::{channels::*, content_access::UpdateContentAccessRequest},
+        database::repositories::home::HomeRepository,
+    };
+    use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID};
+    use home_fixture::{Libraries, episode, id};
+
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "home-channel-resume")
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let libs = Libraries::new();
+    home_fixture::seed(&pool, libs, 3, 1, false).await?;
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(
+            owner,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: 1,
+                all_libraries: false,
+                library_ids: vec![
+                    LibraryId(libs.movies),
+                    LibraryId(libs.series),
+                ],
+            },
+        )
+        .await?;
+
+    async fn finite(
+        pool: &PgPool,
+        owner: Uuid,
+        library: Uuid,
+        media: MediaID,
+        status: ChannelSessionStatus,
+        archived: bool,
+    ) -> Result<Uuid> {
+        let channel = Uuid::now_v7();
+        let entry = ChannelEntry {
+            occurrence_id: Uuid::now_v7(),
+            media_id: media,
+            title: "Resume member".into(),
+            duration_ms: Some(1_000_000),
+            resume_position_ms: 0,
+            source_media_id: media,
+            locked: false,
+        };
+        let definition = ChannelDefinition {
+            id: channel,
+            schema_version: CHANNEL_SCHEMA_VERSION,
+            revision: 1,
+            archived,
+            collection_source_state: None,
+            preview: ChannelPreview {
+                preview_id: Uuid::now_v7(),
+                schema_version: CHANNEL_SCHEMA_VERSION,
+                expires_at: chrono::Utc::now().timestamp_millis() + 60_000,
+                content_hash: "resume-fixture".into(),
+                request: ChannelPreviewRequest {
+                    title: "Resumable finite".into(),
+                    library_id: LibraryId(library),
+                    additional_library_ids: vec![],
+                    source: ChannelSource::Manual {
+                        media_ids: vec![media],
+                    },
+                    policy: ChannelPolicy::default(),
+                },
+                entries: vec![entry.clone()],
+                warnings: vec![],
+                authoring_provenance: None,
+                collection_source: None,
+            },
+        };
+        let session = ChannelSession {
+            id: Uuid::now_v7(),
+            channel_id: channel,
+            revision: 1,
+            lineup: ChannelLineup {
+                id: Uuid::now_v7(),
+                definition_revision: 1,
+                content_hash: "resume-fixture".into(),
+                entries: vec![entry],
+            },
+            cursor: 0,
+            has_started: true,
+            position_ms: 42_000,
+            duration_ms: Some(1_000_000),
+            status,
+            ticket: None,
+            last_engine_generation: Some(1),
+            last_event_sequence: Some(1),
+        };
+        sqlx::query(
+            "INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)",
+        )
+        .bind(channel)
+        .bind(owner)
+        .bind(
+            json!({"kind":"finite","definition":definition,"session":session}),
+        )
+        .execute(pool)
+        .await?;
+        Ok(channel)
+    }
+    async fn viewing(
+        pool: &PgPool,
+        owner: Uuid,
+        channel: Option<Uuid>,
+        observed: bool,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,event_sequence) VALUES($1,$2,'v1:tmdb:movie:2',$3,'ordinary',$4,$5)")
+            .bind(owner).bind(Uuid::now_v7()).bind(serde_json::to_value(MediaID::Movie(MovieID(id(2))))?)
+            .bind(channel).bind(observed.then_some(1_i64)).execute(pool).await?;
+        Ok(())
+    }
+    let personal = management_retained_channels(&pool, owner, 4).await?;
+    let active = finite(
+        &pool,
+        owner,
+        libs.movies,
+        MediaID::Movie(MovieID(id(2))),
+        ChannelSessionStatus::Paused,
+        false,
+    )
+    .await?;
+    let exhausted = finite(
+        &pool,
+        owner,
+        libs.movies,
+        MediaID::Movie(MovieID(id(2))),
+        ChannelSessionStatus::Exhausted,
+        false,
+    )
+    .await?;
+    let archived = finite(
+        &pool,
+        owner,
+        libs.movies,
+        MediaID::Movie(MovieID(id(2))),
+        ChannelSessionStatus::Paused,
+        true,
+    )
+    .await?;
+    let revoked = finite(
+        &pool,
+        owner,
+        libs.series,
+        MediaID::Episode(EpisodeID(episode(1, 1))),
+        ChannelSessionStatus::Paused,
+        false,
+    )
+    .await?;
+    let denied = finite(
+        &pool,
+        owner,
+        libs.hidden,
+        MediaID::Movie(MovieID(id(900_000))),
+        ChannelSessionStatus::Paused,
+        false,
+    )
+    .await?;
+    // Check the document's archive fact too: the finite writer never sets the
+    // personal_archived optimization column, and older personal data may lack it.
+    sqlx::query("UPDATE channels SET document=jsonb_set(document,'{definition,archived}','true') WHERE id=$1")
+        .bind(personal[3]).execute(&pool).await?;
+    for channel in [
+        personal[0],
+        personal[3],
+        active,
+        exhausted,
+        archived,
+        revoked,
+        denied,
+    ] {
+        viewing(&pool, owner, Some(channel), true).await?;
+    }
+    viewing(&pool, owner, Some(active), true).await?; // Two member viewings still nominate one channel identity.
+    viewing(&pool, owner, Some(personal[1]), false).await?; // Issued Begin, no native observation.
+    // personal[2] is a saved/previewed channel with no viewing at all.
+    viewing(&pool, owner, None, true).await?; // Direct playback is not a channel candidate.
+    home_fixture::movie_progress(&pool, owner, id(1), 200.0, 1000.0, 100, 0)
+        .await?;
+    home_fixture::refresh(&pool).await?;
+
+    let repository =
+        HomeRepository::new(pool.clone(), Arc::new(HomeCatalog::production()));
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(owner)
+        .await?;
+    let expected = [personal[0], active, revoked]
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        repository
+            .continue_channel_ids(&corpus)
+            .await?
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    let response = server
+        .get("/api/v1/home?sources_version=2")
+        .add_header("authorization", &bearer)
+        .await;
+    response.assert_status_ok();
+    let home = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(home.continue_channel_ids.len(), 3);
+    assert_eq!(
+        home.continue_channel_ids
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    assert_eq!(
+        home.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    assert!(
+        home.rows
+            .iter()
+            .all(|row| row.kind != HomeRowKind::Channels)
+    );
+
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(
+            owner,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![LibraryId(libs.movies)],
+            },
+        )
+        .await?;
+    let current = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(owner)
+        .await?;
+    assert_eq!(
+        repository
+            .continue_channel_ids(&current)
+            .await?
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
+        [personal[0], active].into_iter().collect()
+    );
+    assert!(
+        repository.continue_channel_ids(&corpus).await.is_err(),
+        "A stale authority snapshot cannot return revoked identities"
+    );
+    let ordinary = server
+        .get(v1::watch::CONTINUE)
+        .add_header("authorization", &bearer)
+        .await;
+    ordinary.assert_status_ok();
+    let ordinary: Value = ordinary.json();
+    let cards = ordinary["data"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["card_media_id"], json!(id(1)));
+    assert_eq!(cards[0]["position"], json!(200.0));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_channels_negotiated_http_keeps_legacy_recovery_and_filters_unavailable_ids(
     pool: PgPool,
 ) -> Result<()> {

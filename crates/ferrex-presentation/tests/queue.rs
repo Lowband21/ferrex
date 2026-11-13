@@ -36,7 +36,7 @@ fn repeated_media_keeps_occurrence_cursor_and_channel_rows_cannot_jump() {
     assert_eq!(queue.entries.iter().filter(|row| row.is_current).count(), 1);
     assert_eq!(queue.entries[1].status, QueueEntryStatus::Current);
     assert!(queue.entries.iter().all(|row| row.locked));
-    assert!(!queue.can_previous && !queue.can_jump);
+    assert!(queue.can_previous && !queue.can_jump);
     assert!(queue.can_next);
 }
 

@@ -221,17 +221,23 @@ impl HomeRepository {
     /// Resume channels independently of the owner's optional Channels shelf.
     /// Only actual observed playback qualifies; merely creating/previewing a
     /// channel does not add it. Completed finite sessions leave this row.
-    pub async fn continue_channel_ids(&self, c: &AuthorizedCorpus) -> Result<Vec<Uuid>> {
+    pub async fn continue_channel_ids(
+        &self,
+        c: &AuthorizedCorpus,
+    ) -> Result<Vec<Uuid>> {
         let mut tx = self.begin(c).await?;
-        let ids: Vec<Uuid> = sqlx::query_scalar(
+        let ids = sqlx::query_scalar!(
             "SELECT ch.id FROM channels ch WHERE ch.owner_id=$1
              AND NOT ch.personal_archived
+             AND NOT COALESCE((ch.document->'definition'->>'archived')::boolean,false)
              AND COALESCE(ch.document->'session'->>'status','') <> 'exhausted'
              AND EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=ch.owner_id
                  AND v.channel_id=ch.id AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL))
-             ORDER BY ch.updated_at DESC, ch.id LIMIT 100"
-        ).bind(c.account_id()).fetch_all(&mut *tx).await?;
-        let mut authorized = self.authorized_channels_on(&mut tx, c, &ids).await?;
+             ORDER BY ch.updated_at DESC, ch.id LIMIT 100",
+            c.account_id()
+        ).fetch_all(&mut *tx).await?;
+        let mut authorized =
+            self.authorized_channels_on(&mut tx, c, &ids).await?;
         authorized.truncate(10);
         tx.commit().await?;
         Ok(authorized)

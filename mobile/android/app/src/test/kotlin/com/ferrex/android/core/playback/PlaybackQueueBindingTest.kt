@@ -29,15 +29,20 @@ class PlaybackQueueBindingTest {
 
     private class Native(scope: CoroutineScope) {
         val changes = MutableStateFlow(0)
-        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
+        var position = 1_000L
+        var duration = 10_000L
+        val seeks = mutableListOf<Long>()
+        private val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
         private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
             when (method.name) {
                 "getApplicationLooper" -> Looper.getMainLooper()
                 "getAvailableCommands" -> commands
                 "isCommandAvailable" -> commands.contains(args!![0] as Int)
                 "getPlaybackState" -> Player.STATE_READY
-                "getCurrentPosition" -> 1_000L
-                "getDuration" -> 10_000L
+                "getCurrentPosition" -> position
+                "getDuration" -> duration
+                "seekTo" -> { position = args!!.last() as Long; seeks += position; null }
                 "getVolume" -> 1f
                 "getPlayWhenReady", "isPlaying" -> true
                 "getCurrentMediaItemIndex" -> 0
@@ -49,8 +54,8 @@ class PlaybackQueueBindingTest {
         val host = PlaybackSessionHost({ null }, changes, {
             object : SessionPlayer {
                 override val media3 = player
-                override val positionMs = 1_000L
-                override val durationMs = 10_000L
+                override val positionMs get() = position
+                override val durationMs get() = duration
                 override val playing = true
                 override fun prepare(playback: PreparedPlayback) {}
                 override fun listen(events: SessionPlayer.Events) {}
@@ -165,4 +170,42 @@ class PlaybackQueueBindingTest {
             assertEquals(0, ordinaryStarts)
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
+    @Test fun backUsesCurrentSharedThresholdThenSecondBackMovesToPreviousWithoutNativePlaylistNavigation() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            val starts = mutableListOf<PlaybackRouteContract>()
+            val rows = (1..2).map(::row)
+            val queue = PlaybackQueueBinding(native.host, read = read@ {
+                val current = native.host.activeRoute ?: return@read null
+                val index = rows.indexOfFirst { it.key == current.logicalMediaId }
+                PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", current.logicalMediaId, 2u,
+                    rows.getOrNull(index-1), rows.getOrNull(index+1), false, upNext=null, channelNextTurn=false),
+                    rows, (1..2).associate { id(it) to route(it) })
+            }, start = { target, current, complete ->
+                if (!current()) false else { starts += target; native.launch(target); complete(null); true }
+            })
+            native.host.queueBinding = queue
+            native.launch(route(1)); runCurrent(); queue.refresh()
+            native.duration = 2_000_000
+            native.position = 39_999
+            assertFalse(queue.canSubmit(PlaybackControl.Previous))
+            for (position in listOf(40_000L, 40_001L, 1_999_999L)) {
+                native.position = position
+                assertTrue(queue.canSubmit(PlaybackControl.Previous))
+                requireNotNull(native.host.screenPlayer).seekToPrevious()
+                runCurrent()
+                assertEquals(0L, native.position)
+            }
+            assertEquals(listOf(0L, 0L, 0L), native.seeks)
+            assertTrue(starts.isEmpty())
+            native.launch(route(2)); runCurrent(); queue.refresh()
+            native.position = 40_000
+            requireNotNull(native.host.screenPlayer).seekToPrevious(); runCurrent()
+            assertEquals(route(2), native.host.activeRoute)
+            requireNotNull(native.host.screenPlayer).seekToPrevious(); runCurrent()
+            assertEquals(listOf(route(1)), starts)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
 }
