@@ -24,7 +24,7 @@ import java.time.Duration
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = Application::class, qualifiers = "mdpi")
+@Config(sdk = [35], application = Application::class, qualifiers = "w240dp-h800dp-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhonePlayerLayoutTest {
     @Test fun narrowSafePortraitKeepsTransportLineupAndUnlockReachableAtLargerFontScale() {
@@ -39,14 +39,32 @@ class PhonePlayerLayoutTest {
             player.setControllerAnimationEnabled(false)
             activity.get().setContentView(player)
             val controls = player.findViewById<PlayerControlView>(Media3R.id.exo_controller)
-            ViewCompat.dispatchApplyWindowInsets(controls, WindowInsetsCompat.Builder()
-                .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(), Insets.of(16, 24, 16, 24)).build())
+            val safeInsets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(16, 24, 16, 24))
+                .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(), Insets.of(16, 24, 16, 24)).build()
             player.findViewById<TextView>(Media3R.id.exo_position).text = "10:34:56"
             player.findViewById<TextView>(Media3R.id.exo_duration).text = "12:34:56"
-            fun layout(width: Int, height: Int) = repeat(5) {
-                player.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                player.layout(0, 0, width, height)
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            fun layout(width: Int, height: Int) {
+                // Measure the attached window, not an oversized child clipped by a smaller
+                // Activity. Reapply the modeled cutout after framework inset dispatch settles.
+                val decor = activity.get().window.decorView
+                activity.get().window.setLayout(width, height)
+                fun measureWindow() {
+                    assertEquals("modeled system bars sdk=${android.os.Build.VERSION.SDK_INT}", Insets.of(16, 24, 16, 24), safeInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars()))
+                    ViewCompat.dispatchApplyWindowInsets(controls, safeInsets)
+                    assertEquals("dispatch left sdk=${android.os.Build.VERSION.SDK_INT}", 16, controls.paddingLeft)
+                    decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    decor.layout(0, 0, width, height)
+                }
+                repeat(5) {
+                    measureWindow()
+                    Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+                }
+                measureWindow()
+                assertEquals(width, player.width)
+                assertEquals(height, player.height)
+                assertEquals(16, controls.paddingLeft)
+                assertEquals(24, controls.paddingBottom)
             }
             try {
                 player.showController(); layout(240, 800) // 208 dp after real horizontal safe insets.
@@ -54,10 +72,15 @@ class PhonePlayerLayoutTest {
                 val jumpForward = player.findViewById<View>(Media3R.id.exo_ffwd_with_amount)
                 val transport = listOf(player.findViewById<View>(Media3R.id.exo_prev), jumpBack,
                     player.findViewById<View>(Media3R.id.exo_play_pause), jumpForward, player.findViewById<View>(Media3R.id.exo_next))
+                fun assertTarget(button: View) {
+                    val rect = Rect(); val visible = button.getGlobalVisibleRect(rect)
+                    val ancestors = generateSequence(button as View?) { it.parent as? View }.joinToString { "${it.javaClass.simpleName}[${it.left},${it.top} ${it.width}x${it.height} scroll=${it.scrollX},${it.scrollY} alpha=${it.alpha}]" }
+                    assertTrue("sdk=${android.os.Build.VERSION.SDK_INT} font=$fontScale id=${button.id} action=${button.contentDescription} shown=${button.isShown} visible=$visible rect=$rect ancestors=$ancestors", button.isShown && visible && rect.width() >= 48 && rect.height() >= 48)
+                }
                 transport.forEach { button ->
                     assertTrue("font=$fontScale id=${button.id} hidden by minimal mode", button.isShown)
                     assertTrue(button.width >= 48 && button.height >= 48)
-                    val rect = Rect(); assertTrue(button.getGlobalVisibleRect(rect)); assertTrue(rect.width() >= 48 && rect.height() >= 48)
+                    assertTarget(button)
                 }
                 assertTrue(player.findViewById<View>(Media3R.id.exo_bottom_bar).isShown)
                 val footer = player.findViewById<android.view.ViewGroup>(Media3R.id.exo_bottom_bar)
@@ -71,8 +94,7 @@ class PhonePlayerLayoutTest {
                     layout(240, 800)
                 }
                 for (button in listOf(lock, lineup)) {
-                    val rect = Rect(); assertTrue(button.isShown && button.getGlobalVisibleRect(rect))
-                    assertTrue(rect.width() >= 48 && rect.height() >= 48)
+                    assertTarget(button)
                 }
                 lock.performClick(); assertEquals(1, toggles)
                 // Reflow back to landscape uses the same stock buttons/amounts and seek bar.

@@ -40,6 +40,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val footerMargins = Rect(footerLayout.leftMargin, footerLayout.topMargin, footerLayout.rightMargin, footerLayout.bottomMargin)
     private val footerPadding = Rect(footer.paddingLeft, footer.paddingTop, footer.paddingRight, footer.paddingBottom)
     private val center = findViewById<LinearLayout>(Media3R.id.exo_center_controls)
+    private val centerPadding = Rect(center.paddingLeft, center.paddingTop, center.paddingRight, center.paddingBottom)
     private val transport = (0 until center.childCount).map(center::getChildAt)
     private val transportLayouts = transport.associateWith { LinearLayout.LayoutParams(it.layoutParams as LinearLayout.LayoutParams) }
     private val time = findViewById<LinearLayout>(Media3R.id.exo_time)
@@ -90,7 +91,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
             val child = time.getChildAt(index)
             if (child is TextView) kotlin.math.ceil(child.paint.measureText(child.text.toString())).toInt() + child.paddingLeft + child.paddingRight else 0
         } + time.paddingLeft + time.paddingRight
-        val needsCompact = available <= maxOf(normalTransportWidth + dp(16), normalTimeWidth + dp(48))
+        val needsCompact = available <= maxOf(normalTransportWidth + centerPadding.left + centerPadding.right, normalTimeWidth + dp(48))
         if (compact != needsCompact) reflowTransport(needsCompact)
         updateFooterGeometry()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -100,6 +101,10 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         compact = useCompact
         transport.forEach { (it.parent as? ViewGroup)?.removeView(it) }
         center.removeAllViews()
+        // The stock 24 dp side padding would clip the three-button row at narrow
+        // safe widths even after reflow. Preserve its vertical spacing and wide layout.
+        center.setPadding(if (compact) dp(8) else centerPadding.left, centerPadding.top,
+            if (compact) dp(8) else centerPadding.right, centerPadding.bottom)
         center.orientation = if (compact) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         if (compact) {
             val main = LinearLayout(context).apply { gravity = Gravity.CENTER }

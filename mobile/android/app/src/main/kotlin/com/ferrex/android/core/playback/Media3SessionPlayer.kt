@@ -100,6 +100,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         media3 = ExoPlayer.Builder(context, renderers)
+            .apply { if (!tv) { setSeekBackIncrementMs(15_000); setSeekForwardIncrementMs(30_000) } }
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
