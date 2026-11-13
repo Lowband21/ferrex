@@ -80,18 +80,16 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             continue;
         }
         let key = runtime::row_key(&section.row_key);
-        let slots = if section.kind == HomeRowKind::Channels {
-            super::configured_channel_slots(state)
-        } else {
-            vec![]
-        };
+        let slots = super::channel_slots_for_row(state, &section.row_key);
         let occurrences = snapshot.occurrences(section).collect::<Vec<_>>();
-        let total = if section.kind == HomeRowKind::Channels {
-            slots.len()
-        } else {
-            occurrences.len()
-        };
-        if section.state == HomeRowState::Ready && total > 0 {
+        let total = slots.len()
+            + if section.kind == HomeRowKind::Channels {
+                0
+            } else {
+                occurrences.len()
+            };
+        let display_state = runtime::display_state(state, section);
+        if display_state == HomeRowState::Ready && total > 0 {
             if let Some(carousel) =
                 state.domains.ui.state.carousel_registry.get(&key)
             {
@@ -109,12 +107,16 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     total,
                     carousel,
                     move |index| {
-                        if section.kind == HomeRowKind::Channels {
-                            return slots
-                                .get(index)
-                                .map(|slot| source_channel_card(state, slot));
+                        if let Some(slot) = slots.get(index) {
+                            return Some(
+                                container(source_channel_card(state, slot))
+                                    .width(geometry.card_width)
+                                    .height(geometry.card_height)
+                                    .into(),
+                            );
                         }
-                        let (occurrence, item) = occurrences.get(index)?;
+                        let (occurrence, item) =
+                            occurrences.get(index - slots.len())?;
                         Some(
                             container(source_media_card(
                                 state,
@@ -142,7 +144,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 continue;
             }
         }
-        let label = if section.state == HomeRowState::Unavailable {
+        let label = if display_state == HomeRowState::Unavailable {
             "This row is unavailable."
         } else if total > 0 {
             "Loading titles…"
@@ -173,7 +175,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 );
             }
         }
-        if section.state == HomeRowState::Unavailable {
+        if display_state == HomeRowState::Unavailable {
             status = status.push(button("Retry").on_press(
                 LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
             ));

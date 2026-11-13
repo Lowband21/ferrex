@@ -18,7 +18,7 @@ use iced::{
     },
     mouse,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Wrap the whole Home content, outside its vertical/horizontal scrollables.
 /// Each supplied ID must be the actual slot container's ChannelSlot::widget_id.
@@ -102,9 +102,9 @@ struct Probe {
     clip: Option<Rectangle>,
     capacity: Size,
     pending_scroll: Option<(Vector, Option<Rectangle>, Size)>,
-    row: Option<Id>,
+    rows: HashSet<Id>,
     outer: Option<Id>,
-    viewport: Option<(f32, f32)>,
+    viewports: HashMap<Id, (f32, f32)>,
     outer_viewport: Option<(f32, f32)>,
 }
 impl Operation for Probe {
@@ -151,11 +151,11 @@ impl Operation for Probe {
                 self.capacity.height.min(bounds.height),
             ),
         ));
-        if id.is_some()
-            && id == self.row.as_ref()
-            && clip.is_some_and(|r| r.width > 0.0 && r.height > 0.0)
-        {
-            self.viewport = Some((translation.x, translation.y));
+        if let Some(id) = id.filter(|id| self.rows.contains(*id)) {
+            if clip.is_some_and(|r| r.width > 0.0 && r.height > 0.0) {
+                self.viewports
+                    .insert(id.clone(), (translation.x, translation.y));
+            }
         }
         if id.is_some()
             && id == self.outer.as_ref()
@@ -210,7 +210,14 @@ impl Probe {
                 .filter(|(_, found)| **found == Some(true))
                 .map(|((slot, _), _)| slot.clone())
                 .collect(),
-            viewport: self.viewport.map(|(x, y)| context.viewport(x, y)),
+            viewports: context
+                .row_ids()
+                .iter()
+                .filter_map(|id| {
+                    let (x, y) = self.viewports.get(id)?;
+                    context.viewport_for_row(id, *x, *y)
+                })
+                .collect(),
             outer: self.outer_viewport,
         }
     }
@@ -237,9 +244,13 @@ impl Observer<'_> {
             clip: Some(*viewport),
             capacity: Size::new(viewport.width, viewport.height),
             pending_scroll: None,
-            row: self.context.as_ref().map(|c| c.row_id()),
+            rows: self
+                .context
+                .as_ref()
+                .map(|c| c.row_ids().into_iter().collect())
+                .unwrap_or_default(),
             outer: self.context.as_ref().map(|c| c.outer_id()),
-            viewport: None,
+            viewports: HashMap::new(),
             outer_viewport: None,
         };
         self.inner.as_widget_mut().operate(

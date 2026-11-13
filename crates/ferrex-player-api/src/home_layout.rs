@@ -99,6 +99,15 @@ impl HomeLayoutReadRequest {
             || wire.layout_revision < 0
             || wire.catalog_revision.is_empty()
             || wire.catalog_revision.len() > 128
+            || wire.continue_channel_ids.len() > 10
+            || (!source_aware && !wire.continue_channel_ids.is_empty())
+            || wire.continue_channel_ids.iter().any(uuid::Uuid::is_nil)
+            || wire
+                .continue_channel_ids
+                .iter()
+                .collect::<HashSet<_>>()
+                .len()
+                != wire.continue_channel_ids.len()
             || wire.rows.len() > row_limit
             || (source_aware && !supports_sources_v2(wire))
             || (wire.rows.len() > MAX_HOME_ROWS
@@ -210,7 +219,10 @@ impl HomeLayoutReadResponse {
     }
 
     /// Recheck before installing or consuming a retained asynchronous response.
-    pub fn is_current(&self, current: &crate::content_access::ContentAccessReceipt) -> bool {
+    pub fn is_current(
+        &self,
+        current: &crate::content_access::ContentAccessReceipt,
+    ) -> bool {
         self.session_fence.is_current()
             && self.authority.is_current(crate::content_access::now())
             && current.is_current(crate::content_access::now())

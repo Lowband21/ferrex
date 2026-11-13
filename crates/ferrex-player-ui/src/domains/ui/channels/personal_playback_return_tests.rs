@@ -250,6 +250,8 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
             next_index: 0,
             visited_source_ids: vec![],
         },
+        previous_item: None,
+        next_item: None,
         current_turn: None,
         item_index: 0,
         position_ms: 45_500,

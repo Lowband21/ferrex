@@ -2271,3 +2271,166 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
     }
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advancement(
+    pool: PgPool,
+) -> Result<()> {
+    for policy in [
+        ChannelProgressPolicy::Ordinary,
+        ChannelProgressPolicy::Independent,
+    ] {
+        let (user, corpus) = user(&pool).await?;
+        let show = series(&pool, 2).await?;
+        let repo = PostgresChannelRepository::new(pool.clone());
+        let watch = PostgresWatchStatusRepository::new(pool.clone());
+        let device = Uuid::now_v7();
+        let start = (policy == ChannelProgressPolicy::Independent)
+            .then_some(IndependentStart::Beginning);
+        let def = create(
+            &repo,
+            user,
+            vec![standalone(show.media, policy, start)],
+            TurnLength::EpisodeCount { episodes: 2 },
+        )
+        .await?;
+        let started = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Start { channel_id: def.id },
+        )
+        .await?;
+        let original = started.directive.unwrap();
+        assert!(
+            cmd(
+                &repo,
+                user,
+                device,
+                &def,
+                PersonalChannelCommand::ResumeRetained {
+                    ticket: original.clone()
+                }
+            )
+            .await
+            .is_err()
+        );
+        cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Pause {
+                observation: observation(original.clone(), 590_000, 1),
+            },
+        )
+        .await?;
+        let paused = repo.personal_session(user, def.id, negotiation()).await?;
+        assert!(paused.ticket.is_none());
+        let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
+        let request = PersonalChannelCommandRequest {
+            command_id: Uuid::now_v7(),
+            expected_mode_revision: mode.revision,
+            expected_session_revision: Some(paused.revision),
+            expected_definition_revision: Some(def.revision),
+            device_id: device,
+            command: PersonalChannelCommand::ResumeRetained {
+                ticket: original.clone(),
+            },
+        };
+        let resumed = repo
+            .personal_command(user, request.clone(), negotiation())
+            .await?;
+        let duplicate =
+            repo.personal_command(user, request, negotiation()).await?;
+        assert!(duplicate.receipt.replayed);
+        assert_eq!(duplicate.directive, resumed.directive);
+        assert_eq!(duplicate.mode, resumed.mode);
+        assert_eq!(duplicate.session, resumed.session);
+        let ticket = resumed.directive.unwrap();
+        let session = resumed.session.unwrap();
+        assert_eq!(ticket.ticket.occurrence_id, original.ticket.occurrence_id);
+        assert_eq!(ticket.ticket.session_id, original.ticket.session_id);
+        assert_eq!(ticket.ticket.media_id, show.episodes[0]);
+        assert_eq!(ticket.ticket.resume_position_ms, 590_000);
+        assert_eq!(ticket.viewing_binding, original.viewing_binding);
+        assert_ne!(ticket.ticket.directive_id, original.ticket.directive_id);
+        assert!(
+            ticket.ticket.server_generation > original.ticket.server_generation
+        );
+        assert_eq!(session.current_turn, paused.current_turn);
+        assert_eq!(session.round, paused.round);
+        assert_eq!(session.item_index, 0);
+        assert_eq!(session.scheduler_revision, paused.scheduler_revision);
+        let bound: (Uuid, bool, bool) = sqlx::query_as("SELECT delivery_id,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+            .bind(user).bind(original.viewing_binding.viewing_id).fetch_one(&pool).await?;
+        assert_eq!(bound, (ticket.ticket.directive_id, true, false));
+        assert_eq!(
+            global(&watch, &corpus, show.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+        assert!(
+            cmd(
+                &repo,
+                user,
+                device,
+                &def,
+                PersonalChannelCommand::ResumeRetained { ticket: original }
+            )
+            .await
+            .is_err()
+        );
+        cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Pause {
+                observation: observation(ticket.clone(), 590_000, 1),
+            },
+        )
+        .await?;
+        let other_device = Uuid::now_v7();
+        // Cold takeover deliberately retains its existing near-end advancement policy.
+        let taken = cmd(
+            &repo,
+            user,
+            other_device,
+            &def,
+            PersonalChannelCommand::TakeOver { channel_id: def.id },
+        )
+        .await?;
+        assert_eq!(
+            taken.directive.as_ref().unwrap().ticket.media_id,
+            show.episodes[1]
+        );
+        assert!(
+            cmd(
+                &repo,
+                user,
+                device,
+                &def,
+                PersonalChannelCommand::ResumeRetained { ticket }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            repo.mode_negotiated(user, negotiation()).await?.mode,
+            taken.mode
+        );
+        assert_eq!(
+            global(&watch, &corpus, show.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+    }
+    Ok(())
+}

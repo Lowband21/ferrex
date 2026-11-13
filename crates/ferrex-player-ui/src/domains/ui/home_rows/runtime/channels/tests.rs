@@ -67,7 +67,18 @@ fn visible_receipt(
             fully_visible: if full { visible.clone() } else { vec![] },
             visible,
             present,
-            viewport: Some(context.viewport(37.0, 0.0)),
+            viewports: context
+                .row_ids()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    context.viewport_for_row(
+                        id,
+                        37.0 + index as f32 * 100.0,
+                        0.0,
+                    )
+                })
+                .collect(),
             outer: Some((
                 if state.interface_mode.is_tenfoot() {
                     state.domains.ui.state.tenfoot_home.scroll_y
@@ -92,6 +103,211 @@ fn bound(message: UiMessage) -> Message {
         panic!("expected the production Home channel binding")
     };
     message
+}
+
+#[tokio::test]
+async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optional_shelf()
+ {
+    let key = ChannelKey {
+        channel_id: Uuid::from_u128(1000),
+        kind: ChannelKind::Personal,
+    };
+    let wire = Arc::new(Mutex::new(None::<HomeResponse>));
+    let captured = wire.clone();
+    let routes = (0..2).flat_map(|_| {
+        let wire = wire.clone();
+        let capability = Box::new(move |request: Vec<u8>| {
+            assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
+            let wire = wire.lock().unwrap(); let wire = wire.as_ref().unwrap();
+            serde_json::to_vec(&serde_json::json!({"status":"success","data":{
+                "schema_version":1,"server_id":wire.server_id,"home":{"version":1,"row_sources":wire.row_sources}
+            }})).unwrap()
+        }) as super::super::layout::tests::ResponseRoute;
+        let wire = captured.clone();
+        let home = Box::new(move |request: Vec<u8>| {
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
+            serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
+        }) as super::super::layout::tests::ResponseRoute;
+        [capability, home]
+    }).collect();
+    let configured = wire.clone();
+    let (mut state, server) = super::super::layout::tests::fixture_transport(
+        move |initial| {
+            initial.row_sources = Some(HomeRowSourceSupport {
+                version: 1,
+                max_rows: 25,
+                max_attached_collections: 24,
+                channels: Some(HomeChannelsCapabilityV1 {
+                    version: 1,
+                    read_version: 2,
+                    layout_version: 2,
+                    summary_window_limit: 20,
+                }),
+            });
+            let mut source = initial.clone();
+            source.schema_version = 2;
+            source.continue_channel_ids = vec![key.channel_id];
+            let row = &mut source.rows[0];
+            row.row_key = "continue_watching".into();
+            row.kind = HomeRowKind::ContinueWatching;
+            row.collection_id = None;
+            row.definition_revision = None;
+            row.source = None;
+            source.rows.push(HomeRow {
+                row_key: "channels".into(),
+                kind: HomeRowKind::Channels,
+                title: "Channels".into(),
+                reason: None,
+                collection_id: None,
+                definition_revision: None,
+                position: 3,
+                pinned: false,
+                hidden: false,
+                state: HomeRowState::Ready,
+                items: vec![],
+                evaluated_at: None,
+                can_copy: false,
+                unavailable_reason: None,
+                source: Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids: vec![key.channel_id],
+                }),
+            });
+            *configured.lock().unwrap() = Some(source);
+        },
+        routes,
+    )
+    .await;
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    let window = iced::window::Id::unique();
+    state.windows.set(WindowKind::Main, window);
+    state.windows.focused = Some(window);
+    crate::common::input_focus::synchronize(&mut state);
+    let summary = HomeChannelSummaryV1 {
+        channel_id: key.channel_id,
+        kind: ChannelSummaryKindV1::Personal,
+        title: "My channel".into(),
+        definition_revision: 1,
+        session_id: Uuid::from_u128(1001),
+        session_revision: 2,
+        server_state: ChannelSummaryServerStateV1::Personal(
+            PersonalSessionStatus::Paused,
+        ),
+        follow_role: None,
+        source_count: 1,
+        future_empty: false,
+        current: None,
+        next_preview: None,
+        preview_revision: None,
+        preview_stale: false,
+    };
+    async fn admit(
+        state: &mut crate::state::State,
+        key: ChannelKey,
+        summary: HomeChannelSummaryV1,
+    ) {
+        read_source_home(state).await;
+        let directory = data(state).directory.clone().unwrap();
+        drop(update(
+            state,
+            Message::Directory(directory, Ok(Some(vec![key]))),
+        ));
+        let measured = visible_receipt(state, &[key], true);
+        drop(update(state, measured));
+        let read = data(state).summaries.clone().unwrap();
+        assert_eq!(
+            read.keys,
+            vec![key],
+            "two row placements share one typed summary request"
+        );
+        drop(update(
+            state,
+            Message::Summaries(
+                read,
+                Ok(Some(HomeChannelSummariesV1 {
+                    version: 1,
+                    mode: ChannelMode::default(),
+                    cards: vec![summary],
+                    unavailable_channel_ids: vec![],
+                })),
+            ),
+        ));
+    }
+    admit(&mut state, key, summary.clone()).await;
+    super::super::initialize(&mut state);
+    let shelf = super::configured_slots(&state).pop().unwrap();
+    let resume = super::slots_for_row(&state, "continue_watching")
+        .pop()
+        .unwrap();
+    assert_eq!(shelf.key(), resume.key());
+    assert_ne!(shelf.widget_id(), resume.widget_id());
+    assert_ne!(
+        shelf.action_id(ChannelAction::PlayOrResume),
+        resume.action_id(ChannelAction::PlayOrResume)
+    );
+    let Message::Action(old_action) = bound(
+        super::slot_action(&state, &resume, ChannelAction::PlayOrResume)
+            .unwrap(),
+    ) else {
+        panic!()
+    };
+    assert!(
+        matches!(old_action.intent, personal::home::HomeChannelIntent::PlayOrResume { channel_id, .. } if channel_id == key.channel_id)
+    );
+    assert!(super::remember_caller(
+        &mut state,
+        &resume,
+        ChannelAction::PlayOrResume
+    ));
+    let caller = super::capture_return(&state).unwrap();
+    assert_eq!(caller.focus.slot.row_key(), "continue_watching");
+    let viewport = caller.viewport.unwrap();
+    assert_eq!(
+        (viewport.row_key.as_str(), viewport.x),
+        ("continue_watching", 137.0)
+    );
+    let specs = super::super::specs(&state);
+    assert_eq!(
+        specs
+            .iter()
+            .find(|row| row.key.query == "continue_watching")
+            .unwrap()
+            .total,
+        4,
+        "one channel appears alongside the three ordinary occurrences"
+    );
+
+    {
+        let mut stored = wire.lock().unwrap();
+        let stored = stored.as_mut().unwrap();
+        stored.layout_revision += 1;
+        stored.rows.retain(|row| row.kind != HomeRowKind::Channels);
+        let row = &mut stored.rows[0];
+        row.items.clear();
+        row.state = HomeRowState::Empty;
+    }
+    admit(&mut state, key, summary).await;
+    assert!(!old_action.current(&state));
+    assert!(!super::slot_current(&state, &shelf));
+    assert!(!super::slot_current(&state, &resume));
+    assert!(super::configured(&state).is_none());
+    let current = super::slots_for_row(&state, "continue_watching")
+        .pop()
+        .unwrap();
+    assert!(
+        super::slot_action(&state, &current, ChannelAction::PlayOrResume)
+            .is_some()
+    );
+    let spec = super::super::specs(&state)
+        .into_iter()
+        .find(|row| row.key.query == "continue_watching")
+        .unwrap();
+    assert_eq!(
+        (spec.total, spec.state),
+        (1, HomeRowState::Ready),
+        "a channel-only Continue row stays visible without a shelf"
+    );
+    server.join().unwrap();
 }
 
 #[tokio::test]

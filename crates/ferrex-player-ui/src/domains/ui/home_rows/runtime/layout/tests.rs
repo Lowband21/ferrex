@@ -204,6 +204,7 @@ pub(crate) async fn fixture_transport(
         suggestions: None,
         row_sources: None,
         channels_config_v1: None,
+        continue_channel_ids: vec![],
     };
     configure(&mut wire);
     let capability =

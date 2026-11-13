@@ -1467,11 +1467,14 @@ impl PostgresChannelRepository {
         {
             return Err(conflict("channel_playback_owned_by_another_device"));
         }
-        let target = match request.command {
+        let target = match &request.command {
             PersonalChannelCommand::Start { channel_id }
             | PersonalChannelCommand::Resume { channel_id }
             | PersonalChannelCommand::TakeOver { channel_id }
-            | PersonalChannelCommand::Switch { channel_id, .. } => channel_id,
+            | PersonalChannelCommand::Switch { channel_id, .. } => *channel_id,
+            PersonalChannelCommand::ResumeRetained { ticket } => {
+                ticket.ticket.channel_id
+            }
             _ => mode
                 .active_channel_id
                 .ok_or_else(|| conflict("channel_mode_inactive"))?,
@@ -1527,8 +1530,9 @@ impl PostgresChannelRepository {
             request.command,
             PersonalChannelCommand::Checkpoint { .. }
                 | PersonalChannelCommand::Pause { .. }
+                | PersonalChannelCommand::ResumeRetained { .. }
         );
-        // Observations never resolve programming or regenerate forecasts. Selection
+        // Observations and retained resume never resolve programming or regenerate forecasts. Selection
         // and forecast resolution live in their own rollback-safe savepoints below.
         if !matches!(
             request.command,
@@ -1602,6 +1606,24 @@ impl PostgresChannelRepository {
                 } else {
                     deliver = true;
                 }
+            }
+            PersonalChannelCommand::ResumeRetained { ticket } => {
+                if stored.session.status != PersonalSessionStatus::Paused {
+                    return Err(conflict(
+                        "channel_retained_resume_requires_pause",
+                    ));
+                }
+                check_navigation_ticket_on(
+                    tx,
+                    owner,
+                    &mode,
+                    &stored.session,
+                    ticket,
+                )
+                .await?;
+                // No saved-cursor completion or scheduler step: the owner still has
+                // this prepared occurrence and buffered native session alive.
+                deliver = true;
             }
             PersonalChannelCommand::Switch { observation, .. } => {
                 let previous = old.as_mut().expect("switch has old session");
@@ -2369,10 +2391,19 @@ async fn check_navigation_ticket_on(
         || mode.device_id.is_none()
         || ticket.ticket.server_generation.checked_add(1)
             != Some(mode.generation)
+        || ticket.ticket.channel_id != session.channel_id
         || ticket.ticket.session_id != session.id
+        || ticket.ticket.media_id != item.media_id
         || ticket.ticket.occurrence_id != item.occurrence_id
         || ticket.viewing_binding.viewing_id != item.viewing_id
         || ticket.viewing_binding.turn_id != turn.turn_id
+        || ticket.viewing_binding.version != 1
+        || ticket.viewing_binding.source_id != turn.source_id
+        || ticket.viewing_binding.canonical_media_key
+            != item.canonical_media_key
+        || ticket.viewing_binding.progress_policy != item.progress_policy
+        || ticket.viewing_binding.cursor_id != item.cursor_id
+        || ticket.viewing_binding.cursor_cycle != item.cursor_cycle
         || ticket.ticket.lease_epoch.is_some()
     {
         return Err(conflict("channel_stale_ticket"));

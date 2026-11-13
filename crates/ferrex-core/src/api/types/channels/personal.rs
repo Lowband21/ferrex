@@ -335,6 +335,10 @@ pub enum PersonalChannelCommand {
     Resume {
         channel_id: Uuid,
     },
+    /// Resume a still-retained paused occurrence without cold resume advancement.
+    ResumeRetained {
+        ticket: PersonalChannelPlaybackTicket,
+    },
     /// Explicitly move channel ownership at its last acknowledged cursor.
     TakeOver {
         channel_id: Uuid,

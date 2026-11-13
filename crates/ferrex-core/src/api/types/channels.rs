@@ -181,6 +181,10 @@ pub enum ChannelCommand {
     Resume {
         channel_id: Uuid,
     },
+    /// Resume a still-retained paused occurrence without cold resume advancement.
+    ResumeRetained {
+        ticket: ChannelPlaybackTicket,
+    },
     /// Explicitly move channel ownership at its last acknowledged cursor.
     TakeOver {
         channel_id: Uuid,
@@ -252,6 +256,10 @@ pub struct ChannelCapabilities {
     pub personal_channels: Option<PersonalChannelsCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_only_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_navigation_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_resume_version: Option<u16>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -266,6 +274,8 @@ impl Default for ChannelCapabilities {
             collection_source: None,
             personal_channels: None,
             receipt_only_version: None,
+            item_navigation_version: None,
+            retained_resume_version: None,
         }
     }
 }

@@ -364,6 +364,8 @@ async fn finite_mode_preserves_authoritative_mode_and_unwraps_only_finite_sessio
             next_index: 0,
             visited_source_ids: vec![],
         },
+        previous_item: None,
+        next_item: None,
         current_turn: None,
         item_index: 0,
         position_ms: 0,

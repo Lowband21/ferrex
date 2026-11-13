@@ -2072,3 +2072,151 @@ async fn finite_item_navigation_versions_immutable_lineups_and_preserves_complet
     );
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn finite_retained_resume_keeps_near_end_occurrence_viewing_and_pause_authority(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let first = media(&pool, false).await?;
+    let second = media(&pool, false).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let definition = create(&repo, user, vec![first, second]).await?;
+    let device = Uuid::now_v7();
+    let started = repo
+        .command(
+            user,
+            command(
+                &ChannelMode::default(),
+                &repo.session(user, definition.id).await?,
+                device,
+                ChannelCommand::Start {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    let original = started.directive.clone().unwrap();
+    assert!(
+        repo.command(
+            user,
+            command(
+                &started.mode,
+                started.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::ResumeRetained {
+                    ticket: original.clone()
+                }
+            )
+        )
+        .await
+        .is_err()
+    );
+    let paused = repo
+        .command(
+            user,
+            command(
+                &started.mode,
+                started.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Pause {
+                    observation: observed(original.clone(), 590_000, 1),
+                },
+            ),
+        )
+        .await?;
+    let original_lineup = paused.session.as_ref().unwrap().lineup.clone();
+    let viewing: Uuid = sqlx::query_scalar("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4")
+        .bind(user).bind(original.session_id).bind(original_lineup.id).bind(original.occurrence_id)
+        .fetch_one(&pool).await?;
+    let request = command(
+        &paused.mode,
+        paused.session.as_ref().unwrap(),
+        device,
+        ChannelCommand::ResumeRetained {
+            ticket: original.clone(),
+        },
+    );
+    let resumed = repo.command(user, request.clone()).await?;
+    let ticket = resumed.directive.clone().unwrap();
+    assert_eq!(repo.command(user, request).await?, resumed);
+    assert_eq!(ticket.session_id, original.session_id);
+    assert_eq!(ticket.occurrence_id, original.occurrence_id);
+    assert_eq!(ticket.media_id, first);
+    assert_eq!(ticket.resume_position_ms, 590_000);
+    assert_ne!(ticket.directive_id, original.directive_id);
+    assert!(ticket.server_generation > original.server_generation);
+    assert_eq!(resumed.session.as_ref().unwrap().cursor, 0);
+    assert_eq!(resumed.session.as_ref().unwrap().lineup, original_lineup);
+    let bound: (Uuid, bool, bool) = sqlx::query_as("SELECT delivery_id,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(user).bind(viewing).fetch_one(&pool).await?;
+    assert_eq!(bound, (ticket.directive_id, true, false));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM watch_viewings WHERE owner_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 1);
+    assert!(
+        repo.command(
+            user,
+            command(
+                &resumed.mode,
+                resumed.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::ResumeRetained { ticket: original }
+            )
+        )
+        .await
+        .is_err()
+    );
+    let paused_again = repo
+        .command(
+            user,
+            command(
+                &resumed.mode,
+                resumed.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Pause {
+                    observation: observed(ticket.clone(), 590_000, 1),
+                },
+            ),
+        )
+        .await?;
+    let other_device = Uuid::now_v7();
+    let taken = repo
+        .command(
+            user,
+            command(
+                &paused_again.mode,
+                paused_again.session.as_ref().unwrap(),
+                other_device,
+                ChannelCommand::TakeOver {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    assert!(
+        repo.command(
+            user,
+            command(
+                &taken.mode,
+                taken.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::ResumeRetained { ticket }
+            )
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(repo.mode(user).await?.mode, taken.mode);
+    let completions: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND kind='completion'")
+        .bind(user).fetch_one(&pool).await?;
+    assert_eq!(completions, 1);
+    Ok(())
+}

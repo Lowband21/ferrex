@@ -48,6 +48,59 @@ impl ChannelSelection {
     }
 }
 
+/// One accepted Home read can place the same channel in independent rows.
+/// The read/action cache is shared; row selection remains part of every slot.
+#[derive(Debug, Clone)]
+pub(super) struct ChannelProjection {
+    pub epoch: Uuid,
+    pub rows: Vec<Arc<ChannelSelection>>,
+}
+impl ChannelProjection {
+    pub fn from_wire(
+        snapshot: super::runtime::layout::SnapshotKey,
+        wire: &HomeResponse,
+        include_continue: bool,
+    ) -> Option<Arc<Self>> {
+        let mut rows = ChannelSelection::from_wire(snapshot.clone(), wire)
+            .into_iter()
+            .collect::<Vec<_>>();
+        if include_continue
+            && wire.schema_version == 2
+            && !wire.continue_channel_ids.is_empty()
+        {
+            if let Some(row) = wire
+                .rows
+                .iter()
+                .find(|row| row.kind == HomeRowKind::ContinueWatching)
+            {
+                rows.push(Arc::new(ChannelSelection {
+                    snapshot,
+                    epoch: Uuid::new_v4(),
+                    row_key: row.row_key.clone(),
+                    ids: wire.continue_channel_ids.clone(),
+                    state: HomeRowState::Ready,
+                    hidden: row.hidden,
+                    pinned: row.pinned,
+                    position: row.position,
+                }));
+            }
+        }
+        (!rows.is_empty()).then(|| {
+            Arc::new(Self {
+                epoch: Uuid::new_v4(),
+                rows,
+            })
+        })
+    }
+    pub fn visible(&self) -> bool {
+        self.rows.iter().any(|row| {
+            !row.hidden
+                && row.state == HomeRowState::Ready
+                && !row.ids.is_empty()
+        })
+    }
+}
+
 /// Borrowed canonical row. IDs are the complete authorized order, not saved IDs.
 #[derive(Debug, Clone, Copy)]
 pub struct ConfiguredChannels<'a> {

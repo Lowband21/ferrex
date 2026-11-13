@@ -1,7 +1,7 @@
 //! Bounded server Home projection. Row occurrences never invent a library owner.
 #[cfg(test)]
 pub(crate) mod tests;
-use super::super::presentation::ChannelSelection;
+use super::super::presentation::ChannelProjection;
 use crate::infra::shader_widgets::poster::PosterInstanceKey;
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
@@ -56,7 +56,7 @@ pub struct Snapshot {
     response: Option<HomeLayoutReadResponse>,
     preview: Option<HomeResponse>,
     authority: ContentTaskAuthority,
-    channels: Option<Arc<ChannelSelection>>,
+    channels: Option<Arc<ChannelProjection>>,
 }
 impl Snapshot {
     pub fn wire(&self) -> &HomeResponse {
@@ -215,7 +215,9 @@ pub fn visible_rows(state: &State) -> impl Iterator<Item = &HomeRow> {
         .filter(|row| !row.hidden && row.kind != HomeRowKind::Channels)
 }
 /// Only the accepted, settled source-aware snapshot can enroll Home slots.
-pub(super) fn selected_source(state: &State) -> Option<&Arc<ChannelSelection>> {
+pub(super) fn selected_source(
+    state: &State,
+) -> Option<&Arc<ChannelProjection>> {
     let layout = &state.domains.ui.state.home_rows.layout;
     if layout.pending.is_some()
         || layout.refresh_required
@@ -363,6 +365,7 @@ pub(crate) fn install_preview_rows(state: &mut State, rows: Vec<HomeRow>) {
         suggestions: None,
         row_sources: None,
         channels_config_v1: None,
+        continue_channel_ids: vec![],
     };
     let key = SnapshotKey {
         account_id: grant.account_id,
@@ -521,7 +524,11 @@ pub fn install(
             layout_revision: response.wire.layout_revision,
             catalog_revision: response.wire.catalog_revision.clone(),
         };
-        let channels = ChannelSelection::from_wire(key.clone(), &response.wire);
+        let channels = ChannelProjection::from_wire(
+            key.clone(),
+            &response.wire,
+            !state.interface_mode.is_tenfoot(),
+        );
         Ok(Snapshot {
             key,
             response: Some(response),

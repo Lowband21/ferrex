@@ -15,7 +15,7 @@ use crate::{
     },
     state::State,
 };
-use ferrex_core::api::types::home::{HomeRowKind, HomeRowState};
+use ferrex_core::api::types::home::{HomeRow, HomeRowKind, HomeRowState};
 use iced::Task;
 use std::{
     ops::Range,
@@ -94,14 +94,28 @@ pub fn specs(state: &State) -> Vec<RowSpec> {
             },
             title: row.title.clone(),
             kind: row.kind,
-            state: row.state,
-            total: if row.kind == HomeRowKind::Channels {
-                super::configured_channel_slots(state).len()
-            } else {
-                row.items.len()
-            },
+            state: display_state(state, row),
+            total: row_total(state, row),
         })
         .collect()
+}
+pub(super) fn row_total(state: &State, row: &HomeRow) -> usize {
+    super::channel_slots_for_row(state, &row.row_key).len()
+        + if row.kind == HomeRowKind::Channels {
+            0
+        } else {
+            row.items.len()
+        }
+}
+pub(super) fn display_state(state: &State, row: &HomeRow) -> HomeRowState {
+    if row.kind == HomeRowKind::ContinueWatching
+        && row.state != HomeRowState::Unavailable
+        && !super::channel_slots_for_row(state, &row.row_key).is_empty()
+    {
+        HomeRowState::Ready
+    } else {
+        row.state
+    }
 }
 pub fn section_height(state: &State) -> f32 {
     use crate::infra::constants::virtual_carousel::layout as vcl;
@@ -233,9 +247,11 @@ pub fn initialize(state: &mut State) {
         let total = spec.total;
         let metrics = super::view::row_geometry(state, spec.kind);
         let channel_scrollable =
-            (spec.kind == HomeRowKind::Channels).then(|| {
-                super::presentation::channel_scrollable_id(&spec.key.query)
-            });
+            (!super::channel_slots_for_row(state, &spec.key.query).is_empty()
+                || spec.kind == HomeRowKind::Channels)
+                .then(|| {
+                    super::presentation::channel_scrollable_id(&spec.key.query)
+                });
         let carousel = state.domains.ui.state.carousel_registry.ensure_default(
             spec.key.carousel,
             total,

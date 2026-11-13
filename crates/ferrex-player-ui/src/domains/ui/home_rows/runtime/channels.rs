@@ -4,7 +4,7 @@
 mod tests;
 use super::super::presentation::{
     ChannelAction, ChannelCard, ChannelFocus, ChannelKey, ChannelKind,
-    ChannelSelection, ChannelSlot, ConfiguredChannels,
+    ChannelProjection, ChannelSlot, ConfiguredChannels,
 };
 use crate::domains::ui::{
     channels::authoring::personal, library_ui::LibraryUiMessage,
@@ -80,7 +80,7 @@ pub struct Token {
     visit: Uuid,
     generation: u64,
     scene: (iced::window::Id, crate::state::InterfaceMode),
-    selection: Arc<ChannelSelection>,
+    selection: Arc<ChannelProjection>,
 }
 impl Token {
     fn current(&self, state: &State) -> bool {
@@ -181,25 +181,52 @@ impl VisibilityContext {
     pub(crate) fn outer_id(&self) -> iced::widget::Id {
         self.key.outer.clone()
     }
-    pub(crate) fn row_id(&self) -> iced::widget::Id {
-        super::super::presentation::channel_scrollable_id(
-            &self.token.selection.row_key,
-        )
+    pub(crate) fn row_ids(&self) -> Vec<iced::widget::Id> {
+        self.token
+            .selection
+            .rows
+            .iter()
+            .filter(|row| {
+                !row.hidden
+                    && row.state
+                        == ferrex_core::api::types::home::HomeRowState::Ready
+            })
+            .map(|row| {
+                super::super::presentation::channel_scrollable_id(&row.row_key)
+            })
+            .collect()
     }
+    pub(crate) fn viewport_for_row(
+        &self,
+        row_id: &iced::widget::Id,
+        x: f32,
+        y: f32,
+    ) -> Option<super::super::presentation::ChannelViewport> {
+        let row = self.token.selection.rows.iter().find(|row| {
+            super::super::presentation::channel_scrollable_id(&row.row_key)
+                == *row_id
+        })?;
+        Some(super::super::presentation::ChannelViewport {
+            row_key: row.row_key.clone(),
+            epoch: row.epoch,
+            scrollable_id: row_id.clone(),
+            x,
+            y,
+            mode: self.key.mode,
+            scale: f32::from_bits(self.key.scale),
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn row_id(&self) -> iced::widget::Id {
+        self.row_ids()[0].clone()
+    }
+    #[cfg(test)]
     pub(crate) fn viewport(
         &self,
         x: f32,
         y: f32,
     ) -> super::super::presentation::ChannelViewport {
-        super::super::presentation::ChannelViewport {
-            row_key: self.token.selection.row_key.clone(),
-            epoch: self.token.selection.epoch,
-            scrollable_id: self.row_id(),
-            x,
-            y,
-            mode: self.key.mode,
-            scale: f32::from_bits(self.key.scale),
-        }
+        self.viewport_for_row(&self.row_ids()[0], x, y).unwrap()
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -207,7 +234,7 @@ pub(crate) struct VisibilityGeometry {
     pub visible: Vec<ChannelSlot>,
     pub fully_visible: Vec<ChannelSlot>,
     pub present: Vec<ChannelSlot>,
-    pub viewport: Option<super::super::presentation::ChannelViewport>,
+    pub viewports: Vec<super::super::presentation::ChannelViewport>,
     pub outer: Option<(f32, f32)>,
 }
 #[derive(Debug, Clone)]
@@ -304,15 +331,17 @@ pub struct ProgrammeMetadata<'a> {
 }
 pub(crate) fn capture_return(state: &State) -> Option<ChannelReturn> {
     use crate::domains::ui::tabs::{TabId, TabState};
-    let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
-    else {
+    let Some(TabState::Home(_)) = state.tab_manager.get_tab(TabId::Home) else {
         return None;
     };
     Some(ChannelReturn {
         owner: Owner::capture(state)?,
         window: state.windows.get(WindowKind::Main)?,
         focus: focused(state)?.clone(),
-        viewport: home.focus.channel_viewport.clone(),
+        viewport: data(state)
+            .viewports
+            .get(focused(state)?.slot.row_key())
+            .cloned(),
         outer_y: data(state)
             .native_outer
             .as_ref()
@@ -355,10 +384,7 @@ pub(crate) fn restore_return(state: &mut State, saved: ChannelReturn) {
 }
 pub(crate) fn visibility_context(state: &State) -> Option<VisibilityContext> {
     let token = token(state)?;
-    if token.selection.hidden
-        || token.selection.state
-            != ferrex_core::api::types::home::HomeRowState::Ready
-    {
+    if !token.selection.visible() {
         return None;
     }
     let key = VisibilityKey {
@@ -435,7 +461,7 @@ pub struct StateData {
     submitted: Option<Uuid>,
     return_to: Option<HomeReturn>,
     pub error: Option<&'static str>,
-    selection: Option<Arc<ChannelSelection>>,
+    selection: Option<Arc<ChannelProjection>>,
     kind_epoch: Uuid,
     visible: Vec<ChannelSlot>,
     present: Vec<ChannelSlot>,
@@ -444,6 +470,7 @@ pub struct StateData {
     artwork_seen: HashSet<MediaID>,
     artwork_read: Option<ArtworkRead>,
     native_outer: Option<(VisibilityContext, f32)>,
+    viewports: HashMap<String, super::super::presentation::ChannelViewport>,
 }
 fn data(state: &State) -> &StateData {
     &state.domains.ui.state.home_rows.channel_rows
@@ -451,12 +478,18 @@ fn data(state: &State) -> &StateData {
 fn data_mut(state: &mut State) -> &mut StateData {
     &mut state.domains.ui.state.home_rows.channel_rows
 }
-fn selection_current(state: &State, selection: &Arc<ChannelSelection>) -> bool {
+fn selection_current(
+    state: &State,
+    selection: &Arc<ChannelProjection>,
+) -> bool {
     super::layout::selected_source(state)
         .is_some_and(|current| Arc::ptr_eq(current, selection))
 }
 pub fn configured(state: &State) -> Option<ConfiguredChannels<'_>> {
-    let selection = super::layout::selected_source(state)?;
+    let selection = super::layout::selected_source(state)?
+        .rows
+        .iter()
+        .find(|row| row.row_key == "channels")?;
     Some(ConfiguredChannels { selection })
 }
 pub fn slots(state: &State) -> Vec<ChannelSlot> {
@@ -465,24 +498,46 @@ pub fn slots(state: &State) -> Vec<ChannelSlot> {
     };
     token
         .selection
-        .ids
+        .rows
         .iter()
-        .enumerate()
-        .map(|(ordinal, id)| ChannelSlot {
-            selection: token.selection.clone(),
-            ordinal,
-            key: data(state)
-                .entries
-                .iter()
-                .copied()
-                .find(|key| key.channel_id == *id),
-            kind_epoch: data(state).kind_epoch,
+        .filter(|row| {
+            !row.hidden
+                && row.state
+                    == ferrex_core::api::types::home::HomeRowState::Ready
+        })
+        .flat_map(|selection| {
+            selection.ids.iter().enumerate().map(move |(ordinal, id)| {
+                ChannelSlot {
+                    selection: selection.clone(),
+                    ordinal,
+                    key: data(state)
+                        .entries
+                        .iter()
+                        .copied()
+                        .find(|key| key.channel_id == *id),
+                    kind_epoch: data(state).kind_epoch,
+                }
+            })
         })
         .collect()
 }
+pub fn slots_for_row(state: &State, row_key: &str) -> Vec<ChannelSlot> {
+    slots(state)
+        .into_iter()
+        .filter(|slot| slot.row_key() == row_key)
+        .collect()
+}
+pub fn configured_slots(state: &State) -> Vec<ChannelSlot> {
+    slots_for_row(state, "channels")
+}
 pub(crate) fn slot_current(state: &State, slot: &ChannelSlot) -> bool {
     token(state).is_some()
-        && selection_current(state, &slot.selection)
+        && super::layout::selected_source(state).is_some_and(|projection| {
+            projection
+                .rows
+                .iter()
+                .any(|row| Arc::ptr_eq(row, &slot.selection))
+        })
         && data(state).kind_epoch == slot.kind_epoch
         && slot.ordinal < slot.selection.ids.len()
         && slot.key
@@ -827,7 +882,13 @@ pub fn card(state: &State, key: ChannelKey) -> Option<ChannelCard<'_>> {
     if d.status != Status::Ready || !d.requested.contains(&key) {
         return None;
     }
-    if !d.selection.as_ref()?.ids.contains(&key.channel_id) {
+    if !d
+        .selection
+        .as_ref()?
+        .rows
+        .iter()
+        .any(|row| row.ids.contains(&key.channel_id))
+    {
         return None;
     }
     let c = d.cards.get(&key)?;
@@ -978,6 +1039,7 @@ fn suspend(state: &mut State) {
     d.visible.clear();
     d.present.clear();
     d.native_outer = None;
+    d.viewports.clear();
     d.selection = None;
     d.entries.clear();
     clear_artwork(d);
@@ -1108,10 +1170,7 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
     if d.visit.is_nil() {
         d.visit = Uuid::new_v4();
     }
-    if selected.hidden
-        || selected.state != ferrex_core::api::types::home::HomeRowState::Ready
-        || selected.ids.is_empty()
-    {
+    if !selected.visible() {
         d.directory_ready = true;
         d.status = Status::Ready;
         cancel_return_focus(state);
@@ -1323,7 +1382,15 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 || report.context.key.return_phase != return_phase(state)
                 || (!report.geometry.visible.is_empty()
                     && (report.geometry.outer.is_none()
-                        || report.geometry.viewport.is_none()))
+                        || report.geometry.visible.iter().any(|slot| {
+                            !report
+                                .geometry
+                                .viewports
+                                .iter()
+                                .any(|v| v.row_key == slot.row_key()
+                                    && v.epoch == slot.selection.epoch
+                                    && v.scrollable_id == super::super::presentation::channel_scrollable_id(slot.row_key()))
+                        })))
                 || report
                     .geometry
                     .present
@@ -1369,23 +1436,31 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 data_mut(state).native_outer = None;
             }
             let mut visible = report.geometry.visible;
-            visible.sort_by_key(|s| s.ordinal);
-            visible.dedup_by_key(|s| s.channel_id());
+            visible.sort_by_key(|s| (s.row_key().to_owned(), s.ordinal));
+            visible.dedup_by_key(|s| (s.row_key().to_owned(), s.channel_id()));
             data_mut(state).visible = visible;
             data_mut(state).present = report.geometry.present;
-            if let Some(viewport) = report.geometry.viewport {
-                if let Some(crate::domains::ui::tabs::TabState::Home(home)) =
-                    state
-                        .tab_manager
-                        .get_tab_mut(crate::domains::ui::tabs::TabId::Home)
-                {
-                    home.focus.channel_viewport = Some(viewport);
-                }
+            data_mut(state).viewports = report
+                .geometry
+                .viewports
+                .into_iter()
+                .map(|viewport| (viewport.row_key.clone(), viewport))
+                .collect();
+            let focused_viewport = focused(state).and_then(|focus| {
+                data(state).viewports.get(focus.slot.row_key()).cloned()
+            });
+            if let Some(crate::domains::ui::tabs::TabState::Home(home)) = state
+                .tab_manager
+                .get_tab_mut(crate::domains::ui::tabs::TabId::Home)
+            {
+                home.focus.channel_viewport = focused_viewport;
             }
+            let mut seen = HashSet::new();
             let keys = data(state)
                 .visible
                 .iter()
                 .filter_map(|s| s.key)
+                .filter(|key| seen.insert(*key))
                 .collect::<Vec<_>>();
             let demand = update(
                 state,
@@ -1597,7 +1672,7 @@ fn restore_focus(state: &mut State) -> Task<DomainMessage> {
         pending.offsets_allowed = false;
         return restore_focus(state);
     }
-    let Some(selected) = super::layout::selected_source(state) else {
+    let Some(_) = super::layout::selected_source(state) else {
         clear_return_preparation(state);
         return Task::none();
     };
@@ -1613,8 +1688,9 @@ fn restore_focus(state: &mut State) -> Task<DomainMessage> {
         cancel_return_focus(state);
         return Task::none();
     };
-    if selected.hidden
-        || selected.state != ferrex_core::api::types::home::HomeRowState::Ready
+    if slot.selection.hidden
+        || slot.selection.state
+            != ferrex_core::api::types::home::HomeRowState::Ready
     {
         cancel_return_focus(state);
         return Task::none();
@@ -1697,7 +1773,7 @@ fn restore_focus(state: &mut State) -> Task<DomainMessage> {
             _ => return Task::none(),
         }
     };
-    let row = context.row_id();
+    let row = super::super::presentation::channel_scrollable_id(slot.row_key());
     let compatible_offsets = pending.offsets_allowed
         && pending.saved.mode == state.interface_mode
         && pending.saved.dimensions == dimensions

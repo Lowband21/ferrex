@@ -656,6 +656,8 @@ fn collection_source_capability_absence_and_unknown_versions_disable_authoring()
     assert!(CollectionSourceCapability::default().supports_v1());
     let old: ChannelCapabilities = serde_json::from_value(legacy).unwrap();
     assert!(old.collection_source.is_none());
+    assert!(old.item_navigation_version.is_none());
+    assert!(old.retained_resume_version.is_none());
 }
 
 #[test]

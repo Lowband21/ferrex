@@ -839,11 +839,14 @@ impl PostgresChannelRepository {
             collection_source::negotiated(source_version)?;
         }
         let mut mode = self.lock_mode(owner, tx).await?;
-        let target = match request.command {
+        let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
             | ChannelCommand::TakeOver { channel_id }
-            | ChannelCommand::Switch { channel_id, .. } => Some(channel_id),
+            | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
+            ChannelCommand::ResumeRetained { ticket } => {
+                Some(ticket.channel_id)
+            }
             _ => mode.active_channel_id,
         };
         let takeover =
@@ -937,6 +940,9 @@ impl PostgresChannelRepository {
             | ChannelCommand::Resume { channel_id }
             | ChannelCommand::TakeOver { channel_id }
             | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
+            ChannelCommand::ResumeRetained { ticket } => {
+                Some(ticket.channel_id)
+            }
             _ => None,
         };
         if let Some(id) = target {

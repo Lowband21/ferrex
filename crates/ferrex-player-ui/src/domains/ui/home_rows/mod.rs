@@ -25,10 +25,11 @@ pub use runtime::channels::{
     CardStatus as ChannelCardStatus, Status as ChannelStatus,
     action as channel_action, card as channel_card,
     card_status as channel_card_status, configured as configured_channels,
-    demand as channel_demand, entries as channel_entries,
-    error as channel_error, focused as channel_focus, retry as retry_channels,
+    configured_slots as configured_channel_slots, demand as channel_demand,
+    entries as channel_entries, error as channel_error,
+    focused as channel_focus, retry as retry_channels,
     slot_action as channel_slot_action, slot_card as channel_slot_card,
-    slot_status as channel_slot_status, slots as configured_channel_slots,
+    slot_status as channel_slot_status, slots_for_row as channel_slots_for_row,
     status as channel_status,
 };
 

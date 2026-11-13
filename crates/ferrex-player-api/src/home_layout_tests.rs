@@ -39,6 +39,7 @@ fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
     let now = chrono::Utc::now();
     HomeResponse {
         channels_config_v1: None,
+        continue_channel_ids: vec![],
         schema_version: 1,
         server_id: request.authority.server_id,
         authority: HomeAuthority {
@@ -622,7 +623,7 @@ async fn sources_v2_unsupported_or_foreign_capability_never_enables_opt_in() {
 #[tokio::test]
 async fn sources_v2_invalid_wire_or_downgrade_is_refused_without_legacy_retry()
 {
-    for case in 0..11 {
+    for case in 0..14 {
         let request = request();
         let mut response = sources_v2_wire(&request);
         let channel = response.rows.last_mut().unwrap();
@@ -665,7 +666,13 @@ async fn sources_v2_invalid_wire_or_downgrade_is_refused_without_legacy_retry()
                 extra.position = 34;
                 response.rows.push(extra);
             }
-            _ => channel.kind = HomeRowKind::Collection,
+            10 => channel.kind = HomeRowKind::Collection,
+            11 => response.continue_channel_ids = vec![Uuid::nil()],
+            12 => response.continue_channel_ids = vec![Uuid::from_u128(1); 2],
+            _ => {
+                response.continue_channel_ids =
+                    (1..=11).map(Uuid::from_u128).collect()
+            }
         }
         let (url, server) = sources_v2_server(vec![
             (body(sources_v2_advertisement(&request)), false),

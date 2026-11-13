@@ -379,6 +379,19 @@ fn transition(
             sessions[i].revision += 1;
             response_index = Some(i);
         }
+        ChannelCommand::ResumeRetained { ticket } => {
+            let i = index(sessions, ticket.channel_id)?;
+            check_revision(&sessions[i], r)?;
+            if sessions[i].status != ChannelSessionStatus::Paused {
+                return Err(conflict(
+                    "retained resume requires the current paused occurrence",
+                ));
+            }
+            check_ticket_binding(mode, &sessions[i], ticket)?;
+            directive = Some(play(mode, &mut sessions[i], r.device_id)?);
+            sessions[i].revision += 1;
+            response_index = Some(i);
+        }
         ChannelCommand::Switch {
             channel_id,
             observation,

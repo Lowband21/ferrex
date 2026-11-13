@@ -2147,6 +2147,8 @@ impl PersonalChannelCommandPort {
                 | PersonalChannelCommand::CompleteItem { .. }
                 | PersonalChannelCommand::SkipTurn { .. }
                 | PersonalChannelCommand::RetryCurrent { .. }
+                | PersonalChannelCommand::NextItem { .. }
+                | PersonalChannelCommand::PreviousItem { .. }
         );
         if !may_load && response.directive.is_some() {
             return Err(PersonalChannelError::protocol(
@@ -2480,6 +2482,48 @@ mod personal_command_tests {
             serde_json::from_slice::<PersonalChannelPlaybackTicket>(&bytes)
                 .is_err()
         );
+    }
+    #[test]
+    fn item_navigation_replay_resolves_original_without_loading_historical_directive()
+     {
+        let ticket = runtime_wire_ticket();
+        for command in [
+            PersonalChannelCommand::NextItem {
+                ticket: ticket.clone(),
+                observation: None,
+            },
+            PersonalChannelCommand::PreviousItem {
+                ticket: ticket.clone(),
+                observation: None,
+            },
+        ] {
+            let request = PersonalChannelCommandRequest {
+                command_id: Uuid::new_v4(),
+                expected_mode_revision: 1,
+                expected_session_revision: Some(1),
+                expected_definition_revision: None,
+                device_id: Uuid::new_v4(),
+                command,
+            };
+            let mut port = PersonalChannelCommandPort::default();
+            port.begin(request.clone()).unwrap();
+            assert!(port.observe_failure(&PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain
+            )));
+            assert_eq!(port.pending.as_ref(), Some(&request));
+            let mut wire = runtime_wire_response(Some(
+                ChannelPlaybackDirective::Personal(ticket.clone()),
+            ));
+            wire.receipt.command_id = request.command_id;
+            wire.receipt.replayed = true;
+            let response = normalize_personal_command_response(wire).unwrap();
+            assert!(port.acknowledge(&response, 1).unwrap());
+            assert!(port.pending.is_none());
+            assert!(
+                port.take_personal_directive().is_none(),
+                "historical receipt settles uncertainty without replaying its old native directive"
+            );
+        }
     }
     #[test]
     fn uncertain_checkpoint_does_not_block_skip_or_eof() {
