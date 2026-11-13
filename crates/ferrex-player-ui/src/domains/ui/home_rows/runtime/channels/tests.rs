@@ -1243,6 +1243,16 @@ pub(crate) async fn native_visual_home()
             row.source = None;
             // Keep ordinary media beside the channel placements; all art is local.
             row.items[0].title = "The Lighthouse".into();
+            // The visual scenario includes a playable ordinary movie. Disclose
+            // its exact action in the real Home response; a cold metadata-only
+            // DiscoveryItem intentionally does not advertise a Play control.
+            row.items[0].playback = Some(
+                ferrex_core::api::types::discovery::DiscoveryPlaybackAction {
+                    target_media_id: *row.items[0].media_id.as_uuid(),
+                    target_media_type: ferrex_core::api::types::discovery::DiscoveryMediaType::Movie,
+                    hint: ferrex_core::api::types::discovery::DiscoveryPlaybackHint::Play,
+                },
+            );
             let prototype = row.clone();
             for n in 0..4 {
                 let mut later = prototype.clone();

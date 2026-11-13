@@ -393,7 +393,9 @@ impl Frame {
             .nodes
             .iter()
             .find(|node| &node.id == id)
-            .expect("current selected native action");
+            .unwrap_or_else(|| {
+                panic!("current selected native action missing: {id:?}")
+            });
         let clipped = clipped_bounds(
             target.bounds,
             &target.regions,
@@ -3871,6 +3873,93 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
             );
         channels::tests::install_native_visual_cards(&mut frame.state).await;
         server.join().unwrap();
+        if !mode.is_tenfoot() {
+            // Match the real desktop's first redraw: the observer measures the
+            // root's clipped viewport before ordinary Home artwork is admitted.
+            // Deliver only that receipt; this capture fixture does not start
+            // unrelated subscription/network work after its bounded SDK server.
+            let mut messages = Vec::new();
+            {
+                let mut element = view(&frame.state);
+                frame.tree.diff(&element);
+                let node = element.as_widget_mut().layout(
+                    &mut frame.tree,
+                    &frame.renderer,
+                    &layout::Limits::new(Size::ZERO, frame.size),
+                );
+                element.as_widget_mut().update(
+                    &mut frame.tree,
+                    &Event::Window(iced::window::Event::RedrawRequested(
+                        std::time::Instant::now(),
+                    )),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &frame.renderer,
+                    &mut iced_test::core::clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &Rectangle::with_size(frame.size),
+                );
+            }
+            let mut receipts = 0;
+            for message in messages {
+                if let DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Library(
+                        crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(
+                            message @ home_rows::runtime::Message::LayoutVisible(_),
+                        ),
+                    ),
+                ) = message {
+                    drop(home_rows::runtime::update(&mut frame.state, message));
+                    receipts += 1;
+                }
+            }
+            assert_eq!(
+                receipts, 1,
+                "actual root must publish its desktop viewport"
+            );
+            let snapshot = home_rows::snapshot(&frame.state).unwrap();
+            let ordinary = |row_key: &str| {
+                let row = snapshot
+                    .wire()
+                    .rows
+                    .iter()
+                    .find(|row| row.row_key == row_key)
+                    .unwrap();
+                let (key, item) = snapshot.occurrences(row).next().unwrap();
+                assert_eq!(item.title, "The Lighthouse");
+                key
+            };
+            let later = ordinary("native-later-0");
+            let mixed = ordinary("continue_watching");
+            assert!(
+                home_rows::runtime::layout::desktop_visible(&frame.state)
+                    .contains(&later),
+                "second-row Lighthouse must be admitted by actual geometry"
+            );
+            // Only the wide viewport can fit four channels and the ordinary
+            // fifth card and the whole second-row poster simultaneously. The
+            // normal-height capture intentionally shows a clipped later row.
+            // Prove the full ordinary actions where they actually fit, rather
+            // than accepting an off-screen wire entry as visual evidence.
+            if name == "desktop-mixed-all-cases" {
+                frame.assert_native_action_visible(&Id::from(format!(
+                    "desktop-home-details:{}",
+                    later.presentation_id(),
+                )));
+                frame.assert_native_action_visible(&Id::from(format!(
+                    "desktop-home-action:{}:Play",
+                    mixed.presentation_id(),
+                )));
+                assert!(
+                    frame.text_bounds().0.iter().any(|(text, bounds)| text
+                        == "The Lighthouse"
+                        && bounds.x > size.width / 2.0
+                        && bounds.y >= 0.0
+                        && bounds.y + bounds.height <= size.height),
+                    "mixed ordinary Lighthouse heading must actually be rendered"
+                );
+            }
+        }
         let slots =
             home_rows::channel_slots_for_row(&frame.state, "continue_watching");
         assert_eq!(slots.len(), 4);
