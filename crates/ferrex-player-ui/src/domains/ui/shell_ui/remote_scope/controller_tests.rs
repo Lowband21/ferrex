@@ -3675,7 +3675,7 @@ impl Frame {
     fn capture_native_root(&mut self, path: &std::path::Path) {
         use iced::advanced::Renderer as _;
         for _ in 0..3 {
-            self.renderer.clear();
+            self.renderer.reset(Rectangle::with_size(self.size));
             let mut element = view(&self.state);
             self.tree.diff(&element);
             let node = element.as_widget_mut().layout(
@@ -3698,8 +3698,8 @@ impl Frame {
                 &Rectangle::with_size(self.size),
             );
             let rgba = self.renderer.screenshot(
-                Size::new(self.size.width as u32, self.size.height as u32),
-                1.0,
+                &iced_wgpu::graphics::Viewport::with_physical_size(
+                    Size::new(self.size.width as u32, self.size.height as u32), 1.0),
                 iced::Color::from_rgb8(10, 17, 23),
             );
             image::save_buffer_with_format(
@@ -3724,8 +3724,8 @@ async fn native_discovery_admin_settings_capture() {
     std::fs::create_dir_all(&output).unwrap();
     {
         let mut fonts = iced_wgpu::graphics::text::font_system().write().unwrap();
-        fonts.load_font(include_bytes!("../../../../../../../design/assets/fonts/Inter.ttf").as_slice());
-        fonts.load_font(lucide_icons::lucide_font_bytes());
+        fonts.load_font(include_bytes!("../../../../../../../design/assets/fonts/Inter.ttf").as_slice().into());
+        fonts.load_font(lucide_icons::lucide_font_bytes().into());
     }
     let state = crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     let mut frame = Frame::new(Box::new(state)).await;
@@ -3769,9 +3769,9 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
             include_bytes!(
                 "../../../../../../../design/assets/fonts/Inter.ttf"
             )
-            .as_slice(),
+            .as_slice().into(),
         );
-        fonts.load_font(lucide_icons::lucide_font_bytes());
+        fonts.load_font(lucide_icons::lucide_font_bytes().into());
     }
     let mut receipt = vec![];
     for (name, mode, size) in [
