@@ -64,7 +64,8 @@ internal fun TvHomeChannelsRow(rowKey: String, title: String, binding: TvHomeCha
     val allowed = LocalTvFocusAllowed.current
     val onVisible by rememberUpdatedState(binding.onVisibleChannels)
     val current by rememberUpdatedState(binding.isCurrent)
-    LaunchedEffect(binding.ownerKey, binding.listState, binding.channelIds) {
+    // Read visits can change while focus ownership and the actual viewport stay put.
+    LaunchedEffect(binding.ownerKey, binding.listState, binding.channelIds, binding.viewportReceiver) {
         snapshotFlow { tvHomeChannelVisibleIds(binding.channelIds, binding.listState.layoutInfo.visibleItemsInfo.map { it.key }) }
             .distinctUntilChanged().collect { ids -> if (current() && ids.isNotEmpty()) onVisible(ids) }
     }

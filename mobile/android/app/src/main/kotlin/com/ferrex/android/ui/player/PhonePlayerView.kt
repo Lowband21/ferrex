@@ -53,6 +53,13 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private var safeBottom = 0
 
     init {
+        // Media3 nests this indicator below the controller, whose center button
+        // hides it during a stalled seek. Keep the same native indicator and
+        // visibility policy, but draw it above the still-usable controls.
+        val buffering = findViewById<View>(Media3R.id.exo_buffering)
+        val bufferingLayout = FrameLayout.LayoutParams(buffering.layoutParams as FrameLayout.LayoutParams)
+        (buffering.parent as ViewGroup).removeView(buffering)
+        addView(buffering, bufferingLayout)
         // Use Media3's centered item controls. They remain visible when unavailable,
         // and their enabled state follows the fenced player command availability.
         setShowPreviousButton(true)

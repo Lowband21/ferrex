@@ -64,6 +64,7 @@ internal data class PhoneHomeChannelsRowBinding(
     val onVisibleChannels: (List<String>) -> Unit,
     val onChooseChannels: (() -> Unit)? = null,
     val onRetry: (() -> Unit)? = null,
+    val viewportReceiver: Any? = null,
 )
 
 @Composable
@@ -77,7 +78,9 @@ internal fun PhoneHomeChannelsRow(
     modifier: Modifier = Modifier,
 ) {
     val onVisible by rememberUpdatedState(binding.onVisibleChannels)
-    LaunchedEffect(binding.listState, binding.channelIds) {
+    // Lazy item subcomposition can deliver a viewport after the parent read visit retires.
+    // Replay the unchanged viewport to its replacement; IDs still pass owner admission.
+    LaunchedEffect(binding.listState, binding.channelIds, binding.viewportReceiver) {
         snapshotFlow {
             binding.listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
                 .filter { it in binding.channelIds }.take(20)

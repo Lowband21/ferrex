@@ -848,6 +848,70 @@ class ChannelFeatureAdapterTest {
         rig.adapter.edit(rig.key(), ChannelFormEdit.TurnLengthEdit(TurnLength.EpisodeCount(3)))
         assertFalse(rig.adapter.previewCurrent(rig.key())); assertTrue(rig.transport.mutations.isEmpty())
     }
+    @Test fun coldCrossKindPlayUsesTypedTakeoverAndRetainsOwnedRefusedAndUnknownOutcomeFences() = runTest {
+        for (personalTarget in listOf(true, false)) {
+            val delegate = FakeChannelTransport(); val binding = channelBinding(); val runtime = FeatureRuntime()
+            val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Finite", 1000, 0, finiteTicket().media_id)
+            val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash",
+                FinitePreviewRequest("Finite", CH_CHANNEL, source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+            val finite = ChannelDocument.Finite(FiniteChannelDefinition(CH_SOURCE, 1, 1, preview, false))
+            val personal = ChannelDocument.Personal(personalDefinition())
+            val finiteSession = ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_SOURCE, 2,
+                ChannelLineup(CH_TURN, 1, "hash", listOf(entry)), 0, true, 700, 1000, FiniteSessionStatus.Paused))
+            val personalSession = ChannelSessionDocument.Personal(personalSession().copy(status = PersonalSessionStatus.Paused, ticket = null))
+            val target = if (personalTarget) CH_CHANNEL else CH_SOURCE
+            val outgoing = if (personalTarget) CH_SOURCE else CH_CHANNEL
+            val requests = mutableListOf<ChannelMutation>()
+            val answer = CompletableDeferred<ChannelResult<ChannelMutationValue>>()
+            val transport = object : ChannelTransport by delegate {
+                override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(finite, personal))
+                override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(
+                    ChannelModeResponse(ChannelMode(3, outgoing, CH_DEVICE, 3), listOf(finiteSession, personalSession)))
+                override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(
+                    if (channelId == CH_SOURCE) finite else personal)
+                override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(
+                    if (channelId == CH_SOURCE) finiteSession else personalSession)
+                override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+                    requests += mutation; return answer.await()
+                }
+            }
+            val effects = RecordingChannelEffects()
+            val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { it == binding }, effects)
+            val feature = ChannelFeatureAdapter(controller, FeatureSources(), runtime, { _, _, _ -> null }, backgroundScope)
+            controller.bind(binding); runCurrent(); controller.open(target); runCurrent()
+            val fence = feature.snapshot().fence!!
+            runtime.owned = if (personalTarget) ChannelPlaybackContext.Finite(binding, 3, 2, finiteTicket().copy(channel_id = CH_SOURCE))
+                else ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+            assertEquals("channel_cross_kind_switch_unavailable", feature.snapshot().board!!.localPlay.reason)
+            assertTrue(feature.playLocal(fence) is ApiResult.HttpError); assertTrue(requests.isEmpty())
+            runtime.owned = null
+            runtime.refused = if (personalTarget) ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+                else ChannelPlaybackContext.Finite(binding, 3, 2, finiteTicket().copy(channel_id = CH_SOURCE))
+            assertEquals("channel_launch_retry_stale", feature.snapshot().board!!.localPlay.reason)
+            assertTrue(feature.playLocal(fence) is ApiResult.HttpError); assertTrue(requests.isEmpty())
+            runtime.refused = null
+            assertEquals(ChannelLocalPlayAction.TakeOver, feature.snapshot().board!!.localPlay.action)
+            assertTrue(feature.playLocal(fence) is ApiResult.Success); runCurrent()
+            val original = controller.admittedState().pending!!
+            assertEquals(original.mutation, requests.single())
+            if (personalTarget) {
+                val request = channelRequestJson.decodeFromString<PersonalCommandRequest>(original.mutation.body)
+                assertEquals(PersonalCommand.TakeOver(target), request.command)
+                assertEquals(3L, request.expected_mode_revision); assertEquals(2L, request.expected_session_revision)
+            } else {
+                val request = channelRequestJson.decodeFromString<FiniteCommandRequest>(original.mutation.body)
+                assertEquals(FiniteCommand.TakeOver(target), request.command)
+                assertEquals(3L, request.expected_mode_revision); assertEquals(2L, request.expected_session_revision)
+            }
+            assertTrue(feature.playLocal(fence) is ApiResult.HttpError); assertEquals(1, requests.size)
+            answer.complete(ChannelResult.Failure(ChannelFailure("fixture_unknown", null, ChannelDelivery.Uncertain, original.mutation.operationId)))
+            runCurrent()
+            assertEquals(original.mutation, controller.admittedState().pending!!.mutation)
+            assertTrue(feature.playLocal(fence) is ApiResult.HttpError); assertEquals(1, requests.size)
+            assertTrue(runtime.switches.isEmpty()); assertTrue(effects.playback.isEmpty())
+        }
+    }
+
     @Test fun finiteAndPersonalRoutesRemainTypedAndReadTicketsCannotEnableRuntimeSteering() {
         val binding = channelBinding(); val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Derek", 1000, 0, CollectionMediaId("series", CH_MEDIA))
         val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL, source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
@@ -862,7 +926,9 @@ class ChannelFeatureAdapterTest {
         val remote = channelFeatureReadModel(state, null, emptyList(), ChannelRuntimeReadState(false), { _, _, _ -> null }, 100)
         assertNull(remote.board!!.localPlay.action)
         val conflict = state.copy(mode = ChannelMode(3, CH_SOURCE, CH_DEVICE, 3))
-        assertEquals("channel_cross_kind_switch_unavailable", channelFeatureReadModel(conflict, null, emptyList(), ChannelRuntimeReadState(true), { _, _, _ -> null }, 100).board!!.localPlay.reason)
+        assertEquals(ChannelLocalPlayAction.TakeOver, channelFeatureReadModel(conflict, null, emptyList(), ChannelRuntimeReadState(true), { _, _, _ -> null }, 100).board!!.localPlay.action)
+        val owned = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket().copy(ticket = personalTicket().ticket.copy(channel_id = CH_SOURCE)))
+        assertEquals("channel_cross_kind_switch_unavailable", channelFeatureReadModel(conflict, null, emptyList(), ChannelRuntimeReadState(true, owned), { _, _, _ -> null }, 100).board!!.localPlay.reason)
     }
     @Test fun applyUpcomingRetainsProtectedOccurrencesAndSendsOneOrderedCommandWithCurrentCas() = runTest {
         val current = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Current", 1000, 0, finiteTicket().media_id)

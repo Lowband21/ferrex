@@ -17,7 +17,8 @@ internal data class HomeChannelRowReadBinding(val row: HomeRow, val channelIds: 
     val presentation: ChannelHomePresentation?, val listState: LazyListState, val current: () -> Boolean,
     val cardCurrent: (ChannelHomeCardPresentation) -> Boolean, val identityCurrent: (ChannelHomeCardPresentation) -> Boolean,
     val onVisibleChannels: (List<String>) -> Unit, val onRetry: () -> Unit,
-    val configuredRowKey: String?, val configuredIds: List<String>, val continueRowKey: String?, val continueIds: List<String>)
+    val configuredRowKey: String?, val configuredIds: List<String>, val continueRowKey: String?, val continueIds: List<String>,
+    val viewportReceiver: Any)
 internal data class HomeChannelLocalPlayAction(val label: String, val onPlay: () -> Boolean)
 internal typealias HomeChannelLocalPlayFactory =
     (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Unit) -> HomeChannelLocalPlayAction?
@@ -146,5 +147,5 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
                 visit.key = feature.homeSummarySnapshot().key; lifetime.current = visit
             }
         } }, configuredRowKey = source.configuredRowKey, configuredIds = source.configuredIds,
-        continueRowKey = source.continueRowKey, continueIds = source.continueIds)
+        continueRowKey = source.continueRowKey, continueIds = source.continueIds, viewportReceiver = visit)
 }

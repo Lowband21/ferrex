@@ -26,7 +26,8 @@ internal fun rememberPhoneHomeChannelRows(rendered: HomeState, currentHome: () -
     return buildMap {
         read.configuredRowKey?.let { key -> put(key, PhoneHomeChannelsRowBinding(read.configuredIds,
             read.presentation, read.listState, actions, read.onVisibleChannels,
-            onChooseChannels = { if (read.current()) onChoose() }, onRetry = read.onRetry)) }
+            onChooseChannels = { if (read.current()) onChoose() }, onRetry = read.onRetry,
+            viewportReceiver = read.viewportReceiver)) }
         read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
             put(key, PhoneHomeChannelsRowBinding(read.continueIds, read.presentation, continuingState, actions,
                 onVisibleChannels = {}, onRetry = read.onRetry))

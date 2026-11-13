@@ -199,8 +199,13 @@ private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeRea
     }
     if (mode.active_channel_id != null && mode.active_channel_id != document.id) {
         val active = state.definitions.find { it.id == mode.active_channel_id }
-        if (active == null || (active is ChannelDocument.Personal) != (document is ChannelDocument.Personal))
-            return ChannelLocalPlayPlan(null, "channel_cross_kind_switch_unavailable")
+        if (active == null) return ChannelLocalPlayPlan(null, "channel_cross_kind_switch_unavailable")
+        if ((active is ChannelDocument.Personal) != (document is ChannelDocument.Personal)) {
+            // A cold client has no owned native sample to checkpoint. The target's typed
+            // TakeOver atomically releases the saved source; a live local owner still needs capture.
+            return if (runtime.ownedContext == null) ChannelLocalPlayPlan(ChannelLocalPlayAction.TakeOver)
+                else ChannelLocalPlayPlan(null, "channel_cross_kind_switch_unavailable")
+        }
         val owned = runtime.ownedContext
         if (owned != null) {
             val outgoing = when (owned) {

@@ -1211,7 +1211,8 @@ internal fun TvHomeScreen(
             read.configuredRowKey?.let { key ->
                 homeFeature.rows.singleOrNull { it.key == key }?.let { homeRailStates[it.surfaceKey] = read.listState }
                 put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
-                    read.configuredIds, read.presentation, read.listState, actions, read.current, read.onVisibleChannels, read.onRetry))
+                    read.configuredIds, read.presentation, read.listState, actions, read.current, read.onVisibleChannels, read.onRetry,
+                    viewportReceiver = read.viewportReceiver))
             }
             read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
                 put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,

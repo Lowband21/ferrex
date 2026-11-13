@@ -20,4 +20,5 @@ internal data class TvHomeChannelsRowBinding(
     val isCurrent: () -> Boolean,
     val onVisibleChannels: (List<String>) -> Unit,
     val onRetry: (() -> Unit)? = null,
+    val viewportReceiver: Any? = null,
 )
