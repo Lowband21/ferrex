@@ -743,11 +743,14 @@ impl HubCore {
             }
             return;
         }
-        let earlier = if let Intent::Move { session, .. } = intent {
-            self.pending.iter().filter_map(|(k, p)|
-                (k.controller.account_id == key.controller.account_id && matches!(p.intent, Intent::Move { session: s, .. } if s == session)).then_some(*k)).collect::<Vec<_>>()
-        } else {
-            Vec::new()
+        // Human controls supersede the handoff before their original operation
+        // is dispatched. Internal fallback Control commands never enter here.
+        let earlier = match &intent {
+            Intent::Move { session, .. } | Intent::Control { session, .. } => self.pending.iter()
+                .filter_map(|(k, p)| (k.controller.account_id == key.controller.account_id
+                    && matches!(p.intent, Intent::Move { session: s, .. } if s == *session)).then_some(*k))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
         };
         let duration =
             if matches!(intent, Intent::Control { .. } | Intent::Volume { .. })
@@ -926,7 +929,7 @@ impl HubCore {
                     owner_rev: issued, ..
                 } = command.body
                 && self
-                    .current_source(&p)
+                    .restorable_source(&p)
                     .is_some_and(|s| s.owner_rev <= issued)
                 && let Some(owner_rev) =
                     self.mint(key.controller.account_id, source.session.id, now)
@@ -936,7 +939,7 @@ impl HubCore {
                     b"restore-source",
                     CommandBody::Adopt {
                         session: source.session.id,
-                        item: source.session.item.clone(),
+                        item: self.restorable_source(&p).unwrap().item,
                         owner_rev,
                     },
                 );
@@ -1118,6 +1121,17 @@ impl HubCore {
         let Some(key) = matched else {
             return;
         };
+        let pending = &self.pending[&key];
+        if Self::ordinary_move(pending) && self.move_source_replaced(pending) {
+            self.finish(
+                key,
+                IntentOutcome::Failed {
+                    reason: FailedReason::Superseded,
+                },
+                now,
+            );
+            return;
+        }
         if let CommandResult::Err { detail } = result {
             if self.pending[&key].failure.is_some()
                 || matches!(
@@ -1275,6 +1289,27 @@ impl HubCore {
             && a.role == b.role
             && a.rendering == b.rendering
             && a.timeline == b.timeline
+    }
+    fn ordinary_move(p: &Pending) -> bool {
+        matches!(p.intent, Intent::Move { .. })
+            && p.source
+                .as_ref()
+                .is_some_and(|s| s.session.channel.is_none())
+    }
+    fn restorable_source(&self, p: &Pending) -> Option<Session> {
+        let source = p.source.as_ref()?;
+        self.devices
+            .get(&source.key)
+            .filter(|d| d.link.is_some())?
+            .state
+            .session
+            .as_ref()
+            .filter(|s| {
+                s.id == source.session.id
+                    && s.role == Role::Leader
+                    && s.timeline.clock_id == self.boot_id
+            })
+            .cloned()
     }
     fn current_source(&self, p: &Pending) -> Option<Session> {
         let source = p.source.as_ref()?;
@@ -1581,6 +1616,16 @@ impl HubCore {
                 self.finish(key, outcome, now);
                 continue;
             }
+            if Self::ordinary_move(&p) && self.move_source_replaced(&p) {
+                self.finish(
+                    key,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::Superseded,
+                    },
+                    now,
+                );
+                continue;
+            }
             if self.converge(key, now) {
                 continue;
             }
@@ -1864,7 +1909,60 @@ impl HubCore {
             })
         })
     }
-    fn begin(&mut self, key: IntentKey, p: Pending, now: Now) {
+    fn begin(&mut self, key: IntentKey, mut p: Pending, now: Now) {
+        if let Intent::Move { session, .. } = &p.intent
+            && self.pending.iter().any(|(other, pending)|
+                other.controller.account_id == key.controller.account_id
+                    && matches!(pending.intent, Intent::Control { session: id, .. } if id == *session)) {
+            // A newly requested Move may follow a human control, never cross its
+            // still-in-flight native action or acknowledgement.
+            return;
+        }
+        if let Intent::Control { session, action } = &p.intent {
+            let session = *session;
+            // Source recovery may already have executed while its report is
+            // delayed. Neither the old owner nor a new owner is assumed here.
+            let restoring = self.devices.iter().any(|(device, state)|
+                device.account_id == key.controller.account_id
+                    && state.tie_adopt.as_ref().is_some_and(|command|
+                        matches!(command.body, CommandBody::Adopt { session: id, .. } if id == session)));
+            let settling_move = self.pending.iter().any(|(other, pending)|
+                other.controller.account_id == key.controller.account_id
+                    && pending.failure.is_some()
+                    && matches!(pending.intent, Intent::Move { session: id, .. } if id == session));
+            if restoring || settling_move {
+                return;
+            }
+            let Some(source) =
+                self.renderer(key.controller.account_id, session)
+            else {
+                self.finish(
+                    key,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::SessionGone,
+                    },
+                    now,
+                );
+                return;
+            };
+            if matches!(action, Action::Seek { item, .. } | Action::Next { from_item: item }
+                if source.session.item.id != *item)
+            {
+                self.finish(
+                    key,
+                    IntentOutcome::Failed {
+                        reason: FailedReason::ItemMismatch,
+                    },
+                    now,
+                );
+                return;
+            }
+            p.target = source.key;
+            p.source = Some(source);
+            let retained = self.pending.get_mut(&key).unwrap();
+            retained.target = p.target;
+            retained.source = p.source.clone();
+        }
         let Some(d) = self.devices.get(&p.target) else {
             self.finish(
                 key,
@@ -2127,29 +2225,35 @@ impl HubCore {
             .copied()
             .collect();
         for key in keys {
-            let valid =
-                self.devices[&key].tie_adopt.as_ref().is_none_or(|command| {
-                    if let CommandBody::Adopt {
-                        session,
-                        owner_rev,
-                        item,
-                        ..
-                    } = &command.body
-                    {
-                        self.devices[&key].link.is_some()
-                            && renderers.iter().any(|(k, s)| {
-                                *k == key
-                                    && s.id == *session
-                                    && s.item == *item
-                                    && s.owner_rev < *owner_rev
-                            })
-                            && !renderers.iter().any(|(_, s)| {
-                                s.id == *session && s.owner_rev >= *owner_rev
-                            })
-                    } else {
-                        false
-                    }
-                });
+            // A queue continuation keeps the natural owner while replacing its
+            // item. Carry an already-issued restoration fence onto that current
+            // item; an obsolete-item Adopt would otherwise be a permanent no-op.
+            if let Some(mut command) = self.devices[&key].tie_adopt.clone()
+                && let CommandBody::Adopt {
+                    session,
+                    owner_rev,
+                    item,
+                } = &mut command.body
+                && let Some(current) = self.devices[&key].state.session.as_ref()
+                && current.id == *session
+                && current.item != *item
+                && current.owner_rev < *owner_rev
+            {
+                command.id =
+                    Uuid::new_v5(&command.id, current.item.id.as_bytes());
+                *item = current.item.clone();
+                self.devices.get_mut(&key).unwrap().tie_adopt = Some(command);
+            }
+            let valid = self.devices[&key].tie_adopt.as_ref().is_none_or(|command| {
+                if let CommandBody::Adopt { session, owner_rev, .. } = &command.body {
+                    self.devices[&key].link.is_some()
+                        // Loading/temporary absence during same-owner EOF is
+                        // not positive evidence that restoration was applied.
+                        && self.devices[&key].state.session.as_ref().is_none_or(|s|
+                            s.id == *session && s.owner_rev < *owner_rev)
+                        && !renderers.iter().any(|(_, s)| s.id == *session && s.owner_rev >= *owner_rev)
+                } else { false }
+            });
             if !valid {
                 self.devices.get_mut(&key).unwrap().tie_adopt = None;
             }
