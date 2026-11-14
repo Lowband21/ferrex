@@ -871,13 +871,21 @@ internal class PlaybackSessionHost(
         return session.nativeEnd?.takeIf { it.launch == launchId && it.generation == generation && generation == nativeGeneration && it.route == activeRoute }
     }
 
+    /** The native terminal segment, independent of volume/mute input counters. */
+    internal fun channelNativeEnd(expected: ChannelExecutionContext): NativePlaybackEnd? {
+        val session = live?.takeIf { it.context === expected && it.terminalReported } ?: return null
+        return session.nativeEnd?.takeIf { session.id == launchId && it.launch == launchId &&
+            it.generation == nativeGeneration && it.route == activeRoute }
+    }
+
+    /** Activity/replay consumes this exact terminal object even when owner/generation stays equal. */
+    internal fun retainsChannelEnd(expected: ChannelExecutionContext, end: NativePlaybackEnd): Boolean =
+        channelNativeEnd(expected) === end
+
     /** Retire the actual ended channel picture without writing Exit or touching its command journal. */
-    internal fun finishEndedChannel(expected: ChannelExecutionContext, id: Long, generation: Long, input: Long): Boolean {
-        val session = live?.takeIf { it.id == id && it.context === expected && it.terminalReported } ?: return false
-        val end = session.nativeEnd ?: return false
-        if (launchId != id || nativeGeneration != generation || localMutationSequence != input ||
-            end.launch != id || end.generation != generation || end.route != activeRoute) return false
-        finish(id, authorized = false, priorityStop = true, flushChannel = false)
+    internal fun finishEndedChannel(expected: ChannelExecutionContext, end: NativePlaybackEnd): Boolean {
+        if (!retainsChannelEnd(expected, end)) return false
+        finish(end.launch, authorized = false, priorityStop = true, flushChannel = false)
         return true
     }
 

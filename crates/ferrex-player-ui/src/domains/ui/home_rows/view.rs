@@ -659,7 +659,7 @@ fn row_header<'a>(
         let message: UiMessage = LibraryUiMessage::HomeRows(message).into();
         let control = button(icon_text_with_size(symbol, sizes.scale(20.0)))
             .padding(sizes.scale(8.0))
-            .style(theme::Button::Secondary.style())
+            .style(theme::Button::HeaderIcon.style())
             .on_press(message.clone());
         hint_tooltip(
             keyboard_action_with_id(
@@ -713,7 +713,7 @@ fn row_header<'a>(
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
             ))
             .padding([sizes.scale(12.0), sizes.scale(8.0)])
-            .height(sizes.scale(96.0))
+            .height(sizes.scale(64.0))
             .width(Length::Fill)
             .into()
         });

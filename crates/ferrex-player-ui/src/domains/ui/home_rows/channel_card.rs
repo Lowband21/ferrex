@@ -213,6 +213,12 @@ pub fn view_continue<'a>(
     ]
     .width(size.width)
     .height(art_height);
+    let art: Element<'a, UiMessage> = match props.open.clone() {
+        Some(message) => {
+            keyboard_action_with_id(art, message, scale, props.ids.body.clone())
+        }
+        None => container(art).id(props.ids.body.clone()).into(),
+    };
     let reading = column![
         container(
             text(current)
@@ -245,12 +251,7 @@ pub fn view_continue<'a>(
             },
             ..Default::default()
         });
-    let body: Element<'a, UiMessage> = match props.open {
-        Some(message) => {
-            keyboard_action_with_id(body, message, scale, props.ids.body)
-        }
-        None => container(body).id(props.ids.body).into(),
-    };
+    let body: Element<'a, UiMessage> = body.into();
     let description = format!(
         "{}{}{}",
         props.title,
@@ -347,7 +348,7 @@ fn collage<'a>(
                 .height(height)
                 .style(move |_| container::Style {
                     background: Some(
-                        iced::gradient::Linear::new(iced::Radians(0.0))
+                        iced::gradient::Linear::new(iced::Radians::PI / 2.0)
                             .add_stop(0.0, ink.scale_alpha(0.0))
                             .add_stop(0.5, ink.scale_alpha(0.65))
                             .add_stop(1.0, ink.scale_alpha(0.0))
@@ -369,7 +370,7 @@ fn collage<'a>(
             .height(height)
             .style(move |_| container::Style {
                 background: Some(
-                    iced::gradient::Linear::new(iced::Radians::PI / 2.0)
+                    iced::gradient::Linear::new(iced::Radians::PI)
                         .add_stop(0.4, ink.scale_alpha(0.0))
                         .add_stop(0.75, ink.scale_alpha(0.65))
                         .add_stop(1.0, ink.scale_alpha(0.96))

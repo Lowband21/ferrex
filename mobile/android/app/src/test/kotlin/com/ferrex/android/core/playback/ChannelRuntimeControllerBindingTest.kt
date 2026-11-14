@@ -503,6 +503,117 @@ class ChannelRuntimeControllerBindingTest {
         }
     }
 
+    private fun terminalControlNative(onSeek: () -> Unit = {}): androidx.media3.common.Player {
+        var volume = 1f
+        val commands = androidx.media3.common.Player.Commands.Builder().addAll(
+            androidx.media3.common.Player.COMMAND_GET_VOLUME, androidx.media3.common.Player.COMMAND_SET_VOLUME,
+            androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
+        return java.lang.reflect.Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)) { self, method, args -> when (method.name) {
+                "getApplicationLooper" -> android.os.Looper.getMainLooper()
+                "getAvailableCommands" -> commands
+                "isCommandAvailable" -> commands.contains(args!![0] as Int)
+                "getVolume" -> volume
+                "setVolume" -> { volume = args!![0] as Float; null }
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> 700L
+                "getDuration", "getBufferedPosition" -> 1000L
+                "getPlayWhenReady", "isPlaying" -> true
+                "seekTo" -> { onSeek(); null }
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.get(0)
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    java.lang.Double.TYPE -> 0.0
+                    else -> null
+                }
+            } } as androidx.media3.common.Player
+    }
+
+    @Test fun volumeAndMutePreserveEofAdvancementAndFailureOrDeadlineRetirement() = runTest(dispatcher) {
+        for (personal in listOf(false, true)) for (outcome in listOf("success", "failure", "deadline")) {
+            val reply = CompletableDeferred<Unit>()
+            val f = Fixture(this, StandardTestDispatcher(testScheduler), native = terminalControlNative(), transportPort = { delegate ->
+                playbackTransport(personal, delegate, advanceAtEof = true) { mutation ->
+                    if (mutation.commandKind in setOf("advance", "complete_item")) {
+                        reply.await()
+                        if (outcome == "failure") ChannelResult.Failure(ChannelFailure("channel_request_uncertain", 503,
+                            ChannelDelivery.Uncertain, mutation.operationId)) else null
+                    } else null
+                }
+            })
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                    else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                runCurrent(); f.events.ended(); runCurrent()
+                val execution = f.host.context as ChannelExecutionContext
+                val end = f.host.channelNativeEnd(execution)!!
+                val original = f.binding.controller.admittedState().pending!!.mutation
+                val input = f.host.localMutationSequence
+                assertTrue(f.host.dispatchControl(PlaybackControl.Volume(0.4f)))
+                assertTrue(f.host.dispatchControl(PlaybackControl.Muted(true)))
+                assertTrue(f.host.localMutationSequence > input)
+                assertTrue(f.host.retainsChannelEnd(execution, end))
+                if (outcome == "deadline") {
+                    advanceTimeBy(5_001); runCurrent()
+                    assertNull(f.host.activeRoute)
+                    assertEquals(original, f.store.records.values.single().mutation)
+                }
+                reply.complete(Unit); runCurrent()
+                assertEquals(if (outcome == "success") 2 else 1, f.preparations)
+                if (outcome != "success") assertNull(f.host.activeRoute)
+                assertEquals(1, f.transport.mutations.count { it.operationId == original.operationId })
+                assertFalse(f.kinds().contains("exit"))
+                if (outcome == "failure") assertEquals(original, f.store.records.values.single().mutation)
+                else assertNull(f.binding.controller.admittedState().pending)
+            } finally { reply.complete(Unit); f.close(); runCurrent() }
+        }
+    }
+
+    @Test fun acknowledgedEofCannotAutoplayOverActivityInTheSameNativeGeneration() = runTest(dispatcher) {
+        for (personal in listOf(false, true)) for (receiverSeek in listOf(false, true)) {
+            val reply = CompletableDeferred<Unit>()
+            lateinit var f: Fixture
+            f = Fixture(this, StandardTestDispatcher(testScheduler), native = terminalControlNative { f.events.activity() }, transportPort = { delegate ->
+                playbackTransport(personal, delegate, advanceAtEof = true) { mutation ->
+                    if (mutation.commandKind in setOf("advance", "complete_item")) reply.await()
+                    null
+                }
+            })
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                    else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                runCurrent(); f.events.ended(); runCurrent()
+                val execution = f.host.context as ChannelExecutionContext
+                val launch = f.host.launchId
+                val generation = f.host.nativeGeneration
+                val input = f.host.localMutationSequence
+                val original = f.binding.controller.admittedState().pending!!.mutation
+                val end = f.host.channelNativeEnd(execution)!!
+                assertTrue(f.host.retainsChannelEnd(execution, end))
+                if (receiverSeek) assertTrue(f.host.dispatchControl(PlaybackControl.Seek(200), origin = PlaybackInputOrigin.Receiver))
+                else f.events.activity()
+                runCurrent()
+                assertSame(execution, f.host.context)
+                assertEquals(launch, f.host.launchId)
+                assertEquals(generation, f.host.nativeGeneration)
+                assertEquals(input, f.host.localMutationSequence)
+                assertFalse(f.host.retainsChannelEnd(execution, end))
+                reply.complete(Unit); runCurrent()
+                assertEquals("the acknowledged old EOF cannot prepare over the resumed segment", 1, f.preparations)
+                assertNull(f.binding.controller.admittedState().pending)
+                assertTrue(f.store.records.isEmpty())
+                assertEquals(1, f.transport.mutations.count { it.operationId == original.operationId })
+                assertTrue(f.acknowledgements.any { it.operationId == original.operationId })
+            } finally { reply.complete(Unit); f.close(); runCurrent() }
+        }
+    }
+
     @Test fun invalidCheckpointAndEofReceiptsReleaseAdmissionForRetryDiscardAndExit() = runTest(dispatcher) {
         for (discard in listOf(false, true)) {
             val f = Fixture(this, StandardTestDispatcher(testScheduler))

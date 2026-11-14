@@ -4038,6 +4038,14 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                 .action_id(home_rows::ChannelAction::PlayOrResume)
                 .expect("qualified first Resume action"),
         );
+        let body_id = slots[0].action_id(home_rows::ChannelAction::Open).unwrap();
+        let measurement = frame.measurement();
+        let artwork_action = measurement.nodes.iter().find(|node| node.id == body_id).unwrap();
+        let programme = texts.0.iter().find(|(text, bounds)| text == "The Lighthouse"
+            && bounds.x >= artwork_action.bounds.x && bounds.x < artwork_action.bounds.x + artwork_action.bounds.width
+            && bounds.y >= artwork_action.bounds.y + artwork_action.bounds.height).expect("programme below artwork focus");
+        assert!(artwork_action.bounds.y + artwork_action.bounds.height <= programme.1.y,
+            "native channel focus must exclude programme captions");
         frame.capture_native_root(&output.join(format!("{name}.png")));
         if !mode.is_tenfoot() {
             let info = Id::from("home-row-info:continue_watching");

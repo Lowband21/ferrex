@@ -78,7 +78,7 @@ pub fn sections(state: &State, specs: &[RowSpec]) -> Vec<Section> {
             };
             let height = height
                 + if super::runtime::row_info_open(state, &spec.key.query) {
-                    96.0 * scale
+                    64.0 * scale
                 } else {
                     0.0
                 };

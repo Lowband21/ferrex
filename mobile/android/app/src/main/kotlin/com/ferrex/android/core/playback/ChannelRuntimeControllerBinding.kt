@@ -406,14 +406,12 @@ internal class ChannelRuntimeControllerBinding(
         }
         val eof = (command as? ChannelRuntimeCommand.Finite)?.command.let { it is FiniteCommand.Advance && it.reason == FiniteAdvanceReason.Eof } ||
             (command as? ChannelRuntimeCommand.Personal)?.command.let { it is PersonalCommand.CompleteItem && it.reason == PersonalCompletionReason.Eof }
-        val execution = host.context
-        val launch = host.launchId
-        val generation = host.nativeGeneration
-        val input = host.localMutationSequence
+        val execution = host.context as? ChannelExecutionContext
+        val end = execution?.let(host::channelNativeEnd)
         // Settlement may outlive its ended presentation. Publish the original receipt,
-        // but never autoplay its directive into a replacement or an exited caller.
-        val continuationCurrent = { !eof || (host.context === execution && host.launchId == launch &&
-            host.nativeGeneration == generation && host.localMutationSequence == input) }
+        // but never autoplay after replacement, exit, or native activity on this same player.
+        // Volume and mute do not consume the retained terminal segment.
+        val continuationCurrent = { !eof || (execution != null && end != null && host.retainsChannelEnd(execution, end)) }
         // Bound unsent samples; reserve a slot for the one terminal/steering event. No new journal.
         if (checkpoint && (waiting > 0 || controller.admittedState().let { it.pending != null || it.sending })) return ApiResult.Success(Unit)
         if (waiting >= if (checkpoint) 1 else 9) return ApiResult.NetworkError("Channel observation admission capacity reached")

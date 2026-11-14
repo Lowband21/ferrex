@@ -143,12 +143,10 @@ internal class ChannelPlaybackExecutionAdapter(
             // Bound the ended presentation independently of the durable command. A
             // timeout never cancels/replays its uncertain submission or clears its journal.
             val execution = attempt.context
-            val launch = host.launchId
-            val generation = host.nativeGeneration
-            val input = host.localMutationSequence
+            val end = host.channelNativeEnd(execution)
             fun retireEnded() {
-                if (eof && active === attempt && attempt.sourceEpoch == epoch) {
-                    host.finishEndedChannel(execution, launch, generation, input)
+                if (eof && end != null && active === attempt && attempt.sourceEpoch == epoch) {
+                    host.finishEndedChannel(execution, end)
                 }
             }
             processScope.launch(start = CoroutineStart.UNDISPATCHED) {
