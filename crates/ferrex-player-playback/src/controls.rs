@@ -47,6 +47,7 @@ fn icon_button(
         Icon::Gauge => "Video quality",
         Icon::Settings => "Player settings",
         Icon::Radio => "Now playing on your devices",
+        Icon::ListVideo => "Channel lineup",
         _ => "Player control",
     };
     let btn: iced::widget::Button<
@@ -402,23 +403,34 @@ impl PlayerDomainState {
                     Some(PlayerMessage::OpenOutputPicker),
                     scale
                 ),
-                tooltip(
-                    button(text("Up next").size(14.0 * scale))
-                        .on_press_maybe(
+                if self.queue.as_ref().is_some_and(|queue| queue.facts.source
+                    == ferrex_presentation::queue::QueueSource::Channel)
+                {
+                    icon_button(
+                        Icon::ListVideo,
+                        Some(PlayerMessage::ToggleQueue),
+                        scale,
+                    )
+                } else {
+                    tooltip(
+                        button(text("Up next").size(14.0 * scale))
+                            .on_press_maybe(
+                                self.queue
+                                    .as_ref()
+                                    .map(|_| PlayerMessage::ToggleQueue),
+                            )
+                            .style(theme::button_transparent)
+                            .padding(8.0 * scale),
+                        text(
                             self.queue
                                 .as_ref()
-                                .map(|_| PlayerMessage::ToggleQueue)
-                        )
-                        .style(theme::button_transparent)
-                        .padding(8.0 * scale),
-                    text(
-                        self.queue
-                            .as_ref()
-                            .map(|queue| queue.up_next_label.clone())
-                            .unwrap_or_else(|| "Play queue".into())
-                    ),
-                    tooltip::Position::Top,
-                ),
+                                .map(|queue| queue.up_next_label.clone())
+                                .unwrap_or_else(|| "Play queue".into()),
+                        ),
+                        tooltip::Position::Top,
+                    )
+                    .into()
+                },
                 icon_button(
                     if self.is_muted {
                         Icon::VolumeX

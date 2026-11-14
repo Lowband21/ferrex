@@ -2203,11 +2203,16 @@ pub(crate) fn with_player_recovery<'a>(
     };
     let channels = &state.domains.ui.state.channels;
     let controller = &channels.personal_playback;
-    let problem = controller
+    let Some(problem) = controller
         .error
         .as_ref()
         .map(ToString::to_string)
-        .or_else(|| channels.error.clone());
+        .or_else(|| channels.error.clone())
+    else {
+        // Healthy channel information belongs to the requested lineup panel.
+        // This wrapper owns blocking recovery only, on every player root.
+        return content;
+    };
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
     let mut status =
@@ -2269,7 +2274,6 @@ pub(crate) fn with_player_recovery<'a>(
             status = status.push(text(next).size(sizes.scale_font(16.0)));
         }
     }
-    let recovery_visible = problem.is_some();
     let back: DomainMessage = UiMessage::from(if personal {
         ChannelsMessage::PersonalPlayback(
             personal_playback::Message::RecoverControl { skip: false },
@@ -2278,7 +2282,7 @@ pub(crate) fn with_player_recovery<'a>(
         ChannelsMessage::RecoverControl { skip: false }
     })
     .into();
-    if let Some(problem) = problem {
+    {
         let message = |kind| -> DomainMessage { UiMessage::from(kind).into() };
         let retry = message(if personal {
             ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry)
@@ -2335,21 +2339,17 @@ pub(crate) fn with_player_recovery<'a>(
             crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes),
         ))
         .into();
-    if recovery_visible {
-        let surface = super::shell_ui::remote_scope::player_recovery(
-            state,
-            surface,
-            iced::widget::Id::from("channel-player-retry"),
-            back,
-        );
-        crate::domains::ui::widgets::modal_scope::optional_modal_scope(
-            content,
-            Some(surface),
-            |_, _, _, _| None,
-        )
-    } else {
-        iced::widget::stack![content, surface].into()
-    }
+    let surface = super::shell_ui::remote_scope::player_recovery(
+        state,
+        surface,
+        iced::widget::Id::from("channel-player-retry"),
+        back,
+    );
+    crate::domains::ui::widgets::modal_scope::optional_modal_scope(
+        content,
+        Some(surface),
+        |_, _, _, _| None,
+    )
 }
 use ferrex_player_playback::channel_mode as engine;
 

@@ -289,6 +289,13 @@ impl Frame {
                         DomainMessage::Connection(message),
                     );
                 }
+                DomainMessage::Player(message) => {
+                    return crate::domains::player::update::update_player(
+                        &mut self.state,
+                        message,
+                    )
+                    .task;
+                }
                 DomainMessage::Remote(message) => {
                     return crate::update::update(
                         &mut self.state,

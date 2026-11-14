@@ -967,13 +967,36 @@ fn overlay(
             &focused_id,
             scale,
         ),
-        command_button(
-            QUEUE_ID,
-            "Up next",
-            PlayerMessage::ToggleQueue,
-            &focused_id,
-            scale
-        ),
+        if channel_lineup(player) {
+            crate::domains::ui::views::components::primitives::hint_tooltip(
+                command_control(
+                    QUEUE_ID,
+                    text(Icon::ListVideo.unicode())
+                        .font(lucide_font())
+                        .size(27.0 * scale)
+                        .line_height(1.0)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center()
+                        .into(),
+                    PlayerMessage::ToggleQueue,
+                    &focused_id,
+                    scale,
+                ),
+                "Channel lineup",
+                iced::widget::tooltip::Position::Top,
+                scale,
+            )
+            .into()
+        } else {
+            command_button(
+                QUEUE_ID,
+                "Up next",
+                PlayerMessage::ToggleQueue,
+                &focused_id,
+                scale,
+            )
+        },
         command_button(
             OUTPUTS_ID,
             "Devices",
@@ -1095,6 +1118,10 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         text(match menu {
             PlayerMenu::Subtitles => "Subtitles",
             PlayerMenu::Audio => "Audio tracks",
+            PlayerMenu::Queue if channel_lineup(player) => player
+                .queue
+                .as_ref()
+                .map_or("Channel lineup", |queue| queue.facts.title.as_str()),
             PlayerMenu::Queue => "Play queue",
         })
         .size(30.0 * scale),
@@ -1221,6 +1248,9 @@ fn action_label(state: &State, focused_id: &str) -> String {
         match focused_id {
             NEXT_ID => return queue.next_label.clone(),
             PREVIOUS_ID => return queue.previous_label.clone(),
+            QUEUE_ID if channel_lineup(&state.domains.player.state) => {
+                return "Channel lineup".into();
+            }
             QUEUE_ID => return queue.up_next_label.clone(),
             _ => {}
         }
@@ -1318,9 +1348,6 @@ fn command_button(
     focused_id: &str,
     scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
-    let focused = focused_id == id;
-    let width = PlayerOverlayLayout::command_button_width(id);
-
     let label = text(label.into())
         .size(18.0 * scale)
         .line_height(1.0)
@@ -1328,7 +1355,25 @@ fn command_button(
         .height(Length::Fill)
         .center();
 
-    button(label)
+    command_control(id, label.into(), message, focused_id, scale)
+}
+
+fn channel_lineup(player: &PlayerDomainState) -> bool {
+    player.queue.as_ref().is_some_and(|queue| {
+        queue.facts.source == ferrex_presentation::queue::QueueSource::Channel
+    })
+}
+
+fn command_control(
+    id: &'static str,
+    content: Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer>,
+    message: PlayerMessage,
+    focused_id: &str,
+    scale: f32,
+) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
+    let focused = focused_id == id;
+    let width = PlayerOverlayLayout::command_button_width(id);
+    button(content)
         .on_press(message)
         .width(Length::Fixed(width * scale))
         .height(Length::Fixed(PlayerOverlayLayout::COMMAND_H * scale))
