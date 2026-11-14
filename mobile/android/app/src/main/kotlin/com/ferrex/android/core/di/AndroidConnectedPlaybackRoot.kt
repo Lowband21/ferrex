@@ -140,9 +140,9 @@ internal class AndroidConnectedPlaybackRoot(
                 !it.recoveryRestored || it.pending != null || it.sending
             }) return false
         channelDispatchJob = scope.launch {
-            val before = channelFeature.snapshot().fence
+            val before = channelFeature.currentFence()
             if (before == null || !currentHome() || !channelFeature.open(before, card.channelId)) return@launch
-            val opened = channelFeature.snapshot().fence ?: return@launch
+            val opened = channelFeature.currentFence() ?: return@launch
             channels.state.first { it.binding != opened.binding || it.scene != opened.scene ||
                 it.status != com.ferrex.android.core.channels.ChannelFeatureStatus.Loading }
             val board = channelFeature.snapshot().takeIf { it.fence == opened }?.board
@@ -185,7 +185,7 @@ internal class AndroidConnectedPlaybackRoot(
             }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
-            if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.snapshot().fence == fence)
+            if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.currentFence() == fence)
                 channelDispatchFailureMutable.value = ChannelDispatchFailure(fence, nextTurn)
         }
         return true
@@ -330,23 +330,7 @@ internal class AndroidConnectedPlaybackRoot(
 
     private fun channelIdentity(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity? {
         if (!current(binding)) return null
-        val state = library.state.value
-        val cache = state.scope
-        val cached = if (cache != null && ContentAccessAuthority.isCurrent(cache) &&
-            LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache))
-            DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind), media.id, null, BrowseSourceSurface.LibraryGrid)) else null
-        val detail = programmeMetadata.read(binding, media) ?: cached
-        return when (detail) {
-            is DetailLoadResult.Movie -> if (series == null && detail.detail.libraryId in binding.route.permittedLibraries)
-                ChannelMediaIdentity(null, null, null, detail.detail.images.poster?.iid) else null
-            is DetailLoadResult.Episode -> if (detail.detail.libraryId in binding.route.permittedLibraries &&
-                (series == null || (series.provider == "tmdb" && series.series_id == detail.detail.tmdbSeriesId)))
-                ChannelMediaIdentity(detail.parentSeries?.title, detail.detail.seasonNumber, detail.detail.episodeNumber,
-                    detail.parentSeries?.images?.poster?.iid ?: detail.detail.images.poster?.iid) else null
-            is DetailLoadResult.Series -> if (series == null && detail.detail.series.libraryId in binding.route.permittedLibraries)
-                ChannelMediaIdentity(detail.detail.series.title, null, null, detail.detail.series.images.poster?.iid) else null
-            else -> null
-        }
+        return channelMediaIdentity(binding, media, series, programmeMetadata.read(binding, media)) { library.state.value }
     }
     private fun companionDisplay(context: WirePlaybackContext): CompanionDisplay? {
         return companionMediaDisplay(context.media())
