@@ -431,7 +431,7 @@ class ChannelRuntimeControllerBindingTest {
         } finally { f.close() }
     }
 
-    @Test fun everyServerEofFailureLeavesVisibleRecoveryAndExitStillSendsAfterTerminal() = runTest(dispatcher) {
+    @Test fun everyServerEofFailureExitsPresentationAndRetainsOriginalRecoveryUntilExplicitExit() = runTest(dispatcher) {
         val errors = javaClass.classLoader!!.getResourceAsStream("channels/command-errors.json")!!.bufferedReader().use { channelJson.parseToJsonElement(it.readText()).jsonArray }
         for (envelope in errors) {
             val error = envelope.jsonObject.getValue("error").jsonObject
@@ -449,16 +449,57 @@ class ChannelRuntimeControllerBindingTest {
                         mutation.operationId, message = error.getValue("message").jsonPrimitive.content))
                 } else f.transport.acknowledge(mutation) }
                 f.events.ended(); runCurrent(); advanceTimeBy(7_001); runCurrent()
-                val status = f.host.channelStatus.value!!
-                assertFalse(code, status.sending); assertFalse(code, status.problem.isNullOrBlank())
-                assertNotNull(code, f.host.activeRoute); assertEquals(1, f.preparations)
+                assertFalse(code, f.binding.controller.admittedState().sending)
+                assertNotNull(code, f.binding.controller.admittedState().failure)
+                assertNull(code, f.host.activeRoute); assertEquals(1, f.preparations)
                 val end = f.transport.mutations.first { it.commandKind == "complete_item" }
                 val request = channelJson.decodeFromString<PersonalCommandRequest>(end.body)
                 assertEquals(1000L, (request.command as PersonalCommand.CompleteItem).observation.position_ms)
-                f.host.finish(); runCurrent()
+                assertEquals(1, f.kinds().count { it == "complete_item" })
+                assertFalse(code, f.kinds().contains("exit"))
+                if (error.getValue("delivery").jsonPrimitive.content != "rejected") {
+                    assertEquals(end, f.binding.controller.admittedState().pending!!.mutation)
+                    assertEquals(end, f.store.records.values.single().mutation)
+                }
+                val exit = async { f.binding.exitChannel(CH_CHANNEL, java.util.UUID.randomUUID().toString()) }; runCurrent()
+                assertTrue(code, exit.await() is ApiResult.Success)
                 assertTrue(code, f.kinds().contains("exit")); assertNull(f.host.activeRoute)
                 assertEquals(0, f.ordinary)
             } finally { f.close() }
+        }
+    }
+
+    @Test fun eofDeadlinePreservesExactPendingCommandAndLateAcknowledgementCannotAutoplay() = runTest(dispatcher) {
+        for (personal in listOf(false, true)) {
+            val reply = CompletableDeferred<Unit>()
+            val f = Fixture(this, StandardTestDispatcher(testScheduler), transportPort = { delegate ->
+                playbackTransport(personal, delegate, advanceAtEof = true) { mutation ->
+                    if (mutation.commandKind in setOf("advance", "complete_item")) reply.await()
+                    null
+                }
+            })
+            try {
+                f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                    else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                runCurrent(); f.events.ended(); runCurrent()
+                val original = f.binding.controller.admittedState().pending!!.mutation
+                assertEquals(original, f.store.records.values.single().mutation)
+                advanceTimeBy(5_001); runCurrent()
+                assertNull(f.host.activeRoute)
+                assertTrue(f.binding.controller.admittedState().sending)
+                assertEquals(original, f.binding.controller.admittedState().pending!!.mutation)
+                assertEquals(original, f.store.records.values.single().mutation)
+                assertEquals(1, f.transport.mutations.count { it.operationId == original.operationId })
+                assertFalse(f.kinds().contains("exit"))
+                reply.complete(Unit); runCurrent()
+                assertNull(f.binding.controller.admittedState().pending)
+                assertTrue(f.store.records.isEmpty())
+                assertEquals(1, f.preparations)
+                assertNull(f.host.activeRoute)
+                assertEquals(1, f.transport.mutations.count { it.operationId == original.operationId })
+                assertTrue(f.acknowledgements.any { it.operationId == original.operationId })
+            } finally { reply.complete(Unit); f.close(); runCurrent() }
         }
     }
 
@@ -477,7 +518,8 @@ class ChannelRuntimeControllerBindingTest {
                 assertEquals(f.transport.mutations.last().operationId, f.binding.controller.settlement.value!!.operationId)
                 f.transport.answer = { f.transport.acknowledge(it) }
                 assertTrue(if (discard) f.binding.controller.discardAndReload() else f.binding.controller.retryPending()); runCurrent()
-                f.host.finish(); runCurrent()
+                val exit = async { f.binding.exitChannel(CH_CHANNEL, java.util.UUID.randomUUID().toString()) }; runCurrent()
+                assertTrue(exit.await() is ApiResult.Success)
                 assertTrue(f.kinds().contains("exit")); assertNull(f.host.activeRoute)
                 assertFalse(f.binding.controller.admittedState().sending)
             } finally { f.close() }

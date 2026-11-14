@@ -4051,8 +4051,16 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
             assert!(frame.text_bounds().0.iter().any(|(text, _)| text ==
                 "Resume your channels, movies and episodes from where you left off."));
             frame.capture_native_root(&output.join(format!("{name}-info.png")));
-            let task = frame.output(DomainMessage::Ui(UiShellMessage::NavigateBack.into()));
-            frame.drain(task).await;
+            for event in iced_test::simulator::tap_key(Key::Named(Named::Escape), None) {
+                let captured = frame.raw_input(event.clone(), mouse::Cursor::Unavailable).await;
+                if home_rows::runtime::row_info_visible(&frame.state)
+                    && let Some(message) = crate::domains::ui::messages::subscriptions::home_row_info_key_handler(
+                        event, if captured { iced::event::Status::Captured } else { iced::event::Status::Ignored },
+                        frame.state.windows.get(WindowKind::Main).unwrap()) {
+                    let task = frame.output(message);
+                    frame.drain(task).await;
+                }
+            }
             assert!(!home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
             assert!(frame.measurement().nodes.iter().any(|node| node.id == info && node.focused));
             assert!(matches!(frame.state.domains.ui.state.scope, crate::domains::ui::shell_ui::Scope::Home));

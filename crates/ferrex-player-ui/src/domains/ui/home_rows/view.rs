@@ -473,11 +473,7 @@ fn source_media_card<'a>(
             .display_size(width, height)
             .radius(layout.corner_radius)
             .animation_behavior(AnimationBehavior::default())
-            .title(item.title.clone())
-            .meta(item.subtitle.clone().unwrap_or_else(|| {
-                item.release_year
-                    .map_or_else(String::new, |y| y.to_string())
-            }))
+            .tight_bounds()
             .placeholder(if matches!(item.media_id, MediaID::Movie(_)) {
                 lucide_icons::Icon::Film
             } else {
@@ -530,7 +526,40 @@ fn source_media_card<'a>(
         }
     };
     if !wide {
-        return portrait(layout.poster_width, layout.poster_height);
+        // Focus belongs to the artwork. Native captions stay outside that
+        // action's bounds, just as in the TV presentation.
+        let sizes = &state.domains.ui.state.size_provider;
+        let metadata = item.subtitle.clone().unwrap_or_else(|| {
+            item.release_year
+                .map_or_else(String::new, |year| year.to_string())
+        });
+        return container(
+            column![
+                portrait(layout.poster_width, layout.poster_height),
+                container(
+                    text(item.title.clone())
+                        .size(sizes.font.body)
+                        .line_height(1.2)
+                        .color(theme::MediaServerTheme::TEXT_PRIMARY)
+                )
+                .width(layout.poster_width)
+                .height(sizes.font.body * 2.4)
+                .clip(true),
+                container(
+                    text(metadata)
+                        .size(sizes.font.caption)
+                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+                )
+                .width(layout.poster_width)
+                .height(sizes.font.caption * 1.3)
+                .clip(true),
+            ]
+            .spacing(sizes.scale(4.0)),
+        )
+        .padding([sizes.scale(4.0), sizes.scale(4.0)])
+        .width(geometry.card_width)
+        .height(geometry.card_height)
+        .into();
     }
     // The native shell is always measurable; the wide helper's eager artwork
     // lookup is constructed only after a real intersecting viewport receipt.

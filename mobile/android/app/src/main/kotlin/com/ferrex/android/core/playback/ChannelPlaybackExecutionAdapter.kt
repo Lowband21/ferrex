@@ -8,6 +8,8 @@ import com.ferrex.android.core.companion.wire.WireUuid
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
@@ -138,9 +140,26 @@ internal class ChannelPlaybackExecutionAdapter(
                     ChannelRuntimeCommand.Personal(if (eof) PersonalCommand.CompleteItem(value.ticket, value, PersonalCompletionReason.Eof) else PersonalCommand.Exit(value))
                 }
             }
-            // Capture the entire outgoing context/observation before any dispatcher hop or replacement.
+            // Bound the ended presentation independently of the durable command. A
+            // timeout never cancels/replays its uncertain submission or clears its journal.
+            val execution = attempt.context
+            val launch = host.launchId
+            val generation = host.nativeGeneration
+            val input = host.localMutationSequence
+            fun retireEnded() {
+                if (eof && active === attempt && attempt.sourceEpoch == epoch) {
+                    host.finishEndedChannel(execution, launch, generation, input)
+                }
+            }
             processScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                if (!eof || sourceCurrent(source, epoch)) port.submit(source, command)
+                val deadline = if (eof) launch { delay(5_000); retireEnded() } else null
+                try {
+                    if (!eof || sourceCurrent(source, epoch)) {
+                        if (port.submit(source, command) !is ApiResult.Success) retireEnded()
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { if (eof) retireEnded() else throw failure }
+                finally { deadline?.cancel() }
             }
         }
         val binding = BoundPlaybackSession(
@@ -170,11 +189,14 @@ internal class ChannelPlaybackExecutionAdapter(
         val execution = PlaybackExecution(attempt.context, route, binding, port.changes, startState)
         // Retain this actual execution object before the host can begin asynchronous preparation.
         onNativeAttempt(attempt.context)
+        // Native prepare can deliver EOF inline. Install this attempt before that
+        // callback so even an immediate terminal refusal can retire its presentation.
+        val previous = active
+        active = attempt
         val admitted = if (nativeGeneration == null) host.launchExecution(execution, origin = origin)
             else host.launchAllocatedExecution(execution, nativeGeneration, beforeEffectCurrent)
-        if (!admitted) return false
-        active = attempt
-        return true
+        if (!admitted && active === attempt) active = previous
+        return admitted
     }
 
     /** Continuation may retain a terminal/quiescent engine, but never a finished or replaced one. */

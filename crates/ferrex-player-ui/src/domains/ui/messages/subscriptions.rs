@@ -212,6 +212,9 @@ pub fn subscription_with_keyboard(
         && matches!(state.tab_manager.active_tab_id(), TabId::Home);
     if keyboard_enabled && in_all_curated {
         subscriptions.push(event::listen_with(home_focus_key_handler));
+        if crate::domains::ui::home_rows::runtime::row_info_visible(state) {
+            subscriptions.push(event::listen_with(home_row_info_key_handler));
+        }
     }
 
     #[cfg(feature = "debug-cache-overlay")]
@@ -933,5 +936,31 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// An expanded row is still Home, not a modal. Escape dismisses only its
+/// disclosure; an active child surface has already captured or owns the key.
+pub(crate) fn home_row_info_key_handler(
+    event: RuntimeEvent,
+    status: EventStatus,
+    _window: window::Id,
+) -> Option<DomainMessage> {
+    if !matches!(status, EventStatus::Ignored) {
+        return None;
+    }
+    match event {
+        RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modifiers,
+            repeat: false,
+            ..
+        }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+            Some(DomainMessage::Ui(
+                crate::domains::ui::shell_ui::UiShellMessage::NavigateBack
+                    .into(),
+            ))
+        }
+        _ => None,
     }
 }

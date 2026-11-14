@@ -404,6 +404,16 @@ internal class ChannelRuntimeControllerBinding(
             is ChannelRuntimeCommand.Finite -> command.command is FiniteCommand.Checkpoint
             is ChannelRuntimeCommand.Personal -> command.command is PersonalCommand.Checkpoint
         }
+        val eof = (command as? ChannelRuntimeCommand.Finite)?.command.let { it is FiniteCommand.Advance && it.reason == FiniteAdvanceReason.Eof } ||
+            (command as? ChannelRuntimeCommand.Personal)?.command.let { it is PersonalCommand.CompleteItem && it.reason == PersonalCompletionReason.Eof }
+        val execution = host.context
+        val launch = host.launchId
+        val generation = host.nativeGeneration
+        val input = host.localMutationSequence
+        // Settlement may outlive its ended presentation. Publish the original receipt,
+        // but never autoplay its directive into a replacement or an exited caller.
+        val continuationCurrent = { !eof || (host.context === execution && host.launchId == launch &&
+            host.nativeGeneration == generation && host.localMutationSequence == input) }
         // Bound unsent samples; reserve a slot for the one terminal/steering event. No new journal.
         if (checkpoint && (waiting > 0 || controller.admittedState().let { it.pending != null || it.sending })) return ApiResult.Success(Unit)
         if (waiting >= if (checkpoint) 1 else 9) return ApiResult.NetworkError("Channel observation admission capacity reached")
@@ -429,7 +439,7 @@ internal class ChannelRuntimeControllerBinding(
                                 is FiniteCommand.PreviousItem -> action.copy(observation = null)
                                 else -> action
                             } else finite.command
-                            controller.finite(currentBinding, (action as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, action, if (action is FiniteCommand.Exit || action is FiniteCommand.LoadFailed) null else context)
+                            controller.finite(currentBinding, (action as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, action, if (action is FiniteCommand.Exit || action is FiniteCommand.LoadFailed) null else context, nativeContinuationCurrent = continuationCurrent)
                         }
                         is ChannelPlaybackContext.Personal -> {
                             val personal = command as? ChannelRuntimeCommand.Personal ?: return@withLock stale()
@@ -439,7 +449,7 @@ internal class ChannelRuntimeControllerBinding(
                                 is PersonalCommand.PreviousItem -> action.copy(observation = null)
                                 else -> action
                             } else personal.command
-                            controller.personal(currentBinding, (action as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, action, if (action is PersonalCommand.Exit || action is PersonalCommand.LoadFailed) null else context)
+                            controller.personal(currentBinding, (action as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, action, if (action is PersonalCommand.Exit || action is PersonalCommand.LoadFailed) null else context, nativeContinuationCurrent = continuationCurrent)
                         }
                     }
                 } finally { admitting = null }

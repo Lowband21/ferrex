@@ -426,3 +426,11 @@ pub fn dismiss_row_info(state: &mut State) -> Option<Task<DomainMessage>> {
         ))),
     ]))
 }
+
+pub fn row_info_visible(state: &State) -> bool {
+    active(state)
+        && controller(state)
+            .row_info
+            .as_ref()
+            .is_some_and(|(_, _, key)| row_info_open(state, key))
+}

@@ -21,6 +21,7 @@ class ChannelPlaybackExecutionAdapterTest {
     private var ordinaryBindings = 0
     private var position = 12000L
     private var preparations = 0
+    private var eofDuringPrepare = false
     private val offsets = mutableListOf<Long?>()
     private val commands = mutableListOf<Pair<ChannelPlaybackContext, ChannelRuntimeCommand>>()
     private val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source")
@@ -36,7 +37,7 @@ class ChannelPlaybackExecutionAdapterTest {
                 override val positionMs get() = position
                 override val durationMs = 100000L
                 override val playing = true
-                override fun prepare(playback: PreparedPlayback) { preparations++ }
+                override fun prepare(playback: PreparedPlayback) { preparations++; if (eofDuringPrepare) events.ended() }
                 override fun listen(events: SessionPlayer.Events) { this@ChannelPlaybackExecutionAdapterTest.events = events }
                 override fun release() {}
             }
@@ -225,6 +226,88 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(33000, exit.observation!!.position_ms)
         assertEquals(finite.ticket, exit.observation!!.ticket)
         assertEquals(0, ordinaryBindings)
+    }
+
+    @Test fun failedChannelEofRetiresOnlyItsPresentationWithoutSubmittingExit() = runtimeTest {
+        for (context in listOf(finite, personal)) {
+            commands.clear()
+            val adapter = adapter(this) { _, _ -> ApiResult.NetworkError("original terminal outcome is unknown") }
+            assertTrue(adapter.launch(context)); runCurrent()
+            val ended = events
+            ended.ended(); runCurrent()
+            assertNull(host.activeRoute)
+            assertTrue(host.state.value is PlaybackPlayerState.Idle)
+            assertEquals(1, commands.size)
+            assertTrue(when (val command = commands.single().second) {
+                is ChannelRuntimeCommand.Finite -> command.command is FiniteCommand.Advance
+                is ChannelRuntimeCommand.Personal -> command.command is PersonalCommand.CompleteItem
+            })
+            ended.ended(); runCurrent()
+            assertEquals("late EOF must not replay the terminal operation", 1, commands.size)
+        }
+    }
+
+    @Test fun channelEofDeliveredInlineDuringPrepareCanExitAfterAnImmediateRefusal() = runtimeTest {
+        eofDuringPrepare = true
+        val adapter = adapter(this) { _, _ -> ApiResult.NetworkError("terminal refused inline") }
+        assertTrue(adapter.launch(finite)); runCurrent()
+        assertNull(host.activeRoute)
+        assertTrue(host.state.value is PlaybackPlayerState.Idle)
+        assertEquals(1, commands.size)
+        assertTrue((commands.single().second as ChannelRuntimeCommand.Finite).command is FiniteCommand.Advance)
+    }
+
+    @Test fun channelEofDeadlineReleasesPresentationWhileOriginalSubmissionKeepsReconciling() = runtimeTest {
+        val reply = CompletableDeferred<ApiResult<Unit>>()
+        var settled = false
+        var cancelled = false
+        val adapter = adapter(this) { _, _ ->
+            try { reply.await().also { settled = true } }
+            catch (failure: CancellationException) { cancelled = true; throw failure }
+        }
+        assertTrue(adapter.launch(personal)); runCurrent()
+        events.ended(); runCurrent()
+        advanceTimeBy(5_001); runCurrent()
+        assertNull(host.activeRoute)
+        assertFalse(cancelled)
+        assertFalse(settled)
+        assertEquals(1, commands.size)
+        reply.complete(ApiResult.Success(Unit)); runCurrent()
+        assertTrue("the same original submission can still settle", settled)
+        assertFalse(cancelled)
+        assertEquals("presentation retirement must not submit Exit", 1, commands.size)
+        assertNull(host.activeRoute)
+    }
+
+    @Test fun delayedChannelEofFailureCannotExitAReplacementWithTheSameTicket() = runtimeTest {
+        val reply = CompletableDeferred<ApiResult<Unit>>()
+        val adapter = adapter(this) { _, _ -> reply.await() }
+        assertTrue(adapter.launch(finite)); runCurrent()
+        events.ended(); runCurrent()
+        val originalLaunch = host.launchId
+        assertTrue(adapter.launch(finite)); runCurrent()
+        val replacementLaunch = host.launchId
+        assertTrue(replacementLaunch != originalLaunch)
+        advanceTimeBy(5_001); runCurrent()
+        assertEquals(replacementLaunch, host.launchId)
+        assertEquals(route, host.activeRoute)
+        reply.complete(ApiResult.NetworkError("late original failure")); runCurrent()
+        assertEquals(replacementLaunch, host.launchId)
+        assertEquals(route, host.activeRoute)
+        assertEquals(1, commands.size)
+    }
+
+    @Test fun channelEofDeadlineCannotExitANativeSegmentThatResumedActivity() = runtimeTest {
+        val reply = CompletableDeferred<ApiResult<Unit>>()
+        val adapter = adapter(this) { _, _ -> reply.await() }
+        assertTrue(adapter.launch(finite)); runCurrent()
+        events.ended(); runCurrent()
+        events.activity()
+        advanceTimeBy(5_001); runCurrent()
+        assertEquals(route, host.activeRoute)
+        reply.complete(ApiResult.NetworkError("late original failure")); runCurrent()
+        assertEquals(route, host.activeRoute)
+        assertEquals(1, commands.size)
     }
 
     @Test fun personalNextCapturesOutgoingObservationAndFailedSkipReleasesSteering() = runtimeTest {

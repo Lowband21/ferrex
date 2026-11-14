@@ -488,6 +488,9 @@ internal class PlaybackSessionHost(
                         player.prepare(if (desired == null) state.prepared else state.prepared.copy(
                             playWhenReady = if (first) desired.playing else player.media3?.playWhenReady ?: desired.playing,
                             trackPreferences = desired.tracks.takeIf { first }))
+                        // Native prepare may synchronously deliver EOF and retire or
+                        // replace this session. Its Ready state cannot revive that UI.
+                        if (!accepts(id) || live !== session) return@collect
                     }
                     _state.value = state
                     onPlaybackChanged()
@@ -866,6 +869,16 @@ internal class PlaybackSessionHost(
     internal fun retainedNativeEnd(id: Long, generation: Long): NativePlaybackEnd? {
         val session = live?.takeIf { it.id == id && accepts(id) && it.context !is ChannelExecutionContext } ?: return null
         return session.nativeEnd?.takeIf { it.launch == launchId && it.generation == generation && generation == nativeGeneration && it.route == activeRoute }
+    }
+
+    /** Retire the actual ended channel picture without writing Exit or touching its command journal. */
+    internal fun finishEndedChannel(expected: ChannelExecutionContext, id: Long, generation: Long, input: Long): Boolean {
+        val session = live?.takeIf { it.id == id && it.context === expected && it.terminalReported } ?: return false
+        val end = session.nativeEnd ?: return false
+        if (launchId != id || nativeGeneration != generation || localMutationSequence != input ||
+            end.launch != id || end.generation != generation || end.route != activeRoute) return false
+        finish(id, authorized = false, priorityStop = true, flushChannel = false)
+        return true
     }
 
     /** Only a positively accepted promotion/authority return may consume this. */

@@ -390,9 +390,10 @@ pub fn observe_ended(state: &mut State, input: &PlayerMessage) {
         || snapshot.last_sequence.map_or(0, |value| value.get()) != *sequence
         || snapshot.state != PlaybackState::Ended
         || snapshot.end_reason != Some(EndReason::Eof)
-        || !snapshot.duration.is_some_and(|duration| {
-            !duration.is_zero() && u128::from(*us) >= duration.as_micros()
-        })
+        // Native EOF is authoritative even if duration is absent or overstated.
+        // A seek aimed before this actual endpoint cannot borrow a later natural EOF.
+        || Duration::from_micros(*us).saturating_add(Duration::from_millis(250))
+            < snapshot.position
         || player.current_media_id.as_ref().map(|id| id.as_uuid()) != Some(item)
         || !state.remote.template.as_ref().is_some_and(|current| {
             current.id == *session && current.item.id == *item
@@ -2647,6 +2648,67 @@ mod tests {
             count,
             "one receipt per exact terminal seek"
         );
+    }
+    #[tokio::test]
+    async fn terminal_seek_uses_actual_endpoint_without_duration_and_rejects_nonterminal_target()
+     {
+        for duration in [None, Some(Duration::from_secs(1_000))] {
+            let (mut app, session, eof) = ended_follower_fixture();
+            app.domains
+                .player
+                .state
+                .pending_eof
+                .as_mut()
+                .unwrap()
+                .1
+                .duration = duration;
+            let nonterminal = command(CommandBody::Control {
+                session: session.id,
+                action: Action::Seek {
+                    item: session.item.id,
+                    us: 10_000_000,
+                },
+            });
+            app.remote.pending = Some(Pending {
+                command: nonterminal.clone(),
+                applied: Instant::now(),
+                acquisition: None,
+                prepared: false,
+                channel_cleanup: None,
+                source_error: None,
+                previous_native: None,
+            });
+            app.remote.seek_observation = Some(SeekObservation {
+                command: nonterminal.id,
+                generation: app.domains.player.state.playback_generation,
+                sequence: 11,
+            });
+            observe_ended(&mut app, &eof);
+            assert!(
+                app.remote.pending.is_some(),
+                "a target before the actual endpoint cannot borrow natural EOF"
+            );
+            let terminal = command(CommandBody::Control {
+                session: session.id,
+                action: Action::Seek {
+                    item: session.item.id,
+                    us: 120_000_000,
+                },
+            });
+            app.remote.pending.as_mut().unwrap().command = terminal.clone();
+            observe_ended(&mut app, &eof);
+            assert!(
+                app.remote.pending.is_some(),
+                "an EOF cannot acknowledge a superseding command's old observation"
+            );
+            app.remote.seek_observation.as_mut().unwrap().command = terminal.id;
+            observe_ended(&mut app, &eof);
+            assert!(app.remote.pending.is_none());
+            assert_eq!(
+                app.remote.completed.back(),
+                Some(&(terminal, CommandResult::Ok))
+            );
+        }
     }
     #[tokio::test]
     async fn cold_remote_load_survives_the_previous_stop_reset() {

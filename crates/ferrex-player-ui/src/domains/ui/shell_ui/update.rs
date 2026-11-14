@@ -61,11 +61,6 @@ fn update_shell_ui_inner(
     message: UiShellMessage,
 ) -> DomainUpdateResult {
     if matches!(message, UiShellMessage::NavigateBack) {
-        if let Some(task) =
-            super::super::home_rows::runtime::dismiss_row_info(state)
-        {
-            return DomainUpdateResult::task(task);
-        }
         if state.domains.ui.state.tenfoot_shell.confirm_sign_out {
             return super::tenfoot::update(
                 state,
@@ -90,6 +85,11 @@ fn update_shell_ui_inner(
             }
             return search_surface::close(state);
         }
+        if let Some(task) =
+            super::super::home_rows::runtime::dismiss_row_info(state)
+        {
+            return DomainUpdateResult::task(task);
+        }
     }
     match message {
         UiShellMessage::TenFoot(message) => {
@@ -108,7 +108,7 @@ fn update_shell_ui_inner(
             crate::remote::controller::play_on_from_header(
                 state,
                 ferrex_remote_core::wire::Item {
-                    id: item.to_uuid(),
+                    id: *item.as_uuid(),
                     kind: ferrex_remote_core::wire::Kind::Video,
                 },
                 ferrex_remote_core::wire::From::Start,
