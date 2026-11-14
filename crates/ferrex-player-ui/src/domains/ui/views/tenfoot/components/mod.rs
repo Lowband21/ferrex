@@ -81,6 +81,37 @@ fn poster_caption<'a>(
     .into()
 }
 
+/// A Home row measures its actual tallest native caption rather than reserving
+/// empty metadata or a second title line on every poster.
+fn natural_poster_caption<'a>(
+    title: String,
+    metadata: String,
+    width: f32,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let mut caption = column![
+        label(title, 22.0 * scale)
+            .line_height(1.2)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .width(width),
+    ]
+    .spacing(2.0 * scale)
+    .width(width);
+    if !metadata.trim().is_empty() {
+        caption = caption.push(
+            container(
+                label(metadata, 18.0 * scale)
+                    .line_height(1.2)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(MUTED),
+            )
+            .width(width)
+            .clip(true),
+        );
+    }
+    caption.into()
+}
+
 pub fn label<'a>(
     value: impl iced::widget::text::IntoFragment<'a>,
     size: f32,
@@ -223,11 +254,36 @@ pub fn poster_with_play_and_art_focus<'a>(
     play_enabled: bool,
     focus: Option<(String, bool)>,
 ) -> Element<'a, UiMessage> {
+    poster_presentation(state, card, play_enabled, focus, false)
+}
+
+/// Natural caption sizing is opt-in for measured Home rails. Browse and
+/// Collections keep the fixed caption reservation used by their uniform grids.
+pub fn poster_with_play_and_natural_caption<'a>(
+    state: &'a State,
+    card: Poster,
+    play_enabled: bool,
+    focus: Option<(String, bool)>,
+) -> Element<'a, UiMessage> {
+    poster_presentation(state, card, play_enabled, focus, true)
+}
+
+fn poster_presentation<'a>(
+    state: &'a State,
+    card: Poster,
+    play_enabled: bool,
+    focus: Option<(String, bool)>,
+    natural_caption: bool,
+) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let primary = card.primary.clone();
     let art_focus_height = if focus.is_some() { 8.0 * scale } else { 0.0 };
     let caption = if card.native_caption {
-        Some(poster_caption(card.title, card.metadata, card.width, scale))
+        Some(if natural_caption {
+            natural_poster_caption(card.title, card.metadata, card.width, scale)
+        } else {
+            poster_caption(card.title, card.metadata, card.width, scale)
+        })
     } else {
         None
     };
@@ -309,16 +365,19 @@ pub fn poster_with_play_and_art_focus<'a>(
         (image, card.width, caption)
     };
     if let Some(caption) = caption {
-        column![image, caption]
-            .spacing(4.0 * scale)
-            .width(width)
-            .height(
-                card.height
-                    + art_focus_height
-                    + 4.0 * scale
-                    + poster_caption_height(scale),
-            )
-            .into()
+        let content = column![image, caption].spacing(4.0 * scale).width(width);
+        if natural_caption {
+            content.into()
+        } else {
+            content
+                .height(
+                    card.height
+                        + art_focus_height
+                        + 4.0 * scale
+                        + poster_caption_height(scale),
+                )
+                .into()
+        }
     } else {
         image
     }

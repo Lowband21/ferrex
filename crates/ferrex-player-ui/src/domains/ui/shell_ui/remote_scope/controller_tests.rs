@@ -16,6 +16,10 @@ use crate::{
 use futures::StreamExt;
 use iced::{Font, Pixels, advanced::renderer::Headless, widget::container};
 
+#[cfg(feature = "mpv")]
+#[path = "player_activity_tests.rs"]
+mod player_activity_tests;
+
 struct Frame {
     state: Box<State>,
     renderer: Renderer,

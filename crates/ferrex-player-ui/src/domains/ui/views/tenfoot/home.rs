@@ -2125,7 +2125,7 @@ fn view_layout_card<'a>(
             .unwrap_or_default()
     });
     let poster = |width, height, native_caption| {
-        components::poster_with_play_and_art_focus(
+        components::poster_with_play_and_natural_caption(
             state,
             Poster {
                 media: item.media_id,
@@ -2234,7 +2234,6 @@ fn view_layout_card<'a>(
         container(art)
             .id(reveal_id(&full))
             .width(layout.cards(false).card_width)
-            .height(layout.cards(false).card_height)
             .into()
     };
     if wide {
