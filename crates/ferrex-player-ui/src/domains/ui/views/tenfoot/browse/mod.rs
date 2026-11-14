@@ -2,7 +2,7 @@
 //! reference preparation remain on their existing library owners.
 use super::components::measure::{self, LayoutWitness};
 use super::components::{
-    self, Poster, action, frame, label,
+    self, Poster, action, label,
     navigation::{self as nav, MenuActions, Scene, Subject, Target},
 };
 use crate::{
@@ -29,7 +29,6 @@ use crate::{
             self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
             ViewMode, index::BrowseIndex,
         },
-        widgets::keyboard_action::keyboard_action_with_id,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -504,7 +503,7 @@ fn media_card<'a>(
     let details = media_action(media, Action::Details);
     let play = media_action(media, Action::Play);
     let make_poster = |width, height| {
-        components::poster(
+        components::poster_with_play_and_art_focus(
             state,
             Poster {
                 media: media.media_id,
@@ -525,6 +524,9 @@ fn media_card<'a>(
                 native_caption: mode == ViewMode::Posters
                     && !constrained(state),
             },
+            true,
+            (mode == ViewMode::Posters || constrained(state))
+                .then(|| (nav::widget_id(&primary_key), focused)),
         )
     };
     let title_actions = action(
@@ -539,15 +541,10 @@ fn media_card<'a>(
         if mode == ViewMode::Posters
             && state.domains.ui.state.poster_menu_open.as_ref() == Some(&key)
         {
-            return container(keyboard_action_with_id(
-                make_poster(152.0 * scale, 228.0 * scale),
-                details.clone(),
-                scale,
-                nav::widget_id(&primary_key),
-            ))
-            .center_x(geometry.card_width)
-            .height(geometry.card_height)
-            .into();
+            return container(make_poster(152.0 * scale, 228.0 * scale))
+                .center_x(geometry.card_width)
+                .height(geometry.card_height)
+                .into();
         }
         // Keep the actual media occurrence and poster; the two existing actions
         // have separate native bounds that each fit the short viewport.
@@ -576,17 +573,7 @@ fn media_card<'a>(
         .padding(4.0 * scale)
         .height(primary_height)
         .width(Length::Fill);
-        let primary = keyboard_action_with_id(
-            mouse_area(frame(
-                primary.into(),
-                nav::focused(state, &primary_key),
-                scale,
-            ))
-            .on_press(details.clone()),
-            details,
-            scale,
-            nav::widget_id(&primary_key),
-        );
+        let primary = mouse_area(primary).on_press(details.clone());
         if mode == ViewMode::Posters {
             return container(primary)
                 .padding([4.0 * scale, 0.0])
@@ -652,15 +639,22 @@ fn media_card<'a>(
         }
     } else {
         container(make_poster(geometry.card_width, geometry.card_width * 1.5))
-            .height(geometry.card_height)
+            .height(geometry.card_height + 8.0 * scale)
             .into()
     };
-    keyboard_action_with_id(
-        frame(content, focused, scale),
-        details,
-        scale,
-        nav::widget_id(&primary_key),
-    )
+    if mode == ViewMode::Posters {
+        content
+    } else {
+        components::artwork_action_overlay(
+            content,
+            geometry.card_width,
+            (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale),
+            details,
+            nav::widget_id(&primary_key),
+            focused,
+            scale,
+        )
+    }
 }
 fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
     let ui = &state.domains.ui.state;

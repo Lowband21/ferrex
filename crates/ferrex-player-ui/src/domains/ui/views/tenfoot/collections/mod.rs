@@ -275,6 +275,12 @@ fn directory_card<'a>(
         art_height * 2.0 / 3.0,
         art_height,
     );
+    let image = keyboard_action_with_id(
+        frame(image, nav::focused(state, &key), scale),
+        message.clone(),
+        scale,
+        nav::widget_id(&key),
+    );
     let copy = if compact {
         // The card remains the existing Open action. Full title reading is in
         // its detail; description and duplicate CTA do not displace identity.
@@ -317,7 +323,7 @@ fn directory_card<'a>(
                 format!("collection-open-button-{}", summary.identity.id),
                 message.clone(),
                 false,
-                nav::focused(state, &key),
+                false,
                 scale
             ),
         ]
@@ -337,16 +343,9 @@ fn directory_card<'a>(
         ..Default::default()
     })
     .into();
-    keyboard_action_with_id(
-        frame(
-            mouse_area(body).on_press(message.clone()).into(),
-            nav::focused(state, &key),
-            scale,
-        ),
-        message,
-        scale,
-        nav::widget_id(&key),
-    )
+    container(mouse_area(body).on_press(message))
+        .padding(4.0 * scale)
+        .into()
 }
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     super::components::input_scope::content(
@@ -630,7 +629,7 @@ fn member_card<'a>(
     let play = member_action(id, member, true);
     let key = poster_key(id, member);
     let make_poster = |width, height| {
-        components::poster_with_play(
+        components::poster_with_play_and_art_focus(
             state,
             Poster {
                 media: member.media_id,
@@ -665,21 +664,19 @@ fn member_card<'a>(
                     && !layout::constrained(state),
             },
             menu(id, member).is_some(),
+            (actionable(member)
+                && (mode == ViewMode::Posters || layout::constrained(state)))
+            .then(|| (nav::widget_id(&primary_key), focused)),
         )
     };
     if layout::constrained(state) && actionable(member) {
         if mode == ViewMode::Posters
             && state.domains.ui.state.poster_menu_open.as_ref() == Some(&key)
         {
-            return container(keyboard_action_with_id(
-                make_poster(152.0 * scale, 228.0 * scale),
-                details.clone(),
-                scale,
-                nav::widget_id(&primary_key),
-            ))
-            .center_x(geometry.card_width)
-            .height(geometry.card_height)
-            .into();
+            return container(make_poster(152.0 * scale, 228.0 * scale))
+                .center_x(geometry.card_width)
+                .height(geometry.card_height)
+                .into();
         }
         let primary_height = (96.0 * scale)
             .min((components::content_height(state) - 8.0 * scale).max(1.0));
@@ -705,16 +702,7 @@ fn member_card<'a>(
         .padding(4.0 * scale)
         .height(inner_height)
         .width(Length::Fill);
-        let primary = keyboard_action_with_id(
-            frame(
-                mouse_area(primary).on_press(details.clone()).into(),
-                nav::focused(state, &primary_key),
-                scale,
-            ),
-            details.clone(),
-            scale,
-            nav::widget_id(&primary_key),
-        );
+        let primary = mouse_area(primary).on_press(details.clone());
         if mode == ViewMode::Posters {
             return container(primary)
                 .padding([4.0 * scale, 0.0])
@@ -824,19 +812,23 @@ fn member_card<'a>(
     } else {
         // X/Menu reveals the existing native poster backface in place.
         container(make_poster(geometry.card_width, geometry.card_width * 1.5))
-            .height(geometry.card_height)
+            .height(geometry.card_height + 8.0 * scale)
             .into()
     };
-    let body = frame(body, focused, scale);
-    if actionable(member) {
-        keyboard_action_with_id(
-            body,
-            details,
-            scale,
-            nav::widget_id(&primary_key),
-        )
-    } else {
+    if !actionable(member) {
+        container(body).padding(4.0 * scale).into()
+    } else if mode == ViewMode::Posters {
         body
+    } else {
+        components::artwork_action_overlay(
+            body,
+            geometry.card_width,
+            (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale),
+            details,
+            nav::widget_id(&primary_key),
+            focused,
+            scale,
+        )
     }
 }
 pub fn detail(state: &State, id: CollectionId) -> Element<'_, UiMessage> {

@@ -111,6 +111,36 @@ pub fn frame<'a>(
         .into()
 }
 
+/// Wide cards keep their own caption/actions while the primary native target
+/// and focus outline remain bounded to the leading artwork plane.
+pub fn artwork_action_overlay<'a>(
+    content: Element<'a, UiMessage>,
+    width: f32,
+    art_height: f32,
+    message: UiMessage,
+    id: String,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let outline = container(iced::widget::Space::new())
+        .width(width)
+        .height(art_height)
+        .style(move |_| container::Style {
+            border: Border {
+                color: if focused { PRIMARY } else { Color::TRANSPARENT },
+                width: 3.0 * scale,
+                radius: (7.0 * scale).into(),
+            },
+            ..Default::default()
+        });
+    container(iced::widget::stack![
+        content,
+        keyboard_action_with_id(outline, message, scale, id),
+    ])
+    .padding(4.0 * scale)
+    .into()
+}
+
 pub fn action<'a>(
     title: impl Into<String>,
     id: impl Into<iced::widget::Id>,
