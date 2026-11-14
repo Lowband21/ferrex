@@ -4039,6 +4039,26 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                 .expect("qualified first Resume action"),
         );
         frame.capture_native_root(&output.join(format!("{name}.png")));
+        if !mode.is_tenfoot() {
+            let info = Id::from("home-row-info:continue_watching");
+            frame.assert_native_action_visible(&info);
+            assert!(!home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
+            frame.operate(Box::new(operation::focusable::focus::<()>(info.clone())));
+            for event in iced_test::simulator::tap_key(Key::Named(Named::Enter), None) {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+            assert!(home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
+            assert!(frame.text_bounds().0.iter().any(|(text, _)| text ==
+                "Resume your channels, movies and episodes from where you left off."));
+            frame.capture_native_root(&output.join(format!("{name}-info.png")));
+            let task = frame.output(DomainMessage::Ui(UiShellMessage::NavigateBack.into()));
+            frame.drain(task).await;
+            assert!(!home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
+            assert!(frame.measurement().nodes.iter().any(|node| node.id == info && node.focused));
+            assert!(matches!(frame.state.domains.ui.state.scope, crate::domains::ui::shell_ui::Scope::Home));
+            frame.assert_native_action_visible(&Id::from("home-row-all:native-later-0"));
+        }
+
         if mode.is_tenfoot() {
             use crate::domains::ui::views::tenfoot::home::{
                 LayoutFocusId, TenFootFocusId, TenFootHomeMessage,

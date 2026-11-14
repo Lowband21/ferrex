@@ -1237,6 +1237,7 @@ pub(crate) async fn native_visual_home()
             row.row_key = "continue_watching".into();
             row.title = "Continue Watching".into();
             row.kind = HomeRowKind::ContinueWatching;
+            row.reason = Some("Resume your channels, movies and episodes from where you left off.".into());
             row.collection_id = None;
             row.definition_revision = None;
             row.items.truncate(1);
@@ -1259,6 +1260,8 @@ pub(crate) async fn native_visual_home()
                 later.row_key = format!("native-later-{n}");
                 later.title = format!("Later Home row {}", n + 1);
                 later.kind = HomeRowKind::Collection;
+                later.reason = Some("An authored collection of films for a quiet evening.".into());
+                later.collection_id = Some(ferrex_core::api::types::collections::CollectionId(Uuid::from_u128(9900 + u128::from(n))));
                 later.position = n + 1;
                 source.rows.push(later);
             }

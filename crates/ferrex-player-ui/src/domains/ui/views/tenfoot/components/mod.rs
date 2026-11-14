@@ -182,7 +182,20 @@ pub fn poster_with_play<'a>(
     card: Poster,
     play_enabled: bool,
 ) -> Element<'a, UiMessage> {
+    poster_with_play_and_art_focus(state, card, play_enabled, None)
+}
+
+/// Home names and frames only artwork, leaving the native caption outside the
+/// focus target. Other poster compositions retain their existing owner.
+pub fn poster_with_play_and_art_focus<'a>(
+    state: &'a State,
+    card: Poster,
+    play_enabled: bool,
+    focus: Option<(String, bool)>,
+) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
+    let primary = card.primary.clone();
+    let art_focus_height = if focus.is_some() { 8.0 * scale } else { 0.0 };
     let caption = if card.native_caption {
         Some(poster_caption(card.title, card.metadata, card.width, scale))
     } else {
@@ -242,11 +255,39 @@ pub fn poster_with_play<'a>(
         .height(Length::Fixed(card.height))
         .into();
     let image = poster_reveal::observe(state, image, menu_key, open);
+    let (image, width, caption) = if let Some((id, focused)) = focus {
+        let image = keyboard_action_with_id(
+            frame(image, focused, scale),
+            primary,
+            scale,
+            id,
+        );
+        (
+            image,
+            card.width + 8.0 * scale,
+            caption.map(|caption| {
+                container(caption)
+                    .padding(
+                        iced::Padding::ZERO
+                            .left(4.0 * scale)
+                            .right(4.0 * scale),
+                    )
+                    .into()
+            }),
+        )
+    } else {
+        (image, card.width, caption)
+    };
     if let Some(caption) = caption {
         column![image, caption]
             .spacing(4.0 * scale)
-            .width(card.width)
-            .height(card.height + 4.0 * scale + poster_caption_height(scale))
+            .width(width)
+            .height(
+                card.height
+                    + art_focus_height
+                    + 4.0 * scale
+                    + poster_caption_height(scale),
+            )
             .into()
     } else {
         image
