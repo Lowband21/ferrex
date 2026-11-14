@@ -209,14 +209,12 @@ mod quit_tests {
         let mut actions = iced_runtime::task::into_stream(task).unwrap();
         assert!(matches!(
             actions.next().await,
-            Some(iced_runtime::Action::Window(iced_runtime::window::Action::SetMode(id, iced::window::Mode::Windowed))) if id == window
+            Some(iced_runtime::Action::Exit)
         ));
         assert_eq!(
             state.app_quit.as_ref().unwrap().stage,
-            crate::common::quit::Stage::LeavingFullscreen
+            crate::common::quit::Stage::Exiting
         );
-        // A mode read is still pending; native presentation, not this task's
-        // creation, must settle the sequence before the app may emit Exit.
         drop(actions);
 
         let task = update(

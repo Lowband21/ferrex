@@ -47,7 +47,6 @@ use super::wayland_color::{
     OutputColorTarget, WaylandColorSelection, WaylandColorSession,
     WaylandSdrFallbackReason, WaylandSurfaceColorDecision,
 };
-use super::wayland_presentation::WaylandPresentation;
 
 const REQUIRED_VULKAN_VERSION: u32 = vk::API_VERSION_1_3;
 const FIRST_SUPPORTED_PCI_VENDOR_ID: u32 = 0x1002;
@@ -883,8 +882,6 @@ static NEXT_SURFACE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Ferrex-owned compositor used by Iced's standard winit runtime.
 pub(super) struct Compositor {
-    broker: Arc<MpvVulkanCompositorBroker>,
-    main_surface: Arc<MainSurface>,
     force_sdr: bool,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -896,120 +893,14 @@ pub(super) struct Compositor {
     host: Option<Arc<SharedGpuHost>>,
 }
 
-/// Native identity of the retained main window, independent of swapchain or
-/// Iced surface recreation. Numeric tokens are compared, never dereferenced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeWindowIdentity {
-    Wayland {
-        display: usize,
-        surface: usize,
-    },
-    Xlib {
-        display: Option<usize>,
-        window: u64,
-    },
-    Xcb {
-        connection: Option<usize>,
-        window: u32,
-    },
-}
-
-impl NativeWindowIdentity {
-    fn from_window(
-        window: &(impl HasWindowHandle + HasDisplayHandle),
-    ) -> Option<Self> {
-        match (
-            window.display_handle().ok()?.as_raw(),
-            window.window_handle().ok()?.as_raw(),
-        ) {
-            (
-                RawDisplayHandle::Wayland(display),
-                RawWindowHandle::Wayland(window),
-            ) => Some(Self::Wayland {
-                display: display.display.as_ptr() as usize,
-                surface: window.surface.as_ptr() as usize,
-            }),
-            (
-                RawDisplayHandle::Xlib(display),
-                RawWindowHandle::Xlib(window),
-            ) => Some(Self::Xlib {
-                display: display.display.map(|p| p.as_ptr() as usize),
-                window: window.window,
-            }),
-            (RawDisplayHandle::Xcb(display), RawWindowHandle::Xcb(window)) => {
-                Some(Self::Xcb {
-                    connection: display.connection.map(|p| p.as_ptr() as usize),
-                    window: window.window.get(),
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-struct MainSurface {
-    window: Option<NativeWindowIdentity>,
-    broker: Arc<MpvVulkanCompositorBroker>,
-}
-
-impl MainSurface {
-    fn register(
-        &self,
-        window: Option<NativeWindowIdentity>,
-        surface: GpuHostSurfaceId,
-    ) {
-        if window.is_some() && window == self.window {
-            self.broker.bind_shutdown_surface(surface.get());
-        }
-    }
-
-    fn retire(&self, surface: GpuHostSurfaceId) {
-        self.broker.retire_shutdown_surface(surface.get());
-    }
-
-    fn needs_redraw(&self, surface: GpuHostSurfaceId) -> bool {
-        self.broker.shutdown_surface_needs_redraw(surface.get())
-    }
-
-    fn presented(
-        &self,
-        surface: GpuHostSurfaceId,
-        configured: bool,
-        format: wgpu::TextureFormat,
-        hdr: bool,
-    ) -> bool {
-        Self::is_sdr(configured, format, hdr)
-            && self.broker.record_shutdown_sdr_presented(surface.get())
-    }
-
-    fn is_sdr(
-        configured: bool,
-        format: wgpu::TextureFormat,
-        hdr: bool,
-    ) -> bool {
-        configured
-            && !hdr
-            && matches!(
-                format,
-                wgpu::TextureFormat::Bgra8Unorm
-                    | wgpu::TextureFormat::Rgba8Unorm
-                    | wgpu::TextureFormat::Bgra8UnormSrgb
-                    | wgpu::TextureFormat::Rgba8UnormSrgb
-            )
-    }
-}
-
 pub(super) struct Surface {
-    main_surface: Arc<MainSurface>,
-    // Destroy the foreign feedback objects before the native surface/window.
+    // Destroy foreign color objects before the native surface/window.
     color: Option<SurfaceColor>,
-    presentation: Option<WaylandPresentation>,
-    is_wayland: bool,
     smoke_readback_generation: Option<u64>,
-    quit_sdr_configured: bool,
     host: Option<Arc<SharedGpuHost>>,
     raw: wgpu::Surface<'static>,
     configuration: Option<wgpu::SurfaceConfiguration>,
+    capabilities: wgpu::SurfaceCapabilities,
     hdr_overlay: HdrOverlaySurface,
     id: GpuHostSurfaceId,
 }
@@ -1019,68 +910,25 @@ impl Surface {
         raw: wgpu::Surface<'static>,
         host: Option<Arc<SharedGpuHost>>,
         selection: Option<WaylandColorSelection>,
-        main_surface: Arc<MainSurface>,
-        window: Option<GpuHostWindowHandle>,
+        capabilities: wgpu::SurfaceCapabilities,
     ) -> Self {
-        let is_wayland =
-            matches!(window, Some(GpuHostWindowHandle::Wayland(_)));
-        let presentation = match window {
-            Some(GpuHostWindowHandle::Wayland(window)) => {
-                match WaylandPresentation::discover(window) {
-                    Ok(presentation) => Some(presentation),
-                    Err(error) => {
-                        log::warn!(
-                            "Wayland quit cannot confirm SDR presentation: {error}"
-                        );
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
         Self {
-            main_surface,
             color: selection.map(SurfaceColor::new),
-            presentation,
-            is_wayland,
             smoke_readback_generation: None,
-            quit_sdr_configured: false,
             host,
             raw,
             configuration: None,
+            capabilities,
             hdr_overlay: HdrOverlaySurface::default(),
             id: GpuHostSurfaceId::new(
                 NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed),
             ),
         }
     }
-
-    fn poll_quit_presentation(&mut self) {
-        if self
-            .presentation
-            .as_mut()
-            .is_some_and(WaylandPresentation::presented)
-            && self.main_surface.presented(
-                self.id,
-                self.quit_sdr_configured,
-                self.configuration
-                    .as_ref()
-                    .map_or(HDR_TARGET_FORMAT, |c| c.format),
-                self.color.as_ref().is_some_and(|color| color.target.hdr),
-            )
-        {
-            log::info!(
-                "FERREX_QUIT milestone=sdr_frame_presented surface={} source=wp_presentation",
-                self.id.get()
-            );
-        }
-    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        self.main_surface.retire(self.id);
-        self.presentation.take();
         self.color.take();
         if let Some(host) = self.host.as_ref() {
             host.lock().surface_dropped(GpuHostSurfaceDrop {
@@ -1255,7 +1103,7 @@ fn forced_sdr_value(value: Option<&str>) -> bool {
 
 impl Compositor {
     fn sdr_required(&self) -> bool {
-        self.force_sdr || self.broker.shutdown_sdr_requested()
+        self.force_sdr
     }
 
     fn prepare_output(
@@ -1263,27 +1111,17 @@ impl Compositor {
         surface: &mut Surface,
     ) -> Result<(), GpuHostError> {
         let force_sdr = self.sdr_required();
-        let quitting = self.broker.shutdown_sdr_requested();
         let Some(color) = surface.color.as_mut() else {
-            if quitting && !surface.quit_sdr_configured {
-                let policy = self.policy_for_surface(surface)?;
-                if let Some(config) = surface.configuration.as_ref() {
-                    self.configure_with_policy(
-                        surface,
-                        policy,
-                        config.width,
-                        config.height,
-                    );
-                }
-            }
             return Ok(());
         };
         color.pump();
-        let hdr_transport = surface
-            .raw
-            .get_capabilities(&self.adapter)
-            .formats
-            .contains(&HDR_TARGET_FORMAT);
+        if color.dirty {
+            // Mesa discovers color-management globals during capability queries.
+            // Query only on creation, resize/recreation or output feedback.
+            surface.capabilities = surface.raw.get_capabilities(&self.adapter);
+        }
+        let hdr_transport =
+            surface.capabilities.formats.contains(&HDR_TARGET_FORMAT);
         color.target = effective_output_target(
             color.observed,
             hdr_transport && !force_sdr,
@@ -1294,8 +1132,8 @@ impl Compositor {
             );
         } else if color.observed.hdr {
             color.decision = if hdr_transport {
-                // A new frame may observe restored transport capabilities
-                // without another preferred-description event.
+                // Creation/reconfiguration or new output feedback refreshes
+                // the surface's transport capabilities.
                 if color.decision == WaylandSurfaceColorDecision::GamescopeHdr {
                     WaylandSurfaceColorDecision::GamescopeHdr
                 } else {
@@ -1347,8 +1185,7 @@ impl Compositor {
             }
         };
         if let Some(config) = surface.configuration.as_ref()
-            && (config.format != policy.format
-                || (quitting && !surface.quit_sdr_configured))
+            && config.format != policy.format
         {
             let (width, height) = (config.width, config.height);
             self.configure_with_policy(surface, policy, width, height);
@@ -1390,9 +1227,6 @@ impl Compositor {
     where
         W: compositor::Window + Clone,
     {
-        // Iced requests its compositor for the retained main native window.
-        // A lost surface is later recreated for that same native identity.
-        let main_window = NativeWindowIdentity::from_window(&window);
         let mut settings = Settings::from(graphics_settings);
         if let Some(backends) = wgpu::Backends::from_env() {
             settings.backends = backends;
@@ -1519,11 +1353,6 @@ impl Compositor {
                         );
 
                         return Ok(Self {
-                            broker: Arc::clone(&factory.broker),
-                            main_surface: Arc::new(MainSurface {
-                                window: main_window,
-                                broker: Arc::clone(&factory.broker),
-                            }),
                             force_sdr,
                             instance,
                             adapter,
@@ -1560,11 +1389,6 @@ impl Compositor {
                     );
 
                     return Ok(Self {
-                        broker: Arc::clone(&factory.broker),
-                        main_surface: Arc::new(MainSurface {
-                            window: main_window,
-                            broker: Arc::clone(&factory.broker),
-                        }),
                         force_sdr,
                         instance,
                         adapter,
@@ -1633,18 +1457,16 @@ impl graphics::Compositor for Compositor {
         height: u32,
     ) -> Self::Surface {
         let native = GpuHostWindowHandle::from_window(&window);
-        let window_identity = NativeWindowIdentity::from_window(&window);
         let raw = self
             .instance
             .create_surface(window)
             .expect("create Ferrex presentation surface");
+        let capabilities = raw.get_capabilities(&self.adapter);
         let selection = self.host.as_ref().map(|_| match native {
             Some(GpuHostWindowHandle::Wayland(window)) => {
                 WaylandColorSelection::discover(
                     window,
-                    raw.get_capabilities(&self.adapter)
-                        .formats
-                        .contains(&HDR_TARGET_FORMAT),
+                    capabilities.formats.contains(&HDR_TARGET_FORMAT),
                 )
             }
             Some(GpuHostWindowHandle::Unsupported) => {
@@ -1652,14 +1474,8 @@ impl graphics::Compositor for Compositor {
             }
             None => WaylandColorSelection::missing_window(),
         });
-        let mut surface = Surface::new(
-            raw,
-            self.host.clone(),
-            selection,
-            Arc::clone(&self.main_surface),
-            native,
-        );
-        self.main_surface.register(window_identity, surface.id);
+        let mut surface =
+            Surface::new(raw, self.host.clone(), selection, capabilities);
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
         }
@@ -1672,6 +1488,7 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
+        surface.capabilities = surface.raw.get_capabilities(&self.adapter);
         let policy = self
             .policy_for_surface(surface)
             .expect("compatible presentation policy");
@@ -1679,10 +1496,7 @@ impl graphics::Compositor for Compositor {
     }
 
     fn poll_surface(&mut self, surface: &mut Self::Surface) -> bool {
-        surface.poll_quit_presentation();
-        let color_dirty =
-            surface.color.as_mut().is_some_and(SurfaceColor::pump);
-        color_dirty || self.main_surface.needs_redraw(surface.id)
+        surface.color.as_mut().is_some_and(SurfaceColor::pump)
     }
 
     fn information(&self) -> compositor::Information {
@@ -1732,7 +1546,7 @@ impl Compositor {
         let Some(color) = surface.color.as_ref() else {
             return Ok(self.surface_policy);
         };
-        let capabilities = surface.raw.get_capabilities(&self.adapter);
+        let capabilities = &surface.capabilities;
         let target = effective_output_target(
             color.observed,
             capabilities.formats.contains(&HDR_TARGET_FORMAT)
@@ -1767,14 +1581,6 @@ impl Compositor {
         surface.hdr_overlay.reset_target();
         surface.raw.configure(&self.device, &configuration);
         surface.configuration = Some(configuration);
-        if self.broker.shutdown_sdr_requested() {
-            surface.quit_sdr_configured = true;
-            log::info!(
-                "FERREX_QUIT milestone=sdr_surface_configured surface={} format={:?}",
-                surface.id.get(),
-                policy.format
-            );
-        }
     }
 
     fn present_prepared(
@@ -1891,45 +1697,8 @@ impl Compositor {
                 surface.smoke_readback_generation = Some(generation);
             }
         }
-        let frame_format = frame.texture.format();
         on_pre_present();
-        let quit_sdr = MainSurface::is_sdr(
-            surface.quit_sdr_configured,
-            frame_format,
-            surface.color.as_ref().is_some_and(|color| color.target.hdr),
-        );
-        // Feedback is double-buffered Wayland state: request it before WSI
-        // commits this SDR buffer, never after vkQueuePresentKHR returns.
-        let requested = quit_sdr
-            && self.main_surface.needs_redraw(surface.id)
-            && surface
-                .presentation
-                .as_mut()
-                .is_some_and(WaylandPresentation::request);
         frame.present();
-        if requested {
-            log::info!(
-                "FERREX_QUIT milestone=sdr_frame_submitted surface={}",
-                surface.id.get()
-            );
-        }
-        // Queueing is not a Wayland presentation receipt. Keep the window and
-        // its SDR swapchain alive until wp_presentation reports presented.
-        if !surface.is_wayland
-            && self.main_surface.presented(
-                surface.id,
-                surface.quit_sdr_configured,
-                frame_format,
-                surface.color.as_ref().is_some_and(|color| color.target.hdr),
-            )
-        {
-            log::info!(
-                "FERREX_QUIT milestone=sdr_frame_presented surface={} format={:?}",
-                surface.id.get(),
-                frame_format
-            );
-        }
-        surface.poll_quit_presentation();
         if let Some(host) = surface.host.as_ref() {
             host.lock().after_present(GpuHostPresentedFrame {
                 surface_id: surface.id,
@@ -3515,69 +3284,6 @@ fn host_error(context: &str, error: impl fmt::Debug) -> GpuHostError {
 mod tests {
     use super::*;
     use ferrex_player_mpv::render::MpvVulkanOutputMode;
-
-    #[test]
-    fn recreated_main_surface_rebinds_redraw_and_sdr_receipt_with_secondary_alive()
-     {
-        for replacement_before_old_drop in [false, true] {
-            let broker = Arc::new(MpvVulkanCompositorBroker::new());
-            let main = Some(NativeWindowIdentity::Wayland {
-                display: 1,
-                surface: 10,
-            });
-            let secondary = Some(NativeWindowIdentity::Wayland {
-                display: 1,
-                surface: 20,
-            });
-            let tracker = MainSurface {
-                window: main,
-                broker: Arc::clone(&broker),
-            };
-            let old = GpuHostSurfaceId::new(1);
-            let other = GpuHostSurfaceId::new(2);
-            let replacement = GpuHostSurfaceId::new(3);
-            tracker.register(main, old);
-            tracker.register(secondary, other);
-            broker.request_shutdown_sdr();
-            assert!(tracker.needs_redraw(old));
-            assert!(!tracker.needs_redraw(other));
-            assert!(tracker.presented(old, true, SDR_UI_FORMAT, false));
-            assert!(broker.shutdown_sdr_presented());
-            if !replacement_before_old_drop {
-                tracker.retire(old);
-            }
-            tracker.register(main, replacement);
-            tracker.retire(old); // Includes Iced's create-RHS-before-drop order.
-            tracker.register(secondary, other);
-            assert!(!broker.shutdown_sdr_presented());
-            assert!(tracker.needs_redraw(replacement));
-            assert!(!tracker.needs_redraw(old));
-            assert!(!tracker.needs_redraw(other));
-            assert!(!tracker.presented(old, true, SDR_UI_FORMAT, false));
-            assert!(!tracker.presented(other, true, SDR_UI_FORMAT, false));
-            assert!(!tracker.presented(
-                replacement,
-                false,
-                SDR_UI_FORMAT,
-                false
-            ));
-            assert!(!tracker.presented(
-                replacement,
-                true,
-                HDR_TARGET_FORMAT,
-                false
-            ));
-            assert!(!tracker.presented(replacement, true, SDR_UI_FORMAT, true));
-            assert!(tracker.presented(replacement, true, SDR_UI_FORMAT, false));
-            assert!(broker.shutdown_sdr_presented());
-            assert!(!tracker.needs_redraw(replacement));
-            tracker.retire(old);
-            tracker.retire(other);
-            assert!(broker.shutdown_sdr_presented());
-            tracker.retire(replacement);
-            assert!(!broker.shutdown_sdr_presented());
-        }
-    }
 
     #[test]
     fn fenced_native_profile_keeps_current_output_ui_presentable() {

@@ -331,9 +331,6 @@ struct ActiveSession {
 #[derive(Default)]
 struct BrokerState {
     app_shutdown: bool,
-    shutdown_sdr_requested: bool,
-    shutdown_surface: Option<u64>,
-    shutdown_sdr_presented: Option<u64>,
     retained_sessions: usize,
     next_device_id: u64,
     device: Option<RegisteredDevice>,
@@ -386,64 +383,8 @@ impl MpvVulkanCompositorBroker {
         self.lock().app_shutdown = true;
     }
 
-    /// Called after the host observes that its main window left fullscreen.
-    pub fn request_shutdown_sdr(&self) {
-        self.lock().shutdown_sdr_requested = true;
-    }
-
-    /// Force SDR through the normal surface configure/present path.
-    pub fn shutdown_sdr_requested(&self) -> bool {
-        self.lock().shutdown_sdr_requested
-    }
-
-    /// Presentation callback only: an acquired SDR image was actually presented.
-    pub fn record_shutdown_sdr_presented(&self, surface: u64) -> bool {
-        let mut state = self.lock();
-        if state.shutdown_sdr_requested
-            && state.shutdown_surface == Some(surface)
-            && state.shutdown_sdr_presented != Some(surface)
-        {
-            state.shutdown_sdr_presented = Some(surface);
-            return true;
-        }
-        false
-    }
-
-    pub fn shutdown_sdr_presented(&self) -> bool {
-        let state = self.lock();
-        state.shutdown_surface.is_some()
-            && state.shutdown_sdr_presented == state.shutdown_surface
-    }
-
-    /// Bind only a surface created for the retained main native window.
-    /// Replacing it invalidates a previous generation's presentation witness.
-    pub fn bind_shutdown_surface(&self, surface: u64) {
-        let mut state = self.lock();
-        if state.shutdown_surface != Some(surface) {
-            state.shutdown_surface = Some(surface);
-            state.shutdown_sdr_presented = None;
-        }
-    }
-
-    /// A late drop from an old generation must not retire its replacement.
-    pub fn retire_shutdown_surface(&self, surface: u64) {
-        let mut state = self.lock();
-        if state.shutdown_surface == Some(surface) {
-            state.shutdown_surface = None;
-            state.shutdown_sdr_presented = None;
-        }
-    }
-
-    pub fn shutdown_surface_needs_redraw(&self, surface: u64) -> bool {
-        let state = self.lock();
-        state.shutdown_sdr_requested
-            && state.shutdown_surface == Some(surface)
-            && state.shutdown_sdr_presented != Some(surface)
-    }
-
-    /// Includes construction, rejected startups and detached native reapers.
-    /// Detach/unregister does not witness context-free; every counted lifetime
-    /// must remain until its native worker, including a failed Drop, has joined.
+    /// Every retained session lease must outlive its native worker, including
+    /// a failed blocking Drop, before the GPU graph may be released.
     pub fn shutdown_native_owners_released(&self) -> bool {
         let state = self.lock();
         state.reservation.is_none() && state.retained_sessions == 0
@@ -1395,13 +1336,6 @@ mod tests {
         broker.begin_app_shutdown();
         assert!(!broker.is_ready());
         session_lease.detach().unwrap();
-        assert!(!broker.shutdown_native_owners_released());
-        // Presenting SDR is a separate prerequisite from native context free.
-        broker.bind_shutdown_surface(1);
-        assert!(!broker.record_shutdown_sdr_presented(1));
-        broker.request_shutdown_sdr();
-        assert!(!broker.shutdown_sdr_presented());
-        assert!(broker.record_shutdown_sdr_presented(1));
         assert!(!broker.shutdown_native_owners_released());
         let (notify, _) = mpsc::sync_channel(1);
         assert!(

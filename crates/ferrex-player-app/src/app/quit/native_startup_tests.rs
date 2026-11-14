@@ -213,15 +213,6 @@ async fn rejected_startup(shutdown_error: bool) {
         &mut state,
         &DomainMessage::QuitRequested { window: main },
     ));
-    drop(intercept(
-        &mut state,
-        &DomainMessage::AppQuit(Message::WindowMode {
-            window: main,
-            mode: window::Mode::Windowed,
-        }),
-    ));
-    broker.bind_shutdown_surface(1);
-    assert!(broker.record_shutdown_sdr_presented(1));
     let (shutdown_tx, shutdown_rx) = mpsc::sync_channel(1);
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let cleanup = std::thread::spawn(move || {
@@ -253,26 +244,6 @@ async fn rejected_startup(shutdown_error: bool) {
         .is_none()
     );
     assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::ReleasingMpv);
-    // An observed receipt must be revoked if the main surface is replaced
-    // while an owner is still stopping. A stale receipt cannot release quit.
-    broker.bind_shutdown_surface(2);
-    assert!(!broker.record_shutdown_sdr_presented(1));
-    assert!(
-        iced_runtime::task::into_stream(
-            intercept(&mut state, &DomainMessage::AppQuit(Message::Poll))
-                .unwrap()
-        )
-        .is_none()
-    );
-    assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::PresentingSdr);
-    assert!(broker.record_shutdown_sdr_presented(2));
-    assert!(
-        iced_runtime::task::into_stream(
-            intercept(&mut state, &DomainMessage::AppQuit(Message::Poll))
-                .unwrap()
-        )
-        .is_none()
-    );
     context.release();
     done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     cleanup.join().unwrap();

@@ -5,8 +5,6 @@ use iced::window;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    LeavingFullscreen,
-    PresentingSdr,
     ReleasingMpv,
     Exiting,
 }
@@ -15,7 +13,6 @@ pub enum Stage {
 pub struct State {
     pub window: Option<window::Id>,
     pub stage: Stage,
-    pub mode_probe_pending: bool,
     pub native_error: bool,
 }
 
@@ -24,8 +21,4 @@ pub enum Message {
     Request,
     Signal(i32),
     Poll,
-    WindowMode {
-        window: window::Id,
-        mode: window::Mode,
-    },
 }

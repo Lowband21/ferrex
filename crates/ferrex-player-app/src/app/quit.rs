@@ -1,5 +1,5 @@
-//! App-owned teardown. Keep Iced alive for fullscreen/configure/presentation
-//! and native owner completion; retain deliberate blocking Drop backstops.
+//! App-owned teardown. Keep Iced alive for native owner completion, without
+//! requiring a new displayed frame; retain deliberate blocking Drop backstops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -114,33 +114,11 @@ pub(crate) fn intercept(
             Some(begin(state, "app_request"))
         }
         DomainMessage::AppQuit(Message::Poll) => Some(poll(state)),
-        DomainMessage::AppQuit(Message::WindowMode { window, mode }) => {
-            if let Some(quit) = state.app_quit.as_mut()
-                && quit.window == Some(*window)
-                && quit.stage == Stage::LeavingFullscreen
-            {
-                quit.mode_probe_pending = false;
-                if *mode == window::Mode::Windowed {
-                    log::info!("FERREX_QUIT milestone=fullscreen_left");
-                    quit.stage = Stage::PresentingSdr;
-                    #[cfg(all(
-                        feature = "mpv-vulkan-composited",
-                        target_os = "linux"
-                    ))]
-                    if let Some(broker) =
-                        &state.domains.player.state.mpv_vulkan_compositor
-                    {
-                        broker.request_shutdown_sdr();
-                    }
-                }
-            }
-            Some(poll(state))
-        }
         DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
             UiShellMessage::RawWindowClosed(id),
         )) if state.windows.get(WindowKind::Main) == Some(*id) => {
             // A platform that bypasses CloseRequested has already removed its
-            // surface. Still bound native teardown; do not claim an SDR frame.
+            // surface. Still bound native teardown before releasing the GPU graph.
             Some(begin(state, "window_destroyed_without_request"))
         }
         _ if state.app_quit.is_some() => Some(Task::none()),
@@ -157,12 +135,7 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
     let window = state.windows.get(WindowKind::Main);
     state.app_quit = Some(crate::common::quit::State {
         window,
-        stage: if window.is_some() {
-            Stage::LeavingFullscreen
-        } else {
-            Stage::ReleasingMpv
-        },
-        mode_probe_pending: window.is_some(),
+        stage: Stage::ReleasingMpv,
         native_error: false,
     });
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -176,28 +149,18 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
         log::error!("FERREX_QUIT milestone=mpv_shutdown_failed error={error}");
     }
     log::info!("FERREX_QUIT milestone=mpv_shutdown_begun");
-    state.is_fullscreen = false;
-    if let Some(window) = window {
-        log::info!("FERREX_QUIT milestone=leave_fullscreen_requested");
-        window::set_mode(window, window::Mode::Windowed)
-            .chain(probe_window_mode(window))
-    } else {
-        poll(state)
-    }
-}
-
-fn probe_window_mode(window: window::Id) -> Task<DomainMessage> {
-    window::mode(window).map(move |mode| {
-        DomainMessage::AppQuit(Message::WindowMode { window, mode })
-    })
+    // A closing client must not require compositor visibility or a frame
+    // callback. Offscreen/occluded Wayland surfaces may never receive one.
+    // The compositor owns output color/scanout restoration on unmap.
+    poll(state)
 }
 
 fn poll(state: &mut State) -> Task<DomainMessage> {
     let Some(quit) = state.app_quit.as_mut() else {
         return Task::none();
     };
-    // Drive the two native shutdown owners even while the compositor is still
-    // leaving fullscreen or presenting. Errors never become a false witness.
+    // Drive the two native shutdown owners while the event loop remains
+    // serviceable. Errors never become a false completion witness.
     let native_stopped = match state.domains.player.state.video_opt.as_mut() {
         Some(session) => match session.poll_app_shutdown() {
             Ok(done) => done,
@@ -214,27 +177,9 @@ fn poll(state: &mut State) -> Task<DomainMessage> {
         None => true,
     };
     let mut owners_released = native_stopped && !quit.native_error;
-    let mut sdr_presented = true;
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         owners_released &= broker.shutdown_native_owners_released();
-        sdr_presented = broker.shutdown_sdr_presented();
-    }
-    if quit.stage == Stage::LeavingFullscreen && !quit.mode_probe_pending {
-        if let Some(window) = quit.window {
-            quit.mode_probe_pending = true;
-            return probe_window_mode(window);
-        }
-    }
-    if quit.stage == Stage::ReleasingMpv
-        && quit.window.is_some()
-        && !sdr_presented
-    {
-        // Surface loss/recreation revokes even an already observed receipt.
-        quit.stage = Stage::PresentingSdr;
-    }
-    if quit.stage == Stage::PresentingSdr && sdr_presented {
-        quit.stage = Stage::ReleasingMpv;
     }
     if quit.stage == Stage::ReleasingMpv && owners_released {
         log::info!("FERREX_QUIT milestone=mpv_render_contexts_freed");
@@ -324,30 +269,25 @@ mod tests {
         include!("quit/native_startup_tests.rs");
     }
 
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     #[tokio::test]
-    async fn quit_retains_surface_until_windowed_and_presented_and_ignores_late_input()
-     {
-        use ferrex_player_playback::vulkan_compositor::MpvVulkanCompositorBroker;
+    async fn idle_window_quits_without_a_mode_change_or_presented_frame() {
         let mut state = State::new("http://127.0.0.1:9".into());
         let main = window::Id::unique();
         state.windows.set(WindowKind::Main, main);
-        let broker = std::sync::Arc::new(MpvVulkanCompositorBroker::new());
-        state.domains.player.state.mpv_vulkan_compositor = Some(broker.clone());
         let task = intercept(
             &mut state,
             &DomainMessage::QuitRequested { window: main },
         )
         .unwrap();
         let mut actions = iced_runtime::task::into_stream(task).unwrap();
-        assert!(matches!(actions.next().await,
-            Some(iced_runtime::Action::Window(iced_runtime::window::Action::SetMode(id, window::Mode::Windowed))) if id == main));
-        drop(actions);
-        assert!(!broker.shutdown_sdr_requested());
-
+        assert!(matches!(
+            actions.next().await,
+            Some(iced_runtime::Action::Exit)
+        ));
+        assert!(actions.next().await.is_none());
+        assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::Exiting);
         for message in [
             DomainMessage::AppQuit(Message::Request),
-            DomainMessage::AppQuit(Message::Signal(libc::SIGTERM)),
             DomainMessage::Event(
                 crate::common::messages::CrossDomainEvent::SetWindowMode(
                     window::Mode::Fullscreen,
@@ -361,51 +301,6 @@ mod tests {
                 .is_none()
             );
         }
-        assert_eq!(
-            state.app_quit.as_ref().unwrap().stage,
-            Stage::LeavingFullscreen
-        );
-        let _ = intercept(
-            &mut state,
-            &DomainMessage::AppQuit(Message::WindowMode {
-                window: main,
-                mode: window::Mode::Fullscreen,
-            }),
-        );
-        assert!(!broker.shutdown_sdr_requested());
-        let task = intercept(
-            &mut state,
-            &DomainMessage::AppQuit(Message::WindowMode {
-                window: main,
-                mode: window::Mode::Windowed,
-            }),
-        )
-        .unwrap();
-        assert!(iced_runtime::task::into_stream(task).is_none());
-        assert!(broker.shutdown_sdr_requested());
-        for _ in 0..3 {
-            let task =
-                intercept(&mut state, &DomainMessage::AppQuit(Message::Poll))
-                    .unwrap();
-            assert!(iced_runtime::task::into_stream(task).is_none());
-        }
-        assert_eq!(
-            state.app_quit.as_ref().unwrap().stage,
-            Stage::PresentingSdr
-        );
-        // A renderer witness is deliberately supplied here. The real callback
-        // is tested separately and still needs physical compositor acceptance.
-        broker.bind_shutdown_surface(1);
-        assert!(broker.record_shutdown_sdr_presented(1));
-        let task =
-            intercept(&mut state, &DomainMessage::AppQuit(Message::Poll))
-                .unwrap();
-        let mut actions = iced_runtime::task::into_stream(task).unwrap();
-        assert!(matches!(
-            actions.next().await,
-            Some(iced_runtime::Action::Exit)
-        ));
-        assert_eq!(state.app_quit.as_ref().unwrap().stage, Stage::Exiting);
     }
 
     #[cfg(unix)]
