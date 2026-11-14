@@ -74,6 +74,8 @@ impl Scope {
 pub enum UiShellMessage {
     TenFoot(tenfoot::Message),
     OpenAccount,
+    OpenRemoteController,
+    PlayOn(ferrex_core::player_prelude::MediaID),
     OpenDesktopEditor(tenfoot::EditorTarget),
     ReturnFromDesktopEditor,
     // Unified destination selection
@@ -139,6 +141,8 @@ impl UiShellMessage {
         match self {
             Self::TenFoot(_) => "UI::TenFoot",
             Self::OpenAccount => "UI::OpenAccount",
+            Self::OpenRemoteController => "UI::OpenRemoteController",
+            Self::PlayOn(_) => "UI::PlayOn",
             Self::OpenDesktopEditor(_) => "UI::OpenDesktopEditor",
             Self::ReturnFromDesktopEditor => "UI::ReturnFromDesktopEditor",
             // Unified destination selection
@@ -197,6 +201,8 @@ impl std::fmt::Debug for UiShellMessage {
         match self {
             Self::TenFoot(message) => write!(f, "UI::TenFoot({message:?})"),
             Self::OpenAccount => write!(f, "UI::OpenAccount"),
+            Self::OpenRemoteController => write!(f, "UI::OpenRemoteController"),
+            Self::PlayOn(item) => write!(f, "UI::PlayOn({item:?})"),
             Self::OpenDesktopEditor(target) => {
                 write!(f, "UI::OpenDesktopEditor({target:?})")
             }

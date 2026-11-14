@@ -1339,10 +1339,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             return DomainUpdateResult::task(tenfoot::prepare_library(state));
         }
         Message::OpenRemoteController => {
-            return DomainUpdateResult::task(crate::remote::update(
-                state,
-                crate::remote::Message::OpenController,
-            ));
+            return DomainUpdateResult::task(
+                crate::remote::controller::open_from_header(state),
+            );
         }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.remembered_header =

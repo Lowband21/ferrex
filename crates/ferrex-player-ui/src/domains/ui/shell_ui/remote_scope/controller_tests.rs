@@ -3544,7 +3544,24 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
                 .assert_control_visible(&Id::from("tenfoot-header:NowPlaying"));
             frame.controller(SpatialAction::Activate).await;
         } else {
-            frame.click_text("Now Playing").await;
+            // The activity entry belongs to the header and accepts real native
+            // focus/Enter; no floating text button remains over the scene.
+            frame.assert_native_action_visible(&Id::from("remote-open"));
+            assert!(
+                !frame
+                    .text_bounds()
+                    .0
+                    .iter()
+                    .any(|(text, _)| text == "Now Playing")
+            );
+            frame.operate(Box::new(operation::focusable::focus::<()>(
+                Id::from("remote-open"),
+            )));
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
         }
         assert!(crate::remote::controller::is_open(&frame.state));
         frame.layout_tick().await;
@@ -3559,6 +3576,28 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
             }
         }
         assert!(!crate::remote::controller::is_open(&frame.state));
+        if mode.is_tenfoot() {
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.header_focus,
+                Some(HeaderTarget::NowPlaying),
+            );
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == Id::from("remote-open")
+                        && node.focused)
+            );
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+        }
+        assert!(crate::remote::controller::is_open(&frame.state));
         assert_eq!(frame.state.domains.player.state.playback_attempt, attempt);
     }
 }

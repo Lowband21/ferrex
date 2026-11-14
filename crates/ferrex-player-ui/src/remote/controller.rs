@@ -22,6 +22,7 @@ pub(super) struct Controller {
     pub queue_offset: Option<u32>,
     pub names: BTreeMap<String, String>,
     pub notice: Option<String>,
+    header_return: Option<&'static str>,
 }
 impl Owner {
     pub fn proposed_name(&self) -> &str {
@@ -112,6 +113,21 @@ pub fn is_open(state: &State) -> bool {
 }
 pub fn queue_is_open(state: &State) -> bool {
     state.remote.controller.queue_open
+}
+/// Header entries retain their native or couch focus when the modal closes.
+pub fn open_from_header(state: &mut State) -> Task<DomainMessage> {
+    let task = update(state, Message::OpenController);
+    state.remote.controller.header_return = Some("remote-open");
+    task
+}
+pub fn play_on_from_header(
+    state: &mut State,
+    item: Item,
+    from: From,
+) -> Task<DomainMessage> {
+    let task = update(state, Message::PlayOn { item, from });
+    state.remote.controller.header_return = Some("remote-play-on");
+    task
 }
 fn msg(message: Message) -> DomainMessage {
     DomainMessage::Remote(message)
@@ -256,10 +272,25 @@ pub(super) fn update(
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             state.remote.controller.open = true;
             state.remote.controller.staged = None;
+            state.remote.controller.header_return = None;
         }
         Message::CloseController => {
             state.remote.controller.open = false;
             state.remote.controller.queue_open = false;
+            if let Some(target) = state.remote.controller.header_return.take() {
+                if state.interface_mode.is_tenfoot() && target == "remote-open"
+                {
+                    state.domains.ui.state.tenfoot_shell.header_focus = Some(
+                        crate::domains::ui::shell_ui::tenfoot::HeaderTarget::NowPlaying,
+                    );
+                } else {
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::focus(
+                            iced::widget::Id::from(target),
+                        ),
+                    );
+                }
+            }
         }
         Message::OpenQueue => {
             state.remote.controller.queue_open = true;
@@ -310,6 +341,7 @@ pub(super) fn update(
             }
         }
         Message::PlayOn { item, from } => {
+            state.remote.controller.header_return = None;
             state.remote.controller.staged = Some((item, from));
             state.remote.controller.open = true;
         }
@@ -493,55 +525,8 @@ pub fn wrap<'a>(
     {
         return content;
     }
-    let mut entry = row![action(
-        "Now Playing",
-        Message::OpenController,
-        "remote-open"
-    )]
-    .spacing(8);
-    let item = match state.domains.ui.state.view {
-        crate::domains::ui::types::ViewState::MovieDetail { movie_id } => {
-            Some(*movie_id.as_uuid())
-        }
-        crate::domains::ui::types::ViewState::EpisodeDetail { episode_id } => {
-            Some(*episode_id.as_uuid())
-        }
-        _ => None,
-    };
-    if let Some(id) = item {
-        entry = entry.push(action(
-            "Play on…",
-            Message::PlayOn {
-                item: Item {
-                    id,
-                    kind: Kind::Video,
-                },
-                from: From::Start,
-            },
-            "remote-play-on",
-        ));
-    }
-    let in_player = state.windows.is_player_overlay_window(window)
-        || matches!(
-            state.domains.ui.state.view,
-            crate::domains::ui::types::ViewState::Player
-        );
-    let body: Element<'a, DomainMessage> =
-        if state.interface_mode.is_tenfoot() || in_player {
-            content
-        } else {
-            iced::widget::stack![
-                content,
-                container(entry)
-                    .padding(8)
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-            ]
-            .height(Length::Fill)
-            .into()
-        };
     if !state.remote.controller.open {
-        return body.into();
+        return content;
     }
     if state.remote.controller.queue_open {
         if let Some((_, session)) = current(state) {

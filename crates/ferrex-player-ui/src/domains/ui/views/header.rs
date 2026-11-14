@@ -33,6 +33,29 @@ use lucide_icons::Icon;
 pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let content = view_header_content(state);
     let sizes = &state.domains.ui.state.size_provider;
+    let content: Element<'a, UiMessage> = if !state.interface_mode.is_tenfoot()
+        && matches!(
+            state.domains.ui.state.view,
+            ViewState::Library
+                | ViewState::Channels
+                | ViewState::Search(_)
+                | ViewState::CollectionDetail { .. }
+                | ViewState::MovieDetail { .. }
+                | ViewState::SeriesDetail { .. }
+                | ViewState::SeasonDetail { .. }
+                | ViewState::EpisodeDetail { .. }
+                | ViewState::AdminDashboard
+                | ViewState::UserSettings
+                | ViewState::LibraryManagement
+                | ViewState::AdminUsers
+        ) {
+        row![content, activity_button(sizes.scale)]
+            .align_y(iced::Alignment::Center)
+            .width(Length::Fill)
+            .into()
+    } else {
+        content
+    };
     let inset = sizes
         .design
         .as_ref()
@@ -144,6 +167,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
             );
 
             let right_section = row![
+                play_on_button(state),
                 search_button,
                 // Fullscreen toggle
                 button(
@@ -1016,6 +1040,55 @@ fn desktop_primary_header<'a>(
     })
     .height(height)
     .into()
+}
+
+fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
+    let message: UiMessage = UiShellMessage::OpenRemoteController.into();
+    let control =
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            button(
+                container(icon_text_with_size(Icon::Radio, 16.0))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .on_press(message.clone())
+            .style(theme::Button::HeaderIcon.style())
+            .width(HEIGHT)
+            .height(HEIGHT),
+            message,
+            scale,
+            "remote-open",
+        );
+    hint_tooltip(
+        control,
+        "Now playing on your devices",
+        tooltip::Position::Bottom,
+        scale,
+    )
+    .into()
+}
+
+fn play_on_button<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    use ferrex_core::player_prelude::MediaID;
+    let item = match state.domains.ui.state.view {
+        ViewState::MovieDetail { movie_id } => MediaID::Movie(movie_id),
+        ViewState::EpisodeDetail { episode_id } => MediaID::Episode(episode_id),
+        _ => return Space::new().width(0).into(),
+    };
+    let message: UiMessage = UiShellMessage::PlayOn(item).into();
+    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+        button(
+            text("Play on…")
+                .size(state.domains.ui.state.size_provider.font.caption),
+        )
+        .padding([0, 12])
+        .height(HEIGHT)
+        .style(theme::Button::HeaderIcon.style())
+        .on_press(message.clone()),
+        message,
+        state.domains.ui.state.size_provider.scale,
+        "remote-play-on",
+    )
 }
 
 fn search_shortcut_button<'a>(scale: f32) -> Element<'a, UiMessage> {
