@@ -417,6 +417,10 @@ pub fn dismiss_row_info(state: &mut State) -> Option<Task<DomainMessage>> {
     if !active(state) || state.interface_mode.is_tenfoot() {
         return None;
     }
+    if !row_info_visible(state) {
+        controller_mut(state).row_info = None;
+        return None;
+    }
     let (_, _, key) = controller_mut(state).row_info.take()?;
     initialize(state);
     Some(Task::batch([
