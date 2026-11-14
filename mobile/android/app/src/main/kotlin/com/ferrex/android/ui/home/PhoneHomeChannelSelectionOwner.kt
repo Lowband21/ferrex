@@ -112,7 +112,7 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
         val draft = live.draft ?: return@runCatching null
         val parent = management?.takeIf { !it.visitId.isNullOrBlank() && it.visitId == saved.getString("management") &&
             it.canEdit && it.isCurrent() } ?: return@runCatching null
-        val directory = feature?.snapshot()?.fence ?: return@runCatching null
+        val directory = feature?.currentFence() ?: return@runCatching null
         if (!latestAuthority() || live.status != HomeStatus.Ready || live.recovery != null || live.storageBlocked ||
             draft.id != saved.getString("draft") || home.layout_revision != saved.getLong("layout") ||
             home.catalog_revision != saved.getString("catalog") || !home.channelsSupported ||
@@ -159,7 +159,7 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
                 HomeChannelsConfigState.Unsupported -> return reject(HomeChannelEntryOutcome.ConfigurationUnavailable)
             }
         }.toList()
-        val directory = feature.snapshot().fence?.takeIf { it.binding.route.identity.serverId == home.server_id &&
+        val directory = feature.currentFence()?.takeIf { it.binding.route.identity.serverId == home.server_id &&
             HomeAuthority(it.binding.policyRevision, it.binding.corpusRevision) == home.authority }
             ?: return reject(HomeChannelEntryOutcome.DirectoryUnavailable)
         return HomeChannelEntryAdmission.Accepted(home, draft, management.isCurrent, directory, selected)
@@ -184,9 +184,9 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
             is HomeChannelEntryAdmission.Rejected -> { rejectEntry(result.outcome); return }
         }
         val channels = requireNotNull(feature)
-        if (channels.snapshot().fence != admitted.directory) { rejectEntry(HomeChannelEntryOutcome.DirectoryChanged); return }
+        if (channels.currentFence() != admitted.directory) { rejectEntry(HomeChannelEntryOutcome.DirectoryChanged); return }
         channels.controller.showDirectory()
-        val directory = channels.snapshot().fence?.takeIf {
+        val directory = channels.currentFence()?.takeIf {
             it.binding == admitted.directory.binding && it.scene.surface == ChannelSurface.Directory
         } ?: run { rejectEntry(HomeChannelEntryOutcome.DirectorySceneChanged); return }
         // Switching the shared read scene is not permission to outlive this caller.
@@ -207,7 +207,7 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
             val original = visit
             if (event == Lifecycle.Event.ON_RESUME && original != null && !original.applying && baseCurrent(original)) {
                 feature?.controller?.showDirectory()
-                feature?.snapshot()?.fence?.takeIf { it.binding == original.directory.binding }?.let {
+                feature?.currentFence()?.takeIf { it.binding == original.directory.binding }?.let {
                     visit = original.copy(directory = it, revision = original.revision + 1)
                 }
             }
@@ -222,7 +222,7 @@ private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState
     val draft = rendered.draft
     val supported = management != null && home?.channelsSupported == true
     val complete = home?.channelsManagement != null && draft?.savedChannels == home.channelsManagement
-    val canReadDirectory = feature?.snapshot()?.fence?.binding?.let { binding -> home != null &&
+    val canReadDirectory = feature?.currentFence()?.binding?.let { binding -> home != null &&
         binding.route.identity.serverId == home.server_id && HomeAuthority(binding.policyRevision, binding.corpusRevision) == home.authority } == true
     val actions = if (!supported) null else PhoneHomeChannelManagementActions(
         rowKey = "channels".takeIf { draft?.rows?.any { row -> row.row_key == "channels" } == true },

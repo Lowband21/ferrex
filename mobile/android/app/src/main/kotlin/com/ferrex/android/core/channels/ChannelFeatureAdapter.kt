@@ -91,6 +91,10 @@ internal class ChannelFeatureAdapter(
             }
         }
     }
+    /** Admission checks must not project the programme or resolve artwork on the input thread. */
+    fun currentFence(): ChannelFeatureFence? = controller.admittedState().let { state ->
+        state.binding?.let { ChannelFeatureFence(it, state.scene) }
+    }
     fun snapshot(): ChannelFeatureReadModel = synchronized(lock) {
         val state = controller.admittedState()
         val options = names.values.takeIf { picker.value.key?.binding == state.binding }.orEmpty()
@@ -386,7 +390,7 @@ internal class ChannelFeatureAdapter(
 
     fun directoryReadVisit() = ChannelDirectoryReadVisit { expected ->
         // Resolve the live scene: a paused composition can still hold an older frame.
-        snapshot().fence?.takeIf { it.binding == expected }?.let(::refreshDirectory)
+        currentFence()?.takeIf { it.binding == expected }?.let(::refreshDirectory)
     }
     /** Freshness is a read through the existing owner; it must not replace an editor or board. */
     fun refreshDirectory(fence: ChannelFeatureFence): Boolean = synchronized(lock) {

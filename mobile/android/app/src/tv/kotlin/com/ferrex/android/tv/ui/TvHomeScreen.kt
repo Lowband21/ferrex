@@ -808,7 +808,7 @@ internal fun TvHomeScreen(
         browsePlayRequest = null
         homePlayRequest = null
         // A channel board opened from the channel directory closes back to it (Phase 2 channels).
-        val scene = channelFeature?.feature?.snapshot()?.fence?.scene
+        val scene = channelFeature?.feature?.currentFence()?.scene
         if (childScreen == TvHomeChild.Channels && nav.playback == null && homeChannelReturnId != scene?.channelId &&
             scene?.surface == com.ferrex.android.core.channels.ChannelSurface.TurnBoard) {
             channelFeature?.feature?.controller?.showDirectory()
@@ -1199,7 +1199,7 @@ internal fun TvHomeScreen(
             } }
             com.ferrex.android.tv.ui.channels.TvHomeChannelActions(onOpen = {
                 val feature = channelFeature?.feature
-                val fence = feature?.snapshot()?.fence
+                val fence = feature?.currentFence()
                 if (currentSource() && feature != null && fence != null && feature.open(fence, id)) {
                     homePlayRequest = null; homeChannelReturnId = id; nav.selectDestination(NavDestination.CHANNELS)
                 }
@@ -1310,7 +1310,7 @@ internal fun TvHomeScreen(
             memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},onFocusHeader={runCatching {headerFocus.requestFocus();true}.getOrDefault(false)},showHeader=false) }
         TvHomeChild.Channels -> channelPresentation?.let { p -> com.ferrex.android.tv.ui.channels.TvChannelsScreen(p,
             channelFocus, imageResolutions, imageLoader, scope, onBack={
-                if (channelFeature?.feature?.snapshot()?.fence == p.model.fence) handleBack(BackSource.EXPLICIT)
+                if (channelFeature?.feature?.currentFence() == p.model.fence) handleBack(BackSource.EXPLICIT)
             },contentPadding=rootPadding,showHeader=false,directoryList=channelDirectoryList,
             forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll) }
         TvHomeChild.Search -> com.ferrex.android.tv.ui.search.TvSearchPanel(

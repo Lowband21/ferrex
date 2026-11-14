@@ -50,7 +50,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     SideEffect { form?.let { lastEditorGeneration = it.key.generation } }
     LaunchedEffect(feature, binding) {
         feature.savedEvents.collect { event ->
-            val current = feature.snapshot().fence
+            val current = feature.currentFence()
             if (event.editorWasVisible && event.formGeneration == lastEditorGeneration && current?.binding == event.binding && event.binding == binding)
                 feature.open(current, event.definition.id)
         }
@@ -154,7 +154,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     val visibleBoard = model.authoring == null && model.board is ChannelBoardReadModel.Personal && fence != null
     DisposableEffect(feature, binding, visibleBoard, fence?.scene?.channelId) {
         if (visibleBoard) feature.controller.setForecastVisible(true)
-        onDispose { if (visibleBoard && feature.snapshot().fence?.binding == binding) feature.controller.setForecastVisible(false) }
+        onDispose { if (visibleBoard && feature.currentFence()?.binding == binding) feature.controller.setForecastVisible(false) }
     }
     DisposableEffect(feature, binding) {
         onDispose {

@@ -92,6 +92,26 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun homeAdmissionFenceDoesNotResolveProgrammeAndRejectsRetiredAuthority() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        var identityReads = 0
+        rig.identityResolver = ChannelMediaIdentityResolver { _, _, _ -> identityReads++; null }
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val board = rig.adapter.snapshot()
+        assertNotNull(board.board)
+        assertTrue("fixture exercises real programme identity resolution", identityReads > 0)
+        identityReads = 0
+        repeat(100) { assertEquals(board.fence, rig.adapter.currentFence()) }
+        assertEquals("Home/key admission must not rebuild the selected programme", 0, identityReads)
+        rig.controller.open(CH_CHANNEL); runCurrent()
+        assertNotEquals(board.fence, rig.adapter.currentFence())
+        rig.active = channelBinding(login = "replacement")
+        assertNull(rig.adapter.currentFence())
+        rig.bind(); runCurrent()
+        assertEquals(rig.active, rig.adapter.currentFence()?.binding)
+        assertEquals(0, identityReads)
+    }
+
     @Test fun directoryReadsAwaitCleanupAndRetiredCleanupCannotStartReadsAfterAuthorityReplacement() = runTest {
         val events = mutableListOf<String>()
         var gate: CompletableDeferred<Unit>? = null

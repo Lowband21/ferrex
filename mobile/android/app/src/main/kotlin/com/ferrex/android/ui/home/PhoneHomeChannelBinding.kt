@@ -19,7 +19,7 @@ internal fun rememberPhoneHomeChannelRows(rendered: HomeState, currentHome: () -
     val actions = read.channelIds.associateWith { id ->
         val card = cards[id]?.takeIf(read.cardCurrent)
         fun cardCurrent() = card != null && read.cardCurrent(card)
-        PhoneHomeChannelActions(onOpen = card?.let { { if (cardCurrent()) feature?.snapshot()?.fence?.let { onOpen(it, id) } } },
+        PhoneHomeChannelActions(onOpen = card?.let { { if (cardCurrent()) feature?.currentFence()?.let { onOpen(it, id) } } },
             play = card?.let { play(requireNotNull(read.presentation?.key), it, ::cardCurrent, read.current) })
     }
     val continuingState = androidx.compose.foundation.lazy.rememberLazyListState()

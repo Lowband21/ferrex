@@ -63,8 +63,8 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     val ids = (source?.row?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
     var changes by remember(feature) { mutableLongStateOf(0) }
     LaunchedEffect(feature, visible) { if (visible) feature?.changes?.collect { changes++ } }
-    val model = remember(feature, changes) { feature?.snapshot() }
-    val binding = model?.fence?.binding?.takeIf { binding -> source?.let {
+    val modelFence = remember(feature, changes) { feature?.currentFence() }
+    val binding = modelFence?.binding?.takeIf { binding -> source?.let {
         it.server == binding.route.identity.serverId && it.authority == HomeAuthority(binding.policyRevision, binding.corpusRevision)
     } == true }
     val listState = key(feature, binding?.route?.identity) { rememberLazyListState() }
@@ -92,7 +92,7 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     }
     val visit = remember(feature, source, binding, visible, foreground, foregroundVisit) { HomeChannelReadVisit() }
     fun current(): Boolean = visit.active && visible && foreground && authorityCurrent() && source != null &&
-        currentHome()?.let { homeChannelSource(it, includeContinueChannels) } == source && feature?.snapshot()?.fence?.binding == binding && binding != null
+        currentHome()?.let { homeChannelSource(it, includeContinueChannels) } == source && feature?.currentFence()?.binding == binding && binding != null
     DisposableEffect(visit) {
         onDispose {
             visit.active = false
@@ -115,7 +115,7 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     // Bounded state transitions expose cold-start admission stalls without logging identities.
     if (com.ferrex.android.BuildConfig.DEBUG) {
         val diagnostic = "visible=$visible foreground=$foreground source=${source != null} " +
-            "bound=${model?.fence?.binding != null} bindingMatches=${binding != null} " +
+            "bound=${modelFence?.binding != null} bindingMatches=${binding != null} " +
             "authority=${authorityCurrent()} current=$admitted home=${rendered.status} " +
             "viewport=${configuredViewport.size} demand=${demand.size} " +
             "summary=${presentation != null} loading=${presentation?.loading} cards=${presentation?.cards?.size ?: 0} " +

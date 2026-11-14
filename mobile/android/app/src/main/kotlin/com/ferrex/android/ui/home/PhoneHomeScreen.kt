@@ -315,7 +315,7 @@ internal fun PhoneHomeScreen(
         routes.isCurrent(channelCaller) && routes.selectedDestination == PhoneShellDestination.Channels &&
             routes.selectedDetailRoute == null &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
-            channelFeature?.snapshot()?.fence == fence
+            channelFeature?.currentFence() == fence
     LaunchedEffect(selectedDestination, activePlaybackContract) {
         if (selectedDestination != PhoneShellDestination.Channels) channelPlayerRequest = null
         if (selectedDestination != PhoneShellDestination.Home) homeChannelPlayerRequest = null
@@ -338,7 +338,7 @@ internal fun PhoneHomeScreen(
                 is com.ferrex.android.core.channels.ChannelPlaybackContext.Personal -> owned.ticket.ticket.channel_id
             }
             if (owned.binding == request.binding && id == request.scene.channelId &&
-                channelFeature?.snapshot()?.fence?.binding == request.binding && routes.selectedDetailRoute == null &&
+                channelFeature?.currentFence()?.binding == request.binding && routes.selectedDetailRoute == null &&
                 routes.selectedDestination == (if (fromHome) PhoneShellDestination.Home else PhoneShellDestination.Channels)) {
                 playbackSession.activeRoute?.let {
                     if (!fromHome) channelReturnId = id
@@ -1735,11 +1735,11 @@ internal fun PhoneHomeScreen(
                                 } },
                                 onNextTurn = { capture -> if (channelCallerCurrent(capture)) channelNextLocal(capture) },
                                 onImageDemand = { capture, keys ->
-                                    if (channelFeature.snapshot().fence?.binding == capture && capture.route.grantKey == scope.authorizationKey && capture.route.epoch == scope.authorizationEpoch)
+                                    if (channelFeature.currentFence()?.binding == capture && capture.route.grantKey == scope.authorizationKey && capture.route.epoch == scope.authorizationEpoch)
                                         channelImageKeys = keys
                                 }, onLibraryRequested = { id ->
                                     val info = browseLibraries.find { it.id == id }
-                                    if (info != null && id in channelFeature.snapshot().fence?.binding?.route?.permittedLibraries.orEmpty()) coroutineScope.launch {
+                                    if (info != null && id in channelFeature.currentFence()?.binding?.route?.permittedLibraries.orEmpty()) coroutineScope.launch {
                                         if (info.kind == LibraryKind.Movies) libraryRepository?.syncMovieLibrary(scope, info, browseLibraries)
                                         else if (info.kind == LibraryKind.Series) libraryRepository?.syncSeriesLibrary(scope, info, browseLibraries)
                                     }
