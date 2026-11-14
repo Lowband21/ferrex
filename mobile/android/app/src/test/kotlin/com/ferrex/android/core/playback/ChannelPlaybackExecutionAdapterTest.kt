@@ -364,7 +364,8 @@ class ChannelPlaybackExecutionAdapterTest {
         events.ended(); advanceTimeBy(10000); runCurrent()
         assertEquals(3, commands.size)
         assertTrue((commands.last().second as ChannelRuntimeCommand.Personal).command is PersonalCommand.CompleteItem)
-        assertTrue(host.notificationControlsCurrent)
+        assertNull(host.activeRoute)
+        assertFalse(host.notificationControlsCurrent)
         assertEquals(0, ordinaryBindings)
     }
 

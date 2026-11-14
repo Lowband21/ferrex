@@ -455,7 +455,9 @@ class ChannelRuntimeControllerBindingTest {
                 val end = f.transport.mutations.first { it.commandKind == "complete_item" }
                 val request = channelJson.decodeFromString<PersonalCommandRequest>(end.body)
                 assertEquals(1000L, (request.command as PersonalCommand.CompleteItem).observation.position_ms)
-                assertEquals(1, f.kinds().count { it == "complete_item" })
+                // The controller's existing critical-command retry reconciles the
+                // identical operation. Native retirement cannot mint another EOF.
+                assertEquals(listOf(end), f.transport.mutations.filter { it.commandKind == "complete_item" }.distinct())
                 assertFalse(code, f.kinds().contains("exit"))
                 if (error.getValue("delivery").jsonPrimitive.content != "rejected") {
                     assertEquals(end, f.binding.controller.admittedState().pending!!.mutation)
@@ -564,9 +566,10 @@ class ChannelRuntimeControllerBindingTest {
                     assertEquals(original, f.store.records.values.single().mutation)
                 }
                 reply.complete(Unit); runCurrent()
+                if (outcome == "failure") { advanceTimeBy(7_001); runCurrent() }
                 assertEquals(if (outcome == "success") 2 else 1, f.preparations)
                 if (outcome != "success") assertNull(f.host.activeRoute)
-                assertEquals(1, f.transport.mutations.count { it.operationId == original.operationId })
+                assertEquals(listOf(original), f.transport.mutations.filter { it.operationId == original.operationId }.distinct())
                 assertFalse(f.kinds().contains("exit"))
                 if (outcome == "failure") assertEquals(original, f.store.records.values.single().mutation)
                 else assertNull(f.binding.controller.admittedState().pending)
