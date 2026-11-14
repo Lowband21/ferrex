@@ -47,6 +47,7 @@ use super::wayland_color::{
     OutputColorTarget, WaylandColorSelection, WaylandColorSession,
     WaylandSdrFallbackReason, WaylandSurfaceColorDecision,
 };
+use super::wayland_presentation::WaylandPresentation;
 
 const REQUIRED_VULKAN_VERSION: u32 = vk::API_VERSION_1_3;
 const FIRST_SUPPORTED_PCI_VENDOR_ID: u32 = 0x1002;
@@ -977,6 +978,15 @@ impl MainSurface {
         format: wgpu::TextureFormat,
         hdr: bool,
     ) -> bool {
+        Self::is_sdr(configured, format, hdr)
+            && self.broker.record_shutdown_sdr_presented(surface.get())
+    }
+
+    fn is_sdr(
+        configured: bool,
+        format: wgpu::TextureFormat,
+        hdr: bool,
+    ) -> bool {
         configured
             && !hdr
             && matches!(
@@ -986,7 +996,6 @@ impl MainSurface {
                     | wgpu::TextureFormat::Bgra8UnormSrgb
                     | wgpu::TextureFormat::Rgba8UnormSrgb
             )
-            && self.broker.record_shutdown_sdr_presented(surface.get())
     }
 }
 
@@ -994,6 +1003,8 @@ pub(super) struct Surface {
     main_surface: Arc<MainSurface>,
     // Destroy the foreign feedback objects before the native surface/window.
     color: Option<SurfaceColor>,
+    presentation: Option<WaylandPresentation>,
+    is_wayland: bool,
     smoke_readback_generation: Option<u64>,
     quit_sdr_configured: bool,
     host: Option<Arc<SharedGpuHost>>,
@@ -1009,10 +1020,29 @@ impl Surface {
         host: Option<Arc<SharedGpuHost>>,
         selection: Option<WaylandColorSelection>,
         main_surface: Arc<MainSurface>,
+        window: Option<GpuHostWindowHandle>,
     ) -> Self {
+        let is_wayland =
+            matches!(window, Some(GpuHostWindowHandle::Wayland(_)));
+        let presentation = match window {
+            Some(GpuHostWindowHandle::Wayland(window)) => {
+                match WaylandPresentation::discover(window) {
+                    Ok(presentation) => Some(presentation),
+                    Err(error) => {
+                        log::warn!(
+                            "Wayland quit cannot confirm SDR presentation: {error}"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         Self {
             main_surface,
             color: selection.map(SurfaceColor::new),
+            presentation,
+            is_wayland,
             smoke_readback_generation: None,
             quit_sdr_configured: false,
             host,
@@ -1024,11 +1054,33 @@ impl Surface {
             ),
         }
     }
+
+    fn poll_quit_presentation(&mut self) {
+        if self
+            .presentation
+            .as_mut()
+            .is_some_and(WaylandPresentation::presented)
+            && self.main_surface.presented(
+                self.id,
+                self.quit_sdr_configured,
+                self.configuration
+                    .as_ref()
+                    .map_or(HDR_TARGET_FORMAT, |c| c.format),
+                self.color.as_ref().is_some_and(|color| color.target.hdr),
+            )
+        {
+            log::info!(
+                "FERREX_QUIT milestone=sdr_frame_presented surface={} source=wp_presentation",
+                self.id.get()
+            );
+        }
+    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
         self.main_surface.retire(self.id);
+        self.presentation.take();
         self.color.take();
         if let Some(host) = self.host.as_ref() {
             host.lock().surface_dropped(GpuHostSurfaceDrop {
@@ -1605,6 +1657,7 @@ impl graphics::Compositor for Compositor {
             self.host.clone(),
             selection,
             Arc::clone(&self.main_surface),
+            native,
         );
         self.main_surface.register(window_identity, surface.id);
         if width > 0 && height > 0 {
@@ -1626,6 +1679,7 @@ impl graphics::Compositor for Compositor {
     }
 
     fn poll_surface(&mut self, surface: &mut Self::Surface) -> bool {
+        surface.poll_quit_presentation();
         let color_dirty =
             surface.color.as_mut().is_some_and(SurfaceColor::pump);
         color_dirty || self.main_surface.needs_redraw(surface.id)
@@ -1839,20 +1893,43 @@ impl Compositor {
         }
         let frame_format = frame.texture.format();
         on_pre_present();
-        frame.present();
-        // Receipt after actual present, never a redraw request or configure.
-        if self.main_surface.presented(
-            surface.id,
+        let quit_sdr = MainSurface::is_sdr(
             surface.quit_sdr_configured,
             frame_format,
             surface.color.as_ref().is_some_and(|color| color.target.hdr),
-        ) {
+        );
+        // Feedback is double-buffered Wayland state: request it before WSI
+        // commits this SDR buffer, never after vkQueuePresentKHR returns.
+        let requested = quit_sdr
+            && self.main_surface.needs_redraw(surface.id)
+            && surface
+                .presentation
+                .as_mut()
+                .is_some_and(WaylandPresentation::request);
+        frame.present();
+        if requested {
+            log::info!(
+                "FERREX_QUIT milestone=sdr_frame_submitted surface={}",
+                surface.id.get()
+            );
+        }
+        // Queueing is not a Wayland presentation receipt. Keep the window and
+        // its SDR swapchain alive until wp_presentation reports presented.
+        if !surface.is_wayland
+            && self.main_surface.presented(
+                surface.id,
+                surface.quit_sdr_configured,
+                frame_format,
+                surface.color.as_ref().is_some_and(|color| color.target.hdr),
+            )
+        {
             log::info!(
                 "FERREX_QUIT milestone=sdr_frame_presented surface={} format={:?}",
                 surface.id.get(),
                 frame_format
             );
         }
+        surface.poll_quit_presentation();
         if let Some(host) = surface.host.as_ref() {
             host.lock().after_present(GpuHostPresentedFrame {
                 surface_id: surface.id,

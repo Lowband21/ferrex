@@ -39,6 +39,8 @@ mod steamos_host;
 mod steamos_identity;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod wayland_color;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod wayland_presentation;
 
 pub use bootstrap::AppConfig;
 
