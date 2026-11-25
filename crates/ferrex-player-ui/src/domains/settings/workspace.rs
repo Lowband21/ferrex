@@ -7,7 +7,10 @@ use crate::{
 use ferrex_core::{
     api::types::{
         content_access::UpdateContentAccessRequest,
-        discovery_settings::{DiscoveryModelOverride, DiscoveryModelSettingsResponse, DiscoveryModelSettingsUpdate},
+        discovery_settings::{
+            DiscoveryModelOverride, DiscoveryModelSettingsResponse,
+            DiscoveryModelSettingsUpdate,
+        },
         users_admin::{CreateUserRequest, UpdateUserRequest},
     },
     domain::users::rbac::{OverridePermissionRequest, Role, UserPermissions},
@@ -30,8 +33,8 @@ pub const POLICY_GROUPS: [(&str, &str); 4] = [
     ("pin_policy", "PIN security"),
     ("device_trust_policy", "Remembered devices"),
 ];
-use uuid::Uuid;
 use super::SettingsSection;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Route {
@@ -284,7 +287,10 @@ impl Workspace {
         if let Some(user) = data.users.iter().find(|user| user.id == id) {
             self.target_account = Some(user.clone());
         } else if matches!(self.route, Route::User(Some(_)))
-            || self.target_account.as_ref().is_some_and(|user| user.id != id)
+            || self
+                .target_account
+                .as_ref()
+                .is_some_and(|user| user.id != id)
         {
             self.target_account = None;
         }
@@ -371,9 +377,21 @@ pub fn track_viewport<'a>(
     }
 }
 fn bind_workspace_identity(state: &mut State) {
-    let account = state.domains.auth.state.user_permissions.as_ref().map(|p| p.user_id);
+    let account = state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .map(|p| p.user_id);
     let stale = state.domains.settings.workspace.identity != account
-        || state.domains.settings.workspace.session.as_ref().is_some_and(|s| !s.is_current());
+        || state
+            .domains
+            .settings
+            .workspace
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.is_current());
     if stale {
         state.domains.settings.workspace = Workspace {
             identity: account,
@@ -382,21 +400,33 @@ fn bind_workspace_identity(state: &mut State) {
         };
     }
     if state.domains.settings.workspace.session.is_none() {
-        state.domains.settings.workspace.session = state.companion_api.admin_session().ok();
+        state.domains.settings.workspace.session =
+            state.companion_api.admin_session().ok();
     }
 }
 fn unregister_fields(state: &mut State) {
-    if let Some(generation) = state.domains.settings.workspace.registered_focus_generation.take()
+    if let Some(generation) = state
+        .domains
+        .settings
+        .workspace
+        .registered_focus_generation
+        .take()
         && state.focus.is_generation(generation)
     {
         state.focus.clear();
     }
 }
-pub(super) fn begin_viewport(state: &mut State, offset: f32) -> Task<DomainMessage> {
+pub(super) fn begin_viewport(
+    state: &mut State,
+    offset: f32,
+) -> Task<DomainMessage> {
     let location = location(state);
     let w = &mut state.domains.settings.workspace;
     w.viewport = Some(Viewport {
-        scope: ViewportScope { location: location.clone(), epoch: next_request() },
+        scope: ViewportScope {
+            location: location.clone(),
+            epoch: next_request(),
+        },
         offset,
         restore_after_load: w.busy,
     });
@@ -464,7 +494,10 @@ pub fn finish_library_form(state: &mut State) -> Task<DomainMessage> {
 pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
     bind_workspace_identity(state);
     state.domains.settings.workspace.stack.clear();
-    if matches!(location(state), Location::Section(_) | Location::LibraryForm(_)) {
+    if matches!(
+        location(state),
+        Location::Section(_) | Location::LibraryForm(_)
+    ) {
         state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
     }
@@ -491,17 +524,30 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
         scroll
     }
 }
-fn record_viewport(state: &mut State, scope: ViewportScope, offset: f32) -> DomainUpdateResult {
+fn record_viewport(
+    state: &mut State,
+    scope: ViewportScope,
+    offset: f32,
+) -> DomainUpdateResult {
     let current = location(state);
-    let account = state.domains.auth.state.user_permissions.as_ref().map(|p| p.user_id);
+    let account = state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .map(|p| p.user_id);
     let w = &mut state.domains.settings.workspace;
-    if !offset.is_finite() || scope.location != current || w.identity != account
+    if !offset.is_finite()
+        || scope.location != current
+        || w.identity != account
         || w.session.as_ref().is_some_and(|s| !s.is_current())
     {
         return DomainUpdateResult::task(Task::none());
     }
     if let Some(viewport) = &mut w.viewport
-        && viewport.scope == scope && !viewport.restore_after_load
+        && viewport.scope == scope
+        && !viewport.restore_after_load
     {
         viewport.offset = offset.max(0.0);
     }
@@ -513,9 +559,15 @@ pub fn field_id(key: &str) -> iced::widget::Id {
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     update_with_entry(state, msg, false)
 }
-fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> DomainUpdateResult {
+fn update_with_entry(
+    state: &mut State,
+    msg: Message,
+    root_entry: bool,
+) -> DomainUpdateResult {
     let msg = match msg {
-        Message::Scrolled(scope, offset) => return record_viewport(state, scope, offset),
+        Message::Scrolled(scope, offset) => {
+            return record_viewport(state, scope, offset);
+        }
         msg => msg,
     };
     bind_workspace_identity(state);
@@ -529,15 +581,21 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
     let mut result = update_inner(state, msg, root_entry);
     let current = location(state);
     let w = &mut state.domains.settings.workspace;
-    if loaded && !w.busy
+    if loaded
+        && !w.busy
         && let Some(viewport) = &mut w.viewport
-        && viewport.restore_after_load && viewport.scope.location == current
+        && viewport.restore_after_load
+        && viewport.scope.location == current
     {
         viewport.restore_after_load = false;
-        result.task = Task::batch([result.task, current.scroll_to(viewport.offset)]);
+        result.task =
+            Task::batch([result.task, current.scroll_to(viewport.offset)]);
     }
     if leaving_workspace
-        || !matches!(state.domains.ui.state.view, crate::common::ViewState::UserSettings)
+        || !matches!(
+            state.domains.ui.state.view,
+            crate::common::ViewState::UserSettings
+        )
         || !matches!(current, Location::Account { .. })
     {
         state.domains.settings.workspace.target_account = None;
@@ -576,7 +634,11 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
             keys
         }
         Route::Permissions(_) => vec!["reason"],
-        Route::Discovery if broad_admin(state) && !w.draft().flag("use_defaults") => vec!["model", "provider"],
+        Route::Discovery
+            if broad_admin(state) && !w.draft().flag("use_defaults") =>
+        {
+            vec!["model", "provider"]
+        }
         _ => vec![],
     }
     .into_iter()
@@ -615,12 +677,19 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
         scope,
         keys.iter().map(|k| field_id(k)).collect(),
     );
-    state.domains.settings.workspace.registered_focus_generation = Some(state.focus.generation());
+    state.domains.settings.workspace.registered_focus_generation =
+        Some(state.focus.generation());
     result
 }
-fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpdateResult {
+fn update_inner(
+    state: &mut State,
+    msg: Message,
+    root_entry: bool,
+) -> DomainUpdateResult {
     let (msg, target_section) = match msg {
-        Message::OpenSection(section, route) => (Message::Open(route), Some(section)),
+        Message::OpenSection(section, route) => {
+            (Message::Open(route), Some(section))
+        }
         msg => (msg, None),
     };
     let msg = match msg {
@@ -732,10 +801,15 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
                 // Clear after identity validation too: this is a fresh root.
                 w.stack.clear();
             } else if changed {
-                let offset = w.viewport.as_ref()
+                let offset = w
+                    .viewport
+                    .as_ref()
                     .filter(|v| v.scope.location == caller)
                     .map_or(0.0, |v| v.offset);
-                w.stack.push(ReturnPoint { location: caller, offset });
+                w.stack.push(ReturnPoint {
+                    location: caller,
+                    offset,
+                });
             }
             w.route = route;
             w.clear_secrets();
@@ -744,7 +818,10 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             w.notice = None;
             w.conflict = false;
             let section_update = if section != target_section {
-                super::update::navigation::handle_navigate_to_section(state, target_section)
+                super::update::navigation::handle_navigate_to_section(
+                    state,
+                    target_section,
+                )
             } else {
                 DomainUpdateResult::task(Task::none())
             };
@@ -752,7 +829,8 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             result.task = Task::batch([result.task, section_update.task]);
             result.events.extend(section_update.events);
             if root_entry || changed {
-                result.task = Task::batch([result.task, begin_viewport(state, 0.0)]);
+                result.task =
+                    Task::batch([result.task, begin_viewport(state, 0.0)]);
             }
             return result;
         }
@@ -774,15 +852,21 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             w.notice = None;
             w.conflict = false;
             state.domains.settings.current_section = caller.location.section();
-            let mut result = if matches!(caller.location, Location::Account { .. }) {
-                load(state, can_roles, broad)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            };
-            result.task = Task::batch([result.task, begin_viewport(state, caller.offset)]);
+            let mut result =
+                if matches!(caller.location, Location::Account { .. }) {
+                    load(state, can_roles, broad)
+                } else {
+                    DomainUpdateResult::task(Task::none())
+                };
+            result.task = Task::batch([
+                result.task,
+                begin_viewport(state, caller.offset),
+            ]);
             return result;
         }
-        Message::OpenSection(..) | Message::Scrolled(..) => unreachable!("normalized settings navigation message"),
+        Message::OpenSection(..) | Message::Scrolled(..) => {
+            unreachable!("normalized settings navigation message")
+        }
         Message::Refresh => {
             w.error = None;
             return load(state, can_roles, broad);
@@ -831,14 +915,17 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             }
             w.conflict = false;
             w.notice = Some(
-                "Latest settings reviewed. Save to apply your selection.".into(),
+                "Latest settings reviewed. Save to apply your selection."
+                    .into(),
             );
         }
         Message::Execute => {
             let Some(action) = w.confirm.take() else {
                 return DomainUpdateResult::task(Task::none());
             };
-            if w.route == Route::Discovery && (!broad || w.conflict || w.loaded.data["enabled"] != true) {
+            if w.route == Route::Discovery
+                && (!broad || w.conflict || w.loaded.data["enabled"] != true)
+            {
                 w.error = Some("Load and review the current Discovery settings before saving.".into());
                 return DomainUpdateResult::task(Task::none());
             }
@@ -995,13 +1082,21 @@ async fn read(
         }
         Route::Discovery => {
             if !broad {
-                return Err("Administrator access is required for Discovery settings.".into());
+                return Err(
+                    "Administrator access is required for Discovery settings."
+                        .into(),
+                );
             }
-            let settings: DiscoveryModelSettingsResponse = get(&s, "/api/v1/admin/discovery/model").await?;
+            let settings: DiscoveryModelSettingsResponse =
+                get(&s, "/api/v1/admin/discovery/model").await?;
             if settings.version != 1 || settings.revision < 0 {
-                return Err("The server returned unsupported Discovery settings.".into());
+                return Err(
+                    "The server returned unsupported Discovery settings."
+                        .into(),
+                );
             }
-            out.data = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+            out.data =
+                serde_json::to_value(settings).map_err(|e| e.to_string())?;
         }
     }
     Ok(out)
@@ -1077,10 +1172,18 @@ fn seed(w: &mut Workspace, data: &Loaded) {
         Route::Discovery => {
             d.revision = data.data["revision"].as_i64().unwrap_or(0);
             let custom = !data.data["override"].is_null();
-            d.fields.insert("use_defaults".into(), (!custom).to_string());
-            let choice = if custom { &data.data["override"] } else { &data.data["effective"]["planning"] };
+            d.fields
+                .insert("use_defaults".into(), (!custom).to_string());
+            let choice = if custom {
+                &data.data["override"]
+            } else {
+                &data.data["effective"]["planning"]
+            };
             for key in ["model", "provider"] {
-                d.fields.insert(key.into(), choice[key].as_str().unwrap_or("").into());
+                d.fields.insert(
+                    key.into(),
+                    choice[key].as_str().unwrap_or("").into(),
+                );
             }
         }
         _ => {}
@@ -1309,7 +1412,12 @@ async fn mutate(
                         return Err("Administrator access is required for Discovery settings.".into());
                     }
                     let body = discovery_update(&d)?;
-                    s.request(Method::PUT, "/api/v1/admin/discovery/model", Some(serde_json::to_value(body).unwrap())).await
+                    s.request(
+                        Method::PUT,
+                        "/api/v1/admin/discovery/model",
+                        Some(serde_json::to_value(body).unwrap()),
+                    )
+                    .await
                 }
                 _ => return Err("This page has no pending changes.".into()),
             },
@@ -1494,12 +1602,18 @@ async fn mutate(
                 })
             }
             Route::Discovery => {
-                conflict = write.as_ref().err().is_some_and(|e| e.status == Some(409));
+                conflict =
+                    write.as_ref().err().is_some_and(|e| e.status == Some(409));
                 let desired = discovery_update(&d)?.model_override;
-                let actual: DiscoveryModelSettingsResponse = serde_json::from_value(loaded.data.clone()).map_err(|e| e.to_string())?;
+                let actual: DiscoveryModelSettingsResponse =
+                    serde_json::from_value(loaded.data.clone())
+                        .map_err(|e| e.to_string())?;
                 // Reconcile the saved state after a lost response; never replay a write.
-                verified = !conflict && (write.is_ok() || write.as_ref().err().is_some_and(|e| e.uncertain))
-                    && actual.revision > d.revision && actual.model_override == desired;
+                verified = !conflict
+                    && (write.is_ok()
+                        || write.as_ref().err().is_some_and(|e| e.uncertain))
+                    && actual.revision > d.revision
+                    && actual.model_override == desired;
             }
             _ => {}
         },
@@ -1550,19 +1664,39 @@ fn discovery_update(d: &Draft) -> Result<DiscoveryModelSettingsUpdate, String> {
         if model.is_empty() || provider.is_empty() {
             return Err("Enter both the model ID and provider ID.".into());
         }
-        Some(DiscoveryModelOverride { model: model.into(), provider: provider.into() })
+        Some(DiscoveryModelOverride {
+            model: model.into(),
+            provider: provider.into(),
+        })
     };
-    let update = DiscoveryModelSettingsUpdate { expected_revision: d.revision, model_override };
+    let update = DiscoveryModelSettingsUpdate {
+        expected_revision: d.revision,
+        model_override,
+    };
     update.validate().map_err(str::to_owned)?;
     Ok(update)
 }
 
 fn reconcile_discovery_read(w: &mut Workspace, data: &Loaded) {
-    if w.route != Route::Discovery { return; }
-    let Some(draft) = w.drafts.get(&Route::Discovery) else { return; };
-    let Ok(actual) = serde_json::from_value::<DiscoveryModelSettingsResponse>(data.data.clone()) else { return; };
-    if actual.revision == draft.revision { return; }
-    if actual.revision > draft.revision && discovery_update(draft).is_ok_and(|desired| desired.model_override == actual.model_override) {
+    if w.route != Route::Discovery {
+        return;
+    }
+    let Some(draft) = w.drafts.get(&Route::Discovery) else {
+        return;
+    };
+    let Ok(actual) = serde_json::from_value::<DiscoveryModelSettingsResponse>(
+        data.data.clone(),
+    ) else {
+        return;
+    };
+    if actual.revision == draft.revision {
+        return;
+    }
+    if actual.revision > draft.revision
+        && discovery_update(draft).is_ok_and(|desired| {
+            desired.model_override == actual.model_override
+        })
+    {
         // This is positive state reconciliation, including after a lost write/read
         // response. No mutation is dispatched, and another admin's write is not
         // attributed to this client.
@@ -1652,7 +1786,11 @@ mod tests {
     }
 
     fn discovery_settings(revision: i64, choice: Value) -> Value {
-        let effective = if choice.is_null() { json!({"model":"vendor/default", "provider":"default-provider"}) } else { choice.clone() };
+        let effective = if choice.is_null() {
+            json!({"model":"vendor/default", "provider":"default-provider"})
+        } else {
+            choice.clone()
+        };
         json!({"status":"success", "data":{
             "version":1, "revision":revision, "enabled":true, "override":choice,
             "effective":{"planning":effective,"selection":effective,"research":effective}, "updated_at":null
@@ -1660,41 +1798,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_saved_state_reconciles_lost_reply_and_reset_without_replaying() {
-        for (use_defaults, lost_reply) in [(false, false), (false, true), (true, true)] {
-            let choice = if use_defaults { Value::Null } else { json!({"model":"vendor/new-model", "provider":"new-provider"}) };
+    async fn discovery_saved_state_reconciles_lost_reply_and_reset_without_replaying()
+     {
+        for (use_defaults, lost_reply) in
+            [(false, false), (false, true), (true, true)]
+        {
+            let choice = if use_defaults {
+                Value::Null
+            } else {
+                json!({"model":"vendor/new-model", "provider":"new-provider"})
+            };
             let saved = discovery_settings(8, choice);
             let (session, server) = fixture_responses(vec![
-                (200, saved.clone(), lost_reply), (200, saved, false),
-            ]).await;
-            let draft = Draft { revision:7, fields: BTreeMap::from([
-                ("use_defaults".into(), use_defaults.to_string()),
-                ("model".into(), "vendor/new-model".into()),
-                ("provider".into(), "new-provider".into()),
-            ]), ..Default::default() };
-            let out = mutate(session, Route::Discovery, draft, Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+                (200, saved.clone(), lost_reply),
+                (200, saved, false),
+            ])
+            .await;
+            let draft = Draft {
+                revision: 7,
+                fields: BTreeMap::from([
+                    ("use_defaults".into(), use_defaults.to_string()),
+                    ("model".into(), "vendor/new-model".into()),
+                    ("provider".into(), "new-provider".into()),
+                ]),
+                ..Default::default()
+            };
+            let out = mutate(
+                session,
+                Route::Discovery,
+                draft,
+                Action::Save,
+                String::new(),
+                String::new(),
+                false,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(out.verified && !out.conflict);
-            assert_eq!(server.join().unwrap(), vec![
-                "PUT /api/v1/admin/discovery/model HTTP/1.1",
-                "GET /api/v1/admin/discovery/model HTTP/1.1",
-            ]);
+            assert_eq!(
+                server.join().unwrap(),
+                vec![
+                    "PUT /api/v1/admin/discovery/model HTTP/1.1",
+                    "GET /api/v1/admin/discovery/model HTTP/1.1",
+                ]
+            );
         }
     }
 
     #[tokio::test]
-    async fn discovery_conflict_preserves_original_draft_and_revision_until_reviewed() {
+    async fn discovery_conflict_preserves_original_draft_and_revision_until_reviewed()
+     {
         let (session, server) = fixture(vec![
             (409, json!({"error":"revision changed"})),
             (200, discovery_settings(9, json!({"model":"vendor/other", "provider":"other-provider"}))),
         ]).await;
-        let draft = Draft { revision:7, fields:BTreeMap::from([
-            ("use_defaults".into(), "false".into()),
-            ("model".into(), "vendor/mine".into()),
-            ("provider".into(), "mine-provider".into()),
-        ]), ..Default::default() };
-        let out = mutate(session, Route::Discovery, draft.clone(), Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+        let draft = Draft {
+            revision: 7,
+            fields: BTreeMap::from([
+                ("use_defaults".into(), "false".into()),
+                ("model".into(), "vendor/mine".into()),
+                ("provider".into(), "mine-provider".into()),
+            ]),
+            ..Default::default()
+        };
+        let out = mutate(
+            session,
+            Route::Discovery,
+            draft.clone(),
+            Action::Save,
+            String::new(),
+            String::new(),
+            false,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(out.conflict && !out.verified);
-        let mut workspace = Workspace { route:Route::Discovery, drafts:BTreeMap::from([(Route::Discovery, draft)]), ..Default::default() };
+        let mut workspace = Workspace {
+            route: Route::Discovery,
+            drafts: BTreeMap::from([(Route::Discovery, draft)]),
+            ..Default::default()
+        };
         seed(&mut workspace, &out.loaded);
         assert_eq!(workspace.draft().revision, 7);
         assert_eq!(workspace.draft().text("model"), "vendor/mine");
@@ -1708,13 +1895,30 @@ mod tests {
             let (session, server) = fixture(vec![
                 (400, json!({"error":"Model is unavailable"})),
                 (200, discovery_settings(revision, Value::Null)),
-            ]).await;
-            let draft = Draft { revision:7, fields:BTreeMap::from([
-                ("use_defaults".into(), "false".into()),
-                ("model".into(), "vendor/mine".into()),
-                ("provider".into(), "mine-provider".into()),
-            ]), ..Default::default() };
-            let out = mutate(session, Route::Discovery, draft, Action::Save, String::new(), String::new(), false, true, None).await.unwrap();
+            ])
+            .await;
+            let draft = Draft {
+                revision: 7,
+                fields: BTreeMap::from([
+                    ("use_defaults".into(), "false".into()),
+                    ("model".into(), "vendor/mine".into()),
+                    ("provider".into(), "mine-provider".into()),
+                ]),
+                ..Default::default()
+            };
+            let out = mutate(
+                session,
+                Route::Discovery,
+                draft,
+                Action::Save,
+                String::new(),
+                String::new(),
+                false,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(!out.verified);
             assert!(out.notice.contains("draft is retained"));
             assert_eq!(server.join().unwrap().len(), 2);
@@ -1722,17 +1926,32 @@ mod tests {
     }
 
     #[test]
-    fn discovery_refresh_reconciles_a_saved_choice_or_requires_explicit_revision_review() {
+    fn discovery_refresh_reconciles_a_saved_choice_or_requires_explicit_revision_review()
+     {
         for matching in [true, false] {
-            let draft = Draft { revision:7, fields:BTreeMap::from([
-                ("use_defaults".into(), "false".into()),
-                ("model".into(), "vendor/mine".into()),
-                ("provider".into(), "mine-provider".into()),
-            ]), ..Default::default() };
-            let choice = if matching { json!({"model":"vendor/mine", "provider":"mine-provider"}) }
-                else { json!({"model":"vendor/other", "provider":"other-provider"}) };
-            let data = Loaded { data:discovery_settings(8, choice)["data"].clone(), ..Default::default() };
-            let mut w = Workspace { route:Route::Discovery, drafts:BTreeMap::from([(Route::Discovery,draft)]), ..Default::default() };
+            let draft = Draft {
+                revision: 7,
+                fields: BTreeMap::from([
+                    ("use_defaults".into(), "false".into()),
+                    ("model".into(), "vendor/mine".into()),
+                    ("provider".into(), "mine-provider".into()),
+                ]),
+                ..Default::default()
+            };
+            let choice = if matching {
+                json!({"model":"vendor/mine", "provider":"mine-provider"})
+            } else {
+                json!({"model":"vendor/other", "provider":"other-provider"})
+            };
+            let data = Loaded {
+                data: discovery_settings(8, choice)["data"].clone(),
+                ..Default::default()
+            };
+            let mut w = Workspace {
+                route: Route::Discovery,
+                drafts: BTreeMap::from([(Route::Discovery, draft)]),
+                ..Default::default()
+            };
             reconcile_discovery_read(&mut w, &data);
             seed(&mut w, &data);
             assert_eq!(w.conflict, !matching);

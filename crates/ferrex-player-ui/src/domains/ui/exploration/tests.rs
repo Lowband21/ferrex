@@ -43,7 +43,9 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
     };
     api.set_content_access_snapshot(Some(snapshot.clone()));
     api.set_discovery_pipeline_capabilities(model_recovery::capabilities());
-    state.content_access = Some(ferrex_player_api::testing::stubs::api::access_receipt(snapshot));
+    state.content_access = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(snapshot),
+    );
     crate::connection::testing::bind(&mut state);
     let (scope, grant) = authority(&state).unwrap();
     let task =
@@ -904,7 +906,9 @@ async fn cancel_before_dispatch_and_revoked_restore_never_publish_content() {
     assert!(state.domains.ui.state.exploration.pending().is_none());
     start(&mut state, &api).await;
     let mut revoked = state.content_access.clone().unwrap();
-    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| a.policy_revision += 1);
+    ferrex_player_api::testing::stubs::api::edit_receipt(&mut revoked, |a| {
+        a.policy_revision += 1
+    });
     api.set_content_access_snapshot(Some(revoked.snapshot().clone()));
     restart(&mut state, &path).await;
     assert!(state.domains.ui.state.exploration.blocked);
@@ -950,7 +954,10 @@ async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_resul
     // A new corpus under the same session (D6): earlier results are fenced.
     let mut changed = state.content_access.as_deref().cloned().unwrap();
     changed.corpus_revision += 1;
-    drop(crate::connection::testing::reverify(&mut state, Ok(changed)));
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Ok(changed),
+    ));
     for message in late {
         let task = crate::update::update(&mut state, message);
         drain(&mut state, task).await;

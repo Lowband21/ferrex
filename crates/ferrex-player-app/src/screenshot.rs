@@ -27,19 +27,15 @@ mod collection_continuation_tests;
 #[cfg(test)]
 mod collection_create_tests;
 #[cfg(test)]
-mod collection_landing_tests;
-#[cfg(test)]
 mod collection_hydration_tests;
+#[cfg(test)]
+mod collection_landing_tests;
 #[cfg(test)]
 mod collection_save_tests;
 #[cfg(test)]
 mod episode_inspection_tests;
 #[cfg(test)]
 mod input_tests;
-#[cfg(test)]
-mod tenfoot_journey_tests;
-#[cfg(test)]
-mod tenfoot_search_channel_tests;
 #[cfg(test)]
 mod keyboard_action_tests;
 #[cfg(test)]
@@ -50,6 +46,10 @@ mod poster_save_tests;
 mod search_save_tests;
 #[cfg(test)]
 mod search_workspace_tests;
+#[cfg(test)]
+mod tenfoot_journey_tests;
+#[cfg(test)]
+mod tenfoot_search_channel_tests;
 
 use std::{
     ffi::OsString,

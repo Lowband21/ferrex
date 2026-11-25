@@ -158,7 +158,8 @@ impl PostgresCollectionRepository {
         Self::authoring_fence_on(&mut tx, owner).await?;
         let corpus = super::channel_source::corpus_on(&mut tx, owner).await?;
         if let Some(receipt) =
-            Self::write_receipt_on(&mut tx, &corpus, operation, &payload_hash).await?
+            Self::write_receipt_on(&mut tx, &corpus, operation, &payload_hash)
+                .await?
         {
             tx.commit().await?;
             return Ok(receipt);
@@ -200,7 +201,9 @@ impl PostgresCollectionRepository {
                 ));
             }
             if Some(row.revision as u64) != expected {
-                return Err(MediaError::Conflict("collection_revision_changed".into()));
+                return Err(MediaError::Conflict(
+                    "collection_revision_changed".into(),
+                ));
             }
             Some(row.revision as u64)
         } else {
@@ -214,9 +217,9 @@ impl PostgresCollectionRepository {
             ));
         }
         let result_revision = if let Some(base) = base {
-            let next = base
-                .checked_add(1)
-                .ok_or_else(|| MediaError::Conflict("collection_revision_exhausted".into()))?;
+            let next = base.checked_add(1).ok_or_else(|| {
+                MediaError::Conflict("collection_revision_exhausted".into())
+            })?;
             sqlx::query!("UPDATE collection_definitions SET title=$3,revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1 AND revision=$2", id.0, base as i64, title.trim()).execute(&mut **tx).await?;
             next
         } else {

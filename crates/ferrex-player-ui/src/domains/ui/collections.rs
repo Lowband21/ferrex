@@ -964,10 +964,10 @@ pub fn update_collections_ui(
             let allowed = collections_tab(state)
                 .and_then(|tab| collection_summary_for(tab, collection_id))
                 .is_some_and(|summary| can_edit_collection(state, summary));
-            let Some(authority) =
-                state.content_access.as_ref().filter(|authority| {
-                    authority.is_current(crate::host_now())
-                })
+            let Some(authority) = state
+                .content_access
+                .as_ref()
+                .filter(|authority| authority.is_current(crate::host_now()))
             else {
                 return DomainUpdateResult::task(Task::none());
             };
@@ -1601,22 +1601,28 @@ pub fn update_collections_ui(
                 restore_collection_detail_scroll(state, collection_id)
             };
             let mut result = if panel_open {
-                update_collections_ui(state, CollectionsMessage::Toolbar {
-                    collection_id,
-                    action: self::state::CollectionToolbarAction::Close,
-                })
+                update_collections_ui(
+                    state,
+                    CollectionsMessage::Toolbar {
+                        collection_id,
+                        action: self::state::CollectionToolbarAction::Close,
+                    },
+                )
             } else {
-                DomainUpdateResult::task(iced::advanced::widget::operate(
-                    ReturnToolbarFocus {
+                DomainUpdateResult::task(
+                    iced::advanced::widget::operate(ReturnToolbarFocus {
                         preferred: [
                             "collection-toolbar-details",
                             "collection-toolbar-actions",
                             "collection-toolbar-more",
                             "collection-toolbar-edit",
-                        ].map(iced::widget::Id::new).into(),
+                        ]
+                        .map(iced::widget::Id::new)
+                        .into(),
                         available: vec![],
-                    },
-                ).map(|_| DomainMessage::NoOp))
+                    })
+                    .map(|_| DomainMessage::NoOp),
+                )
             };
             result.task = Task::batch([result.task, restore_scroll]);
             result

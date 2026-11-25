@@ -1268,9 +1268,7 @@ fn tenfoot_detail_state(config: &AppConfig) -> State {
     seed_library_state(&mut state);
 
     let movie_id = seed_movie_id(0);
-    state.domains.ui.state.view = ViewState::MovieDetail {
-        movie_id,
-    };
+    state.domains.ui.state.view = ViewState::MovieDetail { movie_id };
     state.domains.ui.state.tenfoot_detail.focus_id =
         Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary));
     state.loading = false;
@@ -2048,17 +2046,23 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
     // This base always uses isolated test stubs. Give authored native previews
     // an explicit bounded fixture grant so production access checks stay intact.
     let verified_at = chrono::Utc::now();
-    state.content_access = Some(crate::infra::preset_stubs::api::access_receipt(
-        ferrex_core::domain::content_access::ContentAccessSnapshot {
-            account_id: user.id,
-            server_id: Uuid::from_u128(0x66697874_7572_7000_8000_000000000001),
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![seed_library_id(0), seed_library_id(1)],
-            verified_at,
-            expires_at: verified_at + chrono::Duration::hours(1),
-        },
-    ));
+    state.content_access =
+        Some(crate::infra::preset_stubs::api::access_receipt(
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: user.id,
+                server_id: Uuid::from_u128(
+                    0x66697874_7572_7000_8000_000000000001,
+                ),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![
+                    seed_library_id(0),
+                    seed_library_id(1),
+                ],
+                verified_at,
+                expires_at: verified_at + chrono::Duration::hours(1),
+            },
+        ));
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,
@@ -2931,7 +2935,10 @@ mod tests {
                 .as_ref()
                 .expect("explicit fixture grant");
             assert_eq!(grant.account_id, user.id, "{scenario:?}");
-            assert!(grant.is_current(crate::infra::content_access::now()), "{scenario:?}");
+            assert!(
+                grant.is_current(crate::infra::content_access::now()),
+                "{scenario:?}"
+            );
             assert_eq!(
                 grant.permitted_library_ids,
                 vec![seed_library_id(0), seed_library_id(1)]

@@ -1,6 +1,6 @@
 //! New domain persistence/mutation checks; reuse the accepted disposable fixture.
-mod channel_start;
 mod channel_recovery;
+mod channel_start;
 mod composed_locks;
 mod existing_empty;
 mod selection_activity;

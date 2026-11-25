@@ -207,7 +207,10 @@ async fn manual_batch_is_atomic_complete_and_recoverable_on_one_connection(
         ordering: vec![],
     };
     let legacy_noop = repo.manual_reorder_collection_items(id, legacy).await?;
-    assert_eq!(legacy_noop.version.revision, before.state.definition_revision);
+    assert_eq!(
+        legacy_noop.version.revision,
+        before.state.definition_revision
+    );
 
     // A policy writer already in flight wins its authority boundary. The
     // waiting Save must retry/reject, leaving membership and title untouched.
@@ -216,15 +219,25 @@ async fn manual_batch_is_atomic_complete_and_recoverable_on_one_connection(
     let mut blocked_request = batch(&before);
     blocked_request.title = Some("Must not cross policy change".into());
     let blocked_repo = PostgresCollectionRepository::new(pool.clone());
-    let blocked = tokio::spawn(async move { blocked_repo.save_collection_edits(user,id,blocked_request).await });
+    let blocked = tokio::spawn(async move {
+        blocked_repo
+            .save_collection_edits(user, id, blocked_request)
+            .await
+    });
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(!blocked.is_finished());
     policy_tx.commit().await?;
     assert!(blocked.await?.is_err());
-    let after_policy = repo.collection_editable_snapshot(user,id).await?;
-    assert_eq!(after_policy.state.definition_revision,before.state.definition_revision);
-    assert_eq!(after_policy.state.title,before.state.title);
-    assert_eq!(after_policy.observation.ordered_membership_hash,before.observation.ordered_membership_hash);
+    let after_policy = repo.collection_editable_snapshot(user, id).await?;
+    assert_eq!(
+        after_policy.state.definition_revision,
+        before.state.definition_revision
+    );
+    assert_eq!(after_policy.state.title, before.state.title);
+    assert_eq!(
+        after_policy.observation.ordered_membership_hash,
+        before.observation.ordered_membership_hash
+    );
     let access = PostgresContentAccessRepository::new(pool.clone());
     let corpus = access.resolve_corpus(user).await?;
     access.update_policy(user,user,ferrex_core::api::types::content_access::UpdateContentAccessRequest{expected_revision:corpus.policy_revision(),all_libraries:false,library_ids:vec![]}).await?;
@@ -419,7 +432,9 @@ async fn legacy_manual_reorder_preserves_partial_semantics_and_rolls_back_atomic
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> Result<()> {
+async fn resolution_edit_save_and_both_pre_mutation_rejections(
+    pool: PgPool,
+) -> Result<()> {
     let user = Uuid::now_v7();
     let id = CollectionId::new();
     sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Resolve edits')")
@@ -432,18 +447,26 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
     let empty = repo.collection_editable_snapshot(user, id).await?;
     let mut save = batch(&empty);
     save.title = Some("Resolved".into());
-    let wrap = |r: &SaveCollectionEditsRequest| ResolveCollectionAuthoringOperationRequest {
-        schema_version: 1,
-        expected_server_id: r.expected_observation.authority.server_id,
-        operation: OriginalCollectionAuthoringOperation::SaveEdits {
-            collection_id: id,
-            request_json: serde_json::to_string(r).unwrap(),
-        },
+    let wrap = |r: &SaveCollectionEditsRequest| {
+        ResolveCollectionAuthoringOperationRequest {
+            schema_version: 1,
+            expected_server_id: r.expected_observation.authority.server_id,
+            operation: OriginalCollectionAuthoringOperation::SaveEdits {
+                collection_id: id,
+                request_json: serde_json::to_string(r).unwrap(),
+            },
+        }
     };
     let result = repo
-        .resolve_collection_authoring_operation(user, save.operation_id, wrap(&save))
+        .resolve_collection_authoring_operation(
+            user,
+            save.operation_id,
+            wrap(&save),
+        )
         .await?;
-    let CollectionAuthoringOperationOutcome::Committed { receipt } = result.outcome else {
+    let CollectionAuthoringOperationOutcome::Committed { receipt } =
+        result.outcome
+    else {
         panic!("expected commit")
     };
     assert_eq!(receipt.result_revision, 1);
@@ -455,9 +478,15 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
     let mut stale = save.clone();
     stale.operation_id = Uuid::now_v7();
     let result = repo
-        .resolve_collection_authoring_operation(user, stale.operation_id, wrap(&stale))
+        .resolve_collection_authoring_operation(
+            user,
+            stale.operation_id,
+            wrap(&stale),
+        )
         .await?;
-    let CollectionAuthoringOperationOutcome::Rejected { rejection } = result.outcome else {
+    let CollectionAuthoringOperationOutcome::Rejected { rejection } =
+        result.outcome
+    else {
         panic!("expected observation rejection")
     };
     assert_eq!(
@@ -483,7 +512,9 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
             wrap(&wrong_version),
         )
         .await?;
-    let CollectionAuthoringOperationOutcome::Rejected { rejection } = result.outcome else {
+    let CollectionAuthoringOperationOutcome::Rejected { rejection } =
+        result.outcome
+    else {
         panic!("expected version rejection")
     };
     assert_eq!(
@@ -492,7 +523,8 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
     );
     let mut unavailable = stale.clone();
     unavailable.operation_id = Uuid::now_v7();
-    unavailable.edits = vec![add("unavailable", MediaID::Movie(MovieID(Uuid::now_v7())))];
+    unavailable.edits =
+        vec![add("unavailable", MediaID::Movie(MovieID(Uuid::now_v7())))];
     assert!(
         repo.resolve_collection_authoring_operation(
             user,
@@ -509,7 +541,8 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
         CollectionAuthoringOperationOutcome::Unresolved { .. }
     ));
     let mut invalid_order = batch(&current);
-    invalid_order.order = Some(vec![existing(&CollectionMemberKey::new("not a member"))]);
+    invalid_order.order =
+        Some(vec![existing(&CollectionMemberKey::new("not a member"))]);
     assert!(
         repo.resolve_collection_authoring_operation(
             user,
@@ -578,20 +611,32 @@ async fn live_order_intent_legacy_hashes_decoder_and_unsupported_owners(
     ))?;
     assert_eq!(
         old_hash,
-        ferrex_core::application::lab_selection::canonical_hash(&("collection_edits_v1", id, &r))?
+        ferrex_core::application::lab_selection::canonical_hash(&(
+            "collection_edits_v1",
+            id,
+            &r
+        ))?
     );
     let ack = repo.save_collection_edits(user, id, r.clone()).await?;
     assert_eq!(ack.payload_hash, old_hash);
     assert!(
-        repo.save_collection_edits(user, id, serde_json::from_value(old_value)?)
-            .await?
-            .replayed
+        repo.save_collection_edits(
+            user,
+            id,
+            serde_json::from_value(old_value)?
+        )
+        .await?
+        .replayed
     );
     let current = repo.collection_editable_snapshot(user, id).await?;
     let mut intent = batch(&current);
-    intent.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    intent.live_order_intent =
+        Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
     assert!(
-        serde_json::from_value::<PreIntentSaveRequest>(serde_json::to_value(&intent)?).is_err()
+        serde_json::from_value::<PreIntentSaveRequest>(serde_json::to_value(
+            &intent
+        )?)
+        .is_err()
     );
     assert!(
         repo.save_collection_edits(user, id, intent)
@@ -615,7 +660,8 @@ async fn live_order_intent_legacy_hashes_decoder_and_unsupported_owners(
         definition_revision: current.state.definition_revision,
         version: current.observation.live_version.unwrap(),
     };
-    intent.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    intent.live_order_intent =
+        Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
     assert!(
         repo.save_collection_edits(user, id, intent)
             .await
@@ -629,9 +675,11 @@ async fn live_order_intent_legacy_hashes_decoder_and_unsupported_owners(
     assert!(!cap.live_order_intent_v1);
     assert!(!cap.terminal_operation_resolution_v1);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
-            .fetch_one(&pool)
-            .await?,
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_authoring_rejections"
+        )
+        .fetch_one(&pool)
+        .await?,
         0
     );
     Ok(())

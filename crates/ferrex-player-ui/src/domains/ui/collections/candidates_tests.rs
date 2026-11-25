@@ -78,7 +78,10 @@ async fn fixture(
         };
     state.domains.auth.state.user_permissions =
         Some(api.fetch_my_permissions().await.unwrap());
-    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.account_id = user.id);
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.account_id = user.id,
+    );
     state.api_service = api.clone();
     collections::sync_collection_account(&mut state);
     let mut original = original;
@@ -332,7 +335,10 @@ async fn mixed_scope_keeps_same_uuid_movie_and_series_and_rejects_wrong_scope_ow
         .as_ref()
         .unwrap()
         .generation;
-    ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
+    ferrex_player_api::testing::stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.policy_revision += 1,
+    );
     // A changed policy is a new session of the lifecycle (D6).
     crate::connection::testing::bind(&mut state);
     let _ = loaded(
@@ -576,8 +582,9 @@ async fn cold_mixed_seed_uses_bounded_canonical_summaries_and_returns_to_exact_c
  {
     let (mut state, id, _) = fixture(CollectionMediaScope::All).await;
     let original = collections_tab(&state).unwrap().workspaces[&id].clone();
-    let (url, server) =
-        seed_http_fixture(state.content_access.clone().unwrap().snapshot().clone());
+    let (url, server) = seed_http_fixture(
+        state.content_access.clone().unwrap().snapshot().clone(),
+    );
     let client = Arc::new(ferrex_player_api::ApiClient::new(url.clone()));
     client
         .set_token(Some(ferrex_core::player_prelude::AuthToken {
@@ -682,7 +689,10 @@ async fn cold_mixed_seed_uses_bounded_canonical_summaries_and_returns_to_exact_c
             && journal[1].0.ends_with("/indices/all")
             && journal[2].0.ends_with("cards:resolve"),
         "{:?}",
-        journal.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+        journal
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -779,8 +789,9 @@ async fn native_logout_after_seed_read_before_completion_cannot_publish_candidat
     use futures::StreamExt;
     let (mut state, id, _) = fixture(CollectionMediaScope::All).await;
     let original = collections_tab(&state).unwrap().workspaces[&id].clone();
-    let (url, server) =
-        seed_http_fixture(state.content_access.clone().unwrap().snapshot().clone());
+    let (url, server) = seed_http_fixture(
+        state.content_access.clone().unwrap().snapshot().clone(),
+    );
     let client = Arc::new(ferrex_player_api::ApiClient::new(url.clone()));
     client
         .set_token(Some(ferrex_core::player_prelude::AuthToken {
@@ -1299,7 +1310,10 @@ async fn candidate_media_type_cold_seed_filters_series_before_summary_bound_and_
             && journal[1].0.ends_with("/indices/all")
             && journal[2].0.ends_with("cards:resolve"),
         "{:?}",
-        journal.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+        journal
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>()
     );
     assert!(
         journal

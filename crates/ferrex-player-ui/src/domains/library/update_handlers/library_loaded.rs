@@ -979,7 +979,9 @@ async fn current_movie_batch_manifest(
     let mut manifest = api_service
         .sync_movie_reference_batches(
             library_id,
-            MovieBatchSyncRequest { batches: Vec::new() },
+            MovieBatchSyncRequest {
+                batches: Vec::new(),
+            },
         )
         .await?;
     anyhow::ensure!(
@@ -1958,8 +1960,7 @@ mod catalogue_bootstrap_tests {
         use std::time::Duration;
 
         let (library, mut grant) = fixture();
-        grant.verified_at =
-            chrono::Utc::now() + chrono::Duration::seconds(10);
+        grant.verified_at = chrono::Utc::now() + chrono::Duration::seconds(10);
         grant.expires_at = grant.verified_at + chrono::Duration::hours(1);
         let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
         let bootstrap = || {
@@ -2095,7 +2096,14 @@ mod catalogue_bootstrap_tests {
             vec![],
         )
         .unwrap();
-        let snapshot = repo.local_catalogue_snapshot(&ferrex_player_api::testing::stubs::api::access_receipt(grant.clone()), None).unwrap();
+        let snapshot = repo
+            .local_catalogue_snapshot(
+                &ferrex_player_api::testing::stubs::api::access_receipt(
+                    grant.clone(),
+                ),
+                None,
+            )
+            .unwrap();
         let receipt = &snapshot.receipts[&library.id];
         assert_eq!(receipt.observed.len(), 3);
         assert_eq!(receipt.installed.len(), 1);
@@ -2133,8 +2141,14 @@ mod catalogue_bootstrap_tests {
             vec![],
         )
         .unwrap();
-        let empty_snapshot =
-            empty.local_catalogue_snapshot(&ferrex_player_api::testing::stubs::api::access_receipt(grant.clone()), None).unwrap();
+        let empty_snapshot = empty
+            .local_catalogue_snapshot(
+                &ferrex_player_api::testing::stubs::api::access_receipt(
+                    grant.clone(),
+                ),
+                None,
+            )
+            .unwrap();
         assert_eq!(
             empty_snapshot.receipts[&library.id].status(),
             LocalCatalogueStatus::UnknownExhaustiveness
@@ -2163,7 +2177,14 @@ mod catalogue_bootstrap_tests {
             vec![],
         )
         .unwrap();
-        let snapshot = failed.local_catalogue_snapshot(&ferrex_player_api::testing::stubs::api::access_receipt(grant.clone()), None).unwrap();
+        let snapshot = failed
+            .local_catalogue_snapshot(
+                &ferrex_player_api::testing::stubs::api::access_receipt(
+                    grant.clone(),
+                ),
+                None,
+            )
+            .unwrap();
         let receipt = &snapshot.receipts[&library.id];
         assert_eq!(receipt.origin, CatalogueOrigin::VerifiedCache);
         assert_eq!(receipt.observed[0].origin, CatalogueOrigin::VerifiedCache);

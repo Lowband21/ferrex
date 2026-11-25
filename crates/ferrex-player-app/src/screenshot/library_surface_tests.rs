@@ -472,7 +472,10 @@ fn native_library_surface_post_save_collection_return() {
     assert_eq!(state.domains.ui.state.scope, scope);
     assert_eq!(state.tab_manager.active_tab_id(), tab);
     assert_eq!(state.domains.ui.state.current_library_id, library);
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        depth
+    );
     assert!(state.domains.ui.state.collection_save.can_undo());
     assert_eq!(api.collection_add_attempts(), 1);
 }

@@ -5,9 +5,9 @@
 //! application services.
 
 pub mod catalog_migrations;
-mod migration_bootstrap;
 /// Background scalar catalog maintenance, separate from request execution.
 pub mod catalog_projection;
+mod migration_bootstrap;
 
 /// Database context and connection management.
 pub mod context;

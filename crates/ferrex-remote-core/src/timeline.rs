@@ -19,17 +19,25 @@ impl Envelope {
     const JUMP_US: i128 = 100_000;
 
     /// Records a sample at `rate_ppm` and returns the position at `server_us`.
-    pub fn observe(&mut self, server_us: u64, position_us: u64, rate_ppm: i32) -> u64 {
+    pub fn observe(
+        &mut self,
+        server_us: u64,
+        position_us: u64,
+        rate_ppm: i32,
+    ) -> u64 {
         let project = |&(at, position): &(u64, u64)| {
             i128::from(position)
-                + (i128::from(server_us) - i128::from(at)) * i128::from(rate_ppm)
+                + (i128::from(server_us) - i128::from(at))
+                    * i128::from(rate_ppm)
                     / 1_000_000
         };
         let ordered = self.points.back().is_none_or(|&(at, _)| at < server_us);
         let estimate = self.points.iter().map(project).max();
         if rate_ppm != self.rate_ppm
             || !ordered
-            || estimate.is_some_and(|e| (e - i128::from(position_us)).abs() > Self::JUMP_US)
+            || estimate.is_some_and(|e| {
+                (e - i128::from(position_us)).abs() > Self::JUMP_US
+            })
         {
             self.reset();
             self.rate_ppm = rate_ppm;
@@ -42,11 +50,9 @@ impl Envelope {
             .unwrap_or(0)
             .max(i128::from(position_us));
         self.points.push_back((server_us, position_us));
-        while self
-            .points
-            .front()
-            .is_some_and(|&(at, _)| at.saturating_add(Self::SPAN_US) < server_us)
-        {
+        while self.points.front().is_some_and(|&(at, _)| {
+            at.saturating_add(Self::SPAN_US) < server_us
+        }) {
             self.points.pop_front();
         }
         estimate.clamp(0, i128::from(u64::MAX)) as u64

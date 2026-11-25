@@ -159,12 +159,29 @@ fn follow_result_accepts_measured_half_second_bound_but_never_more() {
             prepare(&mut s);
             let f = follow(&mut s);
             s.apply_only(link(3), &f);
-            let target = s.players.get_mut(&link(3)).unwrap().state.session.as_mut().unwrap();
-            target.timeline.position_us = (target.timeline.position_us as i64 + error) as u64;
+            let target = s
+                .players
+                .get_mut(&link(3))
+                .unwrap()
+                .state
+                .session
+                .as_mut()
+                .unwrap();
+            target.timeline.position_us =
+                (target.timeline.position_us as i64 + error) as u64;
             no_promotion(&s.report(link(3)));
-            let promoted = commands(&result(&mut s, &f)).iter().any(|(_, c)| matches!(c.body, CommandBody::Adopt { .. }));
-            assert_eq!(promoted, error.unsigned_abs() <= 500_000, "{rendering:?}, error {error}");
-            assert!(s.outcomes.is_empty(), "Adopt still requires its native Leader report");
+            let promoted = commands(&result(&mut s, &f))
+                .iter()
+                .any(|(_, c)| matches!(c.body, CommandBody::Adopt { .. }));
+            assert_eq!(
+                promoted,
+                error.unsigned_abs() <= 500_000,
+                "{rendering:?}, error {error}"
+            );
+            assert!(
+                s.outcomes.is_empty(),
+                "Adopt still requires its native Leader report"
+            );
         }
     }
 }

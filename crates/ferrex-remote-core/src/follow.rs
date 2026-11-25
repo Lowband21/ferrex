@@ -125,11 +125,17 @@ pub enum Act {
     Mute,
     /// Restore the acquisition gain over `FADE_US`.
     Unmute,
-    Seek { position_us: u64 },
+    Seek {
+        position_us: u64,
+    },
     Play,
     Pause,
-    Rate { ppm: i32 },
-    Done { proven: bool },
+    Rate {
+        ppm: i32,
+    },
+    Done {
+        proven: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +143,10 @@ enum Phase {
     Start,
     /// `from_pause`: a seek-then-play, which learns `Lead::start_us`.
     /// `ahead_us`: the lead it used.
-    Seeking { from_pause: bool, ahead_us: u64 },
+    Seeking {
+        from_pause: bool,
+        ahead_us: u64,
+    },
     /// A muted rate burst until `until_us`; `from_error` is what it set out to
     /// remove. Its outcome must be measured after nominal rate is restored.
     Correcting {
@@ -145,8 +154,13 @@ enum Phase {
         from_error: i64,
     },
     /// `burst`: the error a just-finished burst set out to remove, to learn its gain.
-    Verify { burst: Option<i64> },
-    Fading { until_us: u64, proven: bool },
+    Verify {
+        burst: Option<i64>,
+    },
+    Fading {
+        until_us: u64,
+        proven: bool,
+    },
     Done,
 }
 
@@ -166,7 +180,11 @@ struct Window {
 }
 impl Window {
     fn push(&mut self, s: &Sample) -> bool {
-        if self.points.back().is_some_and(|p| s.server_us <= p.server_us) {
+        if self
+            .points
+            .back()
+            .is_some_and(|p| s.server_us <= p.server_us)
+        {
             return false;
         }
         self.points.push_back(Point {
@@ -188,15 +206,19 @@ impl Window {
     }
 
     fn uncertainty(&self) -> u64 {
-        self.points.iter().map(|p| p.uncertainty_us).min().unwrap_or(u64::MAX)
+        self.points
+            .iter()
+            .map(|p| p.uncertainty_us)
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     /// Judged samples newer than `after_us`.
     fn usable(&self, after_us: u64) -> impl Iterator<Item = &Point> {
         let limit = self.uncertainty().saturating_add(UNCERTAINTY_SLACK_US);
-        self.points
-            .iter()
-            .filter(move |p| p.server_us > after_us && p.uncertainty_us <= limit)
+        self.points.iter().filter(move |p| {
+            p.server_us > after_us && p.uncertainty_us <= limit
+        })
     }
 
     /// `position - rate * t`, relative to the oldest sample.
@@ -215,7 +237,10 @@ impl Window {
             let r = self.residual(p, rate_ppm);
             (low, high) = (low.min(r), high.max(r));
         }
-        let step = high.checked_sub(low).and_then(|d| u64::try_from(d).ok()).unwrap_or(0);
+        let step = high
+            .checked_sub(low)
+            .and_then(|d| u64::try_from(d).ok())
+            .unwrap_or(0);
         step.saturating_mul(SETTLE_FRAMES)
             .clamp(SETTLE_WINDOW_US, MAX_SETTLE_WINDOW_US)
     }
@@ -233,7 +258,11 @@ impl Window {
         let (mut older, mut newer) = (None::<i128>, None::<i128>);
         for p in self.usable(newest - 2 * half) {
             let residual = self.residual(p, rate_ppm);
-            let slot = if p.server_us > split { &mut newer } else { &mut older };
+            let slot = if p.server_us > split {
+                &mut newer
+            } else {
+                &mut older
+            };
             *slot = Some(slot.map_or(residual, |v: i128| v.max(residual)));
         }
         Some(newer? - older?)
@@ -255,12 +284,11 @@ impl Window {
     /// Positive when the follower is behind: the smallest error over both
     /// windows, as reported positions are at or behind the true one.
     fn error(&self, leader: &PlaybackTimeline) -> Option<i64> {
-        let from = self
-            .newest()
-            .saturating_sub(2 * self.half(leader.rate_ppm));
+        let from = self.newest().saturating_sub(2 * self.half(leader.rate_ppm));
         self.usable(from)
             .map(|p| {
-                i128::from(leader.position_at(p.server_us)) - i128::from(p.position_us)
+                i128::from(leader.position_at(p.server_us))
+                    - i128::from(p.position_us)
             })
             .min()
             .map(|e| e.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
@@ -354,8 +382,10 @@ impl Acquisition {
             || leader.rate_ppm != self.leader.rate_ppm
             || moved >= RATE_RANGE_US
             || (matches!(self.phase, Phase::Done | Phase::Fading { .. })
-                && self.window.error(&leader).is_none_or(|error|
-                    error.unsigned_abs() > self.alignment_bound_us(now_us).max(BEST_EFFORT_US)));
+                && self.window.error(&leader).is_none_or(|error| {
+                    error.unsigned_abs()
+                        > self.alignment_bound_us(now_us).max(BEST_EFFORT_US)
+                }));
         self.leader = leader;
         if restart {
             self.phase = Phase::Start;
@@ -394,9 +424,13 @@ impl Acquisition {
                     // Withdrawing is part of the burst: a leader move during it still
                     // keeps the outcome from teaching the gain.
                     let trusted = self.trusted;
-                    self.act(now_us, &mut acts, Act::Rate {
-                        ppm: self.leader.rate_ppm,
-                    });
+                    self.act(
+                        now_us,
+                        &mut acts,
+                        Act::Rate {
+                            ppm: self.leader.rate_ppm,
+                        },
+                    );
                     self.trusted = trusted;
                     self.phase = Phase::Verify {
                         burst: Some(from_error),
@@ -461,13 +495,33 @@ impl Acquisition {
         // Until a kind of seek is measured, the other kind's measurement is the
         // better estimate of this output's latency than a platform seed.
         let (own, own_measured, other, other_measured) = if from_pause {
-            (lead.start_us, lead.start_measured, lead.seek_us, lead.seek_measured)
+            (
+                lead.start_us,
+                lead.start_measured,
+                lead.seek_us,
+                lead.seek_measured,
+            )
         } else {
-            (lead.seek_us, lead.seek_measured, lead.start_us, lead.start_measured)
+            (
+                lead.seek_us,
+                lead.seek_measured,
+                lead.start_us,
+                lead.start_measured,
+            )
         };
-        let ahead = if !own_measured && other_measured { other } else { own };
+        let ahead = if !own_measured && other_measured {
+            other
+        } else {
+            own
+        };
         let target = self.leader.position_at(now_us.saturating_add(ahead));
-        self.act(now_us, acts, Act::Seek { position_us: target });
+        self.act(
+            now_us,
+            acts,
+            Act::Seek {
+                position_us: target,
+            },
+        );
         self.phase = Phase::Seeking {
             from_pause,
             ahead_us: ahead,
@@ -479,7 +533,9 @@ impl Acquisition {
             self.window = Window::default();
             return;
         }
-        if !self.window.push(&s) { return; }
+        if !self.window.push(&s) {
+            return;
+        }
         if self.window.steady(0).is_none() {
             return;
         }
@@ -532,10 +588,16 @@ impl Acquisition {
             // The withdrawn burst is not yet reflected natively.
             return;
         }
-        if !self.window.push(&s) { return; }
+        if !self.window.push(&s) {
+            return;
+        }
         // Two windows and one more of steady progression: a native start can
         // advance briefly, stall, then resume before progression is real.
-        if self.window.steady(nominal).is_none_or(|d| d < SETTLE_WINDOW_US) {
+        if self
+            .window
+            .steady(nominal)
+            .is_none_or(|d| d < SETTLE_WINDOW_US)
+        {
             if now_us.saturating_sub(self.last_action_us) >= STALL_US {
                 self.correction();
                 self.seek(now_us, lead, false, acts);
@@ -634,17 +696,23 @@ impl Acquisition {
             .clamp(MIN_OFFSET_PPM, MAX_OFFSET_PPM);
         let duration = (u128::from(magnitude) * 1_000_000 * 1_000_000
             / (u128::from(offset_ppm) * u128::from(lead.rate_gain_ppm.max(1))))
-            .min(u128::from(STALL_US)) as u64;
-        let burst_time = if magnitude <= RATE_RANGE_US && duration <= lead.settle_us {
-            duration
-        } else { 0 };
+        .min(u128::from(STALL_US)) as u64;
+        let burst_time =
+            if magnitude <= RATE_RANGE_US && duration <= lead.settle_us {
+                duration
+            } else {
+                0
+            };
         if proven
             || (bound > SYNC_US && magnitude <= bound)
             || (!provable && magnitude <= BEST_EFFORT_US)
         {
             self.complete(now_us, proven, acts);
         } else if magnitude <= MAX_ALIGNMENT_US
-            && now_us.saturating_add(burst_time).saturating_add(lead.settle_us).saturating_add(FADE_US)
+            && now_us
+                .saturating_add(burst_time)
+                .saturating_add(lead.settle_us)
+                .saturating_add(FADE_US)
                 >= self.started_us.saturating_add(BEST_EFFORT_AFTER_US)
         {
             // Another correction cannot be measured before fallback. Keep

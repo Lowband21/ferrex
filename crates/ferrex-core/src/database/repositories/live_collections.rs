@@ -519,7 +519,8 @@ impl LiveCollectionRepository {
             .filter_member_ids(&mut tx, corpus, &effective, &members)
             .await?;
         members.truncate(policy.discovery.target_count);
-        members = order::retain_on(&mut tx, collection, &previous, members).await?;
+        members =
+            order::retain_on(&mut tx, collection, &previous, members).await?;
         version.overlay += 1;
         version.membership += 1;
         sqlx::query!("UPDATE live_collection_heads SET overlay_revision=$2,membership_revision=$3,pinned=$4,excluded=$5,members=$6,next_refresh_at=now(),updated_at=now() WHERE collection_id=$1",collection.0,version.overlay,version.membership,serde_json::to_value(&pinned)?,serde_json::to_value(&excluded)?,serde_json::to_value(&members)?).execute(&mut *tx).await?;
@@ -695,7 +696,8 @@ impl LiveCollectionRepository {
         }
         proposed.retain(|id| !excluded.contains(id));
         let members = Self::eligible(&mut tx, corpus, &proposed).await?;
-        let members = order::retain_on(&mut tx, collection, &previous, members).await?;
+        let members =
+            order::retain_on(&mut tx, collection, &previous, members).await?;
         let generated: Vec<MediaID> = proposal
             .choices
             .iter()

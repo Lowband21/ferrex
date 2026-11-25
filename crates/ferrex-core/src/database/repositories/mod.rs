@@ -3,6 +3,7 @@
 pub mod channels;
 mod collection_rule_evaluator;
 pub mod collections;
+pub mod discovery_settings;
 pub mod file_watch;
 pub mod folder_inventory;
 mod fuzzy_title_search;
@@ -20,7 +21,6 @@ pub mod query;
 pub mod query_expression;
 pub mod rbac;
 pub mod security_settings;
-pub mod discovery_settings;
 pub mod semantic_discovery;
 pub mod setup_claims;
 pub mod sync_sessions;

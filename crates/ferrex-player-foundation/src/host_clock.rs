@@ -39,7 +39,8 @@ pub fn suspend_inclusive_us() -> u64 {
 pub fn monotonic_us() -> u64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let time =
+            rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         (time.tv_sec as u64)
             .saturating_mul(1_000_000)
             .saturating_add(time.tv_nsec as u64 / 1_000)

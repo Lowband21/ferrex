@@ -589,12 +589,7 @@ fn exploration<'a>(
                     }
             )
         }) {
-            actions = actions.push(control(
-                state,
-                s,
-                title,
-                action,
-            ));
+            actions = actions.push(control(state, s, title, action));
         }
         body = body.push(actions.wrap());
         let mut review = row![label(state, "Authored preview · next response")]

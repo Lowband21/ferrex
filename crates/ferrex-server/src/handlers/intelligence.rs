@@ -670,7 +670,8 @@ pub(crate) async fn run_events_sse_handler(
     let stream = build_run_events_stream(runtime, request, Some(user.id));
 
     let stream = futures::StreamExt::take_until(
-        stream, state.context().shutdown_token().cancelled_owned(),
+        stream,
+        state.context().shutdown_token().cancelled_owned(),
     );
     Ok(Sse::new(stream).keep_alive(intelligence_keep_alive()))
 }

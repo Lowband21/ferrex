@@ -843,15 +843,18 @@ mod tail_tests {
             };
         let now = chrono::Utc::now();
         let library = LibraryId(Uuid::from_u128(5));
-        state.content_access = Some(ferrex_player_api::testing::stubs::api::access_receipt(ContentAccessSnapshot {
-            account_id: user.id,
-            server_id: Uuid::from_u128(2),
-            policy_revision: 3,
-            corpus_revision: 4,
-            permitted_library_ids: vec![library],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        }));
+        state.content_access =
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ContentAccessSnapshot {
+                    account_id: user.id,
+                    server_id: Uuid::from_u128(2),
+                    policy_revision: 3,
+                    corpus_revision: 4,
+                    permitted_library_ids: vec![library],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         crate::connection::testing::bind(&mut state);
         state.domains.ui.state.scope = Scope::BrowseAll;
         state.domains.ui.state.view = ViewState::Library;

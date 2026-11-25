@@ -24,15 +24,17 @@ fn pending(
             epoch: 1,
             corpus_revision: 1,
         },
-        snapshot: Some(ferrex_player_api::testing::stubs::api::access_receipt(ContentAccessSnapshot {
-            account_id: account,
-            server_id: server,
-            policy_revision: 1,
-            corpus_revision: 1,
-            permitted_library_ids: vec![],
-            verified_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        })),
+        snapshot: Some(ferrex_player_api::testing::stubs::api::access_receipt(
+            ContentAccessSnapshot {
+                account_id: account,
+                server_id: server,
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            },
+        )),
     };
     let journal = journal::Journal::at(
         root.path().to_owned(),
@@ -587,7 +589,10 @@ async fn candidate_search_refuses_retired_requests_foreign_libraries_and_policy_
             if epoch == authority.authority.epoch
     ));
     drop(crate::update::update(&mut state, report));
-    assert_eq!(crate::connection::testing::requested(&state), Some("verify"));
+    assert_eq!(
+        crate::connection::testing::requested(&state),
+        Some("verify")
+    );
     let mut changed = state.content_access.as_deref().cloned().unwrap();
     changed.policy_revision += 1;
     let server = crate::connection::server_key(&state.server_url).unwrap();

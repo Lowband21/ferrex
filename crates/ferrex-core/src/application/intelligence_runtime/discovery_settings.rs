@@ -10,7 +10,10 @@ pub struct PreparedDiscoveryModelSettings {
     provider: Arc<dyn DiscoveryPipelineProvider>,
 }
 impl fmt::Debug for PreparedDiscoveryModelSettings {
-    fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {f.debug_struct("PreparedDiscoveryModelSettings").finish_non_exhaustive()}
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedDiscoveryModelSettings")
+            .finish_non_exhaustive()
+    }
 }
 impl PreparedDiscoveryModelSettings {
     pub async fn validate(&self) -> IntelligenceProviderResult<()> {

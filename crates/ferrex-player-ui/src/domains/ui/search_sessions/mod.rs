@@ -1189,15 +1189,17 @@ mod tenfoot_session_tests {
             };
         let now = chrono::Utc::now();
         state.content_access =
-            Some(ferrex_player_api::testing::stubs::api::access_receipt(ferrex_core::domain::content_access::ContentAccessSnapshot {
-                account_id,
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-                permitted_library_ids: vec![],
-                verified_at: now,
-                expires_at: now + chrono::Duration::hours(1),
-            }));
+            Some(ferrex_player_api::testing::stubs::api::access_receipt(
+                ferrex_core::domain::content_access::ContentAccessSnapshot {
+                    account_id,
+                    server_id: Uuid::new_v4(),
+                    policy_revision: 1,
+                    corpus_revision: 1,
+                    permitted_library_ids: vec![],
+                    verified_at: now,
+                    expires_at: now + chrono::Duration::hours(1),
+                },
+            ));
         crate::connection::testing::bind(&mut state);
         state
     }
@@ -1357,7 +1359,10 @@ mod tenfoot_session_tests {
         crate::common::input_focus::synchronize(&mut state);
         assert_ne!(state.focus.input_generation(), input_generation);
         let fresh_id = state.domains.ui.state.search_sessions.active;
-        ferrex_player_api::testing::stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.policy_revision += 1);
+        ferrex_player_api::testing::stubs::api::edit_receipt(
+            state.content_access.as_mut().unwrap(),
+            |a| a.policy_revision += 1,
+        );
         crate::connection::testing::bind(&mut state);
         let _ = update(&mut state, Message::Resume(old));
         assert_eq!(state.domains.ui.state.search_sessions.active, fresh_id);

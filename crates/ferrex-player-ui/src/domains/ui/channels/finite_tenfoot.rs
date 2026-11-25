@@ -377,15 +377,22 @@ pub fn finite_tenfoot_view<'a>(
         ));
     }
     if s.draft.is_some() || s.upcoming.is_some() {
-        content = content.push(label(root,
-        "Your edits are kept but haven’t been applied.", 24.0).color(p.muted));
+        content = content.push(
+            label(root, "Your edits are kept but haven’t been applied.", 24.0)
+                .color(p.muted),
+        );
     }
     if s.busy || s.refresh_request.is_some() {
         content = content.push(label(root, "Loading channel state…", 26.0));
     } else if !s.available {
-        content = content.push(label(root, "Finite channels aren’t available on this server.", 26.0));
+        content = content.push(label(
+            root,
+            "Finite channels aren’t available on this server.",
+            26.0,
+        ));
     } else if definition.is_none() {
-        content = content.push(label(root, "This channel is unavailable.", 26.0));
+        content =
+            content.push(label(root, "This channel is unavailable.", 26.0));
     }
     if let Some(definition) = definition {
         let viewing_status = match session

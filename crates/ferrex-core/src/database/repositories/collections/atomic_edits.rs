@@ -62,7 +62,9 @@ impl PostgresCollectionRepository {
         }).await
     }
 
-    pub(super) fn validate_edits(request: &SaveCollectionEditsRequest) -> Result<()> {
+    pub(super) fn validate_edits(
+        request: &SaveCollectionEditsRequest,
+    ) -> Result<()> {
         version(request.schema_version)?;
         if request.order.is_some() && request.live_order_intent.is_some() {
             return Err(edit_error("collection_edit_order_modes_conflict"));
@@ -117,8 +119,13 @@ impl PostgresCollectionRepository {
         let mut tx = self.authoring_tx().await?;
         Self::authoring_fence_on(&mut tx, owner).await?;
         let corpus = super::channel_source::corpus_on(&mut tx, owner).await?;
-        if let Some(receipt) =
-            Self::write_receipt_on(&mut tx, &corpus, request.operation_id, payload).await?
+        if let Some(receipt) = Self::write_receipt_on(
+            &mut tx,
+            &corpus,
+            request.operation_id,
+            payload,
+        )
+        .await?
         {
             tx.commit().await?;
             return Ok(receipt);
@@ -158,38 +165,51 @@ impl PostgresCollectionRepository {
         if snapshot.observation != request.expected_observation {
             return Err(edit_error("collection_edit_observation_changed"));
         }
-        let expected_matches = match (&request.expected, snapshot.observation.live_version) {
-            (
-                CollectionEditVersion::Manual {
-                    definition_revision,
-                },
-                None,
-            ) => *definition_revision == snapshot.state.definition_revision,
-            (
-                CollectionEditVersion::Live {
-                    definition_revision,
-                    version,
-                },
-                Some(current),
-            ) => *definition_revision == snapshot.state.definition_revision && *version == current,
-            _ => false,
-        };
+        let expected_matches =
+            match (&request.expected, snapshot.observation.live_version) {
+                (
+                    CollectionEditVersion::Manual {
+                        definition_revision,
+                    },
+                    None,
+                ) => *definition_revision == snapshot.state.definition_revision,
+                (
+                    CollectionEditVersion::Live {
+                        definition_revision,
+                        version,
+                    },
+                    Some(current),
+                ) => {
+                    *definition_revision == snapshot.state.definition_revision
+                        && *version == current
+                }
+                _ => false,
+            };
         if !expected_matches {
             return Err(edit_error("collection_edit_version_changed"));
         }
-        let (outcomes, live_version) = if snapshot.observation.live_version.is_some() {
-            let result =
-                super::super::live_collections::LiveCollectionRepository::new(self.pool.clone())
-                    .atomic_edits_on(tx, corpus, id, request)
-                    .await?;
-            (result.0, Some(result.1))
-        } else {
-            (
-                Self::manual_edits_on(tx, corpus, id, request, snapshot.state.duplicate_policy)
+        let (outcomes, live_version) =
+            if snapshot.observation.live_version.is_some() {
+                let result =
+                super::super::live_collections::LiveCollectionRepository::new(
+                    self.pool.clone(),
+                )
+                .atomic_edits_on(tx, corpus, id, request)
+                .await?;
+                (result.0, Some(result.1))
+            } else {
+                (
+                    Self::manual_edits_on(
+                        tx,
+                        corpus,
+                        id,
+                        request,
+                        snapshot.state.duplicate_policy,
+                    )
                     .await?,
-                None,
-            )
-        };
+                    None,
+                )
+            };
         if let Some(title) = &request.title {
             sqlx::query!(
                 "UPDATE collection_definitions SET title=$2 WHERE id=$1",

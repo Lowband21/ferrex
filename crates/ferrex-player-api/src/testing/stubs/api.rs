@@ -223,8 +223,12 @@ impl TestApiService {
     /// Explicit fixture authority for native subscription tests. An unseeded
     /// adapter still rejects verification, just like an unsupported real API.
     /// Explicit prebuilt server index for native fixtures. No production fallback.
-    pub fn set_all_library_indices_fixture(&self, response: ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse) {
-        self.inner.write().unwrap().all_library_indices_fixture=Some(response);
+    pub fn set_all_library_indices_fixture(
+        &self,
+        response: ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
+    ) {
+        self.inner.write().unwrap().all_library_indices_fixture =
+            Some(response);
     }
 
     pub fn set_content_access_snapshot(
@@ -553,7 +557,11 @@ impl TestApiService {
 
     /// The series watch writes this stub received.
     pub fn series_marks(&self) -> Vec<(u64, bool)> {
-        self.inner.read().expect("lock poisoned").series_marks.clone()
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .series_marks
+            .clone()
     }
 
     pub fn collection_add_attempts(&self) -> usize {
@@ -863,8 +871,8 @@ fn fixture_verification(
     ferrex_presentation::access_lease::VerificationFailure,
 > {
     use ferrex_presentation::access_lease::{
-        AccessReceipt, AccessVerdict, LeaseReply, RequestReceipt,
-        SessionCheck, validate_verification,
+        AccessReceipt, AccessVerdict, LeaseReply, RequestReceipt, SessionCheck,
+        validate_verification,
     };
     let nonce = FIXTURE_NONCE.to_owned();
     let now = crate::content_access::now();
@@ -948,7 +956,9 @@ pub fn with_lease(
 /// does: the grant follows the edited interval.
 pub fn edit_receipt(
     receipt: &mut crate::content_access::ContentAccessReceipt,
-    edit: impl FnOnce(&mut ferrex_core::domain::content_access::ContentAccessSnapshot),
+    edit: impl FnOnce(
+        &mut ferrex_core::domain::content_access::ContentAccessSnapshot,
+    ),
 ) {
     let mut snapshot = receipt.snapshot().clone();
     edit(&mut snapshot);
@@ -972,8 +982,11 @@ impl ApiService for TestApiService {
                 "Fixture content access has not been verified".into(),
             )
         })?;
-        fixture_verification(&snapshot, (!legacy).then_some(snapshot.verified_at))
-            .map_err(|error| RepositoryError::QueryFailed(format!("{error:?}")))
+        fixture_verification(
+            &snapshot,
+            (!legacy).then_some(snapshot.verified_at),
+        )
+        .map_err(|error| RepositoryError::QueryFailed(format!("{error:?}")))
     }
 
     async fn verify_content_access(
@@ -1014,7 +1027,8 @@ impl ApiService for TestApiService {
     }
     fn personal_channel_api(
         &self,
-    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi>
+    {
         // The finite fixture does not authorize personal progress or playback.
         // The channel owner must explicitly supply a personal fixture handle.
         Err(crate::channels::PersonalChannelError::unsupported())
@@ -3145,11 +3159,20 @@ impl ApiService for TestApiService {
     }
 
     fn all_library_indices(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
-        -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>> {
-        let mut response=self.inner.read().unwrap().all_library_indices_fixture.clone();
+    -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>>{
+        let mut response = self
+            .inner
+            .read()
+            .unwrap()
+            .all_library_indices_fixture
+            .clone();
         Box::pin(async move {
-            let Some(mut response)=response.take() else {return Err(RepositoryError::QueryFailed("No prebuilt All libraries fixture".into()))};
-            response.request_id=request.request_id;
+            let Some(mut response) = response.take() else {
+                return Err(RepositoryError::QueryFailed(
+                    "No prebuilt All libraries fixture".into(),
+                ));
+            };
+            response.request_id = request.request_id;
             Ok(response)
         })
     }

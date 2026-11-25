@@ -1,7 +1,7 @@
 //! Compatibility shim for the extracted `ferrex-player-playback` domain.
 
-pub mod messages;
 pub(crate) mod followed_queue;
+pub mod messages;
 pub(crate) mod queue;
 pub mod state;
 pub mod update;

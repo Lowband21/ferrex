@@ -18,10 +18,15 @@ async fn definition(f: &Fixture, personal: bool) -> Result<(Uuid, u64)> {
                         turn_length: TurnLength::EpisodeCount { episodes: 2 },
                         sources: vec![SourceEntryDraft {
                             source_id: Uuid::now_v7(),
-                            source: PersonalChannelSource::Series { media_id: f.series },
-                            collection_processing: CollectionProcessing::AfterTurn,
+                            source: PersonalChannelSource::Series {
+                                media_id: f.series,
+                            },
+                            collection_processing:
+                                CollectionProcessing::AfterTurn,
                             progress_policy: ChannelProgressPolicy::Independent,
-                            independent_start: Some(IndependentStart::Beginning),
+                            independent_start: Some(
+                                IndependentStart::Beginning,
+                            ),
                             caught_up: CaughtUpBehavior::Wait,
                         }],
                     },
@@ -105,8 +110,13 @@ async fn start_existing(
         expected_definition_revision: revision,
     };
     let (_, prepared) = applied(
-        repo.start_channel_in_transaction(&mut tx, &f.corpus, &request, negotiation())
-            .await?,
+        repo.start_channel_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &request,
+            negotiation(),
+        )
+        .await?,
     );
     let context = context_from_prepared(prepared.unwrap());
     tx.commit().await?;
@@ -125,8 +135,13 @@ async fn resume(
     };
     let mut tx = domain_tx(f, &repo).await?;
     let (_, prepared) = applied(
-        repo.resume_continuation_in_transaction(&mut tx, &f.corpus, &request, negotiation())
-            .await?,
+        repo.resume_continuation_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &request,
+            negotiation(),
+        )
+        .await?,
     );
     let context = context_from_prepared(prepared.unwrap());
     tx.commit().await?;
@@ -261,7 +276,11 @@ fn unchanged_history(before: &Value, after: &Value, id: Uuid) {
         );
     }
 }
-async fn held(f: &Fixture, context: DomainContext, device: Uuid) -> Result<ContinuationRef> {
+async fn held(
+    f: &Fixture,
+    context: DomainContext,
+    device: Uuid,
+) -> Result<ContinuationRef> {
     let repo = PostgresChannelRepository::new(f.pool.clone());
     let request = SuspendRequest {
         command_id: Uuid::now_v7(),
@@ -271,8 +290,13 @@ async fn held(f: &Fixture, context: DomainContext, device: Uuid) -> Result<Conti
     };
     let mut tx = domain_tx(f, &repo).await?;
     let (receipt, prepared) = applied(
-        repo.suspend_open_in_transaction(&mut tx, &f.corpus, &request, negotiation())
-            .await?,
+        repo.suspend_open_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &request,
+            negotiation(),
+        )
+        .await?,
     );
     assert!(prepared.is_none());
     tx.commit().await?;
@@ -310,7 +334,9 @@ async fn no_dispatch_start_and_observed_redelivery_keep_exact_current_and_lifeti
         let mut wrong = request.clone();
         wrong.command_id = Uuid::now_v7();
         match &mut wrong.origin {
-            ChannelIssuanceOrigin::Start { request } => request.command_id = Uuid::now_v7(),
+            ChannelIssuanceOrigin::Start { request } => {
+                request.command_id = Uuid::now_v7()
+            }
             _ => unreachable!(),
         }
         let mut tx = domain_tx(&f, &repo).await?;
@@ -367,7 +393,9 @@ async fn no_dispatch_start_and_observed_redelivery_keep_exact_current_and_lifeti
             .await?,
         );
         assert!(
-            p.is_none() && receipt.issued.is_none() && receipt.observation_command_id.is_none()
+            p.is_none()
+                && receipt.issued.is_none()
+                && receipt.observation_command_id.is_none()
         );
         assert_eq!(receipt.outcome, DomainOutcome::Retained);
         tx.commit().await?;
@@ -433,18 +461,29 @@ async fn no_dispatch_start_and_observed_redelivery_keep_exact_current_and_lifeti
         unchanged_history(&before, &after, id);
         unchanged_protected(&before, &after, channel_of(&context));
         assert_eq!(token(&after, prior), token(&before, prior));
-        let (origin, resumed) = resume(&f, receipt.continuation.unwrap(), device).await?;
+        let (origin, resumed) =
+            resume(&f, receipt.continuation.unwrap(), device).await?;
         let changed = retained_request(origin, resumed.clone(), device);
         let reporter = progress(&resumed, device, false, 124_000);
         let mut tx = domain_tx(&f, &repo).await?;
         match reporter {
             ProgressIdentity::Finite { request, .. } => {
-                repo.command_with_source_in_transaction(&mut tx, f.owner, request, Some(1))
-                    .await?;
+                repo.command_with_source_in_transaction(
+                    &mut tx,
+                    f.owner,
+                    request,
+                    Some(1),
+                )
+                .await?;
             }
             ProgressIdentity::Personal { request, .. } => {
-                repo.personal_command_in_transaction(&mut tx, f.owner, request, negotiation())
-                    .await?;
+                repo.personal_command_in_transaction(
+                    &mut tx,
+                    f.owner,
+                    request,
+                    negotiation(),
+                )
+                .await?;
             }
             _ => unreachable!(),
         }
@@ -486,8 +525,13 @@ async fn no_dispatch_after_eof_resume_keeps_consumed_input_and_distinct_current_
         };
         let mut tx = domain_tx(&f, &repo).await?;
         let (eof, p) = applied(
-            repo.finish_and_retain_in_transaction(&mut tx, &f.corpus, &finish, negotiation())
-                .await?,
+            repo.finish_and_retain_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &finish,
+                negotiation(),
+            )
+            .await?,
         );
         assert!(p.is_none());
         tx.commit().await?;
@@ -524,8 +568,12 @@ async fn no_dispatch_after_eof_resume_keeps_consumed_input_and_distinct_current_
         let (origin, resumed) = resume(&f, held, device).await?;
         assert_eq!(occurrence_of(&resumed), occurrence_of(&current));
         match &resumed {
-            DomainContext::Finite { ticket, .. } => assert_eq!(ticket.media_id, second),
-            DomainContext::Personal { ticket, .. } => assert_eq!(ticket.ticket.media_id, second),
+            DomainContext::Finite { ticket, .. } => {
+                assert_eq!(ticket.media_id, second)
+            }
+            DomainContext::Personal { ticket, .. } => {
+                assert_eq!(ticket.ticket.media_id, second)
+            }
             _ => unreachable!(),
         }
         let end = domain_snapshot(&f).await?;
@@ -567,7 +615,8 @@ async fn permanent_now_return_supersession_is_atomic_factual_and_precedes_overla
         let stop = OrdinaryViewingObservationRequest {
             command_id: Uuid::now_v7(),
             binding: binding.clone(),
-            expected_viewing_revision: row_revision(&f, binding.viewing_id).await?,
+            expected_viewing_revision: row_revision(&f, binding.viewing_id)
+                .await?,
             local_engine_generation: 1,
             event_sequence: 1,
             position_ms: 124_000,
@@ -614,8 +663,13 @@ async fn permanent_now_return_supersession_is_atomic_factual_and_precedes_overla
         // Real admitted ordinary progress changes the saved mutation fence. The
         // opposite ordering must refuse rather than relax the opaque return.
         let mut tx = domain_tx(&f, &repo).await?;
-        repo.lock_connected_sources_in_transaction(&mut tx, &f.corpus, &[channel], &[reference])
-            .await?;
+        repo.lock_connected_sources_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &[channel],
+            &[reference],
+        )
+        .await?;
         ledger::observe_ordinary_viewing_in_transaction(
             &mut tx,
             &f.corpus,
@@ -731,23 +785,30 @@ async fn permanent_now_return_supersession_is_atomic_factual_and_precedes_overla
         };
         let mut tx = domain_tx(&f, &repo).await?;
         assert!(matches!(
-            repo.supersede_channel_return_in_transaction(&mut tx, &f.corpus, &fresh, negotiation())
-                .await
-                .unwrap_err(),
+            repo.supersede_channel_return_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &fresh,
+                negotiation()
+            )
+            .await
+            .unwrap_err(),
             DomainHookError::Consumed
         ));
         tx.rollback().await?;
         assert_eq!(domain_snapshot(&f).await?, after);
         // A second return made stale by an actual new channel Start cannot be
         // consumed by reconstructing a current mode around its old payload.
-        let (_, context) = start_existing(&f, personal, channel, 1, device).await?;
+        let (_, context) =
+            start_existing(&f, personal, channel, 1, device).await?;
         let second = held(&f, context, device).await?;
         let mode = repo
             .mode_negotiated(f.owner, negotiation())
             .await?
             .mode
             .revision;
-        let (_, active) = start_existing(&f, personal, channel, 1, device).await?;
+        let (_, active) =
+            start_existing(&f, personal, channel, 1, device).await?;
         let stale = SupersedeChannelReturnRequest {
             command_id: Uuid::now_v7(),
             device_id: device,
@@ -757,9 +818,14 @@ async fn permanent_now_return_supersession_is_atomic_factual_and_precedes_overla
         let before = domain_snapshot(&f).await?;
         let mut tx = domain_tx(&f, &repo).await?;
         assert!(matches!(
-            repo.supersede_channel_return_in_transaction(&mut tx, &f.corpus, &stale, negotiation())
-                .await
-                .unwrap_err(),
+            repo.supersede_channel_return_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &stale,
+                negotiation()
+            )
+            .await
+            .unwrap_err(),
             DomainHookError::Superseded
         ));
         tx.rollback().await?;
@@ -775,9 +841,14 @@ async fn permanent_now_return_supersession_is_atomic_factual_and_precedes_overla
         };
         let mut tx = domain_tx(&f, &repo).await?;
         assert!(matches!(
-            repo.supersede_channel_return_in_transaction(&mut tx, &f.corpus, &stale, negotiation())
-                .await
-                .unwrap_err(),
+            repo.supersede_channel_return_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &stale,
+                negotiation()
+            )
+            .await
+            .unwrap_err(),
             DomainHookError::Superseded
         ));
         tx.rollback().await?;

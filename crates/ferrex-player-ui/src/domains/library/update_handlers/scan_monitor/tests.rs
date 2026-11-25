@@ -117,7 +117,7 @@ async fn scan_monitor_transport_denial_is_scoped_and_server_failures_remain_visi
         Arc::new(ferrex_player_api::adapters::ApiClientAdapter::new(
             Arc::new(ferrex_player_api::ApiClient::new(url)),
         ));
-        crate::connection::testing::bind(&mut state);
+    crate::connection::testing::bind(&mut state);
     assert!(iced_runtime::task::into_stream(fetch(&mut state)).is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     allow(&mut state);

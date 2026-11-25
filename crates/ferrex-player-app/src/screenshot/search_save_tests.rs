@@ -490,7 +490,10 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        depth
+    );
     let search = &state.domains.search.state;
     assert_eq!(search.presentation, SearchPresentation::Overlay);
     assert_eq!(search.query, "a");

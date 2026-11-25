@@ -27,14 +27,15 @@ pub use media_repo::*;
 pub use media_repo_disk_cache::*;
 pub use movie_batches::*;
 pub use series_bundles::*;
-pub use yoke_cache::*;
 #[cfg(test)]
 pub(crate) use testing::receipt;
+pub use yoke_cache::*;
 
 /// A content-access snapshot with the grant its verification gave it (D6).
-pub type ContentAccessReceipt = ferrex_presentation::access_lease::AccessReceipt<
-    ferrex_core::domain::content_access::ContentAccessSnapshot,
->;
+pub type ContentAccessReceipt =
+    ferrex_presentation::access_lease::AccessReceipt<
+        ferrex_core::domain::content_access::ContentAccessSnapshot,
+    >;
 
 /// Host time for grant checks: the suspend-inclusive clock and the wall.
 pub(crate) fn host_now() -> ferrex_presentation::Now {

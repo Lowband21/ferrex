@@ -1,6 +1,6 @@
 //! Acquisition against simulated native players with variable latency.
 use ferrex_remote_core::follow::{
-    Acquisition, Act, BEST_EFFORT_US, MAX_ALIGNMENT_US, Lead, SYNC_US, Sample,
+    Acquisition, Act, BEST_EFFORT_US, Lead, MAX_ALIGNMENT_US, SYNC_US, Sample,
 };
 use ferrex_remote_core::wire::{PlaybackTimeline, Rendering};
 use uuid::Uuid;
@@ -101,9 +101,17 @@ impl Player {
         }
     }
     fn report(&mut self, (range, ramp): ((u64, u64), u64), add: bool) {
-        let jump = if range.1 == 0 { 0.0 } else { self.random(range) as f64 };
+        let jump = if range.1 == 0 {
+            0.0
+        } else {
+            self.random(range) as f64
+        };
         self.report_offset = if add { self.report_offset + jump } else { jump };
-        self.report_decay = if ramp == 0 { 0.0 } else { self.report_offset.abs() / ramp as f64 };
+        self.report_decay = if ramp == 0 {
+            0.0
+        } else {
+            self.report_offset.abs() / ramp as f64
+        };
     }
     fn random(&mut self, (low, high): (u64, u64)) -> u64 {
         self.rng ^= self.rng << 13;
@@ -204,7 +212,8 @@ impl Player {
             requested_us: now,
             server_us: now,
             position_us: {
-                let reported = (self.position + self.report_offset + noise).max(0.0) as u64;
+                let reported = (self.position + self.report_offset + noise)
+                    .max(0.0) as u64;
                 reported - reported % self.model.frame
             },
             rendering,
@@ -257,8 +266,13 @@ fn run(
         let sample = player.sample(now);
         for act in acquisition.step(now, Some(sample), lead) {
             if std::env::var_os("ACQ_TRACE").is_some() {
-                eprintln!("{:>6}ms act {act:?} err={}us pos={} rendering={:?} lead={lead:?}", now / MS,
-                    timeline.position_at(now) as i64 - player.position as i64, sample.position_us, sample.rendering);
+                eprintln!(
+                    "{:>6}ms act {act:?} err={}us pos={} rendering={:?} lead={lead:?}",
+                    now / MS,
+                    timeline.position_at(now) as i64 - player.position as i64,
+                    sample.position_us,
+                    sample.rendering
+                );
             }
             if timeline.rate_ppm != 0
                 && matches!(act, Act::Seek { .. } | Act::Rate { .. })
@@ -309,7 +323,11 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
     assert!(times[times.len() * 9 / 10] * MS <= budget.0, "{summary}");
     for (index, outcome) in outcomes.iter().enumerate() {
         assert!(outcome.done_at <= budget.1, "seed {}: {summary}", index + 1);
-        let bound = if outcome.proven { SYNC_US } else { MAX_ALIGNMENT_US };
+        let bound = if outcome.proven {
+            SYNC_US
+        } else {
+            MAX_ALIGNMENT_US
+        };
         // Proof is judged on noisy samples; allow the sampling noise on top.
         assert!(
             outcome.error <= bound + 2 * model.noise,
@@ -325,15 +343,34 @@ fn sweep(model: Native, seed_lead: Lead, budget: (u64, u64)) -> Vec<Outcome> {
 #[test]
 fn desktop_like_output_keeps_close_alignment_quickly() {
     let outcomes = sweep(DESKTOP, Lead::default(), (2_500 * MS, 2_500 * MS));
-    assert!(outcomes.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise));
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise)
+    );
     // Seeded with the platform's typical latency, the first move is quicker
     // still; seek jitter leaves some needing one short burst.
-    let seeded = sweep(DESKTOP, Lead::seed(40 * MS, 40 * MS), (1_700 * MS, 1_700 * MS));
-    assert!(seeded.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise));
+    let seeded = sweep(
+        DESKTOP,
+        Lead::seed(40 * MS, 40 * MS),
+        (1_700 * MS, 1_700 * MS),
+    );
+    assert!(
+        seeded
+            .iter()
+            .all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP.noise)
+    );
     // Film frame rates step the reported position by 42 ms, well above SYNC_US;
     // resolving the frame phase takes wider windows.
-    let film = sweep(DESKTOP_24, Lead::seed(40 * MS, 40 * MS), (2_200 * MS, 2_500 * MS));
-    assert!(film.iter().all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP_24.noise));
+    let film = sweep(
+        DESKTOP_24,
+        Lead::seed(40 * MS, 40 * MS),
+        (2_200 * MS, 2_500 * MS),
+    );
+    assert!(
+        film.iter()
+            .all(|o| o.error <= BEST_EFFORT_US + 2 * DESKTOP_24.noise)
+    );
 }
 
 #[test]
@@ -341,7 +378,11 @@ fn phone_like_output_converges_within_the_move_budget() {
     // A slow initial settlement must leave room for fade before the minimum
     // fallback budget; measured best effort is preferable to an unverified burst.
     sweep(PHONE, Lead::default(), (3_500 * MS, 4 * SECOND));
-    let seeded = sweep(PHONE, Lead::seed(460 * MS, 460 * MS), (3_500 * MS, 4 * SECOND));
+    let seeded = sweep(
+        PHONE,
+        Lead::seed(460 * MS, 460 * MS),
+        (3_500 * MS, 4 * SECOND),
+    );
     let mut times: Vec<_> = seeded.iter().map(|o| o.done_at).collect();
     times.sort_unstable();
     assert!(times[times.len() / 2] <= 3 * SECOND, "{times:?}");
@@ -351,10 +392,17 @@ fn phone_like_output_converges_within_the_move_budget() {
         start: (250 * MS, 330 * MS),
         ..PHONE
     };
-    let outcomes = sweep(jittery, Lead::seed(460 * MS, 460 * MS), (3_500 * MS, 4 * SECOND));
+    let outcomes = sweep(
+        jittery,
+        Lead::seed(460 * MS, 460 * MS),
+        (3_500 * MS, 4 * SECOND),
+    );
     let mut errors: Vec<_> = outcomes.iter().map(|o| o.error).collect();
     errors.sort_unstable();
-    assert!(errors[errors.len() * 9 / 10] <= BEST_EFFORT_US, "{errors:?}");
+    assert!(
+        errors[errors.len() * 9 / 10] <= BEST_EFFORT_US,
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -363,10 +411,18 @@ fn learned_lead_speeds_up_the_next_move_on_the_same_output() {
     let first = run(PHONE, 11, &mut lead, leader(1_000_000), None, None);
     let mut total = 0;
     for seed in 12..22 {
-        total += run(PHONE, seed, &mut lead, leader(1_000_000), None, None).done_at;
+        total +=
+            run(PHONE, seed, &mut lead, leader(1_000_000), None, None).done_at;
     }
-    assert!(lead.start_us > 400 * MS && lead.settle_us > SECOND, "lead {lead:?}");
-    assert!(total / 10 <= first.done_at.max(3 * SECOND), "mean {}", total / 10);
+    assert!(
+        lead.start_us > 400 * MS && lead.settle_us > SECOND,
+        "lead {lead:?}"
+    );
+    assert!(
+        total / 10 <= first.done_at.max(3 * SECOND),
+        "mean {}",
+        total / 10
+    );
 }
 
 #[test]
@@ -386,15 +442,28 @@ fn partial_rate_delivery_is_learned_across_moves() {
     let mut lead = Lead::seed(500 * MS, 300 * MS);
     let mut later = Vec::new();
     for seed in 1..=12u64 {
-        let outcome = run(asymmetric, seed * 31, &mut lead, leader(1_000_000), None, None);
+        let outcome = run(
+            asymmetric,
+            seed * 31,
+            &mut lead,
+            leader(1_000_000),
+            None,
+            None,
+        );
         assert!(outcome.error <= MAX_ALIGNMENT_US + 2 * PHONE.noise);
         if seed > 2 {
             later.push(outcome.done_at);
         }
     }
-    assert!(lead.rate_measured && lead.rate_gain_ppm < 900_000, "{lead:?}");
+    assert!(
+        lead.rate_measured && lead.rate_gain_ppm < 900_000,
+        "{lead:?}"
+    );
     later.sort_unstable();
-    assert!(later[later.len() * 9 / 10] <= 5 * SECOND, "later moves {later:?}");
+    assert!(
+        later[later.len() * 9 / 10] <= 5 * SECOND,
+        "later moves {later:?}"
+    );
 }
 
 #[test]
@@ -416,7 +485,11 @@ fn latency_that_changes_during_acquisition_still_converges() {
             Some((SECOND, faster)),
         );
         // Two wrong latencies cost an extra correction cycle each on a smoothing player.
-        assert!(outcome.done_at <= 8 * SECOND, "seed {seed}: {}", outcome.done_at);
+        assert!(
+            outcome.done_at <= 8 * SECOND,
+            "seed {seed}: {}",
+            outcome.done_at
+        );
         assert!(outcome.error <= MAX_ALIGNMENT_US + 2 * PHONE.noise);
     }
 }
@@ -429,7 +502,11 @@ fn imprecise_clock_completes_at_best_alignment_without_proof() {
     };
     // Waiting cannot earn proof: best alignment completes as soon as it is
     // measured, and `sweep` bounds each unproven outcome by MAX_ALIGNMENT_US.
-    for outcome in sweep(cellular, Lead::seed(460 * MS, 460 * MS), (3 * SECOND, 5 * SECOND)) {
+    for outcome in sweep(
+        cellular,
+        Lead::seed(460 * MS, 460 * MS),
+        (3 * SECOND, 5 * SECOND),
+    ) {
         assert!(!outcome.proven);
     }
 }
@@ -510,11 +587,26 @@ fn trace() {
         Ok("film") => DESKTOP_24,
         _ => PHONE,
     };
-    let seed: u64 = std::env::var("ACQ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let seed: u64 = std::env::var("ACQ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
     let mut lead = Lead::default();
     for n in 0..3 {
-        let outcome = run(model, (seed + n) * 7919, &mut lead, leader(1_000_000), None, None);
-        eprintln!("--- done at {}ms proven {} error {}us; learned {lead:?}", outcome.done_at / MS, outcome.proven, outcome.error);
+        let outcome = run(
+            model,
+            (seed + n) * 7919,
+            &mut lead,
+            leader(1_000_000),
+            None,
+            None,
+        );
+        eprintln!(
+            "--- done at {}ms proven {} error {}us; learned {lead:?}",
+            outcome.done_at / MS,
+            outcome.proven,
+            outcome.error
+        );
     }
 }
 
@@ -595,35 +687,60 @@ fn timeline_at_start(
 
 // Correction-resistant native output: retain the actual measured offset in
 // both ports, including the cap and a late hold whose samples disappear.
-fn recorded_residual(error: i64, late: bool, lose_samples: bool) -> serde_json::Value {
+fn recorded_residual(
+    error: i64,
+    late: bool,
+    lose_samples: bool,
+) -> serde_json::Value {
     use serde_json::json;
     let timeline = leader(1_000_000);
     let mut acquisition = Acquisition::new(timeline, 0);
     let mut lead = Lead::default();
-    let lead_json = |l: &Lead| json!({"start_us": l.start_us, "seek_us": l.seek_us,
+    let lead_json = |l: &Lead| {
+        json!({"start_us": l.start_us, "seek_us": l.seek_us,
         "settle_us": l.settle_us, "rate_gain_ppm": l.rate_gain_ppm,
-        "start_measured": l.start_measured, "seek_measured": l.seek_measured, "rate_measured": l.rate_measured});
+        "start_measured": l.start_measured, "seek_measured": l.seek_measured, "rate_measured": l.rate_measured})
+    };
     let initial = lead_json(&lead);
     let mut steps = Vec::new();
     for now in (0..4 * SECOND).step_by(20_000) {
-        if late && now > 0 && now < 1_400_000 { continue; }
-        let observed = if lose_samples && now > 2 * SECOND { 0 } else { now };
-        let s = Sample { requested_us: observed, server_us: observed,
+        if late && now > 0 && now < 1_400_000 {
+            continue;
+        }
+        let observed = if lose_samples && now > 2 * SECOND {
+            0
+        } else {
+            now
+        };
+        let s = Sample {
+            requested_us: observed,
+            server_us: observed,
             position_us: (timeline.position_at(observed) as i64 - error) as u64,
-            rendering: Rendering::Playing, rate_ppm: 1_000_000, uncertainty_us: 100 };
+            rendering: Rendering::Playing,
+            rate_ppm: 1_000_000,
+            uncertainty_us: 100,
+        };
         acquisition.retarget(timeline, now);
         let acts = acquisition.step(now, Some(s), &mut lead);
-        let encoded: Vec<_> = acts.iter().map(|a| match *a {
-            Act::Mute => json!("Mute"), Act::Unmute => json!("Unmute"),
-            Act::Play => json!("Play"), Act::Pause => json!("Pause"),
-            Act::Seek { position_us } => json!({"Seek": position_us}),
-            Act::Rate { ppm } => json!({"Rate": ppm}), Act::Done { proven } => json!({"Done": proven}),
-        }).collect();
+        let encoded: Vec<_> = acts
+            .iter()
+            .map(|a| match *a {
+                Act::Mute => json!("Mute"),
+                Act::Unmute => json!("Unmute"),
+                Act::Play => json!("Play"),
+                Act::Pause => json!("Pause"),
+                Act::Seek { position_us } => json!({"Seek": position_us}),
+                Act::Rate { ppm } => json!({"Rate": ppm}),
+                Act::Done { proven } => json!({"Done": proven}),
+            })
+            .collect();
         steps.push(json!({"now_us": now, "retarget": timeline,
             "sample": {"requested_us": s.requested_us, "server_us": s.server_us,
                 "position_us": s.position_us, "rendering": s.rendering,
                 "rate_ppm": s.rate_ppm, "uncertainty_us": s.uncertainty_us}, "acts": encoded}));
-        if acquisition.is_done() { break; }
+        if acquisition.is_done() {
+            break;
+        }
     }
     json!({"lead": initial, "leader": timeline, "steps": steps, "final_lead": lead_json(&lead)})
 }
@@ -656,7 +773,10 @@ fn kotlin_parity_fixture_is_current() {
             "slow_settlement_loses_samples": recorded_residual(100_000, true, true),
         }
     });
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/remote/acquisition-v1.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/remote/acquisition-v1.json"
+    );
     let rendered = serde_json::to_string(&fixture).unwrap() + "\n";
     if std::env::var_os("REMOTE_FIXTURES_WRITE").is_some() {
         std::fs::write(path, &rendered).unwrap();
@@ -685,6 +805,8 @@ fn envelope_removes_frame_steps_and_resets_on_seek() {
     }
     assert!(worst <= 10 * MS, "a published position lags by {worst}us");
     // A seek back is followed at once, not held at the old envelope.
-    assert_eq!(envelope.observe(610 * MS, 10 * SECOND, 1_000_000), 10 * SECOND);
+    assert_eq!(
+        envelope.observe(610 * MS, 10 * SECOND, 1_000_000),
+        10 * SECOND
+    );
 }
-

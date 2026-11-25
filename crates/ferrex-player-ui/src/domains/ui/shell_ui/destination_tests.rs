@@ -1590,7 +1590,10 @@ async fn corpus_change_keeps_the_detail_frame_on_screen_and_on_the_stack() {
         verified_at: now,
         expires_at: now + chrono::Duration::hours(1),
     };
-    drop(crate::connection::testing::reverify(&mut state, Ok(grant.clone())));
+    drop(crate::connection::testing::reverify(
+        &mut state,
+        Ok(grant.clone()),
+    ));
     let movie = MovieID(Uuid::new_v4());
     super::navigation::stack(
         &mut state,

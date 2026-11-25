@@ -141,11 +141,17 @@ fn share_at_least(part: Ms, whole: Ms, bp: u32) -> bool {
 
 /// Whether the actual playhead is below the shared starting-progress lower bounds.
 /// Completion, pending writes and remaining runtime do not describe the beginning.
-pub fn at_beginning(position_ms: Ms, duration_ms: Option<Ms>, policy: &ResumePolicy) -> bool {
+pub fn at_beginning(
+    position_ms: Ms,
+    duration_ms: Option<Ms>,
+    policy: &ResumePolicy,
+) -> bool {
     position_ms < policy.min_position_ms
-        || duration_ms.filter(|duration| *duration > 0).is_some_and(|duration| {
-            !share_at_least(position_ms, duration, policy.min_progress_bp)
-        })
+        || duration_ms.filter(|duration| *duration > 0).is_some_and(
+            |duration| {
+                !share_at_least(position_ms, duration, policy.min_progress_bp)
+            },
+        )
 }
 
 /// The row counts as watched: recorded so, or at or past the policy's

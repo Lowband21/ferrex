@@ -3,8 +3,8 @@
 mod inbox;
 
 use crate::{
-    infra::content_access::ContentAccessReceipt,
     common::messages::{ContentTaskAuthority, DomainMessage},
+    infra::content_access::ContentAccessReceipt,
     infra::services::{api::ApiService, auth::AuthService},
     state::State,
 };

@@ -227,7 +227,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
     let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
     state.api_service = api.clone();
     let origin = state.domains.ui.state.view.clone();
-    let origin_history = (state.domains.ui.state.navigation.depth() as usize - 1);
+    let origin_history =
+        (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1280.0, 900.0);
     use Step::Input as I;
 

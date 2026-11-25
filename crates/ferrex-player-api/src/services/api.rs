@@ -172,8 +172,9 @@ pub trait ApiService: Send + Sync + Debug {
     /// The 401s and unanswered requests outside the lifecycle (D6).
     fn connection_signals(
         &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>>
-    {
+    ) -> Option<
+        tokio::sync::broadcast::Receiver<crate::api_client::ConnectionSignal>,
+    > {
         None
     }
 
@@ -191,16 +192,57 @@ pub trait ApiService: Send + Sync + Debug {
     }
 
     /// Capture login synchronously, before a metadata read is queued.
-    fn hydrate_media_references(&self, _request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
-        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Metadata hydration is unavailable on this server".into()))))
+    fn hydrate_media_references(
+        &self,
+        _request: crate::media_references::ReferenceHydrationRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_references::ReferenceHydrationResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "Metadata hydration is unavailable on this server".into(),
+        ))))
     }
 
     /// Fetch all libraries from the server
-    fn card_capabilities(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardCapabilities>> + Send + 'static>> {
-        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Card capabilities are unavailable".into()))))
+    fn card_capabilities(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardCapabilities,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "Card capabilities are unavailable".into(),
+        ))))
     }
-    fn resolve_media_cards(&self, _request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
-        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Card summaries are unavailable".into()))))
+    fn resolve_media_cards(
+        &self,
+        _request: crate::media_cards::CardSummaryRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardSummaryResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "Card summaries are unavailable".into(),
+        ))))
     }
     /// Capture the active login before queuing this read-only personalized Home request.
     fn read_home_layout(
@@ -263,8 +305,22 @@ pub trait ApiService: Send + Sync + Debug {
         )))
     }
 
-    fn read_home_rows(&self, _request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
-        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Home rows are unavailable".into()))))
+    fn read_home_rows(
+        &self,
+        _request: crate::home_rows::HomeRowsRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::home_rows::HomeRowsResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "Home rows are unavailable".into(),
+        ))))
     }
 
     /// Fetch all libraries from the server
@@ -662,7 +718,8 @@ pub trait ApiService: Send + Sync + Debug {
     /// The handle fences every later read and immutable write to this login.
     fn personal_channel_api(
         &self,
-    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi>
+    {
         Err(crate::channels::PersonalChannelError::unsupported())
     }
 
@@ -889,9 +946,13 @@ pub trait ApiService: Send + Sync + Debug {
     ) -> RepositoryResult<TmdbImportCollectionResponse>;
 
     /// Capture the login synchronously before a combined Browse read is queued.
-    fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>> {
+    fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>>{
         let read = self.all_library_indices(request);
-        Box::pin(async move { read.await.map_err(|e| crate::catalog_indices::IndexReadError::from(e.to_string())) })
+        Box::pin(async move {
+            read.await.map_err(|e| {
+                crate::catalog_indices::IndexReadError::from(e.to_string())
+            })
+        })
     }
     fn all_library_indices(&self, _request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
     -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>>{

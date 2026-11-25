@@ -27,7 +27,8 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let mut state = PlayerScenario::DesktopLibraryHome.build(&config);
     state.api_service = api.clone();
-    let history_depth = (state.domains.ui.state.navigation.depth() as usize - 1);
+    let history_depth =
+        (state.domains.ui.state.navigation.depth() as usize - 1);
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I};
 

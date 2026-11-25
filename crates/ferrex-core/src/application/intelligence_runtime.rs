@@ -62,8 +62,8 @@ use crate::{
     error::{MediaError, Result},
 };
 
-mod lab;
 mod discovery_settings;
+mod lab;
 pub use discovery_settings::PreparedDiscoveryModelSettings;
 pub mod semantic_discovery;
 pub use lab::CheckpointSelectionRun;

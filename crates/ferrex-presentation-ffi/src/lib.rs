@@ -234,7 +234,11 @@ pub fn start_choice(fact: ProgressFact, policy: ResumePolicy) -> StartChoice {
 
 /// Beginning/restart control uses the same starting bounds as watch progress.
 #[uniffi::export]
-pub fn playback_at_beginning(position_ms: u64, duration_ms: Option<u64>, policy: ResumePolicy) -> bool {
+pub fn playback_at_beginning(
+    position_ms: u64,
+    duration_ms: Option<u64>,
+    policy: ResumePolicy,
+) -> bool {
     play_intent::at_beginning(position_ms, duration_ms, &policy)
 }
 

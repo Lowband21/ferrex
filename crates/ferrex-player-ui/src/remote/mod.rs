@@ -2468,14 +2468,24 @@ mod tests {
         let (mut app, session, eof) = ended_follower_fixture();
         let seek = command(CommandBody::Control {
             session: session.id,
-            action: Action::Seek { item: session.item.id, us: 120_000_000 },
+            action: Action::Seek {
+                item: session.item.id,
+                us: 120_000_000,
+            },
         });
         app.remote.pending = Some(Pending {
-            command: seek.clone(), applied: Instant::now(), acquisition: None,
-            prepared: false, channel_cleanup: None, source_error: None, previous_native: None,
+            command: seek.clone(),
+            applied: Instant::now(),
+            acquisition: None,
+            prepared: false,
+            channel_cleanup: None,
+            source_error: None,
+            previous_native: None,
         });
         app.remote.seek_observation = Some(SeekObservation {
-            command: seek.id, generation: app.domains.player.state.playback_generation, sequence:11,
+            command: seek.id,
+            generation: app.domains.player.state.playback_generation,
+            sequence: 11,
         });
         let first = crate::domains::player::update::update_player(
             &mut app,
@@ -2484,12 +2494,22 @@ mod tests {
         assert!(iced_runtime::task::into_stream(first.task).is_none());
         assert!(app.domains.player.state.pending_eof.is_some());
         assert!(app.domains.player.state.delivered_eof.is_none());
-        assert!(app.remote.pending.is_none(), "an observed follower seek settles before queue ownership is accepted");
-        assert_eq!(app.remote.completed.back(), Some(&(seek.clone(), CommandResult::Ok)));
+        assert!(
+            app.remote.pending.is_none(),
+            "an observed follower seek settles before queue ownership is accepted"
+        );
+        assert_eq!(
+            app.remote.completed.back(),
+            Some(&(seek.clone(), CommandResult::Ok))
+        );
         let mut frames = app.remote.rx.lock().await;
-        assert!(matches!(frames.try_recv().unwrap(), ClientFrame::State(state)
-            if state.session.as_ref().is_some_and(|s| s.role == Role::Follower)));
-        assert!(matches!(frames.try_recv().unwrap(), ClientFrame::Result {command, result:CommandResult::Ok} if command == seek.id));
+        assert!(
+            matches!(frames.try_recv().unwrap(), ClientFrame::State(state)
+            if state.session.as_ref().is_some_and(|s| s.role == Role::Follower))
+        );
+        assert!(
+            matches!(frames.try_recv().unwrap(), ClientFrame::Result {command, result:CommandResult::Ok} if command == seek.id)
+        );
         drop(frames);
         let adopt = command(CommandBody::Adopt {
             session: session.id,
@@ -2533,7 +2553,14 @@ mod tests {
             iced_runtime::task::into_stream(execute(&mut app, adopt)).is_none()
         );
         assert!(app.remote.pending.is_none());
-        assert_eq!(app.remote.completed.iter().filter(|(command,_)| command.id == seek.id).count(), 1);
+        assert_eq!(
+            app.remote
+                .completed
+                .iter()
+                .filter(|(command, _)| command.id == seek.id)
+                .count(),
+            1
+        );
     }
     #[tokio::test]
     async fn wrong_adopt_and_replaced_generation_cannot_consume_follower_eof() {

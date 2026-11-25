@@ -775,7 +775,10 @@ fn production_save_fixture(short: bool) {
         .as_mut()
         .unwrap()
         .user_id = current.id;
-    crate::infra::preset_stubs::api::edit_receipt(state.content_access.as_mut().unwrap(), |a| a.account_id = current.id);
+    crate::infra::preset_stubs::api::edit_receipt(
+        state.content_access.as_mut().unwrap(),
+        |a| a.account_id = current.id,
+    );
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     state.api_service = api.clone();
     let origin = format!("{:?}", state.domains.ui.state.view);
@@ -812,7 +815,10 @@ fn production_save_fixture(short: bool) {
     state = save_journey(state, &api, size, &evidence, short);
 
     assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), history);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        history
+    );
     fs::write(evidence.join("production-save-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "verified": if short {
             vec!["long destinations at 150 percent and 740x540", "native Tab reveals measured Submit without submitting", "pointer Close remains reachable and preserves detail caller/history"]

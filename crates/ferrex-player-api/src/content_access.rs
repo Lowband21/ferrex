@@ -92,7 +92,10 @@ impl LeaseRequest {
     }
 
     /// Decode a successful response body.
-    pub(crate) fn decode(&self, body: &[u8]) -> Result<VerifyReply, LeaseError> {
+    pub(crate) fn decode(
+        &self,
+        body: &[u8],
+    ) -> Result<VerifyReply, LeaseError> {
         let decode =
             |error: serde_json::Error| LeaseError::Decode(error.to_string());
         let mut value: serde_json::Value =

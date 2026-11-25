@@ -131,7 +131,6 @@ pub async fn edits(
     )))
 }
 
-
 /// Deployment attestation, not a migration/schema inference. Set only after
 /// every older S1/S2 writer has been drained. Default remains disabled.
 fn resolution_enabled() -> bool {

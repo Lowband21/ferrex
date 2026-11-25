@@ -1,11 +1,11 @@
 //! Presentation adapter for the library startup owner.
 use super::card_summaries;
+#[cfg(test)]
+pub(crate) use crate::domains::library::startup::reconcile;
+pub(crate) use crate::domains::library::startup::update;
 pub use crate::domains::library::startup::{
     LibraryStartup as Policy, Message, error, poster_ready, rich_ready,
 };
-pub(crate) use crate::domains::library::startup::update;
-#[cfg(test)]
-pub(crate) use crate::domains::library::startup::reconcile;
 use crate::{domains::ui::library_ui::LibraryUiMessage, state::State};
 
 /// Full consumers retain an honest loading/retry state while metadata is usable.

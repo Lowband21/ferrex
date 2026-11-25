@@ -19,6 +19,6 @@ pub mod theater_plate;
 pub mod users;
 pub mod watch;
 
-pub mod content_access;
 pub mod companion;
+pub mod content_access;
 pub mod home;

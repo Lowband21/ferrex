@@ -269,13 +269,18 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         saved.outcomes[0].member_key.as_ref(),
         Some(&final_snapshot.items[0].item_key)
     );
-    let enabled = std::env::var("FERREX_COLLECTION_AUTHORING_RESOLUTION_WRITERS_DRAINED")
-        .is_ok_and(|v| v == "true");
+    let enabled =
+        std::env::var("FERREX_COLLECTION_AUTHORING_RESOLUTION_WRITERS_DRAINED")
+            .is_ok_and(|v| v == "true");
     assert_eq!(cap.terminal_operation_resolution_v1, enabled);
-    let resolve_path =
-        |op: Uuid| v1::collections::AUTHORING_RESOLVE.replace("{operation_id}", &op.to_string());
-    let outcome_path =
-        |op: Uuid| v1::collections::AUTHORING_OUTCOME.replace("{operation_id}", &op.to_string());
+    let resolve_path = |op: Uuid| {
+        v1::collections::AUTHORING_RESOLVE
+            .replace("{operation_id}", &op.to_string())
+    };
+    let outcome_path = |op: Uuid| {
+        v1::collections::AUTHORING_OUTCOME
+            .replace("{operation_id}", &op.to_string())
+    };
     let retained = ResolveCollectionAuthoringOperationRequest {
         schema_version: 1,
         expected_server_id: p.observation.authority.server_id,
@@ -371,29 +376,32 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     let mut unsupported = staged.clone();
     unsupported.operation_id = Uuid::now_v7();
     unsupported.order = None;
-    unsupported.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    unsupported.live_order_intent =
+        Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
     server
         .post(&edit_path)
         .add_header("authorization", &auth)
         .json(&unsupported)
         .await
         .assert_status(StatusCode::CONFLICT);
-    let live_policy = ferrex_core::api::types::live_collections::LiveCollectionPolicy {
-        discovery: ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
-            pipeline: Default::default(),
-            request_id: Uuid::now_v7(),
-            prompt: "Stored fixture only".into(),
-            library_ids: vec![ferrex_model::LibraryId(library)],
-            filters: Default::default(),
-            reference_media_ids: vec![],
-            pinned_media_ids: vec![],
-            target_count: 3,
-            use_watch_history: false,
-            language: None,
-        },
-        refresh_interval_minutes: 60,
-        automatic: false,
-    };
+    let live_policy =
+        ferrex_core::api::types::live_collections::LiveCollectionPolicy {
+            discovery:
+                ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
+                    pipeline: Default::default(),
+                    request_id: Uuid::now_v7(),
+                    prompt: "Stored fixture only".into(),
+                    library_ids: vec![ferrex_model::LibraryId(library)],
+                    filters: Default::default(),
+                    reference_media_ids: vec![],
+                    pinned_media_ids: vec![],
+                    target_count: 3,
+                    use_watch_history: false,
+                    language: None,
+                },
+            refresh_interval_minutes: 60,
+            automatic: false,
+        };
     sqlx::query("INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,generated_members,next_refresh_at) VALUES($1,$2,1,1,1,$3,'[]','[]',$4,$4,now())").bind(manual.0).bind(owner).bind(serde_json::to_value(live_policy)?).bind(json!([ferrex_model::MediaID::Movie(ferrex_model::MovieID(media))])).execute(&pool).await?;
     let author =
         ferrex_core::database::repositories::collections::PostgresCollectionRepository::new(
@@ -412,7 +420,9 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         duplicate_policy: None,
         edits: vec![CollectionEdit::Add {
             client_key: "existing-pin".into(),
-            media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(media)),
+            media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(
+                media,
+            )),
             title_override: None,
         }],
         order: None,
@@ -429,7 +439,8 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .await;
     response.assert_status_ok();
     let value: Value = response.json();
-    let receipt: CollectionAuthoringReceipt = serde_json::from_value(value["data"].clone())?;
+    let receipt: CollectionAuthoringReceipt =
+        serde_json::from_value(value["data"].clone())?;
     let response = server
         .get(&members_path)
         .add_header("authorization", &auth)
@@ -444,12 +455,17 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     assert_eq!(
         receipt.payload_hash,
         ferrex_core::application::lab_selection::canonical_hash(&(
-            "collection_edits_v1", manual, &intent
+            "collection_edits_v1",
+            manual,
+            &intent
         ))?
     );
     assert_eq!(readback.state.definition_revision, receipt.result_revision);
     assert_eq!(readback.observation.member_count, receipt.member_count);
-    assert_eq!(readback.observation.authority, snapshot.observation.authority);
+    assert_eq!(
+        readback.observation.authority,
+        snapshot.observation.authority
+    );
     assert_eq!(
         readback.observation.ordered_membership_hash,
         receipt.membership_hash
@@ -465,19 +481,32 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .await?,
         1
     );
-    for response in [
-        server.post(&edit_path).add_header("authorization", &auth).json(&intent).await,
-        server.get(&v1::collections::AUTHORING_OPERATION.replace(
-            "{operation_id}", &intent.operation_id.to_string()
-        )).add_header("authorization", &auth).await,
-    ] {
+    for response in
+        [
+            server
+                .post(&edit_path)
+                .add_header("authorization", &auth)
+                .json(&intent)
+                .await,
+            server
+                .get(&v1::collections::AUTHORING_OPERATION.replace(
+                    "{operation_id}",
+                    &intent.operation_id.to_string(),
+                ))
+                .add_header("authorization", &auth)
+                .await,
+        ]
+    {
         response.assert_status_ok();
         let value: Value = response.json();
         let mut replay: CollectionAuthoringReceipt =
             serde_json::from_value(value["data"].clone())?;
         assert!(replay.replayed);
         replay.replayed = receipt.replayed;
-        assert_eq!(serde_json::to_value(replay)?, serde_json::to_value(&receipt)?);
+        assert_eq!(
+            serde_json::to_value(replay)?,
+            serde_json::to_value(&receipt)?
+        );
     }
     // Reproduce the older HTTP extraction boundary using its frozen exact DTO.
     // A valid old body reaches the writer; adding intent must fail extraction
@@ -540,7 +569,6 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     let _: CollectionId = ack.collection_id;
     Ok(())
 }
-
 
 /// Pre-intent request shape from accepted root8138a6d9, including its strict
 /// unknown-field rule. This boundary fixture uses the real Axum JSON extractor.

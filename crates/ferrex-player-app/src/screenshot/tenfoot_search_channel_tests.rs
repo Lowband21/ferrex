@@ -337,7 +337,8 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
         tenfoot::editor_blocked_reason(&state, EditorTarget::Channel(b))
             .is_some()
     );
-    let blocked_depth = (state.domains.ui.state.navigation.depth() as usize - 1);
+    let blocked_depth =
+        (state.domains.ui.state.navigation.depth() as usize - 1);
 
     // A pointer attempt on the visible disabled control must not enter B or
     // replace A. Entry-level stale-action injection is covered by the existing

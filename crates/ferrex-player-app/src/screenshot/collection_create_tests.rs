@@ -184,7 +184,10 @@ fn native_inline_collection_create_and_same_request_recovery() {
     );
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), history);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        history
+    );
     assert!(state.domains.ui.state.poster_menu_open.is_none());
     assert!(state.domains.player.state.current_media.is_none());
     assert!(state.domains.player.state.current_media_id.is_none());

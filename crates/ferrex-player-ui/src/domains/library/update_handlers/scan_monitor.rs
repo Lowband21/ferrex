@@ -19,8 +19,7 @@ pub fn eligible(state: &State) -> bool {
         return false;
     };
     authority.snapshot.as_ref().is_some_and(|s| {
-        s.account_id == authority.account_id
-            && s.is_current(crate::host_now())
+        s.account_id == authority.account_id && s.is_current(crate::host_now())
     }) && state
         .domains
         .auth

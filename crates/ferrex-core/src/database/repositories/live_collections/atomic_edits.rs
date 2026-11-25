@@ -151,7 +151,12 @@ impl LiveCollectionRepository {
                 .collect();
         }
         if let Some(intent) = &request.live_order_intent {
-            members = order::apply_intent(intent, &original_keys, &added_media, members)?;
+            members = order::apply_intent(
+                intent,
+                &original_keys,
+                &added_media,
+                members,
+            )?;
         }
         version.overlay =
             version.overlay.checked_add(1).ok_or_else(conflict)?;

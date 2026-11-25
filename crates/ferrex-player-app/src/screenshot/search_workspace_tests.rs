@@ -2070,7 +2070,10 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         &evidence.join("03-exact-return.png"),
         size,
     );
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        depth
+    );
     assert_eq!(
         state.domains.search.state.presentation,
         SearchPresentation::Overlay
@@ -3264,7 +3267,10 @@ fn native_search_route_detail_back() {
         state.domains.search.state.presentation,
         SearchPresentation::Page
     );
-    assert_eq!((state.domains.ui.state.navigation.depth() as usize - 1), depth);
+    assert_eq!(
+        (state.domains.ui.state.navigation.depth() as usize - 1),
+        depth
+    );
     assert_eq!(state.domains.search.state.query, query);
     assert_eq!(state.domains.search.state.selected_index, Some(0));
     assert_eq!(

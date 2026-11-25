@@ -391,7 +391,8 @@ pub async fn scan_progress_sse_handler(
                 })
         }
     });
-    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
+    let stream =
+        futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Ok(Sse::new(stream).keep_alive(default_keep_alive()))
 }
 
@@ -994,7 +995,8 @@ pub async fn media_events_sse_handler(
         }
     };
 
-    let stream = futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
+    let stream =
+        futures::StreamExt::take_until(stream, shutdown.cancelled_owned());
     Sse::new(stream).keep_alive(default_keep_alive())
 }
 

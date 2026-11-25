@@ -3816,7 +3816,9 @@ impl Frame {
             );
             let rgba = self.renderer.screenshot(
                 &iced_wgpu::graphics::Viewport::with_physical_size(
-                    Size::new(self.size.width as u32, self.size.height as u32), 1.0),
+                    Size::new(self.size.width as u32, self.size.height as u32),
+                    1.0,
+                ),
                 iced::Color::from_rgb8(10, 17, 23),
             );
             image::save_buffer_with_format(
@@ -3835,24 +3837,46 @@ impl Frame {
 #[tokio::test]
 #[ignore = "explicit native settings capture; isolated XDG and renderer required"]
 async fn native_discovery_admin_settings_capture() {
-    use crate::domains::settings::{SettingsSection, workspace::{Draft, Route}};
+    use crate::domains::settings::{
+        SettingsSection,
+        workspace::{Draft, Route},
+    };
     use ferrex_core::domain::users::rbac::{Role, UserPermissions};
-    let output = std::path::PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").expect("isolated capture directory"));
+    let output = std::path::PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("isolated capture directory"),
+    );
     std::fs::create_dir_all(&output).unwrap();
     {
-        let mut fonts = iced_wgpu::graphics::text::font_system().write().unwrap();
-        fonts.load_font(include_bytes!("../../../../../../../design/assets/fonts/Inter.ttf").as_slice().into());
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        fonts.load_font(
+            include_bytes!(
+                "../../../../../../../design/assets/fonts/Inter.ttf"
+            )
+            .as_slice()
+            .into(),
+        );
         fonts.load_font(lucide_icons::lucide_font_bytes().into());
     }
-    let state = crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    let state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
     let mut frame = Frame::new(Box::new(state)).await;
     frame.state.interface_mode = crate::state::InterfaceMode::Desktop;
-    frame.state.domains.ui.state.view = crate::domains::ui::types::ViewState::UserSettings;
+    frame.state.domains.ui.state.view =
+        crate::domains::ui::types::ViewState::UserSettings;
     frame.size = Size::new(1440.0, 900.0);
     frame.state.window_size = frame.size;
-    frame.state.domains.ui.state.size_provider = SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
     frame.state.domains.auth.state.user_permissions = Some(UserPermissions {
-        roles: vec![Role { id:uuid::Uuid::new_v4(), name:"admin".into(), description:None, is_system:true, created_at:0 }],
+        roles: vec![Role {
+            id: uuid::Uuid::new_v4(),
+            name: "admin".into(),
+            description: None,
+            is_system: true,
+            created_at: 0,
+        }],
         ..Default::default()
     });
     frame.state.domains.settings.current_section = SettingsSection::Server;
@@ -3861,9 +3885,18 @@ async fn native_discovery_admin_settings_capture() {
     let current = serde_json::json!({"model":"inception/mercury-3", "provider":"inception"});
     w.loaded.data = serde_json::json!({"version":1, "revision":4, "enabled":true, "override":current,
         "effective":{"planning":current,"selection":current,"research":current},"updated_at":null});
-    w.drafts.insert(Route::Discovery, Draft { revision:4, fields:std::collections::BTreeMap::from([
-        ("use_defaults".into(),"false".into()), ("model".into(),"inception/mercury-3".into()), ("provider".into(),"inception".into()),
-    ]), ..Default::default() });
+    w.drafts.insert(
+        Route::Discovery,
+        Draft {
+            revision: 4,
+            fields: std::collections::BTreeMap::from([
+                ("use_defaults".into(), "false".into()),
+                ("model".into(), "inception/mercury-3".into()),
+                ("provider".into(), "inception".into()),
+            ]),
+            ..Default::default()
+        },
+    );
     frame.capture_native_root(&output.join("desktop-discovery-settings.png"));
     frame.state.domains.settings.workspace.conflict = true;
     frame.state.domains.settings.workspace.notice = Some("Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving.".into());
@@ -4049,29 +4082,61 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                 .action_id(home_rows::ChannelAction::PlayOrResume)
                 .expect("qualified first Resume action"),
         );
-        let body_id = slots[0].action_id(home_rows::ChannelAction::Open).unwrap();
+        let body_id =
+            slots[0].action_id(home_rows::ChannelAction::Open).unwrap();
         let measurement = frame.measurement();
-        let artwork_action = measurement.nodes.iter().find(|node| node.id == body_id).unwrap();
-        let programme = texts.0.iter().find(|(text, bounds)| text == "The Lighthouse"
-            && bounds.x >= artwork_action.bounds.x && bounds.x < artwork_action.bounds.x + artwork_action.bounds.width
-            && bounds.y >= artwork_action.bounds.y + artwork_action.bounds.height).expect("programme below artwork focus");
-        assert!(artwork_action.bounds.y + artwork_action.bounds.height <= programme.1.y,
-            "native channel focus must exclude programme captions");
+        let artwork_action = measurement
+            .nodes
+            .iter()
+            .find(|node| node.id == body_id)
+            .unwrap();
+        let programme = texts
+            .0
+            .iter()
+            .find(|(text, bounds)| {
+                text == "The Lighthouse"
+                    && bounds.x >= artwork_action.bounds.x
+                    && bounds.x
+                        < artwork_action.bounds.x + artwork_action.bounds.width
+                    && bounds.y
+                        >= artwork_action.bounds.y
+                            + artwork_action.bounds.height
+            })
+            .expect("programme below artwork focus");
+        assert!(
+            artwork_action.bounds.y + artwork_action.bounds.height
+                <= programme.1.y,
+            "native channel focus must exclude programme captions"
+        );
         frame.capture_native_root(&output.join(format!("{name}.png")));
         if !mode.is_tenfoot() {
             let info = Id::from("home-row-info:continue_watching");
             frame.assert_native_action_visible(&info);
-            assert!(!home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
-            frame.operate(Box::new(operation::focusable::focus::<()>(info.clone())));
-            for event in iced_test::simulator::tap_key(Key::Named(Named::Enter), None) {
+            assert!(!home_rows::runtime::row_info_open(
+                &frame.state,
+                "continue_watching"
+            ));
+            frame.operate(Box::new(operation::focusable::focus::<()>(
+                info.clone(),
+            )));
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+            {
                 frame.raw_input(event, mouse::Cursor::Unavailable).await;
             }
-            assert!(home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
+            assert!(home_rows::runtime::row_info_open(
+                &frame.state,
+                "continue_watching"
+            ));
             assert!(frame.text_bounds().0.iter().any(|(text, _)| text ==
                 "Resume your channels, movies and episodes from where you left off."));
             frame.capture_native_root(&output.join(format!("{name}-info.png")));
-            for event in iced_test::simulator::tap_key(Key::Named(Named::Escape), None) {
-                let captured = frame.raw_input(event.clone(), mouse::Cursor::Unavailable).await;
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+            {
+                let captured = frame
+                    .raw_input(event.clone(), mouse::Cursor::Unavailable)
+                    .await;
                 if home_rows::runtime::row_info_visible(&frame.state)
                     && let Some(message) = crate::domains::ui::messages::subscriptions::home_row_info_key_handler(
                         event, if captured { iced::event::Status::Captured } else { iced::event::Status::Ignored },
@@ -4080,10 +4145,24 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                     frame.drain(task).await;
                 }
             }
-            assert!(!home_rows::runtime::row_info_open(&frame.state, "continue_watching"));
-            assert!(frame.measurement().nodes.iter().any(|node| node.id == info && node.focused));
-            assert!(matches!(frame.state.domains.ui.state.scope, crate::domains::ui::shell_ui::Scope::Home));
-            frame.assert_native_action_visible(&Id::from("home-row-all:native-later-0"));
+            assert!(!home_rows::runtime::row_info_open(
+                &frame.state,
+                "continue_watching"
+            ));
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == info && node.focused)
+            );
+            assert!(matches!(
+                frame.state.domains.ui.state.scope,
+                crate::domains::ui::shell_ui::Scope::Home
+            ));
+            frame.assert_native_action_visible(&Id::from(
+                "home-row-all:native-later-0",
+            ));
         }
 
         if mode.is_tenfoot() {

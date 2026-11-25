@@ -813,7 +813,9 @@ async fn policy_refinement_immediately_removes_hard_violations_and_cannot_resurr
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh(pool: PgPool) {
+async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh(
+    pool: PgPool,
+) {
     use ferrex_core::api::types::collection_authoring::*;
     let f = fixture(&pool).await;
     let version = accept(&f).await;
@@ -828,20 +830,21 @@ async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh
         .await
         .unwrap();
     let author = PostgresCollectionRepository::new(single.clone());
-    let request_for = |s: &CollectionEditableSnapshot| SaveCollectionEditsRequest {
-        schema_version: 1,
-        operation_id: Uuid::now_v7(),
-        expected: CollectionEditVersion::Live {
-            definition_revision: s.state.definition_revision,
-            version: s.observation.live_version.unwrap(),
-        },
-        expected_observation: s.observation.clone(),
-        title: None,
-        duplicate_policy: None,
-        edits: vec![],
-        order: None,
-        live_order_intent: None,
-    };
+    let request_for =
+        |s: &CollectionEditableSnapshot| SaveCollectionEditsRequest {
+            schema_version: 1,
+            operation_id: Uuid::now_v7(),
+            expected: CollectionEditVersion::Live {
+                definition_revision: s.state.definition_revision,
+                version: s.observation.live_version.unwrap(),
+            },
+            expected_observation: s.observation.clone(),
+            title: None,
+            duplicate_policy: None,
+            edits: vec![],
+            order: None,
+            live_order_intent: None,
+        };
     let initial = author
         .collection_editable_snapshot(f.owner, f.id)
         .await
@@ -1002,7 +1005,14 @@ async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh
     )
     .await;
     f.repo
-        .commit_refresh(&f.corpus, f.id, Uuid::now_v7(), state.version, &p, None)
+        .commit_refresh(
+            &f.corpus,
+            f.id,
+            Uuid::now_v7(),
+            state.version,
+            &p,
+            None,
+        )
         .await
         .unwrap();
     let final_state = f.repo.state(f.owner, f.id).await.unwrap();
@@ -1021,7 +1031,8 @@ async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh
             .collect::<Vec<_>>(),
         final_state.members
     );
-    let CollectionAuthoringDefinition::Live { order, .. } = s.state.definition else {
+    let CollectionAuthoringDefinition::Live { order, .. } = s.state.definition
+    else {
         panic!("live owner lost")
     };
     assert_eq!(order, final_state.members);
@@ -1135,7 +1146,9 @@ async fn intent_fixture(
     (f, s)
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn live_order_intent_mixed_sequences_append_capacity_replacements(pool: PgPool) {
+async fn live_order_intent_mixed_sequences_append_capacity_replacements(
+    pool: PgPool,
+) {
     use ferrex_core::api::types::collection_authoring::*;
     for case in 0..6 {
         let (f, s) = intent_fixture(&pool).await;
@@ -1210,7 +1223,9 @@ async fn live_order_intent_mixed_sequences_append_capacity_replacements(pool: Pg
     }
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn live_order_intent_aliases_validate_before_pruning_and_rollback(pool: PgPool) {
+async fn live_order_intent_aliases_validate_before_pruning_and_rollback(
+    pool: PgPool,
+) {
     use ferrex_core::api::types::collection_authoring::*;
     let (f, s) = intent_fixture(&pool).await;
     let author = PostgresCollectionRepository::new(pool.clone());
@@ -1271,7 +1286,8 @@ async fn live_order_intent_aliases_validate_before_pruning_and_rollback(pool: Pg
         let mut r = intent_request(&s);
         r.edits = edits;
         r.title = Some("Must roll back".into());
-        r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys });
+        r.live_order_intent =
+            Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys });
         let op = r.operation_id;
         assert!(
             author
@@ -1312,7 +1328,9 @@ async fn live_order_intent_aliases_validate_before_pruning_and_rollback(pool: Pg
     );
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn live_order_intent_cleared_add_scope_drift_and_restricted_state(pool: PgPool) {
+async fn live_order_intent_cleared_add_scope_drift_and_restricted_state(
+    pool: PgPool,
+) {
     use ferrex_core::api::types::collection_authoring::*;
     let (f, s) = intent_fixture(&pool).await;
     let author = PostgresCollectionRepository::new(pool.clone());
@@ -1508,7 +1526,9 @@ async fn live_order_intent_cleared_add_scope_drift_and_restricted_state(pool: Pg
     );
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn live_order_intent_late_publication_failure_and_legacy_order_stay_atomic(pool: PgPool) {
+async fn live_order_intent_late_publication_failure_and_legacy_order_stay_atomic(
+    pool: PgPool,
+) {
     use ferrex_core::api::types::collection_authoring::*;
     let (f, s) = intent_fixture(&pool).await;
     let author = PostgresCollectionRepository::new(pool.clone());
@@ -1592,10 +1612,12 @@ async fn live_order_intent_late_publication_failure_and_legacy_order_stay_atomic
             .await
             .is_err()
     );
-    sqlx::raw_sql("DROP TRIGGER fail_intent_receipt ON collection_authoring_operations")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER fail_intent_receipt ON collection_authoring_operations",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     author
         .save_collection_edits(f.owner, f.id, r)
         .await

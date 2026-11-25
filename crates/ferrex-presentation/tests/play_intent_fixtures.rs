@@ -863,7 +863,11 @@ fn transport_beginning_uses_only_shared_starting_bounds() {
     // Near-end/completed progress is still mid-playback for transport Back.
     assert!(!at_beginning(999_999, Some(1_000_000), &policy));
     assert!(!at_beginning(1_000_000, Some(1_000_000), &policy));
-    let custom = ResumePolicy { min_position_ms: 10_000, min_progress_bp: 500, ..policy };
+    let custom = ResumePolicy {
+        min_position_ms: 10_000,
+        min_progress_bp: 500,
+        ..policy
+    };
     assert!(at_beginning(49_999, Some(1_000_000), &custom));
     assert!(!at_beginning(50_000, Some(1_000_000), &custom));
 }

@@ -43,9 +43,9 @@ pub mod testing;
 
 // Re-export commonly used items
 pub use api_client::ApiClient;
-pub use ferrex_player_api::content_access;
 pub use api_types::*;
 pub use config::Config;
+pub use ferrex_player_api::content_access;
 
 // Export the main profiler
 #[cfg(any(
