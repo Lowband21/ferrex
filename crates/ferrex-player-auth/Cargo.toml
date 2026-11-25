@@ -59,7 +59,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sysinfo = "0.37"
+sysinfo = "0.38"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync"] }
 uuid.workspace = true
