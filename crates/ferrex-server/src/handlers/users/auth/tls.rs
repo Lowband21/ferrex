@@ -303,10 +303,8 @@ impl TlsConfigManager {
                     .map_err(|e2| {
                         TlsError::CertificateParseFailed(e2.to_string())
                     })?;
-                    let der = cert.serialize_der().map_err(|e2| {
-                        TlsError::CertificateParseFailed(e2.to_string())
-                    })?;
-                    return Ok(vec![CertificateDer::from(der)]);
+                    let der = cert.cert.der().clone();
+                    return Ok(vec![der]);
                 }
                 #[cfg(not(test))]
                 {
@@ -329,10 +327,8 @@ impl TlsConfigManager {
                     .map_err(|e| {
                         TlsError::CertificateParseFailed(e.to_string())
                     })?;
-                    let der = cert.serialize_der().map_err(|e| {
-                        TlsError::CertificateParseFailed(e.to_string())
-                    })?;
-                    Ok(vec![CertificateDer::from(der)])
+                    let der = cert.cert.der().clone();
+                    Ok(vec![der])
                 }
                 #[cfg(not(test))]
                 {
@@ -375,7 +371,7 @@ impl TlsConfigManager {
                 "localhost".to_string()
             ])
             .map_err(|e| TlsError::PrivateKeyParseFailed(e.to_string()))?;
-            let der = cert.serialize_private_key_der();
+            let der = cert.signing_key.serialize_der();
             let pkcs8 = PrivatePkcs8KeyDer::from(der);
             Ok(PrivateKeyDer::from(pkcs8))
         }
@@ -514,12 +510,16 @@ mod tests {
 
         // Generate a self-signed certificate and private key for tests
         let subject_alt_names = vec!["localhost".to_string()];
-        let params = rcgen::CertificateParams::new(subject_alt_names);
-        let cert = rcgen::Certificate::from_params(params)
+        let params = rcgen::CertificateParams::new(subject_alt_names)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let key_pair =
+            rcgen::KeyPair::generate().map_err(|e| anyhow::anyhow!(e))?;
+        let cert = params
+            .self_signed(&key_pair)
             .map_err(|e| anyhow::anyhow!(e))?;
 
-        let cert_pem = cert.serialize_pem().map_err(|e| anyhow::anyhow!(e))?;
-        let key_pem = cert.serialize_private_key_pem();
+        let cert_pem = cert.pem();
+        let key_pem = key_pair.serialize_pem();
 
         fs::write(&cert_path, cert_pem).await?;
         fs::write(&key_path, key_pem).await?;

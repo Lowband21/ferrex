@@ -141,7 +141,7 @@ flate2.workspace = true
 tower = { workspace = true, features = ["util"] }
 serde_json.workspace = true
 flatbuffers.workspace = true
-rcgen = "^0.12"
+rcgen = "^0.14"
 ed25519-dalek = { version = "2", default-features = false }
 
 [features]
