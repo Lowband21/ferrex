@@ -52,4 +52,4 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
-yoke = "0.8.1"
+yoke = "0.8.2"

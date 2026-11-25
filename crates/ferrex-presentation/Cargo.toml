@@ -18,7 +18,7 @@ uniffi = ["dep:uniffi"]
 [dependencies]
 serde = { workspace = true }
 # No v4/v7 features: identities come from the host, never from randomness (I1).
-uuid = { version = "1.19", default-features = false, features = ["serde", "std"] }
+uuid = { version = "1.23", default-features = false, features = ["serde", "std"] }
 uniffi = { workspace = true, optional = true }
 
 [dev-dependencies]
